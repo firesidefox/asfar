@@ -1,0 +1,153 @@
+package gitreleases_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/gitreleases"
+)
+
+// Use only disposable local Git objects, including an annotated component tag.
+func git(t *testing.T, root, repo string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"--git-dir=" + filepath.Join(root, repo+".git")}, args...)...)
+	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=",
+		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.org", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.org"}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	return strings.TrimSpace(string(out))
+}
+
+func setup(t *testing.T) (string, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	for _, repo := range []string{"nsag", "console"} {
+		git(t, root, repo, "init", "--bare", "-q")
+	}
+	blob := git(t, root, "nsag", "hash-object", "-w", "--stdin")
+	git(t, root, "nsag", "update-index", "--add", "--cacheinfo", "100644,"+blob+",deployment")
+	sha := git(t, root, "nsag", "commit-tree", git(t, root, "nsag", "write-tree"), "-m", "deployment")
+	for _, v := range []string{"7.0.21.1", "7.0.21.2"} {
+		git(t, root, "nsag", "tag", v, sha)
+	}
+	component := git(t, root, "console", "commit-tree", git(t, root, "console", "mktree"), "-m", "console")
+	git(t, root, "console", "tag", "-a", "NSAG-7.0.21", "-m", "console", component)
+	index := strings.NewReplacer("DEPLOY_SHA", sha, "CONSOLE_SHA", component).Replace(`{
+		"schema_version":1,"deployment":{"source_repository":"NSAG","source_remote":"ignore-me"},
+		"releases":{
+			"7.0.21.1":{"distribution_status":"released","distribution_evidence":"baseline",
+				"product_ref":"refs/tags/7.0.21.1","product_commit":"DEPLOY_SHA",
+				"components":{"console":{"status":"resolved","source_ref":"refs/tags/NSAG-7.0.21","source_commit":"CONSOLE_SHA"},
+					"vpn":{"status":"absent_from_manifest"},"rms":{"status":"unresolved","source_ref":"refs/tags/unconfirmed"}}},
+			"7.0.21.2":{"status":"released","distribution_status":"unknown","product_ref":"refs/tags/7.0.21.2",
+				"product_commit":"DEPLOY_SHA","components":{}}
+		}}`)
+	return root, index, sha
+}
+
+func TestMergePreservesManualRecordsAndDoesNotInventRelease(t *testing.T) {
+	root, index, _ := setup(t)
+	p := catalog.Product{Code: "NSAG", Name: "网关", Description: "维护说明",
+		Resources: []catalog.Resource{{Kind: "document", Ref: "faq", Scope: catalog.Scope{All: true}}},
+		Versions: []catalog.Version{{Version: "7.0.21.1", Build: "custom", Status: "draft"},
+			{Version: "7.0.21.1", ID: "original", Changes: "人工变更说明", Status: "draft"}}}
+	report, err := gitreleases.Merge(t.Context(), &p, []byte(index), root)
+	require.NoError(t, err)
+	require.Equal(t, gitreleases.Report{Versions: 2, Released: 1, Drafts: 1, Repositories: 2, Mappings: 3, Unresolved: 1, Missing: 18}, report)
+	require.Equal(t, "维护说明", p.Description)
+	require.Len(t, p.Resources, 3)
+	require.Equal(t, "faq", p.Resources[0].Ref)
+	require.Len(t, p.Versions, 3)
+	require.Empty(t, p.Versions[0].Modules)
+	v := p.Versions[1]
+	require.Equal(t, "original", v.ID)
+	require.Equal(t, "人工变更说明", v.Changes)
+	require.Equal(t, "active", v.Status)
+	require.Empty(t, v.ReleasedAt)
+	require.Len(t, v.Modules, 2)
+	require.Equal(t, "nsag", v.Modules[0].ModuleID)
+	require.Equal(t, "console", v.Modules[1].RepositoryRef)
+	require.False(t, p.Resources[2].Scope.Covers("7.0.21.2"))
+	require.Equal(t, "draft", p.Versions[2].Status)
+	require.Empty(t, p.Versions[2].ID)
+	require.Len(t, p.Versions[2].Modules, 1)
+	require.NoError(t, catalog.Normalize(&p))
+	p.Versions[1].Status, p.Versions[1].EvidenceRef = "retired", "manual-evidence"
+	before, err := json.Marshal(p)
+	require.NoError(t, err)
+	again, err := gitreleases.Merge(t.Context(), &p, []byte(index), root)
+	require.NoError(t, err)
+	require.Equal(t, report, again)
+	after, err := json.Marshal(p)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+func TestMergeRequiresReadableTreesAndRespectsScopeExclusions(t *testing.T) {
+	root, index, sha := setup(t)
+	p := catalog.Product{Code: "NSAG", Resources: []catalog.Resource{{Kind: "repository", Ref: "nsag",
+		Scope: catalog.Scope{Include: []string{"7.0.21.1"}, Exclude: []string{"7.0.21.2"}}}}}
+	_, err := gitreleases.Merge(t.Context(), &p, []byte(index), root)
+	require.ErrorContains(t, err, "已明确排除")
+	require.Empty(t, p.Versions)
+	require.Len(t, p.Resources, 1)
+	require.Equal(t, []string{"7.0.21.1"}, p.Resources[0].Scope.Include)
+
+	p.Resources = nil
+	tree := git(t, root, "nsag", "rev-parse", sha+"^{tree}")
+	object := filepath.Join(root, "nsag.git", "objects", tree[:2], tree[2:])
+	require.NoError(t, os.Rename(object, object+".missing"))
+	_, err = gitreleases.Merge(t.Context(), &p, []byte(index), root)
+	require.Error(t, err)
+	require.Equal(t, catalog.Product{Code: "NSAG"}, p)
+}
+
+func TestMergeRejectsMovedTagEvenIfIndexAlsoChanged(t *testing.T) {
+	root, index, sha := setup(t)
+	p := catalog.Product{ID: "nsag", Code: "NSAG", Name: "网关"}
+	_, err := gitreleases.Merge(t.Context(), &p, []byte(index), root)
+	require.NoError(t, err)
+	require.NoError(t, catalog.Normalize(&p))
+	before, err := json.Marshal(p)
+	require.NoError(t, err)
+	other := git(t, root, "nsag", "commit-tree", git(t, root, "nsag", "mktree"), "-m", "moved")
+	git(t, root, "nsag", "tag", "-f", "7.0.21.1", other)
+	for _, input := range []string{index, strings.Replace(index, sha, other, 1)} {
+		_, err := gitreleases.Merge(t.Context(), &p, []byte(input), root)
+		require.Error(t, err)
+		after, err := json.Marshal(p)
+		require.NoError(t, err)
+		require.Equal(t, before, after)
+	}
+}
+
+func TestMergeRejectsInvalidOrUnreadableIndex(t *testing.T) {
+	root, index, sha := setup(t)
+	p := catalog.Product{Code: "NSAG"}
+	for from, to := range map[string]string{
+		"baseline": "", "refs/tags/7.0.21.2": "refs/tags/7.0.21.1", "refs/tags/NSAG-7.0.21": "HEAD",
+		"console": "../console", sha: sha[:10], "resolved": "bad", "NSAG-7.0.21": "missing-tag",
+	} {
+		_, err := gitreleases.Merge(t.Context(), &p, []byte(strings.Replace(index, from, to, 1)), root)
+		require.Error(t, err, from)
+		require.Equal(t, catalog.Product{Code: "NSAG"}, p)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := gitreleases.Merge(ctx, &p, []byte(index), root)
+	require.ErrorIs(t, err, context.Canceled)
+	dir := filepath.Join(root, "console.git")
+	require.NoError(t, os.Rename(dir, dir+".other"))
+	require.NoError(t, os.Symlink(dir+".other", dir))
+	_, err = gitreleases.Merge(t.Context(), &p, []byte(index), root)
+	require.Error(t, err)
+	require.Equal(t, catalog.Product{Code: "NSAG"}, p)
+}

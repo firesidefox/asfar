@@ -1,0 +1,229 @@
+// Package gitknowledge imports the reviewed-source tree into a dedicated
+// WeKnora document KB. It never creates or updates after-sales approvals.
+package gitknowledge
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/application/repository/retriever/sqlite"
+	"github.com/Tencent/WeKnora/internal/infrastructure/chunker"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+// Report maps only successfully verified live Git documents, never manual additions.
+type Report struct {
+	Paths                              map[string]string
+	Blobs                              map[string]string
+	Added, Updated, Removed, Unchanged int
+}
+
+var ErrConflict = errors.New("Git 资料已在知识库中修改或移除，请核对后再同步")
+
+// The native custom metadata is visible and editable. Keep the authoritative
+// ownership and last imported content fingerprint separately.
+type source struct {
+	TenantID                     uint64 `gorm:"primaryKey;autoIncrement:false"`
+	KBID                         string `gorm:"primaryKey;column:kb_id"`
+	Path                         string `gorm:"primaryKey"`
+	KnowledgeID                  string `gorm:"uniqueIndex"`
+	Blob, GitCommit, Fingerprint string
+	Version                      int
+}
+
+func (source) TableName() string { return "support_git_documents" }
+
+// Sync applies a full immutable snapshot to the caller's SQLite transaction.
+// Return the error to the transaction owner so all changes (including native
+// FTS and any publication updates made by the caller) roll back together.
+func Sync(ctx context.Context, db *gorm.DB, kbID, repo, commit string) (Report, error) {
+	tenant, ok := types.TenantIDFromContext(ctx)
+	if !ok || tenant == 0 || kbID == "" || db == nil || db.Dialector.Name() != "sqlite" {
+		return Report{}, errors.New("tenant and SQLite knowledge base required")
+	}
+	db = db.WithContext(ctx)
+	var kb types.KnowledgeBase
+	if err := db.Where("tenant_id=? AND id=? AND is_temporary=?", tenant, kbID, false).Take(&kb).Error; err != nil {
+		return Report{}, err
+	}
+	if kb.Type != types.KnowledgeBaseTypeDocument || !kb.IsKeywordEnabled() || kb.IsVectorEnabled() {
+		return Report{}, errors.New("Git sync needs a keyword-only document knowledge base")
+	}
+	files, err := list(ctx, repo, commit)
+	if err != nil {
+		return Report{}, err
+	}
+	if !db.Migrator().HasTable(&source{}) {
+		if err := db.Migrator().CreateTable(&source{}); err != nil {
+			return Report{}, err
+		}
+	}
+	var old []source
+	if err := db.Where("tenant_id=? AND kb_id=?", tenant, kbID).Find(&old).Error; err != nil {
+		return Report{}, err
+	}
+	prior := make(map[string]source, len(old))
+	for _, s := range old {
+		hash, err := s.fingerprint(db)
+		if err != nil {
+			return Report{}, err
+		}
+		if hash != s.Fingerprint {
+			return Report{}, fmt.Errorf("%w (%s)", ErrConflict, s.KnowledgeID)
+		}
+		prior[s.Path] = s
+	}
+	result := Report{Paths: make(map[string]string), Blobs: make(map[string]string)}
+	var pending []file
+	for _, f := range files {
+		if s, ok := prior[f.path]; ok && s.Blob == f.blob {
+			result.Paths[f.path], result.Blobs[f.path] = s.KnowledgeID, s.Blob
+			result.Unchanged++
+			delete(prior, f.path)
+		} else {
+			pending = append(pending, f)
+		}
+	}
+	if len(prior) == 0 && len(pending) == 0 {
+		return result, nil
+	}
+	index := sqlite.NewSQLiteRetrieveEngineRepository(db)
+	err = readChanges(ctx, repo, pending, func(f file, raw []byte, body string) error {
+		s, exists := prior[f.path]
+		if exists {
+			if err := s.clear(ctx, db, index); err != nil {
+				return err
+			}
+			result.Updated++
+		} else {
+			s = source{TenantID: tenant, KBID: kbID, Path: f.path, KnowledgeID: uuid.NewString()}
+			result.Added++
+		}
+		s.Blob, s.GitCommit = f.blob, commit
+		s.Version++
+		if err := s.write(ctx, db, index, raw, body); err != nil {
+			return err
+		}
+		result.Paths[f.path], result.Blobs[f.path] = s.KnowledgeID, s.Blob
+		delete(prior, f.path)
+		return nil
+	})
+	if err != nil {
+		return Report{}, err
+	}
+	// A rename is a withdrawal plus a new document. Never carry an approval
+	// across paths, including when two documents have identical contents.
+	for _, s := range prior {
+		if err := s.clear(ctx, db, index); err != nil {
+			return Report{}, err
+		}
+		if err := db.Where("tenant_id=? AND knowledge_base_id=? AND id=?", tenant, kbID, s.KnowledgeID).
+			Delete(&types.Knowledge{}).Error; err != nil {
+			return Report{}, err
+		}
+		if err := db.Delete(&s).Error; err != nil {
+			return Report{}, err
+		}
+		result.Removed++
+	}
+	return result, nil
+}
+
+func (s source) fingerprint(db *gorm.DB) (string, error) {
+	var doc types.Knowledge
+	err := db.Where("tenant_id=? AND knowledge_base_id=? AND id=?", s.TenantID, s.KBID, s.KnowledgeID).Take(&doc).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", fmt.Errorf("%w (%s)", ErrConflict, s.KnowledgeID)
+	}
+	if err != nil {
+		return "", err
+	}
+	var parts []types.Chunk
+	if err := db.Where("tenant_id=? AND knowledge_base_id=? AND knowledge_id=?", s.TenantID, s.KBID, doc.ID).
+		Order("chunk_index, id").Find(&parts).Error; err != nil {
+		return "", err
+	}
+	// A native chunk edit can leave the manual document metadata unchanged.
+	h := sha256.New()
+	if err := json.NewEncoder(h).Encode([]any{doc, parts}); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+func (s source) clear(ctx context.Context, db *gorm.DB, index interfaces.RetrieveEngineRepository) error {
+	if err := index.DeleteByKnowledgeIDList(ctx, []string{s.KnowledgeID}, 0, types.KnowledgeBaseTypeDocument); err != nil {
+		return err
+	}
+	return db.Where("tenant_id=? AND knowledge_base_id=? AND knowledge_id=?", s.TenantID, s.KBID, s.KnowledgeID).
+		Delete(&types.Chunk{}).Error
+}
+
+func (s source) write(ctx context.Context, db *gorm.DB, index interfaces.RetrieveEngineRepository, raw []byte, body string) error {
+	meta, err := types.NewManualKnowledgeMetadata(body, types.ManualKnowledgeStatusPublish, s.Version).ToJSON()
+	if err != nil {
+		return err
+	}
+	origin, err := json.Marshal(map[string]string{"git_path": s.Path, "git_blob": s.Blob, "git_commit": s.GitCommit})
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	doc := types.Knowledge{
+		ID: s.KnowledgeID, TenantID: s.TenantID, KnowledgeBaseID: s.KBID, Type: types.KnowledgeTypeManual,
+		Title: path.Base(s.Path), FileName: path.Base(s.Path), FolderPath: types.NormalizeKnowledgeFolderPath(path.Dir(s.Path)),
+		FileType: strings.TrimPrefix(path.Ext(s.Path), "."), FileSize: int64(len(raw)), FileHash: fmt.Sprintf("%x", sha256.Sum256(raw)),
+		Source: types.KnowledgeTypeManual, Channel: types.ChannelAPI, Metadata: meta, CustomMetadata: origin,
+		ParseStatus: types.ParseStatusCompleted, EnableStatus: "enabled", ProcessedAt: &now, UpdatedAt: now,
+	}
+	if s.Version == 1 {
+		if err := db.Create(&doc).Error; err != nil {
+			return err
+		}
+	} else if err := db.Model(&types.Knowledge{}).Where("tenant_id=? AND knowledge_base_id=? AND id=?", s.TenantID, s.KBID, s.KnowledgeID).
+		Select("file_size", "file_hash", "metadata", "custom_metadata", "processed_at", "updated_at").Updates(&doc).Error; err != nil {
+		return err
+	}
+	cfg := chunker.DefaultConfig()
+	cfg.Strategy = chunker.StrategyAuto
+	var chunks []types.Chunk
+	for _, part := range chunker.Split(body, cfg) {
+		c := types.Chunk{ID: uuid.NewString(), TenantID: s.TenantID, KnowledgeBaseID: s.KBID, KnowledgeID: doc.ID,
+			ChunkType: types.ChunkTypeText, ChunkIndex: part.Seq, Content: part.Content, SourceContent: part.Content,
+			ContextHeader: part.ContextHeader, StartAt: part.Start, EndAt: part.End, IndexStatus: "ready", IsEnabled: true}
+		if i := len(chunks); i > 0 {
+			c.PreChunkID = chunks[i-1].ID
+			chunks[i-1].NextChunkID = c.ID
+		}
+		chunks = append(chunks, c)
+	}
+	if len(chunks) == 0 {
+		return errors.New("could not split Git document")
+	}
+	if err := db.CreateInBatches(&chunks, 100).Error; err != nil {
+		return err
+	}
+	rows := make([]*types.IndexInfo, 0, len(chunks))
+	for _, c := range chunks {
+		rows = append(rows, &types.IndexInfo{SourceID: c.ID, SourceType: types.ChunkSourceType, ChunkID: c.ID,
+			KnowledgeBaseID: s.KBID, KnowledgeID: doc.ID, KnowledgeType: types.KnowledgeBaseTypeDocument,
+			IsEnabled: true, Content: doc.Title + "\n" + c.EmbeddingContent()})
+	}
+	if err := index.BatchSave(ctx, rows, nil); err != nil {
+		return err
+	}
+	s.Fingerprint, err = s.fingerprint(db)
+	if err != nil {
+		return err
+	}
+	return db.Save(&s).Error
+}

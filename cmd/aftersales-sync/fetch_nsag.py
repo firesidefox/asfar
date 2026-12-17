@@ -1,0 +1,103 @@
+"""Fetch only registered NSAG release tags and the knowledge main branch."""
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+HOST = "git@git.koal.com:"
+KB = HOST + "gw-cloud/gw-public-kits/agents/nsag-agent-kernel.git"
+INDEX = ".agents/skills/nsag-version-capability-verification/references/release-component-index.json"
+# Remote paths are deployment policy. A document cannot choose a Git host or repository.
+SOURCES = {
+    "nsag": "gw-cloud/NSAG",
+    "console": "gw-cloud/frontend/gateway-console",
+    "trp": "gw-cloud/backend/gw-cloud-trp",
+    "vpn": "gw-cloud/backend/gw-cloud-vpn",
+    "rms": "gw-cloud/backend/gw-cloud-rms",
+    "pps": "gw-cloud/backend/gw-cloud-pps",
+    "kms": "gw-cloud/backend/kms-agent",
+    "netman": "gw-cloud/backend/netman",
+    "dms": "gw-cloud/backend/gw-cloud-dms",
+    "tunnel-proxy": "gw-cloud/backend/gw-cloud-tunnelproxy",
+    "ipsecvpn": "gw-ipsec/ipsec-rms",
+}
+
+
+def git(repo, *args):
+    cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
+           "-c", "protocol.ssh.allow=always", "--git-dir=" + str(repo), *args]
+    return subprocess.check_output(cmd, timeout=1200).decode().strip()
+
+
+def prepare(repo):
+    if repo.is_symlink():
+        raise ValueError("拒绝镜像链接")
+    if not repo.exists():
+        git(repo, "init", "-q", "--bare")
+    if git(repo, "rev-parse", "--is-bare-repository") != "true":
+        raise ValueError("需要独立的 bare 仓库")
+
+
+def pins(index, module):
+    result = {}
+    for version, item in index["releases"].items():
+        if module == "nsag":
+            ref, sha = item["product_ref"], item["product_commit"]
+            if ref != "refs/tags/" + version or not re.fullmatch(r"7\.0\.[0-9]+\.[0-9]+", version):
+                raise ValueError("部署标签与 NSAG 版本不符")
+        else:
+            component = item["components"].get(module, {})
+            if component.get("status") != "resolved":
+                continue
+            ref, sha = component["source_ref"], component["source_commit"]
+        if (not re.fullmatch(r"refs/tags/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", ref)
+                or ref.endswith((".", ".lock"))
+                or ".." in ref or not re.fullmatch("[0-9a-f]{40}", sha)
+                or result.setdefault(ref, sha) != sha):
+            raise ValueError("版本索引存在无效或冲突的标签")
+    return result
+
+
+def sync_source(root, index, module):
+    url = HOST + SOURCES[module] + ".git"
+    metadata = index["deployment"] if module == "nsag" else index["component_definitions"][module]
+    if metadata["source_remote"] != url:
+        raise ValueError("仓库地址与本地清单不同: " + module)
+    refs = pins(index, module)
+    if not refs:
+        return
+    repo = root / "sources" / (module + ".git")
+    prepare(repo)
+    # Never force-update a previously fetched release tag.
+    present = set(git(repo, "for-each-ref", "--format=%(refname)", "refs/tags").splitlines())
+    missing = sorted(refs.keys() - present)
+    if missing:
+        print(module, "fetching", len(missing), "tags", flush=True)
+        git(repo, "fetch", "-q", "--atomic", "--depth=1", "--no-tags", "--no-recurse-submodules",
+            url, *(ref + ":" + ref for ref in missing))
+    # The subsequent offline import verifies commit IDs and trees before
+    # accepting any release. Existing local tags are never overwritten.
+    print(module, "cached", len(refs), "tags", flush=True)
+
+
+def fetch(root):
+    os.umask(0o077)
+    os.environ.update(GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND=(
+        "ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no"))
+    (root / "sources").mkdir(parents=True, exist_ok=True)
+    kb = root / "knowledge.git"
+    prepare(kb)
+    git(kb, "fetch", "-q", "--depth=1", "--no-tags", "--no-recurse-submodules", KB,
+        "+refs/heads/main:refs/heads/main")
+    sha = git(kb, "rev-parse", "refs/heads/main")
+    index = json.loads(git(kb, "show", sha + ":" + INDEX))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(lambda m: sync_source(root, index, m), SOURCES))
+    print("knowledge", sha, flush=True)
+
+
+if __name__ == "__main__":
+    fetch(Path(sys.argv[1]).resolve())

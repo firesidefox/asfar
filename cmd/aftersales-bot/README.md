@@ -4,6 +4,10 @@
 
 试点默认 `-configured-groups-only=true`，只服务该频道下已配置且启用的群。若要按 V1.7 同时支持未配置的综合群，在启动时显式传 `-configured-groups-only=false`。未配置群没有默认产品，可普通答复，不能提及研发。显式停用的群在两种模式下都拒绝服务。
 
+## NSAG 知识与源码
+
+现有 SQLite 试点可用 [aftersales-sync](../aftersales-sync/README.md) 同步 NSAG 的 Git 文档、版本及组件提交。在产品中心审核后，新问题可引用已发布的摘录。启动时指定 `-source-root /absolute/path/to/git/sources` 后，机器人可以根据明确的产品、现场版本、模块和原文关键词查找源码位置。群里只显示提交号、文件名和行号。
+
 ## 准备
 
 1. 新建独立试点可使用 [aftersales-init](../aftersales-init/README.md) 导入已审核的真实文档。使用现有库时，先备份数据库，用同版本 WeKnora 主服务完成迁移。P2 新增 SQLite 62、63 或 PostgreSQL 148、149。降级会丢失排班、事项、尝试与审批历史，须先停机并保留备份。确认本租户的自定义智能推理智能体、产品、版本与知识在管理端可用。

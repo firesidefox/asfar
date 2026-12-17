@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
@@ -35,6 +37,7 @@ type request struct {
 }
 type selection struct {
 	ID         string          `json:"id"`
+	Excerpt    string          `json:"excerpt,omitempty"`
 	Scope      retrieval.Scope `json:"scope"`
 	SourceID   string          `json:"source_id,omitempty"`
 	PassageRef string          `json:"passage_ref,omitempty"`
@@ -79,7 +82,32 @@ func key(item retrieval.Item) string {
 	return item.Kind + ":" + item.ID
 }
 
-func load(ctx context.Context, db *gorm.DB, tenant uint64, p catalog.Product, r catalog.Resource) (sheet, error) {
+// Revisions already cover every original chunk. For an approved excerpt,
+// only a matching chunk can be rendered. Check the redacted text again
+// before releasing it, including excerpts containing a redaction marker.
+func redact(ctx context.Context, items []retrieval.Item, prior map[string]stamp, publishedOnly bool) error {
+	workers := min(runtime.GOMAXPROCS(0), 6, 1+len(items)/128)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() {
+			for i := w; i < len(items) && ctx.Err() == nil; i += workers {
+				item := &items[i]
+				excerpt := prior[key(*item)].Excerpt
+				if publishedOnly && item.Kind == "document" && excerpt != "" &&
+					!strings.Contains(excerpt, types.RedactedMemoryPlaceholder) && !strings.Contains(item.Content, excerpt) {
+					item.Content = ""
+				} else {
+					item.Content = privacy.Text(item.Content)
+				}
+				item.Title = privacy.Text(item.Title)
+			}
+		})
+	}
+	wg.Wait()
+	return ctx.Err()
+}
+
+func load(ctx context.Context, db *gorm.DB, tenant uint64, p catalog.Product, r catalog.Resource, publishedOnly bool) (sheet, error) {
 	var row struct {
 		Revision int64
 		Body     string
@@ -94,17 +122,27 @@ func load(ctx context.Context, db *gorm.DB, tenant uint64, p catalog.Product, r 
 			return sheet{}, err
 		}
 	}
-	draft, err := retrieval.ReadDraft(ctx, db, tenant, r.Ref)
+	var docsToRead []string
+	if publishedOnly {
+		docsToRead = []string{}
+		for id := range prior {
+			if docID, ok := strings.CutPrefix(id, "document:"); ok {
+				docsToRead = append(docsToRead, docID)
+			}
+		}
+	}
+	draft, err := retrieval.ReadDraftForDocuments(ctx, db, tenant, r.Ref, docsToRead)
 	if err != nil {
 		return sheet{}, err
 	}
 	draft.Scope, draft.Purpose = r.Scope, r.Purpose
+	if err := redact(ctx, draft.Items, prior, publishedOnly); err != nil {
+		return sheet{}, err
+	}
 	s := sheet{review: review{Revision: row.Revision, Items: []*entry{}}, entries: map[string]*entry{}, binding: draft, hashes: map[string]string{}}
 	revisions := map[string][]string{}
 	for i := range draft.Items {
 		item := &draft.Items[i]
-		item.Title = privacy.Text(item.Title)
-		item.Content = privacy.Text(item.Content)
 		for _, list := range [][]string{item.Aliases, item.Negatives} {
 			for j, v := range list {
 				list[j] = privacy.Text(v)
@@ -118,10 +156,12 @@ func load(ctx context.Context, db *gorm.DB, tenant uint64, p catalog.Product, r 
 			s.entries[k] = e
 			s.Items = append(s.Items, e)
 		}
-		if e.Content != "" {
-			e.Content += "\n"
+		if !publishedOnly {
+			if e.Content != "" {
+				e.Content += "\n"
+			}
+			e.Content += item.Content
 		}
-		e.Content += item.Content
 	}
 	docs := map[string]string{}
 	for _, item := range draft.Items {
@@ -145,10 +185,26 @@ func load(ctx context.Context, db *gorm.DB, tenant uint64, p catalog.Product, r 
 			}
 		}
 	}
+	emitted := map[string]bool{}
 	for i := range draft.Items {
 		item := &draft.Items[i]
 		e := s.entries[key(*item)]
 		item.Approved, item.Scope, item.SourceID, item.PassageRef = e.Approved, e.Scope, e.SourceID, e.PassageRef
+		if publishedOnly && e.Excerpt != "" {
+			// Never expose adjacent paragraphs or a second overlapping chunk.
+			item.Approved = e.Approved && !emitted[e.ID] && strings.Contains(item.Content, e.Excerpt)
+			if item.Approved {
+				item.Content = e.Excerpt
+				emitted[e.ID] = true
+			} else {
+				item.Content = ""
+			}
+		}
+	}
+	if publishedOnly {
+		s.binding.Items = slices.DeleteFunc(s.binding.Items, func(i retrieval.Item) bool {
+			return i.Kind == "document" && !i.Approved
+		})
 	}
 	s.Fingerprint = digest([]any{tenant, p.ID, p.Revision, r, s.hashes})
 	return s, nil
@@ -163,6 +219,14 @@ func (s sheet) approvals(items []selection) (map[string]stamp, error) {
 		e := s.entries[choice.ID]
 		if e == nil || choice.Scope.Validate() != nil || out[choice.ID].Hash != "" {
 			return nil, errInvalid
+		}
+		if choice.Excerpt != "" {
+			if e.Kind != "document" || strings.TrimSpace(choice.Excerpt) == "" || len(choice.Excerpt) > 4096 ||
+				!slices.ContainsFunc(s.binding.Items, func(i retrieval.Item) bool {
+					return key(i) == choice.ID && strings.Contains(i.Content, choice.Excerpt)
+				}) {
+				return nil, errInvalid
+			}
 		}
 		if choice.SourceID != "" || choice.PassageRef != "" {
 			if e.Kind != "wiki" || len(e.Sources) != 1 || strings.ContainsAny(strings.TrimSpace(e.Content), "\n\r") || strings.TrimSpace(choice.PassageRef) == "" || len(choice.PassageRef) > 128 ||
@@ -232,7 +296,7 @@ func edit(ctx context.Context, db *gorm.DB, tenant uint64, id string, in request
 				if r.Ref != in.KBID || r.Purpose != in.Purpose || r.Kind != "document" && r.Kind != "faq" {
 					continue
 				}
-				s, err := load(ctx, tx, tenant, p, r)
+				s, err := load(ctx, tx, tenant, p, r, false)
 				if err != nil {
 					return err
 				}

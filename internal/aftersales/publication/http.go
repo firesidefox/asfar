@@ -47,7 +47,7 @@ func Load(ctx context.Context, db *gorm.DB, tenant uint64, group string) (Snapsh
 				if r.Kind != "faq" && r.Kind != "document" {
 					continue
 				}
-				s, err := load(ctx, tx, tenant, p, r)
+				s, err := load(ctx, tx, tenant, p, r, true)
 				if err != nil {
 					return err
 				}

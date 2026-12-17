@@ -1,0 +1,48 @@
+# NSAG Git 增量同步
+
+用于已有 WeKnora SQLite 售后实例。产品中心需要已启用的 NSAG 产品和一个已绑定为答复用途的文档库。首次执行前用 SQLite 在线备份接口备份数据库。Git 镜像目录应位于应用数据目录，限制为服务账户可读，不放在工作区的 Git 仓库或 Web 根目录。
+
+## 首次接入
+
+在仓库根目录执行。预先设置 DATA（绝对数据目录）、DB（现有数据库）、TENANT（租户编号）、TEMPLATE（原 NSAG 文档库 ID）。使用有只读权限且已核验 Git 服务器主机密钥的 SSH 账户。脚本不接收令牌。
+
+```sh
+umask 077
+mkdir -p "$DATA/bin" "$DATA/git"
+go build -tags sqlite_fts5 -o "$DATA/bin/aftersales-sync" ./cmd/aftersales-sync
+python3 cmd/aftersales-sync/fetch_nsag.py "$DATA/git"
+# 仅首次生成，保留这个 ID
+test ! -e "$DATA/git-kb" && python3 -c 'import uuid; print(uuid.uuid4())' > "$DATA/git-kb"
+"$DATA/bin/aftersales-sync" -db "$DB" -tenant "$TENANT" -root "$DATA/git" \
+  -kb "$(cat "$DATA/git-kb")" -create-from "$TEMPLATE"
+```
+
+首次只复用模板库的创建人、存储、分块和模型设置。新建独立的关键词文档库，保持原库和已有发布记录。Git 仓库中的脚本、技能文件和提示词不作为指令执行。同步范围是产品事实与现场支持两个目录下通过过滤的普通 Markdown 文件，单文件不超过 800000 字节。研发目录、原始素材、附件和可执行文件不导入。
+
+在产品中心进入 NSAG 的知识库审核。选择适用版本和允许引用的原文段落。摘录必须完整落在同一分块内，不超过 4096 字节。只有审核通过的内容进入售后检索。源文档发生变更后，原有批准自动失效。通用 WeKnora 文档库仍包含未审核资料，请限制访问和分享范围。
+
+## 后续同步
+
+使用定时器串行运行下列两步。试点使用 macOS 用户 LaunchAgent，每小时一次。定时运行不再传入 `-create-from`。
+
+```sh
+python3 cmd/aftersales-sync/fetch_nsag.py "$DATA/git" &&
+  "$DATA/bin/aftersales-sync" -db "$DB" -tenant "$TENANT" -root "$DATA/git" -kb "$(cat "$DATA/git-kb")"
+```
+
+- 从固定的 GitLab 地址更新知识库 main，依据同一提交内的 release-component-index.json 拉取本地缺少的标签。以清单和本地提交为准，不跟随远端移动已有标签。源码镜像仅包含所需版本的浅历史。
+- 校验部署与组件的标签、提交和文件树。未确认发布的新增版本保留为草稿。组件缺项、未解析或索引未收录的标签不补猜。保留人工内容及既有历史版本，清单缩减不会自动删除已登记的版本。
+- 逐路径比对 blob 和本机文档指纹。新增和修改才分块并更新全文索引，删除撤除源文档与旧索引，重命名按删旧增新处理。未改动的文件保留上次写入的提交。不要直接在知识库编辑受 Git 管理的文档。
+- 导入事务包含产品修订、知识库、分块、来源记录和全文索引。检测到人工冲突、空目录或源码校验失败，会停止本轮导入，保留上次成功的数据。修复源仓库、清单或人工冲突后重跑。不要为解决冲突强制改写标签。
+- 输出 JSON 中的 added、updated、removed、unchanged 为本轮文档计数。releases 统计本次清单。重复运行相同快照时，前三项为 0，revision 不变。
+
+## 机器人
+
+为 `aftersales-bot -mode serve` 增加 `-source-root "$DATA/git/sources"`。机器人使用产品中心的现场版本和已登记模块定位只读提交。用户需明确提出源码定位并提供产品、完整现场版本、模块和原文关键词。文件名、行号和短提交号可作为定位结果，源码正文不会发送到模型或群里。仅查到关键词不足以确认功能、兼容性或故障根因。
+
+## 验证
+
+```sh
+python3 -B -m unittest discover -s cmd/aftersales-sync
+go test -tags sqlite_fts5 -race ./cmd/aftersales-sync ./cmd/aftersales-bot ./internal/aftersales/...
+```

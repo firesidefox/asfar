@@ -1,0 +1,151 @@
+// Package source locates literal text in locally provisioned Git snapshots.
+// Only the approved file leaf and line number cross the reader boundary.
+package source
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+)
+
+type Location struct {
+	File string `json:"file"`
+	Line int    `json:"line"`
+}
+
+func (l Location) Valid() bool {
+	return l.Line > 0 && leaf.MatchString(l.File) && !sensitive.MatchString(l.File) && privacy.Text(l.File) == l.File
+}
+
+type Reader struct{ root, git string }
+
+var (
+	unavailable = errors.New("只读源码快照不可用")
+	repository  = regexp.MustCompile(`^(nsag|console|trp|vpn|rms|pps|kms|netman|dms|tunnel-proxy|ipsecvpn)$`)
+	commit      = regexp.MustCompile(`^([a-f0-9]{40}|[a-f0-9]{64})$`)
+	leaf        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,79}\.[a-z0-9]+$`)
+	sensitive   = regexp.MustCompile(`(?i)password|passwd|secret|credential|private[_-]?key|api[_-]?key|access[_-]?token|[a-f0-9]{24,}|[0-9]{10,}`)
+)
+
+func New(root string) (*Reader, error) {
+	git, err := exec.LookPath("git")
+	if err != nil || !filepath.IsAbs(root) || !directory(root) {
+		return nil, unavailable
+	}
+	return &Reader{root, git}, nil
+}
+
+func directory(p string) bool {
+	info, err := os.Lstat(p)
+	return err == nil && info.IsDir()
+}
+
+// Keep git away from the mirror's config, hooks, refs, replacement objects,
+// filters and remote helpers. Only objects from the approved mirror are read.
+func (r *Reader) Read(ctx context.Context, module catalog.Module, query string) ([]Location, error) {
+	sha := strings.ToLower(module.CommitSHA)
+	n := utf8.RuneCountInString(query)
+	if !repository.MatchString(module.RepositoryRef) || !commit.MatchString(sha) ||
+		n < 2 || n > 128 || strings.TrimSpace(query) != query || strings.IndexFunc(query, unicode.IsControl) >= 0 || privacy.Text(query) != query {
+		return nil, unavailable
+	}
+	repo := filepath.Join(r.root, module.RepositoryRef+".git")
+	objects := filepath.Join(repo, "objects")
+	config := filepath.Join(repo, "config")
+	info, err := os.Lstat(config)
+	if err != nil || !info.Mode().IsRegular() || !directory(repo) || !directory(objects) {
+		return nil, unavailable
+	}
+	for _, file := range []string{"alternates", "http-alternates"} {
+		if _, err := os.Lstat(filepath.Join(objects, "info", file)); !os.IsNotExist(err) {
+			return nil, unavailable
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	scratch, err := os.MkdirTemp("", "tmp-"+time.Now().Format("20060102")+"-support-source-*")
+	if err != nil {
+		return nil, unavailable
+	}
+	defer os.RemoveAll(scratch)
+	command := func(args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, r.git, args...)
+		cmd.Dir = scratch
+		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1",
+			"GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1"}
+		return cmd
+	}
+	if b, err := command("config", "--no-includes", "--file", config, "--bool", "--get", "core.bare").Output(); err != nil || string(b) != "true\n" {
+		return nil, unavailable
+	}
+	format := "sha1"
+	if len(sha) == 64 {
+		format = "sha256"
+	}
+	if command("init", "--quiet", "--bare", "--template=", "--object-format="+format).Run() != nil {
+		return nil, unavailable
+	}
+	git := func(args ...string) *exec.Cmd {
+		cmd := command(args...)
+		cmd.Env = append(cmd.Env, "GIT_DIR="+scratch, "GIT_OBJECT_DIRECTORY="+objects)
+		return cmd
+	}
+	if b, err := git("cat-file", "-t", sha).Output(); err != nil || string(b) != "commit\n" {
+		return nil, unavailable
+	}
+	// -o emits only the caller's literal, never surrounding code or comments.
+	args := []string{"grep", "--threads=1", "-F", "-I", "-n", "-H", "-o", "-z", "--no-color", "--no-textconv", "-e", query, sha, "--"}
+	for _, ext := range strings.Fields("c h cc cpp cxx hpp go java kt scala js mjs jsx ts tsx vue php py sh bash lua rs rb cs swift") {
+		args = append(args, "*."+ext)
+	}
+	cmd := git(args...)
+	out, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return nil, unavailable
+	}
+	const limit = 64 << 10
+	data, err := io.ReadAll(io.LimitReader(out, limit))
+	if len(data) == limit {
+		_ = out.Close()
+	}
+	wait := cmd.Wait()
+	if err != nil || ctx.Err() != nil || len(data) < limit && wait != nil && !(cmd.ProcessState.ExitCode() == 1 && len(data) == 0) {
+		return nil, unavailable
+	}
+	var found []Location
+	for len(data) > 0 && len(found) < 5 {
+		// -z separates the path and line with NUL, even for hostile filenames.
+		file, rest, ok := bytes.Cut(data, []byte{0})
+		number, rest, numbered := bytes.Cut(rest, []byte{0})
+		match, tail, complete := bytes.Cut(rest, []byte{'\n'})
+		if !ok || !numbered || !complete {
+			break
+		}
+		data = tail
+		name := path.Base(string(file))
+		line, err := strconv.Atoi(string(number))
+		if !bytes.HasPrefix(file, []byte(sha+":")) || string(match) != query || err != nil || line <= 0 {
+			return nil, unavailable
+		}
+		name = strings.TrimPrefix(name, sha+":")
+		loc := Location{name, line}
+		if loc.Valid() && (len(found) == 0 || found[len(found)-1] != loc) {
+			found = append(found, loc)
+		}
+	}
+	return found, nil
+}

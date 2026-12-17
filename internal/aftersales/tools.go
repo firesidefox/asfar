@@ -37,6 +37,8 @@ type turnTools struct {
 	called        bool
 	evidence      map[string]citation
 	evidenceRefs  map[string]string
+	sources       map[string]sourceEvidence
+	sourceCalls   int
 }
 type citation struct {
 	product string

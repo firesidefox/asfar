@@ -11,7 +11,6 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
 
@@ -40,7 +39,9 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 	add("get_version", "查询发布记录。发布版本不能证明设备已安装此版。", mcp.WithString("version", mcp.Required()))
 	add("search_issues", "检索所选对象适用的已脱敏工单摘要。", version, mcp.WithString("query", mcp.Required()))
 	add("get_issue", "按返回的 issue_id 读取项目内工单详情。", version, mcp.WithString("issue_id", mcp.Required()))
-	add("query_source", "仅按当前设备的唯一现场版本和模块查询已配置的只读源码快照。", mcp.WithString("version", mcp.Required()), mcp.WithString("module_id"), mcp.WithString("query", mcp.Required()))
+	if tools.service.cfg.ReadSource != nil && tools.sourceRequested() {
+		add("query_source", "仅按唯一现场版本与已登记模块定位用户原文中的关键词。仅返回文件和行号，用 guidance 引用 evidence_id。", mcp.WithString("version", mcp.Required()), mcp.WithString("module_id", mcp.Required()), mcp.WithString("query", mcp.Required()))
+	}
 	add("query_compatibility", "按产品方向、用途和各自角色核验。两个版本角色省略时分别使用现场版本。", version,
 		mcp.WithString("related_product_id", mcp.Required()), mcp.WithString("usage", mcp.Required()),
 		mcp.WithString("related_version"), mcp.WithString("related_version_role", mcp.Enum("current", "previous", "target")),
@@ -89,16 +90,7 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 		}
 		return toolJSON(map[string]any{"id": product.ID, "name": product.Name, "description": product.Description, "aliases": product.Aliases, "models": product.Models, "signatures": product.Signatures, "releases": releases})
 	case "query_source":
-		m, err := tools.site.Source(product, q, req.GetString("module_id", ""))
-		query := strings.TrimSpace(req.GetString("query", ""))
-		if err != nil || q.Version == "" || query == "" || cfg.ReadSource == nil {
-			return mcp.NewToolResultError("没有可读取的唯一现场源码快照"), nil
-		}
-		snippet, err := cfg.ReadSource(ctx, m, privacy.Text(query))
-		if err != nil || tools.service.current(ctx, tools.turn) != nil {
-			return mcp.NewToolResultError("源码不可用"), nil
-		}
-		return toolJSON(map[string]any{"module_id": m.ModuleID, "excerpt": privacy.Text(snippet)})
+		return tools.querySource(ctx, req, product, q)
 	case "query_compatibility":
 		related := selection(req, "related_")
 		a, err := tools.site.Resolve(q)

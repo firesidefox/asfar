@@ -1,0 +1,233 @@
+package gitknowledge
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/database"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+const manual = "00_产品事实/密码安全/操作 指南.md"
+
+type fixture struct {
+	t          *testing.T
+	ctx        context.Context
+	db         *gorm.DB
+	repo, work string
+}
+
+func setup(t *testing.T) *fixture {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "tmp-20261217-git-sync.db")
+	require.NoError(t, database.RunMigrationsWithOptions("sqlite3://unused", database.MigrationOptions{SQLiteDBPath: file}))
+	db, err := database.OpenSQLite(file, &gorm.Config{Logger: logger.Discard})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.CloseDB(db) })
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(42))
+	ctx = context.WithValue(ctx, types.UserIDContextKey, "owner")
+	require.NoError(t, db.Create(&types.KnowledgeBase{TenantID: 42, ID: "kb", Name: "NSAG",
+		Type: types.KnowledgeBaseTypeDocument, IndexingStrategy: types.IndexingStrategy{KeywordEnabled: true}}).Error)
+	f := &fixture{t: t, ctx: ctx, db: db, repo: filepath.Join(dir, "tmp-20261217-knowledge.git"), work: filepath.Join(dir, "tmp-20261217-files")}
+	require.NoError(t, os.Mkdir(f.work, 0700))
+	f.git("init", "--bare", "--quiet", f.repo)
+	return f
+}
+
+func (f *fixture) git(args ...string) string {
+	f.t.Helper()
+	cmd := exec.CommandContext(f.ctx, "git", args...)
+	cmd.Env = []string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_DIR=" + f.repo, "GIT_WORK_TREE=" + f.work,
+		"GIT_AUTHOR_NAME=fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=fixture", "GIT_COMMITTER_EMAIL=fixture@example.test"}
+	if args[0] == "init" {
+		cmd.Env = cmd.Env[:2]
+	}
+	cmd.Dir = f.work
+	out, err := cmd.CombinedOutput()
+	require.NoError(f.t, err, string(out))
+	return strings.TrimSpace(string(out))
+}
+
+func (f *fixture) write(name, body string) {
+	f.t.Helper()
+	file := filepath.Join(f.work, name)
+	require.NoError(f.t, os.MkdirAll(filepath.Dir(file), 0700))
+	require.NoError(f.t, os.WriteFile(file, []byte(body), 0600))
+}
+
+func (f *fixture) commit() string {
+	f.git("add", "-A")
+	return f.git("commit-tree", f.git("write-tree"), "-m", "fixture")
+}
+
+func (f *fixture) sync(commit string) (r Report, err error) {
+	err = f.db.Transaction(func(tx *gorm.DB) error {
+		var e error
+		r, e = Sync(f.ctx, tx, "kb", f.repo, commit)
+		return e
+	})
+	return
+}
+
+func (f *fixture) document(id string) types.Knowledge {
+	var doc types.Knowledge
+	require.NoError(f.t, f.db.Take(&doc, "id=?", id).Error)
+	return doc
+}
+
+func TestIncrementalSync(t *testing.T) {
+	f := setup(t)
+	for _, name := range []string{"20_研发工作/private.md", "AGENTS.md", "00_产品事实/脚本/a.md", "10_现场支持/source-material/input.md",
+		"10_现场支持/_素材/input.md", "10_现场支持/uploads/input.md", "00_产品事实/script.py", "10_现场支持/.agents/a.md",
+		"10_现场支持/AGENTS.md", "10_现场支持/token=example.md", "10_现场支持/scripts/test.md"} {
+		f.write(name, "not a document")
+	}
+	f.write("00_产品事实/binary.md", "bin\x00ary")
+	f.write("10_现场支持/empty.md", "   ")
+	f.write(manual, "# 诊断向导\n操作：旧版诊断。\n密码=never-show\nhttps://invalid.test/never-show\n192.168.100.8\n")
+	const support = "10_现场支持/诊断.md"
+	f.write(support, "旧名手册里的售后资料")
+	require.NoError(t, os.Symlink("../20_研发工作/private.md", filepath.Join(f.work, "10_现场支持/link.md")))
+	sha := f.commit()
+	f.write(manual, "新版本已改为导出日志")
+	first, err := f.sync(sha)
+	require.NoError(t, err)
+	require.Equal(t, 2, first.Added)
+	require.Len(t, first.Paths, 2)
+	require.Equal(t, f.git("rev-parse", sha+":"+manual), first.Blobs[manual])
+	id := first.Paths[manual]
+	doc := f.document(id)
+	require.Contains(t, string(doc.CustomMetadata), sha)
+	require.Contains(t, string(doc.CustomMetadata), manual)
+	require.Contains(t, string(doc.CustomMetadata), first.Blobs[manual])
+	require.Equal(t, "00_产品事实/密码安全", doc.FolderPath)
+	require.NotContains(t, string(doc.Metadata), "never-show")
+	require.NotContains(t, string(doc.Metadata), "192.168.100.8")
+	load := func() retrieval.Binding {
+		draft, err := retrieval.ReadDraft(f.ctx, f.db, 42, "kb")
+		require.NoError(t, err)
+		for _, item := range draft.Items {
+			require.False(t, item.Approved)
+			require.NotContains(t, item.Content, "never-show")
+		}
+		return draft
+	}
+	before := load()
+	require.Len(t, before.Items, 2)
+	indexed := func(query string, want int64) {
+		var n int64
+		require.NoError(t, f.db.Table("lite_embeddings").Where("content LIKE ?", "%"+query+"%").Count(&n).Error)
+		require.Equal(t, want, n)
+		if f.db.Migrator().HasTable("lite_embeddings_fts") {
+			require.NoError(t, f.db.Raw("SELECT count(*) FROM lite_embeddings_fts WHERE lite_embeddings_fts MATCH ?", query).Scan(&n).Error)
+			require.Equal(t, want, n)
+		}
+	}
+	indexed("旧版", 1)
+	indexed("旧名", 1)
+	again, err := f.sync(sha)
+	require.NoError(t, err)
+	require.Equal(t, 2, again.Unchanged)
+	require.Equal(t, first.Paths, again.Paths)
+	require.Equal(t, before, load())
+	require.Equal(t, doc.UpdatedAt, f.document(id).UpdatedAt)
+
+	const renamed = "10_现场支持/新名.md"
+	require.NoError(t, os.Rename(filepath.Join(f.work, support), filepath.Join(f.work, renamed)))
+	next, err := f.sync(f.commit())
+	require.NoError(t, err)
+	require.Equal(t, 1, next.Added)
+	require.Equal(t, 1, next.Removed)
+	require.Equal(t, 1, next.Updated)
+	require.Equal(t, id, next.Paths[manual])
+	require.NotEqual(t, first.Paths[support], next.Paths[renamed])
+	require.NotContains(t, next.Paths, support)
+	require.NotEqual(t, before, load())
+	indexed("旧版", 0)
+	indexed("导出", 1)
+	require.NoError(t, os.Remove(filepath.Join(f.work, renamed)))
+	final, err := f.sync(f.commit())
+	require.NoError(t, err)
+	require.Equal(t, 1, final.Removed)
+	require.Equal(t, 1, final.Unchanged)
+	indexed("旧名", 0)
+	require.Len(t, load().Items, 1)
+}
+
+func TestEditConflictsAndInvalidInputs(t *testing.T) {
+	f := setup(t)
+	f.write(manual, "初始版本说明")
+	sha := f.commit()
+	for _, invalid := range []string{"HEAD", "--all", sha[:8], strings.Repeat("0", 40), f.git("rev-parse", sha+":"+manual)} {
+		_, err := f.sync(invalid)
+		require.Error(t, err)
+	}
+	_, err := Sync(context.WithValue(f.ctx, types.TenantIDContextKey, uint64(43)), f.db, "kb", f.repo, sha)
+	require.Error(t, err)
+	initial, err := f.sync(sha)
+	require.NoError(t, err)
+	id := initial.Paths[manual]
+	require.NoError(t, f.db.Model(&types.Chunk{}).Where("knowledge_id=?", id).Update("content", "保留人工修改").Error)
+	f.write(manual, "上游更新")
+	out, err := f.sync(f.commit())
+	require.ErrorIs(t, err, ErrConflict)
+	require.Empty(t, out.Paths)
+	var chunk types.Chunk
+	require.NoError(t, f.db.Take(&chunk, "knowledge_id=?", id).Error)
+	require.Equal(t, "保留人工修改", chunk.Content)
+}
+
+func TestRollbackAndWithdrawalPreserveOtherDocuments(t *testing.T) {
+	f := setup(t)
+	local := types.Knowledge{TenantID: 42, KnowledgeBaseID: "kb", Type: types.KnowledgeTypeManual, Title: "手工补充"}
+	require.NoError(t, f.db.Create(&local).Error)
+	f.write(manual, "Git 初稿")
+	before, err := f.sync(f.commit())
+	require.NoError(t, err)
+	require.Len(t, before.Paths, 1)
+	id := before.Paths[manual]
+	var original types.Chunk
+	require.NoError(t, f.db.Take(&original, "knowledge_id=?", id).Error)
+
+	f.write(manual, "Git 修订版")
+	sha := f.commit()
+	rejected := errors.New("publication rejected")
+	err = f.db.Transaction(func(tx *gorm.DB) error {
+		if _, err := Sync(f.ctx, tx, "kb", f.repo, sha); err != nil {
+			return err
+		}
+		return rejected
+	})
+	require.ErrorIs(t, err, rejected)
+	require.Contains(t, string(f.document(id).Metadata), "Git 初稿")
+	var count int64
+	require.NoError(t, f.db.Table("lite_embeddings").Where("chunk_id=?", original.ID).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+	updated, err := f.sync(sha)
+	require.NoError(t, err)
+	require.Equal(t, 1, updated.Updated)
+	require.Contains(t, string(f.document(id).Metadata), "Git 修订版")
+	var replacement types.Chunk
+	require.NoError(t, f.db.Take(&replacement, "knowledge_id=?", id).Error)
+	require.NotEqual(t, original.ID, replacement.ID)
+	require.NotEqual(t, before.Blobs[manual], updated.Blobs[manual])
+
+	// A path replaced with non-document content must no longer provide evidence.
+	f.write(manual, "version https://git-lfs.github.com/spec/v1\noid sha256:example")
+	removed, err := f.sync(f.commit())
+	require.NoError(t, err)
+	require.Equal(t, 1, removed.Removed)
+	require.Empty(t, removed.Paths)
+	require.Equal(t, local.Title, f.document(local.ID).Title)
+	require.NoError(t, f.db.Table("lite_embeddings").Where("knowledge_id=?", id).Count(&count).Error)
+	require.Zero(t, count)
+}

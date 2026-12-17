@@ -1,0 +1,201 @@
+// Command aftersales-sync imports a locally mirrored NSAG knowledge snapshot,
+// release manifest and verified component pins into an existing SQLite tenant.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/center"
+	"github.com/Tencent/WeKnora/internal/aftersales/gitknowledge"
+	"github.com/Tencent/WeKnora/internal/aftersales/gitreleases"
+	"github.com/Tencent/WeKnora/internal/aftersales/publication"
+	"github.com/Tencent/WeKnora/internal/database"
+	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	gormlog "gorm.io/gorm/logger"
+)
+
+const indexPath = ".agents/skills/nsag-version-capability-verification/references/release-component-index.json"
+
+type options struct {
+	path, root, kb, template string
+	tenant                   uint64
+}
+
+func main() {
+	logger.SetOutput(os.Stderr)
+	var o options
+	flag.StringVar(&o.path, "db", "", "Existing SQLite database")
+	flag.StringVar(&o.root, "root", "", "Absolute path containing knowledge.git and sources/")
+	flag.Uint64Var(&o.tenant, "tenant", 0, "NSAG tenant ID")
+	flag.StringVar(&o.kb, "kb", "", "Dedicated Git document knowledge base UUID")
+	flag.StringVar(&o.template, "create-from", "", "First run only: bound NSAG document KB to copy storage and model settings from")
+	flag.Parse()
+	if flag.NArg() != 0 {
+		flag.Usage()
+		os.Exit(2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	if err := run(ctx, o); err != nil {
+		fmt.Fprintln(os.Stderr, "NSAG 同步失败:", err)
+		os.Exit(1)
+	}
+}
+
+func readGit(ctx context.Context, repo string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "--git-dir=" + repo}, args...)...)
+	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0"}
+	return cmd.Output()
+}
+
+func run(ctx context.Context, o options) error {
+	id, err := uuid.Parse(o.kb)
+	if err != nil || id == uuid.Nil || id.String() != o.kb || o.kb == o.template || o.path == "" || o.tenant == 0 || !filepath.IsAbs(o.root) {
+		return errors.New("请指定 -db、-root 绝对路径、-tenant 和独立的 -kb UUID")
+	}
+	repo := filepath.Join(o.root, "knowledge.git")
+	raw, err := readGit(ctx, repo, "rev-parse", "--verify", "refs/heads/main^{commit}")
+	sha := strings.TrimSpace(string(raw))
+	if err != nil || !regexp.MustCompile("^[0-9a-f]{40}$").MatchString(sha) {
+		return errors.New("未找到知识库 main 快照")
+	}
+	index, err := readGit(ctx, repo, "show", sha+":"+indexPath)
+	if err != nil {
+		return fmt.Errorf("读取版本清单失败: %w", err)
+	}
+	path, err := filepath.Abs(o.path)
+	if err != nil {
+		return err
+	}
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "mode=rw"}
+	db, err := database.OpenSQLite(u.String(), &gorm.Config{Logger: gormlog.Discard})
+	if err != nil {
+		return err
+	}
+	defer database.CloseDB(db)
+	ctx = context.WithValue(ctx, types.TenantIDContextKey, o.tenant)
+	ctx = context.WithValue(ctx, types.UserIDContextKey, "aftersales-sync")
+	p, err := product(ctx, db, o.tenant)
+	if err != nil {
+		return err
+	}
+	before, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	releases, err := gitreleases.Merge(ctx, &p, index, filepath.Join(o.root, "sources"))
+	if err != nil {
+		return err
+	}
+	var docs gitknowledge.Report
+	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		current, err := product(ctx, tx, o.tenant)
+		if err != nil {
+			return err
+		}
+		if current.Revision != p.Revision {
+			return errors.New("同步期间产品已更新，请重试")
+		}
+		if err := o.bind(tx, &p); err != nil {
+			return err
+		}
+		after, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(before, after) {
+			if err := center.Update(ctx, tx, &p); err != nil {
+				return fmt.Errorf("保存产品版本: %w", err)
+			}
+		}
+		docs, err = gitknowledge.Sync(ctx, tx, o.kb, repo, sha)
+		if err != nil {
+			return fmt.Errorf("写入知识库: %w", err)
+		}
+		if len(docs.Paths) == 0 {
+			return errors.New("Git 目录没有可导入的文档，拒绝清空知识库")
+		}
+		_, err = publication.Load(ctx, tx, o.tenant, "D")
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"time": time.Now().Format(time.RFC3339), "commit": sha, "kb_id": o.kb, "revision": p.Revision,
+		"releases": releases, "added": docs.Added, "updated": docs.Updated, "removed": docs.Removed, "unchanged": docs.Unchanged,
+	})
+}
+
+func product(ctx context.Context, db *gorm.DB, tenant uint64) (catalog.Product, error) {
+	products, err := center.List(ctx, db, tenant)
+	if err != nil {
+		return catalog.Product{}, err
+	}
+	for _, p := range products {
+		if p.Enabled && p.ID == "nsag" && strings.EqualFold(p.Code, "nsag") {
+			return p, nil
+		}
+	}
+	return catalog.Product{}, errors.New("请先在租户中启用 NSAG 产品")
+}
+
+func (o options) bind(tx *gorm.DB, p *catalog.Product) error {
+	bound := func(id string) bool {
+		for _, r := range p.Resources {
+			if r.Kind == types.KnowledgeBaseTypeDocument && r.Purpose == "answer" && r.Ref == id {
+				return true
+			}
+		}
+		return false
+	}
+	if o.template == "" {
+		if !bound(o.kb) {
+			return errors.New("Git 知识库未绑定，停止同步")
+		}
+		var count int64
+		if err := tx.Table("support_git_documents").Where("tenant_id=? AND kb_id=?", o.tenant, o.kb).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			return errors.New("拒绝向非 Git 知识库导入")
+		}
+		return nil
+	}
+	if !bound(o.template) || bound(o.kb) {
+		return errors.New("首次导入需指定已绑定的 NSAG 文档模板和新的知识库 ID")
+	}
+	var seed types.KnowledgeBase
+	if err := tx.Where("tenant_id=? AND id=? AND type=? AND is_temporary=?", o.tenant, o.template, types.KnowledgeBaseTypeDocument, false).Take(&seed).Error; err != nil {
+		return err
+	}
+	kb := types.KnowledgeBase{
+		ID: o.kb, TenantID: o.tenant, CreatorID: seed.CreatorID,
+		Name: "NSAG Git 产品与现场支持", Description: "从 NSAG 产品事实和现场支持目录同步。请在 Git 编辑原文，在产品中心审核适用版本和对外摘录。",
+		Type: types.KnowledgeBaseTypeDocument, ChunkingConfig: seed.ChunkingConfig,
+		IndexingStrategy: types.IndexingStrategy{KeywordEnabled: true},
+		StorageBackendID: seed.StorageBackendID, StorageProviderConfig: seed.StorageProviderConfig,
+		EmbeddingModelID: seed.EmbeddingModelID, SummaryModelID: seed.SummaryModelID,
+	}
+	if err := tx.Create(&kb).Error; err != nil {
+		return err
+	}
+	p.Resources = append(p.Resources, catalog.Resource{Kind: kb.Type, Ref: kb.ID, Purpose: "answer", Scope: catalog.Scope{All: true}})
+	return nil
+}

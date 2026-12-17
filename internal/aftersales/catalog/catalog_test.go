@@ -26,6 +26,7 @@ func TestProductPublication(t *testing.T) {
 		"mutable source":      func(p *c.Product) { p.Versions[0].Modules[0].CommitSHA = "main" },
 		"no repository":       func(p *c.Product) { p.Resources = nil },
 		"no release evidence": func(p *c.Product) { p.Versions[0].EvidenceRef = "" },
+		"no release date":     func(p *c.Product) { p.Versions[0].ReleasedAt = "" },
 		"duplicate release":   func(p *c.Product) { p.Versions = append(p.Versions, p.Versions[0]) },
 		"raw URL":             func(p *c.Product) { p.Resources[0].Ref = "https://example.test/" },
 		"secret":              func(p *c.Product) { p.Description = "密码=private-demo" },

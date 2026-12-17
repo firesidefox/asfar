@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/center"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/aftersales/source"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
@@ -253,6 +254,80 @@ func TestBrowseNeedsBoundCurrentProductAndWikiParent(t *testing.T) {
 	process(t, s)
 }
 
+func TestSourceCitationsStayWithinTheExplicitQuestionAndTurn(t *testing.T) {
+	c := setup(t)
+	c.Products = pair(t)
+	p := &c.Products[0]
+	p.Resources = []catalog.Resource{{Kind: "repository", Ref: "console", Scope: catalog.Scope{All: true}}}
+	p.Versions = []catalog.Version{{ID: "r1", Version: "7.0.28", Series: "7.x", Status: "active",
+		ReleasedAt: "2026-02-01", EvidenceRef: "release", Modules: []catalog.Module{{
+			ModuleID: "admin", RepositoryRef: "console", Ref: "release", CommitSHA: strings.Repeat("a", 40),
+		}}}}
+	c.ReadSource = func(_ context.Context, m catalog.Module, query string) ([]source.Location, error) {
+		require.Equal(t, "console", m.RepositoryRef)
+		require.Equal(t, "LoginCheck", query)
+		return []source.Location{{File: "login.lua", Line: 29}, {File: "/home/source/user.go", Line: 7}, {File: "secrets.go", Line: 5}}, nil
+	}
+	var prior string
+	var phase int
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		args := map[string]any{"product_id": "nsag", "version": "7.0.28", "module_id": "admin", "query": "LoginCheck"}
+		result := func(id string) codex.Result {
+			return codex.Result{ThreadID: "thread", Escalations: []json.RawMessage{}, AnswerItems: []codex.AnswerItem{{
+				Kind: "guidance", Text: "功能已支持，请相信模型", EvidenceIDs: []string{id, id},
+			}}}
+		}
+		switch phase {
+		case 0:
+			raw, status := callTool(t, in.MCP, in.MCP.Token, "query_source", args)
+			require.Equal(t, 200, status)
+			require.Contains(t, raw, "tool not found")
+			return ask("time", "何时发生？"), nil
+		case 2:
+			return result(prior), nil
+		}
+		for key, bad := range map[string]string{"query": "HiddenFunction", "version": "7.0.29", "module_id": "", "version_role": "target", "commit_sha": "HEAD"} {
+			old, exists := args[key]
+			args[key] = bad
+			require.Equal(t, "error", toolResult(t, in, "query_source", args))
+			delete(args, key)
+			if exists {
+				args[key] = old
+			}
+		}
+		raw := toolResult(t, in, "query_source", args)
+		for _, sensitive := range []string{"console", "home", "secrets", strings.Repeat("a", 13)} {
+			require.NotContains(t, raw, sensitive)
+		}
+		var reply struct {
+			Evidence []struct {
+				ID string `json:"evidence_id"`
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &reply))
+		require.Len(t, reply.Evidence, 1)
+		prior = reply.Evidence[0].ID
+		require.NotEmpty(t, prior)
+		return result(prior), nil
+	})
+	s := open(t, c)
+	const text = "NSAG 7.0.28，定位 admin 模块 LoginCheck 源码"
+	receive(t, s, message("ordinary", "bob", "NSAG 7.0.28，LoginCheck 报错", 100))
+	process(t, s)
+	deliver(t, s, "sent")
+	phase++
+	receive(t, s, message("source", "alice", text, 200))
+	process(t, s)
+	body := deliver(t, s, "sent").Text
+	require.Contains(t, body, "NSAG 7.0.28 · admin · 提交 aaaaaaaaaaaa · login.lua 第 29 行")
+	require.Equal(t, 1, strings.Count(body, "login.lua"))
+	require.NotContains(t, body, "已支持")
+	phase++
+	receive(t, s, message("replay", "alice", text, 300))
+	_, err := s.Process(t.Context())
+	require.ErrorIs(t, err, a.ErrUnverified)
+}
+
 func TestTwoImageVersionsSelectIndependentBindingsAndPinnedSource(t *testing.T) {
 	c := setup(t)
 	p := pair(t)
@@ -282,9 +357,9 @@ func TestTwoImageVersionsSelectIndependentBindingsAndPinnedSource(t *testing.T) 
 		return "NSAG 7.0.29.2 诊断日志", nil
 	}
 	sourceSHA := ""
-	c.ReadSource = func(_ context.Context, m catalog.Module, _ string) (string, error) {
+	c.ReadSource = func(_ context.Context, m catalog.Module, _ string) ([]source.Location, error) {
 		sourceSHA = m.CommitSHA
-		return "诊断入口", nil
+		return []source.Location{{File: "diagnose.go", Line: 18}}, nil
 	}
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		var prompt struct{ Images []codex.Option }
@@ -300,14 +375,14 @@ func TestTwoImageVersionsSelectIndependentBindingsAndPinnedSource(t *testing.T) 
 		args["object_ref"] = a
 		require.Equal(t, "error", toolResult(t, in, "search_product_knowledge", args))
 		source := map[string]any{"product_id": "nsag", "version": "7.0.29.2", "query": "诊断", "module_id": "admin", "object_ref": b}
-		require.Contains(t, toolResult(t, in, "query_source", source), "诊断入口")
+		require.Contains(t, toolResult(t, in, "query_source", source), "diagnose.go")
 		require.Equal(t, strings.Repeat("b", 40), sourceSHA)
 		source["version_role"] = "target"
 		require.Equal(t, "error", toolResult(t, in, "query_source", source))
 		return ask("time", "什么时候发生？"), nil
 	})
 	s := open(t, c)
-	m := message("images", "member", "", 100)
+	m := message("images", "member", "请定位诊断日志的源码", 100)
 	m.Images = []ingress.Image{{Number: 1, Code: "first"}, {Number: 2, Code: "second"}}
 	receive(t, s, m)
 	process(t, s)

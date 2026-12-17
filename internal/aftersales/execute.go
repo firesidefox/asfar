@@ -207,7 +207,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	used := make(map[string]bool)
 	reported := make(map[string]bool)
 	usages := make(map[string]bool)
-	var suppressed bool
+	var suppressed, located bool
 	checkClaims := len(s.cfg.Products) > 0
 	compatibility := len(tools.facts) > 0 || strings.Contains(next.Original, "兼容")
 	var followUps []versionQuestion
@@ -232,6 +232,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			// A reviewed excerpt may explain an independent operation, but
 			// cannot override a version or compatibility decision.
 			for _, id := range item.EvidenceIDs {
+				if hit, ok := tools.sources[id]; ok {
+					if !used[id] {
+						lines = append(lines, hit.label())
+						used[id], located = true, true
+					}
+					continue
+				}
 				c, ok := tools.evidence[id]
 				if !ok || c.item.Excerpt == "" {
 					return output{}, ErrUnverified
@@ -259,6 +266,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		next.Question = &item
 		lines = append(lines, item.Question)
 	}
+	if located {
+		lines = append(lines, "以上仅为关键词命中的源码位置，无法据此确认功能或故障原因。")
+	}
 	if len(usages) == 1 {
 		for usage := range usages {
 			next.VerifiedUsage = usage
@@ -282,7 +292,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if s.cfg.CorpID != "" && unsupportedNotice.MatchString(out.Body) {
 		return output{}, ErrUnverified
 	}
-	if next.Question == nil && len(p.Missing) == 0 && len(res.Images) == 0 && len(used) > 0 && !suppressed && len(tools.facts) == 0 {
+	if next.Question == nil && len(p.Missing) == 0 && len(res.Images) == 0 && len(used) > 0 && !located && !suppressed && len(tools.facts) == 0 {
 		next.LastGuidance = out.Body
 		next.AcceptedSeq = t.Seq
 	}

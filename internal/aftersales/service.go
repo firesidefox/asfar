@@ -19,6 +19,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/aftersales/source"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/utils"
@@ -64,7 +65,7 @@ type Config struct {
 	// ProductDB uses live tenant publications. Products + Knowledge provide
 	// the self-contained alternative for isolated, reproducible replays.
 	ProductDB   *gorm.DB
-	ReadSource  func(context.Context, catalog.Module, string) (string, error)
+	ReadSource  func(context.Context, catalog.Module, string) ([]source.Location, error)
 	ReadIssues  func(context.Context, IssueQuery) ([]Issue, error)
 	TrialGroup  string
 	Products    []catalog.Product

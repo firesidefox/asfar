@@ -14,6 +14,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/source"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/im/dingtalk"
 	"github.com/Tencent/WeKnora/internal/ratelimit"
@@ -69,6 +70,14 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 		DB: db, ProductDB: db, Binding: b, CorpID: o.corp, Key: o.key, TrialGroup: "D",
 		ResolveRuntime: resolve, ValidateDelivery: o.validateDelivery, Image: o.imageResolver(), ConfiguredGroupsOnly: o.configuredGroupsOnly || o.chat != "", OnlyChatID: o.chat,
 		Snapshot: "p2",
+	}
+	if o.sourceRoot != "" {
+		reader, err := source.New(o.sourceRoot)
+		if err != nil {
+			return err
+		}
+		cfg.ReadSource = reader.Read
+		cfg.Snapshot += fmt.Sprintf("/source/%x", sha256.Sum256([]byte(o.sourceRoot)))
 	}
 	svc, err := aftersales.New(cfg)
 	if err != nil {

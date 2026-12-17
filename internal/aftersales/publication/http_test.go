@@ -122,3 +122,31 @@ func TestFAQPublicationBindsWholeAnswerAndOriginalQuestion(t *testing.T) {
 	require.Equal(t, true, current["changed"])
 	require.Equal(t, false, current["approved"])
 }
+
+func TestReviewOnlyPublishesVerbatimExcerpt(t *testing.T) {
+	db, call := reviewAPI(t)
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "git", TenantID: 1, Name: "Git", Type: "document"}).Error)
+	require.NoError(t, db.Create(&types.Knowledge{ID: "doc", TenantID: 1, KnowledgeBaseID: "git", FileName: "操作手册", ParseStatus: "completed", EnableStatus: "enabled"}).Error)
+	for i, text := range []string{"内部记录。请在管理页面查看运行状态。", "另一条内部记录"} {
+		require.NoError(t, db.Create(&types.Chunk{ID: []string{"part-a", "part-b"}[i], TenantID: 1, KnowledgeBaseID: "git", KnowledgeID: "doc", Content: text, ChunkType: "text", IndexStatus: "ready", ChunkIndex: i}).Error)
+	}
+	scope := map[string]bool{"all": true}
+	call("POST", "", map[string]any{"name": "网关", "code": "NSAG", "enabled": true, "resources": []map[string]any{{"kind": "document", "ref": "git", "scope": scope}}}, 200)
+	req := map[string]any{"kb_id": "git", "purpose": "answer"}
+	review := call("POST", "/nsag/review", req, 200)
+	item := map[string]any{"id": "document:doc", "scope": scope, "excerpt": "虚构内容"}
+	req["revision"], req["fingerprint"], req["items"] = review["revision"], review["fingerprint"], []any{item}
+	call("PUT", "/nsag/review", req, 400)
+	item["excerpt"] = "请在管理页面查看运行状态。"
+	call("PUT", "/nsag/review", req, 200)
+	search := func(q string) []any {
+		hits, _ := call("POST", "/nsag/search", map[string]string{"query": q}, 200)["evidence"].([]any)
+		return hits
+	}
+	hits := search("查看运行状态")
+	require.Len(t, hits, 1)
+	require.Equal(t, item["excerpt"], hits[0].(map[string]any)["excerpt"])
+	require.Empty(t, search("内部记录"))
+	require.NoError(t, db.Model(&types.Chunk{}).Where("id=?", "part-b").Update("content", "同文件里的其他章节有更改").Error)
+	require.Empty(t, search("查看运行状态"))
+}

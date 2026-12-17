@@ -53,6 +53,19 @@
         <t-checkbox v-model="active.approved" :disabled="saving || (!active.approved && !sourcesReady(active))">
           {{ label('approve') }}
         </t-checkbox>
+        <div v-if="active.kind === 'document' && active.approved" :key="'publication-' + active.id" class="notes">
+          <strong>{{ label('publication') }}</strong>
+          <t-radio-group v-model="active.publication" :disabled="saving">
+            <t-radio value="full">{{ label('full') }}</t-radio>
+            <t-radio value="excerpt">{{ label('excerpt') }}</t-radio>
+          </t-radio-group>
+          <template v-if="active.publication === 'excerpt'">
+            <t-textarea v-model="active.excerpt" :disabled="saving" :autosize="{ minRows: 3, maxRows: 8 }"
+              :aria-label="label('excerpt')" :placeholder="label('excerptHint')" />
+            <span>{{ label('excerptHint') }} · {{ excerptBytes(active.excerpt || '') }} / 4096 B</span>
+          </template>
+          <span v-else-if="!active.publication" class="warning">{{ label('choosePublication') }}</span>
+        </div>
         <ScopeFields v-if="active.approved" :key="'scope-' + active.id" v-model="active.scope" :label="t('productCenter.scope') + ' *'" />
       </template>
     </section>
@@ -65,10 +78,10 @@
       <div class="actions">
         <span v-if="sheet">{{ label('approved') }} {{ selected.length }} / {{ items.length }}</span>
         <t-button variant="outline" theme="default" :disabled="saving" @click="emit('close')">{{ t('common.cancel') }}</t-button>
-        <t-popconfirm v-if="removed" :content="label('withdraw', { count: removed })" theme="warning" @confirm="submit">
+        <t-popconfirm v-if="confirmation" :content="confirmation" theme="warning" @confirm="submit(true)">
           <t-button theme="primary" :loading="saving" :disabled="stale">{{ t('common.save') }}</t-button>
         </t-popconfirm>
-        <t-button v-else theme="primary" :loading="saving" :disabled="stale || loading || !selected.length" @click="submit">
+        <t-button v-else theme="primary" :loading="saving" :disabled="stale || loading || !selected.length" @click="submit()">
           {{ t('common.save') }}
         </t-button>
       </div>
@@ -90,6 +103,8 @@ interface Entry {
   kind: 'faq' | 'document' | 'wiki'
   title: string
   content: string
+  excerpt?: string
+  publication?: 'full' | 'excerpt'
   aliases?: string[]
   negatives?: string[]
   approved: boolean
@@ -107,26 +122,38 @@ const emit = defineEmits<{ close: []; saved: [] }>()
 const { t } = useI18n({ useScope: 'global' })
 const { t: label } = useI18n({ useScope: 'local', messages: {
   'zh-CN': {
+    publication: '发布内容', full: '全文', excerpt: '仅发布摘录', excerptHint: '请从同一分块复制连续原文。',
+    choosePublication: '原文已变更，请重新选择发布内容。', invalidExcerpt: '请核对摘录。须为同一分块的连续原文，最多 4096 字节。', expand: '将有 {count} 份文档从仅发布摘录改为发布全文，确认继续？',
     changed: '原文有变更，请重新审核', sources: '来源文档', missing: '请先批准全部来源文档。', navigation: '没有段落引用时，Wiki 只用于导航。',
     reference: '段落引用（可选）', approve: '已核对内容，批准用于本产品', approved: '已选', scope: '请选择适用版本或明确勾选通用。', withdraw: '保存后将撤回 {count} 项已发布的资料，是否继续？',
   },
   'zh-TW': {
+    publication: '發布內容', full: '全文', excerpt: '只發布摘錄', excerptHint: '請從同一分塊複製連續原文。',
+    choosePublication: '原文已變更，請重新選擇發布內容。', invalidExcerpt: '請核對摘錄。須為同一分塊的連續原文，最多 4096 位元組。', expand: '將有 {count} 份文件由摘錄改為發布全文，確認繼續？',
     changed: '原文有變更，請重新審核', sources: '來源文件', missing: '請先核准所有來源文件。', navigation: '沒有段落引用時，Wiki 僅用於導覽。',
     reference: '段落引用（選填）', approve: '已核對內容，核准用於本產品', approved: '已選', scope: '請選擇適用版本或明確勾選通用。', withdraw: '儲存後將撤回 {count} 項已發布資料，是否繼續？',
   },
   'en-US': {
+    publication: 'Content to publish', full: 'Full document', excerpt: 'Excerpt only', excerptHint: 'Copy a continuous passage from a single chunk.',
+    choosePublication: 'The source changed. Choose what to publish again.', invalidExcerpt: 'Copy an exact passage from one chunk, up to 4096 bytes.', expand: 'Publish the full text of {count} previously excerpted documents?',
     changed: 'Source changed. Review again.', sources: 'Source documents', missing: 'Approve every source document first.', navigation: 'Without a passage reference, Wiki pages are for navigation only.',
     reference: 'Passage reference (optional)', approve: 'Reviewed and approved for this product', approved: 'Selected', scope: 'Choose the applicable versions or explicitly select all versions.', withdraw: 'Withdraw {count} published items when saving?',
   },
   'ja-JP': {
+    publication: '公開内容', full: '全文', excerpt: '抜粋のみ', excerptHint: '同じチャンクから連続した原文をコピーしてください。',
+    choosePublication: '原文が変更されました。公開内容を選び直してください。', invalidExcerpt: '同じチャンクから連続した原文を4096バイト以内でコピーしてください。', expand: '抜粋のみを公開していた文書 {count} 件を全文公開しますか？',
     changed: '原文が変更されました。再確認してください。', sources: '参照元', missing: '先にすべての参照元を承認してください。', navigation: '段落の参照がない Wiki は案内専用です。',
     reference: '段落の参照（任意）', approve: '確認済み。この製品での使用を承認', approved: '選択済み', scope: '対象バージョンまたは全バージョンを選択してください。', withdraw: '保存時に公開済みの {count} 件を取り下げますか？',
   },
   'ko-KR': {
+    publication: '게시할 내용', full: '전체 문서', excerpt: '발췌문만', excerptHint: '하나의 청크에서 연속된 원문을 복사하세요.',
+    choosePublication: '원문이 변경되었습니다. 게시할 내용을 다시 선택하세요.', invalidExcerpt: '하나의 청크에서 연속된 원문을 4096바이트 이내로 복사하세요.', expand: '발췌문만 게시했던 문서 {count}개의 전체 내용을 게시할까요?',
     changed: '원문이 변경되었습니다. 다시 검토하세요.', sources: '출처 문서', missing: '먼저 모든 출처 문서를 승인하세요.', navigation: '단락 참조가 없는 Wiki는 탐색용으로만 사용합니다.',
     reference: '단락 참조 (선택)', approve: '검토 완료 및 이 제품에 사용 승인', approved: '선택', scope: '적용할 버전 또는 모든 버전을 선택하세요.', withdraw: '저장 시 게시된 {count}개 항목을 철회하시겠습니까?',
   },
   'ru-RU': {
+    publication: 'Публикуемый текст', full: 'Весь документ', excerpt: 'Только фрагмент', excerptHint: 'Скопируйте непрерывный отрывок из одного блока.',
+    choosePublication: 'Источник изменился. Выберите текст для публикации заново.', invalidExcerpt: 'Скопируйте точный отрывок из одного блока длиной до 4096 байт.', expand: 'Опубликовать целиком документы, ранее опубликованные частично ({count})?',
     changed: 'Источник изменился. Проверьте ещё раз.', sources: 'Документы-источники', missing: 'Сначала одобрите все источники.', navigation: 'Без ссылки на фрагмент Wiki служит только для навигации.',
     reference: 'Ссылка на фрагмент (необязательно)', approve: 'Проверено и одобрено для этого продукта', approved: 'Выбрано', scope: 'Укажите версии или явно выберите все версии.', withdraw: 'Снять с публикации {count} материалов при сохранении?',
   },
@@ -141,8 +168,16 @@ const active = computed(() => items.value[index.value])
 const selected = computed(() => items.value.filter(item => item.approved))
 const byID = computed(() => new Map(items.value.map(item => [item.id, item])))
 const removed = computed(() => sheet.value?.items.filter(item => item.approved && !byID.value.get(item.id)?.approved).length || 0)
+const expanded = computed(() => sheet.value?.items.filter(item => {
+  const next = byID.value.get(item.id)
+  return item.excerpt && next?.approved && next.publication === 'full'
+}).length || 0)
+const confirmation = computed(() => [
+  removed.value && label('withdraw', { count: removed.value }),
+  expanded.value && label('expand', { count: expanded.value }),
+].filter(Boolean).join(' '))
 const options = computed(() => items.value.map((item, i) => ({
-  value: i, label: `${i + 1} · ${item.kind === 'wiki' ? 'Wiki' : t('productCenter.' + item.kind)} · ${item.title}${item.approved ? ' ✓' : ''}`,
+  value: i, label: `${i + 1} · ${item.kind === 'wiki' ? 'Wiki' : t('productCenter.' + item.kind)} · ${item.title}${item.approved && item.publication === 'excerpt' ? ' · ' + label('excerpt') : ''}${item.approved ? ' ✓' : ''}`,
 })))
 const saving = ref(false)
 const loading = ref(false)
@@ -158,6 +193,10 @@ function sourcesReady(item: Entry) {
 }
 function canMap(item: Entry) {
   return item.kind === 'wiki' && item.sources?.length === 1 && !/[\r\n]/.test(item.content.trim())
+}
+
+function excerptBytes(text: string) {
+  return encodeURIComponent(text).replace(/%[\dA-F]{2}/g, '_').length
 }
 
 watch([url, binding], load, { immediate: true })
@@ -176,7 +215,10 @@ async function load() {
     if (!res.success) throw new Error(res.message)
     if (path !== url.value || target !== binding.value) return
     sheet.value = res.data
-    items.value = res.data.items.map(item => ({ ...item, scope: { ...item.scope } }))
+    items.value = res.data.items.map((item): Entry => ({
+      ...item, scope: { ...item.scope },
+      publication: item.kind !== 'document' || item.changed ? undefined : item.excerpt ? 'excerpt' : 'full',
+    }))
   } catch (e) {
     if (path === url.value && target === binding.value) error.value = (e as Error).message || t('common.operationFailed')
   } finally {
@@ -184,8 +226,8 @@ async function load() {
   }
 }
 
-async function submit() {
-  if (!sheet.value || saving.value || stale.value) return
+async function submit(confirmed = false) {
+  if (!sheet.value || saving.value || stale.value || (expanded.value && !confirmed)) return
   error.value = ''
   for (const item of selected.value) {
     const s = item.scope
@@ -193,6 +235,17 @@ async function submit() {
     if (!valid || !sourcesReady(item)) {
       showSource(item.id)
       error.value = label(valid ? 'missing' : 'scope')
+      return
+    }
+    if (item.kind === 'document' && !item.publication) {
+      showSource(item.id)
+      error.value = label('choosePublication')
+      return
+    }
+    if (item.publication === 'excerpt' && (!item.excerpt?.trim() ||
+      !item.content.includes(item.excerpt) || excerptBytes(item.excerpt) > 4096)) {
+      showSource(item.id)
+      error.value = label('invalidExcerpt')
       return
     }
   }
@@ -203,6 +256,7 @@ async function submit() {
       ...binding.value, revision, fingerprint,
       items: selected.value.map(item => ({
         id: item.id, scope: item.scope,
+        ...(item.publication === 'excerpt' ? { excerpt: item.excerpt } : {}),
         ...(canMap(item) && item.passage_ref?.trim() ? { source_id: item.sources![0].id, passage_ref: item.passage_ref.trim() } : {}),
       })),
     })

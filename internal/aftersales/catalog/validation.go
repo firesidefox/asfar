@@ -112,7 +112,7 @@ func Normalize(p *Product) error {
 			return fmt.Errorf("第 %d 个版本标识无效或重复", i+1)
 		}
 		keys[k] = true
-		if err := validateVersion(v, repos); err != nil {
+		if err := validateVersion(v, repos, p.ID); err != nil {
 			return fmt.Errorf("版本 %s 的%s", v.Version, err)
 		}
 	}
@@ -137,7 +137,7 @@ func Normalize(p *Product) error {
 	return nil
 }
 
-func validateVersion(v *Version, repos map[string]Scope) error {
+func validateVersion(v *Version, repos map[string]Scope, productID string) error {
 	if !slices.Contains([]string{"draft", "active", "retired"}, v.Status) || !safe(v.Changes) || !safe(v.Model) || !safe(v.Branch) || !safe(v.Build) {
 		return errors.New("状态或说明无效")
 	}
@@ -147,7 +147,13 @@ func validateVersion(v *Version, repos map[string]Scope) error {
 			return errors.New("系列与版本不匹配")
 		}
 	}
-	if (v.Status != "draft" || v.ReleasedAt != "") && !dateOK(v.ReleasedAt) || (v.Status != "draft" || v.EvidenceRef != "") && !refPattern.MatchString(v.EvidenceRef) {
+	// A release index can attest distribution and pin the deployment without
+	// a delivery date. Git commit and tag timestamps are not release dates.
+	pinnedDeployment := slices.ContainsFunc(v.Modules, func(m Module) bool {
+		return m.ModuleID == productID && m.RepositoryRef == productID && m.Ref == "refs/tags/"+v.Version
+	})
+	needsDate := v.ReleasedAt != "" || v.Status != "draft" && !pinnedDeployment
+	if needsDate && !dateOK(v.ReleasedAt) || (v.Status != "draft" || v.EvidenceRef != "") && !refPattern.MatchString(v.EvidenceRef) {
 		return errors.New("发布日期或依据标识无效")
 	}
 	seen := map[string]bool{}

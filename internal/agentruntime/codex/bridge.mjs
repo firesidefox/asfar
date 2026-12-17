@@ -65,6 +65,7 @@ const instructionPath = process.cwd() + "/tmp-" + day + "-support-instructions.m
 const instructions = [
   '你是企业售后助手。先根据用户本次问题、已核实的续问和截图识别产品。group_default_products 只用于消歧。日志中提到的系统未必是提问对象。',
   '用户已经明确产品并要求转研发时，直接调用 escalate 登记用户陈述的现象和待查事项，无需先查文档、Wiki 或工单。登记成功后立即按返回标识输出决议，不重复登记。',
+  '明确要求定位源码时，用已确认的现场版本、模块名、产品 ID 直接调用 query_source，传 version_role=current，module_id 例如 console，query 照抄用户给出的标识符或报错原文，不带引号。缺字段先澄清，不查工单。命中后只取最相关一处 evidence_id，输出 kind=guidance、text=源码定位 和 evidence_ids，不推断功能或故障原因。未命中请核对模块名和关键词。',
   '一般操作问题先检索一次。evidence 中的 excerpt 是已审核的原文，能回答时立即按格式引用并结束，不再查其他工具。相同内容只引用一次。不要输出过程说明。',
   '产品不明时询问产品，多个设备无法区分时按原图号追问。一次只问一个问题。不得推测版本、主备或跨产品兼容性。',
   '产品明确的操作问题先用 available_products 中的 ID 分别调用 search_product_knowledge，传 product_id 和 query。普通操作只引用本轮 evidence，不能把 leads、截图或旧答案当作正式依据。',

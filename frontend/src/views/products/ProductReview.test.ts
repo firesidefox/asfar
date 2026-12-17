@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { fixture, flush } from '../../test-utils/vueFixture.ts'
 
-async function review(t: TestContext, kind: 'faq' | 'document', conflict = false) {
+async function review(t: TestContext, kind: 'faq' | 'document', conflict = false, document: Record<string, unknown> = {}) {
   const product = { id: 'nsag', code: 'NSAG' }
   const resource = { kind, ref: 'kb', purpose: 'answer', scope: { all: true } }
   const items = kind === 'faq' ? [
     { id: 'faq:f', kind, title: '问', content: '答', approved: false, scope: {}, changed: true },
     { id: 'faq:g', kind, title: '待审核', content: '答', approved: false, scope: {} },
   ] : [
-    { id: 'document:d', kind, title: '说明', content: 'text', approved: true, scope: { series: ['7.x'] } },
+    { id: 'document:d', kind, title: '说明', content: 'text', approved: true, scope: { series: ['7.x'] }, ...document },
     {
       id: 'wiki:w', kind: 'wiki', title: 'Wiki', content: 'text', approved: false, scope: {},
       sources: [{ id: 'chunk', revision: 'r' }], source_documents: ['document:d'],
@@ -77,4 +77,49 @@ test('a conflict on withdrawal keeps edits and prevents overwriting the new revi
   assert.equal(saved.mock.callCount(), 0)
   await vm.submit()
   assert.equal(put.mock.callCount(), 1)
+})
+
+test('saving a Wiki approval preserves the exact restricted document excerpt', async t => {
+  const excerpt = ' 保持原文换行\n与空格 '
+  const { vm, submitted } = await review(t, 'document', false, { content: `说明${excerpt}内部段落`, excerpt })
+  assert.equal(vm.active.publication, 'excerpt')
+  vm.index = 1
+  Object.assign(vm.active, { approved: true, scope: { all: true } })
+  await vm.submit()
+  assert.deepEqual(submitted().items, [
+    { id: 'document:d', scope: { series: ['7.x'] }, excerpt },
+    { id: 'wiki:w', scope: { all: true } },
+  ])
+})
+
+test('clearing a restricted excerpt never silently publishes the entire document', async t => {
+  const { vm, put, submitted } = await review(t, 'document', false, { excerpt: 'ext' })
+  vm.active.excerpt = ''
+  await vm.submit()
+  assert.equal(put.mock.callCount(), 0)
+  vm.active.publication = 'full'
+  assert.equal(vm.expanded, 1)
+  await vm.submit()
+  assert.equal(put.mock.callCount(), 0)
+  await vm.submit(true)
+  assert.deepEqual(submitted().items, [{ id: 'document:d', scope: { series: ['7.x'] } }])
+})
+
+test('changed documents require a new publication choice and an exact excerpt within 4096 UTF-8 bytes', async t => {
+  const excerpt = '中'.repeat(1365) + '!'
+  const { vm, put, submitted } = await review(t, 'document', false, { content: excerpt + '!', approved: false, changed: true })
+  vm.active.approved = true
+  await vm.submit()
+  assert.equal(put.mock.callCount(), 0)
+  assert.equal(vm.error, 'choosePublication')
+  vm.active.publication = 'excerpt'
+  for (const invalid of [' ', '改写内容', excerpt + '!']) {
+    vm.active.excerpt = invalid
+    await vm.submit()
+    assert.equal(put.mock.callCount(), 0)
+    assert.equal(vm.error, 'invalidExcerpt')
+  }
+  vm.active.excerpt = excerpt
+  await vm.submit()
+  assert.equal(submitted().items[0].excerpt, excerpt)
 })

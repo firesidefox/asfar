@@ -17,6 +17,13 @@ import (
 // to approved after-sales evidence. Reviewers must supply scopes, check
 // redaction and approve each item before publishing a new Engine snapshot.
 func ReadDraft(ctx context.Context, db *gorm.DB, tenantID uint64, kbID string) (Binding, error) {
+	return ReadDraftForDocuments(ctx, db, tenantID, kbID, nil)
+}
+
+// ReadDraftForDocuments limits plain document reads to candidates from the
+// review ledger. Wiki and FAQ references still require their full graphs.
+// A nil list loads the entire review queue. An empty list loads no documents.
+func ReadDraftForDocuments(ctx context.Context, db *gorm.DB, tenantID uint64, kbID string, ids []string) (Binding, error) {
 	if db == nil || tenantID == 0 || strings.TrimSpace(kbID) == "" {
 		return Binding{}, errors.New("database, tenant and knowledge base required")
 	}
@@ -47,8 +54,18 @@ func ReadDraft(ctx context.Context, db *gorm.DB, tenantID uint64, kbID string) (
 		}
 
 		scoped := func() *gorm.DB { return tx.Where("tenant_id = ? AND knowledge_base_id = ?", tenantID, kbID) }
+		var strategy types.IndexingStrategy
+		wiki := kind == types.ChunkTypeText && strategy.Scan(kb.IndexingStrategy) == nil && strategy.WikiEnabled
+		docsQuery, chunksQuery := scoped(), scoped()
+		if kind == types.ChunkTypeText && !wiki && ids != nil {
+			if len(ids) == 0 {
+				return nil
+			}
+			docsQuery = docsQuery.Where("id IN ?", ids)
+			chunksQuery = chunksQuery.Where("knowledge_id IN ?", ids)
+		}
 		var docs []types.Knowledge
-		if err := scoped().Select("id", "title", "file_name", "file_hash", "type").
+		if err := docsQuery.Select("id", "title", "file_name", "file_hash", "type").
 			Where("parse_status = ? AND enable_status = ?", types.ParseStatusCompleted, "enabled").Find(&docs).Error; err != nil {
 			return err
 		}
@@ -66,7 +83,7 @@ func ReadDraft(ctx context.Context, db *gorm.DB, tenantID uint64, kbID string) (
 			statuses = append(statuses, types.ChunkStatusDefault)
 		}
 		var chunks []types.Chunk
-		if err := scoped().Select("id", "knowledge_id", "content", "content_revision", "metadata").
+		if err := chunksQuery.Select("id", "knowledge_id", "content", "content_revision", "metadata").
 			Where("chunk_type = ? AND is_enabled = ? AND status IN ? AND index_status = ?", kind, true, statuses, "ready").
 			Order("knowledge_id, chunk_index, id").Find(&chunks).Error; err != nil {
 			return err
@@ -95,8 +112,7 @@ func ReadDraft(ctx context.Context, db *gorm.DB, tenantID uint64, kbID string) (
 			}
 			draft.Items = append(draft.Items, item)
 		}
-		var strategy types.IndexingStrategy
-		if kind == types.ChunkTypeText && strategy.Scan(kb.IndexingStrategy) == nil && strategy.WikiEnabled {
+		if wiki {
 			var pages []types.WikiPage
 			if err := scoped().Select("id", "title", "content", "summary", "slug", "aliases", "source_refs", "chunk_refs", "out_links", "version").
 				Where("status = ?", types.WikiPageStatusPublished).Order("id").Find(&pages).Error; err != nil {

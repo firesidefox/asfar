@@ -27,6 +27,7 @@ import (
 
 type options struct {
 	mode, path, bot, corp, agent, channel, chat, sdk, home, secret string
+	sourceRoot                                                     string
 	pg, images, configuredGroupsOnly                               bool
 	key                                                            []byte
 	tenant                                                         uint64
@@ -46,6 +47,7 @@ func (o *options) parse(args []string) error {
 	flags.StringVar(&o.chat, "chat", "", "Verify a configured group in check mode or restrict serve to this one group")
 	flags.StringVar(&o.sdk, "sdk", "", "Absolute Codex SDK entry path")
 	flags.StringVar(&o.home, "home", "", "Absolute private runtime directory for this channel")
+	flags.StringVar(&o.sourceRoot, "source-root", "", "Optional absolute directory of approved local bare <repository_ref>.git mirrors")
 	flags.IntVar(&o.maxBytes, "max-bytes", 0, "Verified encoded Session Webhook body limit")
 	flags.IntVar(&o.maxMentions, "max-mentions", 0, "Verified per-message @ limit")
 	flags.BoolVar(&o.images, "trusted-redacted-images", false, "Only for groups restricted to pre-redacted screenshots")
@@ -80,6 +82,9 @@ func (o *options) parse(args []string) error {
 	}
 	if o.mode == "serve" && (o.maxBytes <= 0 || o.maxMentions <= 0 || !filepath.IsAbs(o.sdk) || !filepath.IsAbs(o.home)) {
 		return errors.New("启动需提供 -max-bytes、-max-mentions 和 -sdk、-home 的绝对路径")
+	}
+	if o.sourceRoot != "" && !filepath.IsAbs(o.sourceRoot) {
+		return errors.New("-source-root 需指定本地只读仓库根目录的绝对路径")
 	}
 	return nil
 }
