@@ -510,3 +510,72 @@ func TestIssueToolsRespectObjectAndProject(t *testing.T) {
 	receive(t, s, message("tickets", "member", "NSAG 主机 5.1.0，备机 7.0.28，查备机诊断问题", 100))
 	process(t, s)
 }
+
+func TestManualRepairUsesFreshThreadNoToolsAndCurrentCitations(t *testing.T) {
+	for _, failure := range []string{"missing", "url", "fake", "tool", "issue"} {
+		t.Run(failure, func(t *testing.T) {
+			c := setup(t)
+			c.Knowledge = fixture(t)
+			c.Products = []catalog.Product{{Code: "NSAG", Name: "网关", Enabled: true, Resources: []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}}}
+			c.Groups = map[string][]string{"room": {"nsag"}}
+			c.Handbook = &a.Handbook{ProductID: "nsag", KBID: "manual", Revision: "p1", Index: retrieval.NewPassageIndex([]retrieval.Passage{{ID: "D", Title: "排查手册", Text: "在系统诊断页查看访问日志。"}})}
+			if failure == "issue" {
+				c.Products[0].Resources = append(c.Products[0].Resources, catalog.Resource{Kind: "issue", Ref: "team", Scope: catalog.Scope{All: true}})
+				c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+					return []a.Issue{{ID: "17", Summary: "访问日志", Details: "核对入口。密码=VerySecret", Verified: true}}, nil
+				}
+			}
+			calls := 0
+			c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
+				calls++
+				require.True(t, in.Handbook)
+				require.Contains(t, in.Prompt, "排查手册")
+				require.Contains(t, in.Prompt, "密码机连接失败")
+				require.NotContains(t, in.Prompt, "VerySecret")
+				if calls == 1 {
+					require.NotNil(t, in.MCP)
+					switch failure {
+					case "missing":
+						return codex.Result{}, codex.ErrResult
+					case "tool":
+						toolResult(t, in, "list_products", map[string]any{})
+						return codex.Result{}, codex.ErrResult
+					case "issue":
+						require.Contains(t, toolResult(t, in, "get_issue", map[string]any{"product_id": "nsag", "issue_id": "team/17"}), "核对入口")
+						return guide("team/17"), nil
+					case "url":
+						r := guide("H1")
+						r.AnswerItems[0].Text = "请打开 https://unapproved.invalid"
+						return r, nil
+					default:
+						return guide("H99"), nil
+					}
+				}
+				require.Empty(t, in.ThreadID)
+				require.Nil(t, in.MCP)
+				require.NotContains(t, in.Prompt, "unapproved.invalid")
+				if failure == "issue" {
+					require.Contains(t, in.Prompt, "核对入口")
+					require.Contains(t, in.Prompt, "team/17")
+					require.NotContains(t, in.Prompt, "issue_lookup")
+				}
+				r := guide("H1")
+				r.AnswerItems[0].Text = "请在系统诊断页查看访问日志。"
+				return r, nil
+			})
+			s := open(t, c)
+			receive(t, s, message("feedback", "u", "NSAG 密码机连接失败，访问日志在哪里看？口令=VerySecret", 100))
+			_, err := s.Process(t.Context())
+			if failure == "tool" {
+				require.Error(t, err)
+				require.Equal(t, 1, calls)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 2, calls)
+			d := deliver(t, s, "sent")
+			require.Contains(t, d.Text, "请在系统诊断页查看访问日志。")
+			require.Contains(t, d.Text, "排查手册")
+		})
+	}
+}

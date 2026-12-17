@@ -194,3 +194,196 @@ func TestConsumedQuestionCannotBeFilledTwiceAfterLostReceipt(t *testing.T) {
 		}
 	}
 }
+
+func TestFeedbackAfterGuidanceRetainsOnlyUserContext(t *testing.T) {
+	c := setup(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	c.Knowledge = fixture(t)
+	var got codex.Input
+	var evidence string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		got = in
+		var p struct{ Message string }
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		if p.Message == "今天上午十点" {
+			evidence = lookup(t, in).ID
+			return guide(evidence), nil
+		}
+		return ask("fault_time", "什么时候发生？"), nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		user, text, quote string
+		match             bool
+	}{
+		{"reply", "按上述步骤排查后仍报错", "out-time-reply", true},
+		{"explicit", "按你刚才说的步骤处理后，仍然失败。", "", true},
+		{"step", "刚才第 2 步做了，还是 502", "", true},
+		{"unclear", "还是不行", "", false},
+		{"other", "按上述步骤排查后仍报错", "out-time-reply", false},
+		{"topic", "按上述步骤排查后仍报错，另外 CA 怎么升级？", "out-time-topic", false},
+		{"reset", "按上述步骤排查后仍报错", "out-time-reset", false},
+		{"lost", "按上述步骤排查后仍报错", "", false},
+	} {
+		t.Run(tc.user, func(t *testing.T) {
+			receive(t, s, message("q-"+tc.user, tc.user, "NSAG 登录失败", 900))
+			process(t, s)
+			deliver(t, s, "sent")
+			receive(t, s, message("time-"+tc.user, tc.user, "今天上午十点", 1100))
+			process(t, s)
+			require.Contains(t, deliver(t, s, "sent").Text, "系统诊断页")
+			switch tc.user {
+			case "reset":
+				receive(t, s, message("reset", tc.user, "/new", 1150))
+				deliver(t, s, "sent")
+			case "lost":
+				receive(t, s, message("lost-reply", tc.user, "其他问题", 1150))
+				process(t, s)
+				deliver(t, s, "unknown")
+			}
+			m := message("a-"+tc.user, tc.user, tc.text, 1200)
+			if tc.quote != "" {
+				m.Quoted, m.ReplyToBot, m.QuotedID, m.QuotedText = true, true, tc.quote, "不可信引文"
+			}
+			receive(t, s, m)
+			process(t, s)
+			deliver(t, s, "sent")
+			require.Empty(t, got.ThreadID)
+			require.NotContains(t, got.Prompt, evidence)
+			require.NotContains(t, got.Prompt, "系统诊断页")
+			require.NotContains(t, got.Prompt, "不可信引文")
+			if tc.match {
+				require.Contains(t, got.Prompt, "NSAG 登录失败")
+				require.Contains(t, got.Prompt, "今天上午十点")
+			} else {
+				require.NotContains(t, got.Prompt, "previous_case")
+			}
+		})
+	}
+}
+
+func TestRequestedScreenshotUsesFreshThreadAndCurrentImage(t *testing.T) {
+	c := setup(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	c.Products = pair(t)
+	c.Image = func(_ context.Context, code string) ([]byte, error) {
+		if code == "old" {
+			return pngData(t, 1), nil
+		}
+		return pngData(t, 2), nil
+	}
+	var got codex.Input
+	var label, question string
+	c.ImageText = func(context.Context, []byte) (string, error) { return label, nil }
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		got = in
+		if label != "" {
+			require.Len(t, in.Images, 1)
+			data, err := os.ReadFile(in.Images[0])
+			require.NoError(t, err)
+			require.Equal(t, pngData(t, 2), data)
+		}
+		return ask("details", question), nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		user, text, quote, product string
+		match                      bool
+	}{
+		{"reply", "", "out-q-reply", "NSAG", true},
+		{"linked", "按刚才要求补充截图", "", "NSAG", true},
+		{"alone", "", "", "NSAG", false},
+		{"vague", "看图", "", "NSAG", false},
+		{"other", "按刚才要求补充截图", "out-q-reply", "NSAG", false},
+		{"changed", "按刚才要求补充截图", "", "CA", false},
+		{"topic", "问另一个问题", "out-q-topic", "NSAG", false},
+		{"unrequested", "按刚才要求补充截图", "", "NSAG", false},
+	} {
+		t.Run(tc.user, func(t *testing.T) {
+			label, question = "", "请补充脱敏报错截图。"
+			if tc.user == "unrequested" {
+				question = "故障发生时间？"
+			}
+			m := message("q-"+tc.user, tc.user, "NSAG 7.0.28 登录失败", 900)
+			m.Images = []ingress.Image{{Number: 1, Code: "old"}}
+			receive(t, s, m)
+			process(t, s)
+			require.Equal(t, question, deliver(t, s, "sent").Text)
+			label = tc.product
+			m = message("a-"+tc.user, tc.user, tc.text, 1100)
+			m.Images = []ingress.Image{{Number: 1, Code: "current"}}
+			if tc.quote != "" {
+				m.Quoted, m.ReplyToBot, m.QuotedID = true, true, tc.quote
+			}
+			receive(t, s, m)
+			process(t, s)
+			deliver(t, s, "sent")
+			require.Empty(t, got.ThreadID)
+			if tc.match {
+				require.Contains(t, got.Prompt, "NSAG 7.0.28 登录失败")
+				require.Contains(t, got.Prompt, `"observed_version":"7.0.28"`)
+			} else {
+				require.NotContains(t, got.Prompt, "previous_case")
+				require.NotContains(t, got.Prompt, "7.0.28")
+			}
+		})
+	}
+}
+
+func TestRequestedScreenshotWithoutProductKeepsOnlyQuestion(t *testing.T) {
+	cfg := setup(t)
+	cfg.Clock = func() time.Time { return time.UnixMilli(1000) }
+	cfg.Products = pair(t)
+	cfg.Image = func(_ context.Context, code string) ([]byte, error) {
+		if code == "missing" {
+			return nil, os.ErrNotExist
+		}
+		return pngData(t, 1), nil
+	}
+	for _, tc := range []struct {
+		name, code, label string
+	}{
+		{"no-ocr", "current", ""},
+		{"empty-ocr", "current", ""},
+		{"unidentified", "current", "连接超时"},
+		{"download-failed", "missing", "NSAG"},
+		{"partial-download", "missing", "NSAG 7.0.29"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := cfg
+			if tc.name != "no-ocr" {
+				c.ImageText = func(context.Context, []byte) (string, error) { return tc.label, nil }
+			}
+			var got codex.Input
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				got = in
+				return ask("screenshot", "请补充脱敏报错截图。"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("q-"+tc.name, tc.name, "NSAG 7.0.28 登录失败", 900))
+			process(t, s)
+			deliver(t, s, "sent")
+			m := message("a-"+tc.name, tc.name, "按刚才要求补充截图", 1100)
+			m.Images = []ingress.Image{{Number: 1, Code: tc.code}}
+			if tc.name == "partial-download" {
+				m.Images = append(m.Images, ingress.Image{Number: 2, Code: "current"})
+			}
+			receive(t, s, m)
+			process(t, s)
+			deliver(t, s, "sent")
+			require.Empty(t, got.ThreadID)
+			require.Contains(t, got.Prompt, `"original":"NSAG 7.0.28 登录失败"`)
+			if tc.name == "partial-download" {
+				require.Contains(t, got.Prompt, `"observed_version":"7.0.29"`)
+				require.NotContains(t, got.Prompt, `"observed_version":"7.0.28"`)
+			} else {
+				require.NotContains(t, got.Prompt, `"observations"`)
+			}
+			if tc.code == "missing" {
+				require.Contains(t, got.Prompt, `"missing_images":[1]`)
+			} else {
+				require.Len(t, got.Images, 1)
+			}
+		})
+	}
+}

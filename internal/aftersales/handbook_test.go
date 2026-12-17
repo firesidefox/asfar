@@ -1,0 +1,120 @@
+package aftersales
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/stretchr/testify/require"
+)
+
+func TestHandbookBoundToProductAndCurrentTurn(t *testing.T) {
+	book := &Handbook{ProductID: "gateway", KBID: "docs", Index: retrieval.NewPassageIndex([]retrieval.Passage{{ID: "p", Title: "排障", Text: "反向代理请求超时，先查上游服务响应。"}})}
+	tools := turnTools{service: &Service{cfg: Config{Handbook: book}}}
+	q := retrieval.Query{ProductID: "gateway", AllowedKBs: []string{"docs"}, Query: "上游服务响应", Purpose: "answer"}
+	other := q
+	other.ProductID = "other"
+	require.Empty(t, tools.manualSearch(other))
+	other = q
+	other.Purpose = "identify"
+	require.Empty(t, tools.manualSearch(other))
+	other = q
+	other.AllowedKBs = nil
+	require.Empty(t, tools.manualSearch(other))
+	docs := tools.manualSearch(q)
+	require.Len(t, docs, 1)
+	require.Equal(t, docs, tools.manualSearch(q))
+	item := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{docs[0].ID}, Text: "请先查看上游服务的响应时间。"}
+	line, err := tools.manualAnswer(item)
+	require.NoError(t, err)
+	require.Equal(t, "请先查看上游服务的响应时间。〔gateway · 排障〕", line)
+	long := item
+	long.Text = strings.Repeat("诊断", 550)
+	_, err = tools.manualAnswer(long)
+	require.NoError(t, err)
+	long.Text = strings.Repeat("诊断", 1550)
+	_, err = tools.manualAnswer(long)
+	require.ErrorIs(t, err, ErrUnverified)
+	_, err = (&turnTools{}).manualAnswer(item)
+	require.ErrorIs(t, err, ErrUnverified)
+	for _, bad := range []string{"伪造〔来源〕", "请打开 https://unverified.invalid/path", "私钥：abc", "已通知研发 @全员", "此版本已支持并且已修复。", "7.0.29支持此功能。", "7.0.29 可以直接登录。", ""} {
+		item.Text = bad
+		_, err = tools.manualAnswer(item)
+		require.ErrorIs(t, err, ErrUnverified)
+	}
+	item.Text = "查看上游耗时"
+	item.EvidenceIDs = append(item.EvidenceIDs, "fake")
+	_, err = tools.manualAnswer(item)
+	require.ErrorIs(t, err, ErrUnverified)
+}
+
+func TestManualQuestionDoesNotProveAReleaseClaim(t *testing.T) {
+	tools := turnTools{service: &Service{cfg: Config{Handbook: &Handbook{ProductID: "gw"}}}, manualRefs: map[string]manualSection{}}
+	item := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"H1"}, Text: "7.0.29 支持证书登录。"}
+	for _, text := range []string{"7.0.29 支持证书登录？", "7.0.29 支持证书登录?", "是否 7.0.29 支持证书登录。"} {
+		tools.manualRefs["one"] = manualSection{ID: "H1", Title: "问答", Text: text}
+		_, err := tools.manualAnswer(item)
+		require.ErrorIs(t, err, ErrUnverified)
+	}
+	tools.manualRefs["one"] = manualSection{ID: "H1", Title: "说明", Text: item.Text}
+	_, err := tools.manualAnswer(item)
+	require.NoError(t, err)
+}
+
+func TestExplicitManualSearchCanChangeTopic(t *testing.T) {
+	book := &Handbook{ProductID: "gw", KBID: "kb", Index: retrieval.NewPassageIndex([]retrieval.Passage{
+		{ID: "one", Title: "网关", Text: "检查证书"},
+		{ID: "two", Title: "隧道", Text: "检查封装协议"},
+	})}
+	tools := turnTools{service: &Service{cfg: Config{Handbook: book}}}
+	q := retrieval.Query{ProductID: "gw", AllowedKBs: []string{"kb"}, Purpose: "answer", OriginalQuestion: "检查证书", Query: "封装协议"}
+	require.Len(t, tools.manualSearch(q), 2)
+	tools.called = true
+	rows := tools.manualSearch(q)
+	require.Len(t, rows, 1)
+	require.Equal(t, "隧道", rows[0].Title)
+}
+
+func TestRecentManualMessagesAreOnlyHints(t *testing.T) {
+	prior := conversation{Recent: []string{"前一轮", "NSAG 7.0.23.1 登录慢"}, AskedAt: 1000, ReplyID: "reply"}
+	m := ingress.Message{Text: "只有办公室那台机器这样。", CreatedAt: 1200}
+	var p modelInput
+	var next conversation
+	p.remember(m, prior, &next)
+	require.Equal(t, prior.Recent, p.Recent)
+	require.Empty(t, p.Previous)
+	require.Empty(t, next.Site)
+	require.Empty(t, next.Facts)
+	require.Equal(t, []string{"前一轮", "NSAG 7.0.23.1 登录慢", m.Text}, next.Recent)
+	for _, row := range []ingress.Message{
+		{CreatedAt: 900}, {CreatedAt: 1000000}, {CreatedAt: 1200, Quoted: true, QuotedID: "other"},
+	} {
+		p = modelInput{}
+		p.remember(row, prior, &next)
+		require.Empty(t, p.Recent)
+	}
+}
+
+func TestOnlyCitedHandbookLinksAreDelivered(t *testing.T) {
+	b := &Handbook{ProductID: "gw", KBID: "library", Revision: "first"}
+	const target = "https://docs.example.org/upgrade"
+	resources := []ManualLink{{Title: "升级路线查询", URL: target, Text: "输入当前版本和目标版本，查升级路径。"}}
+	book, err := b.WithLinks(resources)
+	require.NoError(t, err)
+	tools := turnTools{service: &Service{cfg: Config{Handbook: book}}}
+	docs := tools.manualSearch(retrieval.Query{Query: "怎么查升级路线", ProductID: "gw", AllowedKBs: []string{"library"}, Purpose: "answer"})
+	require.Len(t, docs, 1)
+	require.True(t, docs[0].HasLink)
+	require.NotContains(t, docs[0].Text, target)
+	line, err := tools.manualAnswer(codex.AnswerItem{Kind: "guidance", Text: "先确认升级起止版本。", EvidenceIDs: []string{docs[0].ID}})
+	require.NoError(t, err)
+	require.Contains(t, line, target)
+	require.NotEqual(t, b.Revision, book.Revision)
+	for _, bad := range []string{"http://docs.example.org", "https://me:password@docs.example.org", "https://docs.example.org/?token=abc", "javascript:alert(1)", "https://docs.example.org/x\n@all"} {
+		resources[0].URL = bad
+		_, err = b.WithLinks(resources)
+		require.ErrorIs(t, err, ErrInput)
+	}
+}

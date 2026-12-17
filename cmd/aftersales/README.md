@@ -92,6 +92,25 @@ go test -mod=readonly ./internal/aftersales/... ./internal/agentruntime/codex ./
 go run -mod=readonly ./cmd/aftersales -sdk "$PWD/cmd/aftersales/node_modules/@openai/codex-sdk/dist/index.js"
 ```
 
+### 隔离比较手册全文与审核摘录
+
+用同一份离线产品中心副本、同一租户、相同输入回放两次。第一轮省略 `-manual`，只使用已发布资料。第二轮显式指定一个启用产品和它已绑定的通用答疑文档库。手册模式仅允许 D 组，读取该库草稿中的文档正文，可能包含未发布内容。它不会更改发布记录、常驻进程或群配置。
+
+以下示例使用腾讯 Token Plan。先在进程环境中设置 `WEKNORA_CODEX_MODEL`、`WEKNORA_CODEX_API_KEY`。只有允许向所选模型发送问题、图片及检出资料时才运行。
+
+```sh
+go run -mod=readonly ./cmd/aftersales \
+  -center-db /path/to/offline.sqlite -tenant 42 -group D \
+  -manual nsag:knowledge-base-id -input /path/to/questions.jsonl \
+  -provider tencent-token-plan \
+  -sdk "$PWD/cmd/aftersales/node_modules/@openai/codex-sdk/dist/index.js"
+```
+
+- 在单产品的 `room` 群里，服务会预取最多 6 个段落。检索按中文双字、技术标识和标题进行 BM25 排序，再用倒数排名融合不同查询。模型可通过产品知识工具继续检索。最近 10 分钟内同一会话的至多 3 条用户消息只帮助理解续问，不确认版本或授权转研。
+- 需要交付资料链接时，附加 `-manual-links /path/to/resources.json`。文件为人工核对的数组，例如 `[{"title":"部署手册","text":"部署前提和验证流程","url":"https://docs.example.org/install"}]`。检索仅提供标题、说明和引用编号。服务按被引用的条目补上地址，不访问这些网址。
+- 检索按文档标识区分同名文件，命中后补充同文档的相邻片段。若整篇和逐段脱敏的结果不一致，回放将跳过这篇文档。Git 同步只处理变更过的文件，验证新脱敏逻辑时请从同一提交重建独立副本。
+- 回放在收到手册答复后核对本轮引用、敏感信息及版本承诺。校验不能保证所有说明都与原文相符，仍要核验操作条件和结论。未使用工具或只查询手册和工单时，结构化回答出错至多再组织一次，使用新线程且关闭工具。转研等业务动作不会重放。腾讯手册模式固定推理档位为 `none`，与其他设置比较时应单列这一变量。
+
 ## 接入边界与迁移
 
 - `internal/aftersales` 的 `Receive`、`Process`、`Deliver` 分别负责事务收件、领取执行和单次投递。运行时依赖独立密钥、固定的频道绑定和资料快照。多个实例须共享密钥并在产品、知识、回图、模型或策略发生变化时更换快照标识。只有已受理的纯追问才可能续接线程。工具调用之后默认使用干净线程。投递结果未知时不自动重发。

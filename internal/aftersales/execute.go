@@ -86,14 +86,16 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				return output{Body: body, Snapshot: s.cfg.Snapshot}, nil
 			}
 		}
-		p.Previous = p.match(m, prior)
+		// A failed delivery may leave an older extract available for repeat.
+		// Only the immediately preceding accepted guidance can take feedback.
+		if prior.Question != nil || prior.AcceptedSeq == t.Seq-1 {
+			p.Previous = p.match(m, prior)
+		}
 	}
 	if s.cfg.Runtime == nil {
 		return output{}, ErrRuntime
 	}
-	if p.Previous != nil {
-		next.CaseID, next.Original = prior.CaseID, prior.Original
-		next.Facts = append(prior.Facts, m.Text)
+	if p.Previous != nil && prior.Question != nil && len(m.Images) == 0 {
 		if prior.Instance == s.instance {
 			request.ThreadID = prior.ThreadID
 		}
@@ -124,6 +126,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 	}
 	imageText := map[string]string{}
+	identifiedImages := 0
 	for _, pic := range next.Pictures {
 		if pic.Text == "" {
 			continue
@@ -133,13 +136,21 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			continue
 		}
 		rows := catalog.Observe(s.cfg.Products, pic.Text, pic.ObjectRef, m.CreatedAt)
+		if len(rows) > 0 {
+			identifiedImages++
+		}
+		if p.Previous != nil && p.differentProduct(prior.Site, rows, pic.Text) {
+			p.Previous = nil
+		}
 		for i := range rows {
 			rows[i].ObjectRef = pic.ObjectRef
 		}
 		next.Site = next.Site.Merge(rows)
 	}
 	if p.Previous != nil {
-		if len(next.Site) == 0 && versionAnswer.MatchString(strings.TrimSpace(m.Text)) && (len(prior.Site) == 1 || prior.PendingVersion != nil) && (prior.Question.Field == "version" || prior.Question.Field == "product_version") {
+		next.CaseID, next.Original = prior.CaseID, prior.Original
+		next.Facts = append(prior.Facts, m.Text)
+		if prior.Question != nil && len(next.Site) == 0 && versionAnswer.MatchString(strings.TrimSpace(m.Text)) && (len(prior.Site) == 1 || prior.PendingVersion != nil) && (prior.Question.Field == "version" || prior.Question.Field == "product_version") {
 			var old catalog.Observation
 			if prior.PendingVersion != nil {
 				var err error
@@ -157,7 +168,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			next.Site = catalog.Observations{old}
 		}
 		base := prior.Site
-		if selected := p.Previous.Selected; selected != nil && selected.ImageNo > 0 {
+		if identifiedImages < len(m.Images) {
+			// A missing or unidentified screenshot can continue the question,
+			// but cannot confirm the previous device or its version.
+			base = nil
+		} else if selected := p.Previous.Selected; selected != nil && selected.ImageNo > 0 {
 			base = nil
 			for _, o := range prior.Site {
 				if o.Source != o.ObjectRef || o.ObjectRef == selected.ObjectRef {
@@ -169,6 +184,25 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	next.Site.Annotate(s.cfg.Products)
 	p.Site = next.Site
+	tools := turnTools{caseID: next.CaseID, renew: renew, imageText: imageText, site: next.Site, answers: next.Facts, previousUsage: p.PreviousUsage, facts: make(map[string]fact), service: s, turn: t, question: next.Original, evidence: make(map[string]citation)}
+	// Only prefetch for a single, unambiguous product in its own service group.
+	if h := s.cfg.Handbook; h != nil && len(p.Products) == 1 && p.Products[0].ID == h.ProductID && slices.Contains(p.Defaults, h.ProductID) {
+		// Never bring a previous thread's H identifiers into a new retrieval.
+		request.ThreadID = ""
+		if prior.Revision != t.BindingRevision || prior.Snapshot != s.cfg.Snapshot || p.differentProduct(prior.Site, p.Site, m.Text) {
+			prior = conversation{}
+		}
+		p.remember(m, prior, &next)
+		if o, err := p.Site.Resolve(catalog.Selection{ProductID: h.ProductID}); err == nil {
+			q := tools.knowledgeQuery(o, "answer", m.Text)
+			if p.Previous == nil && len(p.Recent) > 0 {
+				q.OriginalQuestion = strings.Join(p.Recent, " ")
+			}
+			p.Manual = tools.manualSearch(q)
+		}
+	}
+	request.Handbook = s.cfg.Handbook != nil
+	p.IssueLookup = request.Handbook && s.cfg.ReadIssues != nil
 	prompt, err := json.Marshal(p)
 	if err != nil {
 		return output{}, err
@@ -182,13 +216,24 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if err := s.current(ctx, t); err != nil {
 		return output{}, err
 	}
-	tools := turnTools{caseID: next.CaseID, renew: renew, imageText: imageText, site: next.Site, answers: next.Facts, previousUsage: p.PreviousUsage, facts: make(map[string]fact), service: s, turn: t, question: next.Original, evidence: make(map[string]citation)}
 	closeTools, err := tools.start(ctx, &request)
 	if err != nil {
 		return output{}, err
 	}
 	defer closeTools()
 	res, err := s.cfg.Runtime.Run(ctx, request)
+	if request.Handbook && ctx.Err() == nil && tools.needsManualRepair(&p, res, err) {
+		if e := s.current(ctx, t); e != nil {
+			return output{}, e
+		}
+		retry, e := json.Marshal(p)
+		if e != nil {
+			return output{}, e
+		}
+		request.Prompt = string(retry)
+		request.ThreadID, request.MCP, request.Repair = "", nil, true
+		res, err = s.cfg.Runtime.Run(ctx, request)
+	}
 	if err != nil {
 		return output{}, err
 	}
@@ -236,6 +281,22 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			continue
 		}
 		if item.Kind == "guidance" {
+			if s.cfg.Handbook != nil && len(item.EvidenceIDs) > 0 && strings.HasPrefix(item.EvidenceIDs[0], "H") {
+				line, err := tools.manualAnswer(item)
+				if err != nil {
+					return output{}, err
+				}
+				if compatibility {
+					return output{}, ErrUnverified
+				}
+				if !awaitingScope {
+					lines = append(lines, line)
+					for _, id := range item.EvidenceIDs {
+						used[id] = true
+					}
+				}
+				continue
+			}
 			// A reviewed excerpt may explain an independent operation, but
 			// cannot override a version or compatibility decision.
 			for _, id := range item.EvidenceIDs {
@@ -253,7 +314,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				if awaitingScope {
 					continue
 				}
-				if checkClaims && (claimText.MatchString(c.item.Title+" "+c.item.Excerpt) ||
+				if checkClaims && (reviewedClaim(c.item.Title, c.item.Excerpt) ||
 					compatibility && !operationText.MatchString(c.item.Excerpt)) {
 					suppressed = true
 					continue
@@ -274,7 +335,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if strings.ContainsAny(item.Question, "〔〕") || strings.Contains(item.Question, " · 提交 ") {
 			return output{}, ErrUnverified
 		}
-		if checkClaims && claimText.MatchString(item.Question) {
+		if checkClaims && claimText.MatchString(requestPrefix.ReplaceAllString(item.Question, "")) {
 			// An asserted result embedded in a follow-up is still a claim.
 			suppressed = true
 			continue
@@ -325,10 +386,35 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	return out, nil
 }
 
+const symptom = `(?:无法登录|服务不可用)`
+
 var (
-	claimText     = regexp.MustCompile(`(?i)兼容|支持|适配|可用|不可用|能否|可以?登录|无法登录|允许登录|已修复|已解决|已知缺陷|compatib|support(ed|s)?\b`)
+	claimText = regexp.MustCompile(`(?i)兼容|支持|适配|可用|能否|已(?:经)?(?:修复|解决)|已知缺陷|compatib|support(ed|s)?\b` +
+		`|(?:可以?|能够?|无法|允许|禁止)\s*(?:(?:使用|用|通过|以)[^，。；！？,;!?\n]+)?(?:正常|直接)?登录` +
+		`|版本号?(?:是|为)\s*v?\d+\.\d+`)
 	operationText = regexp.MustCompile(`点击|选择|打开|进入|导入|导出|查看|检查|核对|对比|下载|上传|填写|保存`)
+	requestPrefix = regexp.MustCompile(`^\s*(?:请问[，,\s]*)?[您你]?能否\s*(?:补充|提供|上传|发来|补发)`)
+	releaseScope  = regexp.MustCompile(`(?i)(?:版本|升级|降级|\d+\.(?:\d+|x))[^，。；！？,;!?\n]*` + symptom)
+	faultTitle    = regexp.MustCompile(`(?:^|[\s：:·/（【_-])(?:用户|客户端)?` + symptom)
+	faultContext  = regexp.MustCompile(`(?:(?:如果|若|当)(?:用户)?|提示|报错|出现)[:：]?\s*[“「"]?` + symptom +
+		`|` + symptom + `(?:[”」"]?时|问题|故障|排查)`)
 )
+
+// Only reviewed steps may describe a symptom. Remove just its label from
+// the check so a second claim in the same sentence still requires proof.
+func reviewedClaim(title, excerpt string) bool {
+	if operationText.MatchString(excerpt) {
+		title = strings.ReplaceAll(title, "售后支持", "")
+		if !releaseScope.MatchString(title) {
+			title = faultContext.ReplaceAllString(title, "")
+			title = faultTitle.ReplaceAllString(title, "")
+		}
+		if !releaseScope.MatchString(excerpt) {
+			excerpt = faultContext.ReplaceAllString(excerpt, "")
+		}
+	}
+	return claimText.MatchString(title) || claimText.MatchString(excerpt)
+}
 
 func (s *Service) products() []retrieval.ProductInfo {
 	if len(s.cfg.Products) == 0 {

@@ -28,6 +28,8 @@ type Endpoint struct {
 }
 
 type Input struct {
+	Handbook bool      `json:"handbook,omitempty"`
+	Repair   bool      `json:"repair,omitempty"`
 	Prompt   string    `json:"prompt"`
 	ThreadID string    `json:"thread_id,omitempty"`
 	Images   []string  `json:"images,omitempty"` // platform-owned paths, in input order

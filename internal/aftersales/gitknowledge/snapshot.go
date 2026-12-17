@@ -137,7 +137,7 @@ func readChanges(ctx context.Context, repo string, files []file, apply func(file
 				continue
 			}
 			// Redact *before* chunking so multi-line credentials cannot straddle chunks.
-			body := privacy.Text(utils.CleanMarkdown(chunker.NormalizeLineEndings(string(raw))))
+			body := privacy.ManualText(utils.CleanMarkdown(chunker.NormalizeLineEndings(string(raw))))
 			body = privateAddress.ReplaceAllString(body, types.RedactedMemoryPlaceholder)
 			if strings.TrimSpace(strings.ReplaceAll(body, types.RedactedMemoryPlaceholder, "")) == "" {
 				continue

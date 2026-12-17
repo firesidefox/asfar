@@ -33,6 +33,10 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 		return mcp.NewToolResultError("工单不可用或设备不明确"), nil
 	}
 	q := IssueQuery{ProductID: product.ID, Version: o.Version}
+	sanitize := privacy.Text
+	if h := tools.service.cfg.Handbook; h != nil && h.ProductID == product.ID {
+		sanitize = privacy.ManualText
+	}
 	var project string
 	if req.Params.Name == "get_issue" {
 		project, q.ID, _ = strings.Cut(req.GetString("issue_id", ""), "/")
@@ -40,7 +44,7 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 			return mcp.NewToolResultError("工单标识无效"), nil
 		}
 	} else {
-		q.Query = privacy.Text(strings.TrimSpace(req.GetString("query", "")))
+		q.Query = sanitize(strings.TrimSpace(req.GetString("query", "")))
 		if q.Query == "" || len(q.Query) > 4096 {
 			return mcp.NewToolResultError("请指定检索内容"), nil
 		}
@@ -60,9 +64,16 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 				continue
 			}
 			item.ID = r.Ref + "/" + item.ID
-			item.Summary = privacy.Text(item.Summary)
+			item.Summary = sanitize(item.Summary)
 			if q.ID != "" {
-				item.Details = privacy.Text(item.Details)
+				item.Details = sanitize(item.Details)
+				if h := tools.service.cfg.Handbook; h != nil && h.ProductID == product.ID && item.Verified && len(item.Details)+len(item.Summary) <= 4096 {
+					tools.mu.Lock()
+					if len(tools.history) < 5 {
+						tools.history = append(tools.history, item)
+					}
+					tools.mu.Unlock()
+				}
 				return toolJSON(item)
 			}
 			item.Details = ""

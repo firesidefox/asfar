@@ -12,6 +12,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/center"
 	"github.com/Tencent/WeKnora/internal/aftersales/publication"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/database"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
@@ -19,6 +20,26 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
+
+func TestManualChunkPrivacy(t *testing.T) {
+	for _, parts := range [][]string{
+		{"密码：", "VerySecret"},
+		{"密钥对值=Very", "Secret"},
+		{"Access token:", "VerySecret"},
+		{"-----BEGIN PRIVATE KEY-----\n", "VerySecret", "\n-----END PRIVATE KEY-----"},
+	} {
+		var items []retrieval.Item
+		for _, part := range parts {
+			items = append(items, retrieval.Item{DocumentID: "A", Kind: "document", Content: part})
+		}
+		items = append(items, retrieval.Item{DocumentID: "B", Kind: "document", Content: "密码机诊断日志"})
+		sanitizeManual(items)
+		for _, item := range items {
+			require.NotContains(t, item.Content, "Secret")
+		}
+		require.Equal(t, "密码机诊断日志", items[len(items)-1].Content)
+	}
+}
 
 func TestReplayCenterSnapshot(t *testing.T) {
 	requireNode(t)
@@ -71,6 +92,14 @@ func TestReplayCenterSnapshot(t *testing.T) {
 	require.Contains(t, out.String(), "在离线维护页导出诊断日志")
 	require.Contains(t, out.String(), "独立副本手册")
 	require.NotContains(t, out.String(), "示例手册")
+	for _, manual := range []string{"other:manual", "nsag:unknown", "manual"} {
+		out.Reset()
+		require.Error(t, run(t.Context(), append(args, "-manual", manual), strings.NewReader(row), &out))
+		require.Empty(t, out.String())
+	}
+	out.Reset()
+	require.NoError(t, run(t.Context(), append(args, "-manual", "nsag:manual"), strings.NewReader(row), &out))
+	require.Contains(t, out.String(), "独立副本手册")
 	// Group B uses only Wiki, so this document must disappear.
 	out.Reset()
 	require.NoError(t, run(t.Context(), append(args, "-group", "B"), strings.NewReader(row), &out))

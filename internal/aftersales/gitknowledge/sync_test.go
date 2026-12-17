@@ -93,7 +93,7 @@ func TestIncrementalSync(t *testing.T) {
 	}
 	f.write("00_产品事实/binary.md", "bin\x00ary")
 	f.write("10_现场支持/empty.md", "   ")
-	f.write(manual, "# 诊断向导\n操作：旧版诊断。\n密码=never-show\nhttps://invalid.test/never-show\n192.168.100.8\n")
+	f.write(manual, "# 诊断向导\n操作：旧版诊断。\n检查密码机连接。\n密码=never-show\nhttps://invalid.test/never-show\n192.168.100.8\n")
 	const support = "10_现场支持/诊断.md"
 	f.write(support, "旧名手册里的售后资料")
 	require.NoError(t, os.Symlink("../20_研发工作/private.md", filepath.Join(f.work, "10_现场支持/link.md")))
@@ -106,6 +106,7 @@ func TestIncrementalSync(t *testing.T) {
 	require.Equal(t, f.git("rev-parse", sha+":"+manual), first.Blobs[manual])
 	id := first.Paths[manual]
 	doc := f.document(id)
+	require.Contains(t, string(doc.Metadata), "密码机连接")
 	require.Contains(t, string(doc.CustomMetadata), sha)
 	require.Contains(t, string(doc.CustomMetadata), manual)
 	require.Contains(t, string(doc.CustomMetadata), first.Blobs[manual])

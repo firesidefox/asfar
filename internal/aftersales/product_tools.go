@@ -28,7 +28,11 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 		srv.AddTool(mcp.NewTool(name, args...), tools.call)
 	}
 	version := mcp.WithString("version")
-	add("search_product_knowledge", "在该产品已审核资料中查证。仅 evidence 可引用。省略版本参数仍使用本对象已确认的版本。", version, mcp.WithString("query"), mcp.WithString("purpose", mcp.Enum("answer", "identify")), mcp.WithString("image_ref"))
+	description := "在该产品已审核资料中查证。仅 evidence 可引用。省略版本参数仍使用本对象已确认的版本。"
+	if tools.service.cfg.Handbook != nil {
+		description = "用产品关键词、错误原文或字段名查询手册 manual 和审核摘录 evidence。只引用直接相关且适用的证据。"
+	}
+	add("search_product_knowledge", description, version, mcp.WithString("query"), mcp.WithString("purpose", mcp.Enum("answer", "identify")), mcp.WithString("image_ref"))
 	if len(tools.service.cfg.Products) == 0 {
 		return
 	}

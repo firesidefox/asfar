@@ -1,0 +1,192 @@
+package aftersales
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+)
+
+// Handbook enables synthesis from one explicitly selected, immutable manual.
+// The caller owns the authorised text and its revision. A normal KB binding
+// alone does not opt an agent in to full-text access or generated answers.
+type Handbook struct {
+	ProductID, KBID, Revision string
+	Index                     *retrieval.PassageIndex
+	links                     map[string]string
+	directory                 *retrieval.PassageIndex
+}
+
+// ManualLink is an operator-selected delivery resource. The model sees
+// the description and an opaque citation, never the delivery address.
+type ManualLink struct {
+	Title string `json:"title"`
+	URL   string `json:"url"`
+	Text  string `json:"text"`
+}
+
+func (b Handbook) WithLinks(links []ManualLink) (*Handbook, error) {
+	b.links = map[string]string{}
+	var entries []retrieval.Passage
+	for i, l := range links {
+		u, err := url.Parse(l.URL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" ||
+			strings.ContainsAny(l.URL, "@\n\r\t ") || l.Title == "" || privacy.Text(l.Title) != l.Title ||
+			(u.RawQuery != "" && u.RawQuery != "utm_scene=team_space") {
+			return nil, ErrInput
+		}
+		key := fmt.Sprintf("link:%d", i)
+		b.links[key] = l.URL
+		entries = append(entries, retrieval.Passage{ID: key, Title: l.Title, Text: privacy.Text(l.Text)})
+	}
+	raw, _ := json.Marshal(links)
+	b.Revision += fmt.Sprintf("/%x", sha256.Sum256(raw))
+	b.directory = retrieval.NewPassageIndex(entries)
+	return &b, nil
+}
+
+type manualSection struct {
+	ID      string `json:"evidence_id"`
+	Title   string `json:"title"`
+	Text    string `json:"passage"`
+	HasLink bool   `json:"has_link,omitempty"`
+	link    string
+}
+
+func (tools *turnTools) manualSearch(q retrieval.Query) []manualSection {
+	b := tools.service.cfg.Handbook
+	if b == nil || q.Purpose != "answer" || q.ProductID != b.ProductID || !slices.Contains(q.AllowedKBs, b.KBID) {
+		return nil
+	}
+	queries := []string{q.Query}
+	// An explicit lookup should be able to leave the original topic.
+	// Otherwise a query rewrite returns the same preloaded hits again.
+	if !tools.called {
+		queries = append(queries, q.OriginalQuestion, strings.Join(tools.answers, " "))
+	}
+	hits := b.Index.Search(queries, 6)
+	hits = append(hits, b.directory.Search(queries, 2)...)
+	if tools.manualRefs == nil {
+		tools.manualRefs = map[string]manualSection{}
+	}
+	var out []manualSection
+	for _, hit := range hits {
+		ref, found := tools.manualRefs[hit.ID]
+		if !found {
+			link := b.links[hit.ID]
+			ref = manualSection{ID: fmt.Sprintf("H%d", len(tools.manualRefs)+1), Title: hit.Title, Text: hit.Text, HasLink: link != "", link: link}
+			tools.manualRefs[hit.ID] = ref
+		}
+		out = append(out, ref)
+	}
+	return out
+}
+
+var fabricatedReceipt = regexp.MustCompile(`(?:已经|已|正在)(?:为您|帮您)?(?:通知|转交|提交|登记|转研|联系研发|安排研发)|〔|〕| · 提交 |@`)
+var releaseClaim = regexp.MustCompile(`(?i)兼容|适配|(?:已|现|开始|不再|正式|首次)支持|已(?:经)?(?:修复|解决)|已知缺陷|(?:版本|升级|[0-9]+\.[0-9]+)[^，。；！？\n]*(?:支持|可用|(?:可以?|能够?|无法|允许|禁止)[^，。；！？\n]*登录)|compatib|supported\b`)
+
+// Repair only a malformed draft, using the same turn's read-only results.
+// Never repeat an action, reuse the draft or let the second call use tools.
+func (tools *turnTools) needsManualRepair(p *modelInput, r codex.Result, err error) bool {
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	if tools.otherCall || len(tools.manualRefs) == 0 || len(tools.manualRefs) > 24 || len(r.Escalations) != 0 {
+		return false
+	}
+	repair := errors.Is(err, codex.ErrResult)
+	if err == nil {
+		for _, item := range r.AnswerItems {
+			if item.Kind != "guidance" {
+				continue
+			}
+			if _, e := tools.manualAnswer(item); e != nil && !tools.publishedReferences(item) {
+				repair = true
+			}
+		}
+	}
+	if !repair {
+		return false
+	}
+	p.IssueLookup = false
+	p.History = slices.Clone(tools.history)
+	for _, ref := range tools.manualRefs {
+		if !slices.ContainsFunc(p.Manual, func(m manualSection) bool { return m.ID == ref.ID }) {
+			p.Manual = append(p.Manual, ref)
+		}
+	}
+	slices.SortStableFunc(p.Manual, func(a, b manualSection) int {
+		if len(a.ID) != len(b.ID) {
+			return len(a.ID) - len(b.ID)
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return true
+}
+
+func (tools *turnTools) publishedReferences(item codex.AnswerItem) bool {
+	for _, id := range item.EvidenceIDs {
+		if _, ok := tools.evidence[id]; !ok {
+			return false
+		}
+	}
+	return len(item.EvidenceIDs) > 0
+}
+
+// Only explicitly provisioned manual references can authorize a synthesis.
+// Regular publications, source locations and compatibility facts retain
+// their existing, separate rendering paths.
+func (tools *turnTools) manualAnswer(item codex.AnswerItem) (string, error) {
+	text := strings.TrimSpace(item.Text)
+	if len(item.EvidenceIDs) == 0 || len(tools.manualRefs) == 0 || text == "" || utf8.RuneCountInString(text) > 3000 {
+		return "", fmt.Errorf("%w: invalid manual response shape", ErrUnverified)
+	}
+	if fabricatedReceipt.MatchString(text) || privacy.ManualText(text) != text {
+		return "", fmt.Errorf("%w: manual response contains restricted text", ErrUnverified)
+	}
+	var names []string
+	var evidence []string
+	var links []string
+	for _, id := range item.EvidenceIDs {
+		var title string
+		for _, s := range tools.manualRefs {
+			if s.ID == id {
+				title = s.Title
+				evidence = append(evidence, s.Text)
+				if s.HasLink && !slices.Contains(links, s.link) {
+					links = append(links, s.link)
+				}
+				break
+			}
+		}
+		if title == "" {
+			return "", fmt.Errorf("%w: unknown manual citation", ErrUnverified)
+		}
+		if !slices.Contains(names, title) {
+			names = append(names, title)
+		}
+	}
+	// A paraphrase must not create a release commitment. Require the
+	// complete sentence from a cited passage, including any conditions.
+	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。！？\n", r) }) {
+		if releaseClaim.MatchString(sentence) && !slices.ContainsFunc(evidence, func(raw string) bool {
+			// Keep question marks. A heading that asks about a release
+			// cannot substantiate the corresponding declarative answer.
+			return slices.ContainsFunc(strings.FieldsFunc(raw, func(r rune) bool { return strings.ContainsRune("。！\n", r) }), func(line string) bool { return strings.TrimSpace(line) == strings.TrimSpace(sentence) })
+		}) {
+			return "", fmt.Errorf("%w: unverified release statement", ErrUnverified)
+		}
+	}
+	if len(links) > 0 {
+		text += "\n" + strings.Join(links, "\n")
+	}
+	return text + "〔" + tools.service.cfg.Handbook.ProductID + " · " + strings.Join(names, "、") + "〕", nil
+}

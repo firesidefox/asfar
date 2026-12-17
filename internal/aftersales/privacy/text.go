@@ -5,6 +5,9 @@ package privacy
 
 import (
 	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -24,10 +27,59 @@ var sensitive = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}`),
 }
 
-func Text(s string) string {
+func stripValues(s string) string {
 	for _, p := range sensitive {
 		s = p.ReplaceAllString(s, types.RedactedMemoryPlaceholder)
 	}
-	out, _ := types.RedactSensitive(s)
+	return s
+}
+
+func Text(s string) string {
+	out, _ := types.RedactSensitive(stripValues(s))
 	return out
+}
+
+const noun = `密码(?:机|策略|设备|安全|登录|算法)|口令(?:登录|认证)|密钥(?:交换|协商|管理|长度|对)`
+
+var technicalTerm = regexp.MustCompile(noun)
+var diagnosticName = regexp.MustCompile(`\b(?:ERR_(?:SSL|CERT|HTTP2|CONNECTION)|SSL_ERROR|SEC_ERROR|NS_ERROR)(?:_[A-Z0-9]{1,16}){2,10}\b`)
+var technicalAssignment = regexp.MustCompile(`(?i)(?:` + noun + `)[*_\s]*(?:的?(?:值|内容|pin|密码|口令|密钥|秘钥))?[*_\s]*[:=：＝是为]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;，。、；]+)`)
+
+// ManualText preserves technical nouns in product manuals. The general
+// memory filter also treats unlabelled Chinese password values as secrets.
+// Break only known nouns before that filter, leaving assignments, URLs,
+// credential prefixes and adjacent values subject to the normal checks.
+func ManualText(s string) string {
+	// A technical assignment can start with a PEM header or Bearer.
+	// Strip the complete value before consuming its first word.
+	s = technicalAssignment.ReplaceAllString(stripValues(s), types.RedactedMemoryPlaceholder)
+	const marker = "\uE000"
+	if strings.Contains(s, marker) {
+		return Text(s)
+	}
+	// Uppercase diagnostic names may exceed the generic opaque token limit.
+	// Always remove labelled credentials before treating a name as public.
+	s = diagnosticName.ReplaceAllStringFunc(s, func(name string) string {
+		return strings.ReplaceAll(name, "_", "_"+marker)
+	})
+	var b strings.Builder
+	start := 0
+	for _, m := range technicalTerm.FindAllStringIndex(s, -1) {
+		tail := strings.TrimLeftFunc(s[m[1]:], unicode.IsSpace)
+		r, _ := utf8.DecodeRuneInString(tail)
+		if tail != "" && (strings.ContainsRune(":=：＝是为", r) || !unicode.Is(unicode.Han, r) && !unicode.IsPunct(r)) {
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(s[m[0]:])
+		end := m[0] + size
+		b.WriteString(s[start:end])
+		b.WriteString(marker)
+		start = end
+	}
+	if start > 0 {
+		b.WriteString(s[start:])
+		s = b.String()
+	}
+	out, _ := types.RedactSensitive(s)
+	return strings.ReplaceAll(out, marker, "")
 }

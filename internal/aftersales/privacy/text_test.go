@@ -30,3 +30,30 @@ func TestLabelledAddressAndFirmware(t *testing.T) {
 	require.NotContains(t, result, "10.0.0.8")
 	require.Contains(t, result, "版本 7.0.29.2")
 }
+
+func TestTechnicalTermsAreNotCredentialValues(t *testing.T) {
+	const terms = "密码机连接失败，检查密码策略、口令登录和密钥协商。"
+	require.Equal(t, terms, privacy.ManualText(terms))
+	for _, input := range []string{
+		"密码机口令=VerySecret", "口令登录，密码VerySecret", "密码策略\n密码:VerySecret", "密钥交换，密钥为VerySecret",
+		"密码=密码机VerySecret", "密码机VerySecret", "密码机=VerySecret",
+		"密钥对值=VerySecret", "**密钥对**=VerySecret", "密码机PIN: VerySecret", "密码机口令为VerySecret",
+		"密钥对内容：VerySecret", "密钥对的值是 VerySecret", "密码机 PIN = VerySecret", "密钥对 **= VerySecret",
+		"密码机 https://example.org/VerySecret", "密码机 sk-VerySecret000000000",
+		"密钥对内容=-----BEGIN PRIVATE KEY-----\nVerySecret\n-----END PRIVATE KEY-----",
+		"密码机=Bearer VerySecret", "密码设备口令: Basic VerySecret",
+	} {
+		require.NotContains(t, privacy.ManualText(input), "VerySecret", input)
+	}
+	require.NotContains(t, privacy.Text("密码机连接失败"), "密码机")
+}
+
+func TestManualDistinguishesBrowserDiagnosticsFromLongOpaqueValues(t *testing.T) {
+	const code = "ERR_SSL_HANDSHAKE_NO_MATCHING_CERTIFICATE_FOUND"
+	require.Equal(t, code, privacy.ManualText(code))
+	for _, text := range []string{"Bearer " + code, "token=" + code, "密码：" + code, "https://example.org/" + code,
+		"ERR_SSL_123456789AAAAAAAAAAAAAAAAAAAAAAAAAAA", "ERR_SSL_NO_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} {
+		require.Contains(t, privacy.ManualText(text), "【已隐藏】")
+		require.NotContains(t, privacy.ManualText(text), code)
+	}
+}

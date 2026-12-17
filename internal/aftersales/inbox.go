@@ -34,7 +34,11 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 	if m.Command != "" && m.Command != "/new" && m.Command != "/clear" && m.Command != "/stop" {
 		return Receipt{}, ErrInput
 	}
-	m.Text = privacy.Text(m.Text)
+	if s.cfg.Handbook != nil {
+		m.Text = privacy.ManualText(m.Text)
+	} else {
+		m.Text = privacy.Text(m.Text)
+	}
 	m.QuotedText, m.QuotedImages = "", nil
 	in := input{Message: m, Webhook: m.Webhook, Expiry: m.WebhookExpiry}
 	for _, im := range m.Images {

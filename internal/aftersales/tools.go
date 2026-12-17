@@ -35,8 +35,11 @@ type turnTools struct {
 	question      string
 	mu            sync.Mutex
 	called        bool
+	otherCall     bool
+	history       []Issue
 	evidence      map[string]citation
 	evidenceRefs  map[string]string
+	manualRefs    map[string]manualSection
 	sources       map[string]sourceEvidence
 	sourceCalls   int
 }
@@ -114,6 +117,11 @@ func (tools *turnTools) call(ctx context.Context, req mcp.CallToolRequest) (*mcp
 func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	tools.mu.Lock()
 	tools.called = true
+	switch req.Params.Name {
+	case "search_issues", "get_issue", "search_product_knowledge":
+	default:
+		tools.otherCall = true
+	}
 	tools.mu.Unlock()
 	s := tools.service
 	engine := s.cfg.Knowledge
@@ -149,7 +157,11 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			}
 		}
 		selected := selection(req, "")
-		query := privacy.Text(strings.TrimSpace(req.GetString("query", "")))
+		sanitize := privacy.Text
+		if h := s.cfg.Handbook; h != nil && h.ProductID == product {
+			sanitize = privacy.ManualText
+		}
+		query := sanitize(strings.TrimSpace(req.GetString("query", "")))
 		if ref := req.GetString("image_ref", ""); ref != "" {
 			label, ok := tools.imageText[ref]
 			if !ok || selected.ObjectRef != "" && selected.ObjectRef != ref {
@@ -168,7 +180,8 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		if query == "" || len(query) > 4096 {
 			return mcp.NewToolResultError("请指定检索内容"), nil
 		}
-		result, err := engine.Search(ctx, tools.knowledgeQuery(observed, req.GetString("purpose", "answer"), query))
+		q := tools.knowledgeQuery(observed, req.GetString("purpose", "answer"), query)
+		result, err := engine.Search(ctx, q)
 		if err != nil || s.current(ctx, tools.turn) != nil {
 			return mcp.NewToolResultError("产品或资料不可用"), nil
 		}
@@ -201,7 +214,8 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		return toolJSON(struct {
 			retrieval.Result
 			Images map[string][]string `json:"images_by_evidence,omitempty"`
-		}{result, images})
+			Manual []manualSection     `json:"manual,omitempty"`
+		}{result, images, tools.manualSearch(q)})
 	}
 	return tools.product(ctx, req)
 }

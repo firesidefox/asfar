@@ -62,6 +62,7 @@ type Config struct {
 	// Include its revision in the same snapshot checked before delivery.
 	ResolveRuntime func(context.Context) (Runtime, string, error)
 	Knowledge      *retrieval.Engine
+	Handbook       *Handbook
 	// ProductDB uses live tenant publications. Products + Knowledge provide
 	// the self-contained alternative for isolated, reproducible replays.
 	ProductDB   *gorm.DB
@@ -99,6 +100,14 @@ func New(c Config) (*Service, error) {
 	c.Key = append([]byte(nil), c.Key...)
 	if c.ProductDB != nil && (c.Knowledge != nil || len(c.Products) != 0) {
 		return nil, ErrInput
+	}
+	if c.Handbook != nil {
+		h := *c.Handbook
+		if c.Knowledge == nil || h.Revision == "" || h.Index == nil || h.ProductID == "" || h.KBID == "" {
+			return nil, ErrInput
+		}
+		c.Handbook = &h
+		c.Snapshot += fmt.Sprintf("/manual/%x", sha256.Sum256([]byte(h.ProductID+"\x00"+h.KBID+"\x00"+h.Revision)))
 	}
 	if len(c.Products) > 0 {
 		raw, err := json.Marshal(c.Products)

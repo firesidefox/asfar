@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
@@ -76,11 +77,23 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 	group := flags.String("group", "D", "检索试验组 A、B、C 或 D")
 	input := flags.String("input", "", "脱敏钉钉 Stream JSONL，使用 - 从标准输入读取")
 	sdk := flags.String("sdk", "", "可选的真实 Codex SDK 绝对路径，会向模型发送数据，需设置 WEKNORA_CODEX_API_KEY 和 WEKNORA_CODEX_MODEL")
+	manual := flags.String("manual", "", "仅回放，明确授权将指定文档库全文供模型查阅，格式 产品ID:知识库ID。不会修改线上发布。")
+	links := flags.String("manual-links", "", "仅配合 -manual，已核对的可交付资料 JSON 数组")
+	provider := flags.String("provider", "", "仅配合真实 SDK，留空使用默认服务，腾讯混元填 tencent-token-plan")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return errors.New("请使用 -input 指定回放文件")
+	}
+	if *manual != "" && (*centerPath == "" || *group != "D") {
+		return errors.New("-manual 只用于 D 组的独立产品中心副本")
+	}
+	if *links != "" && *manual == "" {
+		return errors.New("-manual-links 需指定手册")
+	}
+	if *provider != "" && (*sdk == "" || *provider != "tencent-token-plan") {
+		return errors.New("请检查 -provider 和 -sdk")
 	}
 	app := aftersales.Config{
 		Binding:    aftersales.Binding{TenantID: 1, ChannelID: "channel", BotID: "bot", AgentID: "agent", Revision: 1, Connection: 1},
@@ -106,6 +119,23 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 			return errors.New("无法加载产品档案，请检查租户和产品中心数据库结构")
 		}
 		app.ProductDB, app.Binding.TenantID, app.Snapshot = db, *tenant, "center"
+		if *manual != "" {
+			product, kb, _ := strings.Cut(*manual, ":")
+			if err := attachManual(ctx, &app, product, kb); err != nil {
+				return err
+			}
+			if *links != "" {
+				var resources []aftersales.ManualLink
+				raw, err := os.ReadFile(*links)
+				if err != nil || json.Unmarshal(raw, &resources) != nil {
+					return errors.New("无法读取已审核的资料入口")
+				}
+				app.Handbook, err = app.Handbook.WithLinks(resources)
+				if err != nil {
+					return err
+				}
+			}
+		}
 	} else {
 		if *tenant != 0 {
 			return errors.New("-tenant 仅与 -center-db 一起使用")
@@ -148,6 +178,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 		}
 	} else {
 		cfg.Model, cfg.APIKey = os.Getenv("WEKNORA_CODEX_MODEL"), os.Getenv("WEKNORA_CODEX_API_KEY")
+		cfg.Provider = *provider
 	}
 	rt, err := codex.New(cfg)
 	if err != nil {
