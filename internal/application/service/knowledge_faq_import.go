@@ -50,6 +50,9 @@ func (s *knowledgeService) UpsertFAQEntries(ctx context.Context,
 	}
 
 	tenantID := ctx.Value(types.TenantIDContextKey).(uint64)
+	if _, err := s.checkSupportFAQImport(ctx, tenantID, kb.ID, payload.Mode, payload.Entries); err != nil {
+		return "", err
+	}
 
 	// 使用传入的TaskID，如果没传则生成增强的TaskID。
 	// 客户端传入的 task_id 会进文件名和 Redis key，必须是无路径分隔符的标识符。
@@ -1460,6 +1463,9 @@ func (s *knowledgeService) executeFAQImport(ctx context.Context, taskID string, 
 		}
 
 		if len(mergeOps) > 0 {
+			if payload.Mode == faqInsertOnly {
+				return werrors.NewConflictError("售后 FAQ 在导入期间发生变化，请重新核对版本及问法")
+			}
 			mergedCount, mergeErr := s.executeFAQMergeOperations(ctx, taskID, kb, faqKnowledge, embeddingModel, indexMode, mergeOps, progress)
 			if mergeErr != nil {
 				return fmt.Errorf("failed to execute merge operations: %w", mergeErr)
@@ -2361,6 +2367,32 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 	// 检查是否已有验证结果（用于重试时跳过验证）
 	// 注意：必须在保存新 progress 之前查询，否则会被覆盖
 	existingProgress, _ := s.GetFAQImportProgress(ctx, payload.TaskID)
+	if existingProgress != nil && existingProgress.Status == types.FAQImportStatusCompleted {
+		logger.Infof(ctx, "FAQ import already completed, skipping: %s", payload.TaskID)
+		if clearErr := s.clearRunningFAQImportInfoIfMatches(ctx, payload.KBID, payload.TaskID, payload.InstanceID, payload.EnqueuedAt); clearErr != nil {
+			logger.Warnf(ctx, "Failed to clear running FAQ import info for completed task: %v", clearErr)
+		}
+		return nil // 幂等：已完成的任务直接返回
+	}
+	// Bindings and answers may change while queued. Recheck the complete
+	// file before reusing validation results or clearing unindexed chunks.
+	retained, err := s.checkSupportFAQImport(ctx, payload.TenantID, payload.KBID, payload.Mode, payload.Entries)
+	if err != nil {
+		appErr, rejected := werrors.IsAppError(err)
+		if !rejected && !isLastRetry {
+			return err
+		}
+		reason := "无法核对售后 FAQ，请稍后重试"
+		if rejected {
+			reason = appErr.Message
+		}
+		if updateErr := s.updateFAQImportProgressStatus(ctx, payload.TaskID, payload.InstanceID, payload.EnqueuedAt,
+			types.FAQImportStatusFailed, 0, originalTotalEntries, 0, "导入前检查失败", reason); updateErr != nil {
+			return updateErr
+		}
+		s.cleanupFAQEntriesFileOnFinalFailure(ctx, payload.EntriesURL, maxRetry, maxRetry)
+		return fmt.Errorf("%w: %s", asynq.SkipRetry, reason)
+	}
 
 	progress := &types.FAQImportProgress{
 		TaskID:         payload.TaskID,
@@ -2403,6 +2435,14 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 			originalTotalEntries, len(validEntryIndices), progress.FailedCount)
 	}
 
+	// A retry can only prove that an exact match already exists. Do not
+	// rewrite its index, flags or chunk ID, even if it is still indexing.
+	if retained != nil {
+		validEntryIndices = slices.DeleteFunc(slices.Clone(validEntryIndices), func(i int) bool { return retained[i] })
+		progress.ValidEntryIndices = validEntryIndices
+		progress.SkippedCount = len(retained)
+	}
+
 	// Dry run 模式：验证完成后直接返回结果
 	if payload.DryRun {
 		return s.finalizeFAQValidation(ctx, &payload, progress, originalTotalEntries)
@@ -2429,14 +2469,7 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 
 	// 检查任务状态 - 幂等性处理（复用之前获取的 existingProgress）
 	var processedCount int
-	if existingProgress != nil {
-		if existingProgress.Status == types.FAQImportStatusCompleted {
-			logger.Infof(ctx, "FAQ import already completed, skipping: %s", payload.TaskID)
-			if clearErr := s.clearRunningFAQImportInfoIfMatches(ctx, payload.KBID, payload.TaskID, payload.InstanceID, payload.EnqueuedAt); clearErr != nil {
-				logger.Warnf(ctx, "Failed to clear running FAQ import info for completed task: %v", clearErr)
-			}
-			return nil // 幂等：已完成的任务直接返回
-		}
+	if existingProgress != nil && retained == nil {
 		// 获取已处理的数量（注意：这是相对于 validEntries 的索引）
 		processedCount = existingProgress.Processed - progress.FailedCount // 已处理数 - 验证失败数 = 已导入的有效条目数
 		if processedCount < 0 {
@@ -2446,7 +2479,10 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 	}
 
 	// 幂等性处理：清理可能已部分处理的chunks和索引数据
-	chunksDeleted, err := s.chunkRepo.DeleteUnindexedChunks(ctx, payload.TenantID, payload.KnowledgeID)
+	var chunksDeleted []*types.Chunk
+	if retained == nil {
+		chunksDeleted, err = s.chunkRepo.DeleteUnindexedChunks(ctx, payload.TenantID, payload.KnowledgeID)
+	}
 	if err != nil {
 		logger.Errorf(ctx, "Failed to delete unindexed chunks: %v", err)
 		// 如果是最后一次重试，更新状态为失败
@@ -2484,6 +2520,11 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 	// 如果已经处理了一部分有效条目，从该位置继续
 	entriesToImport := validEntries
 	importMode := payload.Mode
+	if retained != nil {
+		// Only new entries remain. Never turn a concurrent insertion into
+		// permission to overwrite a newly published answer.
+		importMode = faqInsertOnly
+	}
 	if processedCount > 0 && processedCount < len(validEntries) {
 		entriesToImport = validEntries[processedCount:]
 		// 重试场景下，如果之前已经处理了一部分数据，需要切换到 Append 模式
@@ -2585,7 +2626,7 @@ func (s *knowledgeService) finalizeFAQValidation(ctx context.Context, payload *t
 	} else if len(progress.SuccessEntries) > 0 {
 		progress.SuccessCount = len(progress.SuccessEntries) - progress.PartialFailedCount
 	} else {
-		progress.SuccessCount = originalTotalEntries - progress.FailedCount - progress.PartialFailedCount
+		progress.SuccessCount = originalTotalEntries - progress.FailedCount - progress.PartialFailedCount - progress.SkippedCount
 	}
 	if progress.SuccessCount < 0 {
 		progress.SuccessCount = 0

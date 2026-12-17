@@ -1490,3 +1490,21 @@ func (r *chunkRepository) ListAllChunksByKnowledgeID(
 		Error
 	return chunks, err
 }
+
+// SupportFAQSnapshot includes stored rows that are not indexed yet. Their
+// questions must also participate in preflight before any import cleanup.
+func (r *chunkRepository) SupportFAQSnapshot(ctx context.Context, tenantID uint64, kbID string) ([]types.Chunk, bool, error) {
+	db := r.db.WithContext(ctx)
+	var bound int64
+	err := db.Table("support_product_resources").
+		Where("tenant_id=? AND resource_ref=? AND resource_type=?", tenantID, kbID, types.KnowledgeBaseTypeFAQ).
+		Count(&bound).Error
+	if err != nil || bound == 0 {
+		return nil, false, err
+	}
+	var rows []types.Chunk
+	err = db.Select("metadata,is_enabled").
+		Where("tenant_id=? AND knowledge_base_id=? AND chunk_type=?", tenantID, kbID, types.ChunkTypeFAQ).
+		Find(&rows).Error
+	return rows, true, err
+}
