@@ -35,6 +35,42 @@ func TestDiagnosisIsNotACompatibilityVerdict(t *testing.T) {
 	}
 }
 
+func TestLibraryLookupOnlyGrantsLinksFromFiles(t *testing.T) {
+	b := Handbook{ProductID: "gw", KBID: "kb", Index: retrieval.NewPassageIndex(nil)}
+	book, err := b.WithLinks([]ManualLink{{Title: "升级说明", Text: "升级流程", URL: "https://docs.example.org/setup"}})
+	require.NoError(t, err)
+	tools := turnTools{service: &Service{cfg: Config{Handbook: book}}, libraryReady: true}
+	q := retrieval.Query{ProductID: "gw", AllowedKBs: []string{"kb"}, Purpose: "answer", Query: "升级说明"}
+	require.Empty(t, tools.manualSearch(q))
+	tools.libraryReady = false
+	require.Len(t, tools.manualSearch(q), 1)
+}
+
+func TestLibraryFormattingPreservesLinkAndReleaseChecks(t *testing.T) {
+	b := Handbook{links: map[string]string{"link:0": "https://docs.example.org/setup"}, linkTitles: []string{"配置"}}
+	for _, text := range []string{"《配置》[[L1]]（第二章）", "详见 **[[L1]]**。", "链接 `[[L1]]`。"} {
+		got, err := b.renderResources(text, []string{"配置 [[L1]]"})
+		require.NoError(t, err, text)
+		require.Contains(t, got, " https://docs.example.org/setup ")
+	}
+	for _, text := range []string{"**[[L1]]**?a=2", "`[[L1]]`/xx", "[[L1]]#章节", "[[L1]]（说明）[[L2]]"} {
+		_, err := b.renderResources(text, []string{"配置 [[L1]]"})
+		require.ErrorIs(t, err, ErrUnverified, text)
+	}
+}
+
+func TestDiagnosticNounsDoNotMakeReleaseClaims(t *testing.T) {
+	tools := turnTools{service: &Service{cfg: Config{Handbook: &Handbook{ProductID: "gw"}}}, manualRefs: map[string]manualSection{"entry": {ID: "H1", Title: "排障", Text: "日志核对"}}}
+	for _, text := range []string{"请记录网络适配器名称。", "收集版本号后联系技术支持。"} {
+		item := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"H1"}, Text: text}
+		_, err := tools.manualAnswer(item)
+		require.NoError(t, err, text)
+		item.Text = strings.TrimSuffix(text, "。") + "，此版本已支持免认证登录。"
+		_, err = tools.manualAnswer(item)
+		require.ErrorIs(t, err, ErrUnverified)
+	}
+}
+
 func TestHandbookBoundToProductAndCurrentTurn(t *testing.T) {
 	book := &Handbook{ProductID: "gateway", KBID: "docs", Index: retrieval.NewPassageIndex([]retrieval.Passage{{ID: "p", Title: "排障", Text: "反向代理请求超时，先查上游服务响应。"}})}
 	tools := turnTools{service: &Service{cfg: Config{Handbook: book}}}

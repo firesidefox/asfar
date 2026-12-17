@@ -22,6 +22,7 @@ import (
 const resourceIndex = "资料入口.md"
 
 var resourceTag = regexp.MustCompile(`\[\[L([1-9][0-9]*)\]\]`)
+var formattedTag = regexp.MustCompile(`\x60(\[\[L[1-9][0-9]*\]\])\x60|\*\*(\[\[L[1-9][0-9]*\]\])\*\*`)
 var manualURL = regexp.MustCompile(`(?i)https?://[^\s，。；、<>"'\]\)）]+`)
 var fileLineNumber = regexp.MustCompile(`(?m)^[0-9]+ `)
 
@@ -155,13 +156,16 @@ func (tools *turnTools) fileTool(req mcp.CallToolRequest) (*mcp.CallToolResult, 
 }
 
 func (b *Handbook) renderResources(text string, evidence []string) (string, error) {
+	// Remove paired formatting only around a single complete marker.
+	// Validate the surrounding text after removal, before inserting a URL.
+	text = formattedTag.ReplaceAllString(text, "$1$2")
 	// Keep the entire destination under server control. Reject attempts
 	// to extend a known URL using adjacent paths, fragments or query strings.
 	for _, loc := range resourceTag.FindAllStringIndex(text, -1) {
 		prev, _ := utf8.DecodeLastRuneInString(text[:loc[0]])
 		next, _ := utf8.DecodeRuneInString(text[loc[1]:])
-		if loc[0] > 0 && !unicode.IsSpace(prev) && !unicode.Is(unicode.Han, prev) && !strings.ContainsRune("：:（(，、", prev) ||
-			loc[1] < len(text) && !unicode.IsSpace(next) && !strings.ContainsRune("，。；、）)！", next) {
+		if loc[0] > 0 && !unicode.IsSpace(prev) && !unicode.Is(unicode.Han, prev) && !strings.ContainsRune("：:（(，、《》【】", prev) ||
+			loc[1] < len(text) && !unicode.IsSpace(next) && !strings.ContainsRune("，。；、（）)！：《》【】", next) {
 			return "", fmt.Errorf("%w: unsafe resource boundary", ErrUnverified)
 		}
 	}

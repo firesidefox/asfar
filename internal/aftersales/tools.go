@@ -123,6 +123,12 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 	tools.called = true
 	switch req.Params.Name {
 	case "search_issues", "get_issue", "search_product_knowledge", "read_document", "list_files", "read_file", "search_files":
+	case "list_products", "get_product", "get_version", "wiki_index", "wiki_search", "wiki_read_page":
+		// A library lookup often starts with the catalog. The one-shot
+		// repair can use only the subsequent manual evidence and no tools.
+		if !tools.libraryReady {
+			tools.otherCall = true
+		}
 	default:
 		tools.otherCall = true
 	}

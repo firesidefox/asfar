@@ -86,7 +86,11 @@ func (tools *turnTools) manualSearch(q retrieval.Query) []manualSection {
 		queries = append(queries, q.OriginalQuestion, strings.Join(tools.answers, " "))
 	}
 	hits := b.Index.Search(queries, 6)
-	hits = append(hits, b.directory.Search(queries, 2)...)
+	// In file mode all links go through the same read_file and directory
+	// checks, even when another tool is used to search the manual.
+	if !tools.libraryReady {
+		hits = append(hits, b.directory.Search(queries, 2)...)
+	}
 	return tools.registerSections(hits)
 }
 
@@ -135,8 +139,10 @@ var fabricatedReceipt = regexp.MustCompile(`(?:已经|已|正在)(?:为您|帮�
 var certificateIssuer = regexp.MustCompile(`(?i)\bCA\b|签发|颁发机构`)
 var diagnosisLabel = regexp.MustCompile(`(?:排查|核查|检查|定位|分析)(?:协议|浏览器|客户端|版本)?兼容性问题|兼容性故障的排查入口`)
 
+var diagnosticTerms = strings.NewReplacer("兼容模式", "", "网络适配器", "", "联系技术支持", "")
+
 func claimContent(text string) string {
-	return diagnosisLabel.ReplaceAllString(strings.ReplaceAll(text, "兼容模式", ""), "")
+	return diagnosisLabel.ReplaceAllString(diagnosticTerms.Replace(text), "")
 }
 
 // A browser setting is not a compatibility decision. In contrast a

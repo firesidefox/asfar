@@ -9,6 +9,7 @@ import (
 	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/aftersales/source"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
@@ -76,6 +77,53 @@ func TestFileEvidenceAndDelivery(t *testing.T) {
 		require.NotContains(t, text, "00_产品事实")
 	}
 	require.Equal(t, 3, round)
+}
+
+func TestLibraryRepairsReadOnlyAnswersWithNoToolReplay(t *testing.T) {
+	for _, name := range []string{"list_products", "get_product", "get_version", "wiki_search", "query_source", "query_compatibility"} {
+		t.Run(name, func(t *testing.T) {
+			c := readerConfig(t)
+			question := "NSAG 怎么排查？"
+			if name == "query_source" {
+				question = "请查 NSAG 源码定位 E4102"
+				c.ReadSource = func(context.Context, catalog.Module, string) ([]source.Location, error) {
+					return nil, nil
+				}
+			}
+			calls := 0
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				calls++
+				if calls == 1 {
+					args := map[string]any{}
+					if name != "list_products" {
+						args["product_id"] = "nsag"
+					}
+					toolResult(t, in, name, args)
+					require.Contains(t, toolResult(t, in, "read_file", map[string]any{"path": "00_产品事实/步骤.md"}), "H1")
+					return guide("H99"), nil
+				}
+				require.True(t, in.Repair)
+				require.Nil(t, in.MCP)
+				require.Empty(t, in.ThreadID)
+				require.Contains(t, in.Prompt, "E4102")
+				require.NotContains(t, in.Prompt, "H99")
+				r := guide("H1")
+				r.AnswerItems[0].Text = "请检查日志。"
+				return r, nil
+			})
+			s := open(t, c)
+			receive(t, s, message("a", "u", question, 100))
+			_, err := s.Process(t.Context())
+			if name == "query_source" || name == "query_compatibility" {
+				require.ErrorIs(t, err, a.ErrUnverified)
+				require.Equal(t, 1, calls)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 2, calls)
+			require.Contains(t, deliver(t, s, "sent").Text, "请检查日志。")
+		})
+	}
 }
 
 func TestResourceDirectoryCannotSubstantiateOperation(t *testing.T) {
