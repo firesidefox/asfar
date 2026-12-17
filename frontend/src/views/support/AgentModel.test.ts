@@ -121,3 +121,31 @@ test('Alibaba Cloud Token Plan prefills Flash and only binds a compatible config
   assert.deepEqual(calls, [['/api/v1/agents/support', { model_id: 'qwen3.8-flash' }]])
   assert.equal(vm.label, 'qwen3.8-flash')
 })
+
+test('DeepSeek Flash uses the native provider and accepts only official root and v1 endpoints', async t => {
+  const { vm, calls, drafts, ui, models } = await setup(t)
+  const endpoint = 'https://api.deepseek.com'
+  vm.manage('deepseek')
+  await flush()
+  assert.equal(ui.showSettingsModal, true)
+  assert.deepEqual({ ...drafts[0].draft }, {
+    type: 'chat', source: 'remote', provider: 'deepseek', model_name: 'deepseek-flash', base_url: endpoint, supports_vision: true,
+  })
+  models.push(
+    model('deepseek-flash', endpoint), model('root-slash', endpoint + '/'),
+    model('v1', endpoint + '/v1'), model('v1-slash', endpoint + '/v1/'),
+    model('extra-path', endpoint + '/v1/responses'), model('extra-slash', endpoint + '//'),
+    model('proxy-host', endpoint + '.example'), model('insecure', 'http://api.deepseek.com'),
+    { ...model('unconfigured', endpoint), credentials: { api_key: { configured: false } } },
+  )
+  ui.showSettingsModal = false
+  await flush()
+  assert.deepEqual(Array.from(vm.options, (o: any) => o.value), [
+    'hy4', 'openai', 'local', 'ollama', 'deepseek-flash', 'root-slash', 'v1', 'v1-slash',
+  ])
+  assert.equal(calls.length, 0)
+  vm.selected = 'deepseek-flash'
+  await vm.save()
+  assert.deepEqual(calls, [['/api/v1/agents/support', { model_id: 'deepseek-flash' }]])
+  assert.equal(vm.label, 'deepseek-flash')
+})

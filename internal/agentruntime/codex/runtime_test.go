@@ -111,15 +111,16 @@ func TestSDKRequiresExplicitConfig(t *testing.T) {
 	require.ErrorIs(t, err, codex.ErrSDK)
 }
 
-func TestTokenPlanUsesOnlyDedicatedCredentials(t *testing.T) {
+func TestResponsesProviderUsesOnlyDedicatedCredentials(t *testing.T) {
 	for _, tc := range []struct{ provider, model, prompt string }{
 		{"tencent-token-plan", "hy4", "check-tencent"},
 		{"aliyun-token-plan", "qwen3.8-flash", "check-aliyun"},
+		{"deepseek", "deepseek-flash", "check-deepseek"},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			cfg := fixture(t)
 			cfg.Provider, cfg.Model, cfg.APIKey = tc.provider, tc.model, "test-plan-token"
-			for _, key := range []string{"CODEX_API_KEY", "OPENAI_API_KEY", "Token_Plan_API_KEY", "ALIYUN_TOKEN_PLAN_API_KEY", "HTTPS_PROXY", "WEKNORA_DINGTALK_SECRET"} {
+			for _, key := range []string{"CODEX_API_KEY", "OPENAI_API_KEY", "Token_Plan_API_KEY", "ALIYUN_TOKEN_PLAN_API_KEY", "DEEPSEEK_API_KEY", "HTTPS_PROXY", "WEKNORA_DINGTALK_SECRET"} {
 				t.Setenv(key, "not-for-this-provider")
 			}
 			rt, err := codex.New(cfg)
@@ -133,12 +134,12 @@ func TestTokenPlanUsesOnlyDedicatedCredentials(t *testing.T) {
 	}
 }
 
-func TestTokenPlanRejectsInvalidProviderAndCredentials(t *testing.T) {
+func TestResponsesProviderRejectsInvalidProviderAndCredentials(t *testing.T) {
 	cfg := fixture(t)
 	cfg.Provider = "unknown"
 	_, err := codex.New(cfg)
 	require.ErrorIs(t, err, codex.ErrConfiguration)
-	for _, provider := range []string{"tencent-token-plan", "aliyun-token-plan"} {
+	for _, provider := range []string{"tencent-token-plan", "aliyun-token-plan", "deepseek"} {
 		cfg.Provider, cfg.OllamaURL = provider, ""
 		for _, key := range []string{"", "   ", "a\nb", "a\x00b"} {
 			cfg.APIKey = key

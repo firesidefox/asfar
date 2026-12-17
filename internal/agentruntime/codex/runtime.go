@@ -30,23 +30,29 @@ var (
 
 type Runtime struct{ config Config }
 
-// Only these fixed endpoints may receive a Token Plan credential. Never take
+// Only these fixed endpoints may receive a provider credential. Never take
 // provider settings from the prompt or pass the key as the SDK's OpenAI key.
-type tokenPlan struct {
+type responsesProvider struct {
 	Name    string `json:"name"`
 	BaseURL string `json:"base_url"`
 	EnvKey  string `json:"env_key"`
 }
 
-var tokenPlans = map[string]*tokenPlan{
+var remoteProviders = map[string]*responsesProvider{
+	"deepseek":           {"DeepSeek", "https://api.deepseek.com", "DEEPSEEK_API_KEY"},
 	"tencent-token-plan": {"Tencent_Cloud_Token_Plan", "https://tokenhub.tencentmaas.com/plan/v3", "Token_Plan_API_KEY"},
 	"aliyun-token-plan":  {"Aliyun_Token_Plan", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", "ALIYUN_TOKEN_PLAN_API_KEY"},
 }
 
-// TokenPlanProvider returns the runtime provider for an exact model base URL.
-func TokenPlanProvider(baseURL string) string {
-	for id, plan := range tokenPlans {
-		if plan.BaseURL == baseURL {
+// ResponsesProviderID returns the runtime provider for an exact model base URL.
+func ResponsesProviderID(baseURL string) string {
+	// WeKnora's native DeepSeek chat preset includes /v1. The Codex
+	// Responses endpoint uses the provider root for either representation.
+	if baseURL == "https://api.deepseek.com/v1" {
+		return "deepseek"
+	}
+	for id, provider := range remoteProviders {
+		if provider.BaseURL == baseURL {
 			return id
 		}
 	}
@@ -54,7 +60,7 @@ func TokenPlanProvider(baseURL string) string {
 }
 
 func New(c Config) (*Runtime, error) {
-	if c.Provider != "" && (tokenPlans[c.Provider] == nil || c.OllamaURL != "" || strings.ContainsAny(c.APIKey, "\r\n\x00")) {
+	if c.Provider != "" && (remoteProviders[c.Provider] == nil || c.OllamaURL != "" || strings.ContainsAny(c.APIKey, "\r\n\x00")) {
 		return nil, ErrConfiguration
 	}
 	if !filepath.IsAbs(c.NodePath) || !filepath.IsAbs(c.HomeDir) || strings.TrimSpace(c.Model) == "" || c.Timeout < 0 {
@@ -108,8 +114,8 @@ func (r *Runtime) Run(ctx context.Context, in Input) (Result, error) {
 	// must not be merged with implicit settings from another deployment.
 	private := filepath.Join(c.HomeDir, "codex-home")
 	forbidden := []string{"config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json"}
-	plan := tokenPlans[c.Provider]
-	if c.OllamaURL != "" || plan != nil {
+	provider := remoteProviders[c.Provider]
+	if c.OllamaURL != "" || provider != nil {
 		forbidden = append(forbidden, "auth.json")
 	}
 	for _, name := range forbidden {
@@ -124,20 +130,20 @@ func (r *Runtime) Run(ctx context.Context, in Input) (Result, error) {
 		return Result{}, ErrConfiguration
 	}
 	defer os.RemoveAll(work)
-	// Token Plan authenticates via the provider's own environment variable.
+	// Each custom provider authenticates via its own environment variable.
 	// Never pass that credential to the OpenAI client's apiKey option.
 	openAIKey := c.APIKey
-	if plan != nil {
+	if provider != nil {
 		openAIKey = ""
 	}
 	payload, err := json.Marshal(struct {
 		Input
-		SDKPath   string     `json:"sdk"`
-		APIKey    string     `json:"key,omitempty"`
-		Plan      *tokenPlan `json:"token_plan,omitempty"`
-		OllamaURL string     `json:"ollama_url,omitempty"`
-		Model     string     `json:"model"`
-	}{in, c.SDKPath, openAIKey, plan, c.OllamaURL, c.Model})
+		SDKPath   string             `json:"sdk"`
+		APIKey    string             `json:"key,omitempty"`
+		Provider  *responsesProvider `json:"responses_provider,omitempty"`
+		OllamaURL string             `json:"ollama_url,omitempty"`
+		Model     string             `json:"model"`
+	}{in, c.SDKPath, openAIKey, provider, c.OllamaURL, c.Model})
 	if err != nil {
 		return Result{}, ErrConfiguration
 	}
@@ -152,8 +158,8 @@ func (r *Runtime) Run(ctx context.Context, in Input) (Result, error) {
 		"HOME=" + work, "TMPDIR=" + work,
 		"CODEX_HOME=" + private,
 	}
-	if plan != nil {
-		cmd.Env = append(cmd.Env, plan.EnvKey+"="+c.APIKey)
+	if provider != nil {
+		cmd.Env = append(cmd.Env, provider.EnvKey+"="+c.APIKey)
 	}
 	if in.MCP != nil {
 		cmd.Env = append(cmd.Env, "WEKNORA_SUPPORT_URL="+in.MCP.URL, "WEKNORA_SUPPORT_TOKEN="+in.MCP.Token)

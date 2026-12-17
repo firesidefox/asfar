@@ -18,10 +18,11 @@ import (
 
 // Run the pinned CLI against a local Responses endpoint. The synthetic key is
 // present only in the chosen provider's Authorization header.
-func TestTokenPlanSDKUsesResponsesWithoutStorage(t *testing.T) {
+func TestResponsesProviderSDKUsesResponsesWithoutStorage(t *testing.T) {
 	for _, tc := range []struct{ provider, model, name, path string }{
 		{"tencent-token-plan", "hy4", "Tencent_Cloud_Token_Plan", "/plan/v3"},
 		{"aliyun-token-plan", "qwen3.8-flash", "Aliyun_Token_Plan", "/compatible-mode/v1"},
+		{"deepseek", "deepseek-flash", "DeepSeek", ""},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			cfg := fixture(t)

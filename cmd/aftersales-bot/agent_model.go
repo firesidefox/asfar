@@ -49,7 +49,7 @@ func (o options) agentModel(ctx context.Context, db *gorm.DB) (codex.Config, err
 	if m.Source != types.ModelSourceRemote || types.IsRedactedOrEmpty(strings.TrimSpace(key)) || strings.ContainsAny(key, "\x00\r\n") {
 		return codex.Config{}, errAgentModel
 	}
-	if provider := codex.TokenPlanProvider(base); provider != "" {
+	if provider := codex.ResponsesProviderID(base); provider != "" {
 		return codex.Config{Model: m.Name, APIKey: key, Provider: provider}, nil
 	}
 	if base == "https://api.openai.com/v1" {

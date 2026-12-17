@@ -39,6 +39,8 @@ func TestAgentModelUsesNativeCredentials(t *testing.T) {
 		{"tencent", "https://tokenhub.tencentmaas.com/plan/v3/", "tencent-token-plan", ""},
 		{"qwen3.8-flash", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", "aliyun-token-plan", ""},
 		{"aliyun", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/", "aliyun-token-plan", ""},
+		{"deepseek-flash", "https://api.deepseek.com", "deepseek", ""},
+		{"deepseek-native", "https://api.deepseek.com/v1/", "deepseek", ""},
 		{"official", "https://api.openai.com/v1", "", ""},
 		{"local", "", "", "http://127.0.0.1:11434/v1"},
 	} {
@@ -109,6 +111,8 @@ func TestAgentModelRejectsInvalidBindingWithoutFallback(t *testing.T) {
 		"remote marked local": func(m *types.Model) { m.Source = types.ModelSourceLocal },
 		"unapproved source":   func(m *types.Model) { m.Source = types.ModelSourceAzureOpenAI },
 		"wrong host":          func(m *types.Model) { m.Parameters.BaseURL = "https://api.openai.com.invalid/v1" },
+		"wrong deepseek host": func(m *types.Model) { m.Parameters.BaseURL = "https://api.deepseek.com.invalid/v1" },
+		"wrong deepseek path": func(m *types.Model) { m.Parameters.BaseURL = "https://api.deepseek.com/other" },
 		"wrong aliyun host": func(m *types.Model) {
 			m.Parameters.BaseURL = "https://token-plan.cn-beijing.maas.aliyuncs.com.invalid/compatible-mode/v1"
 		},

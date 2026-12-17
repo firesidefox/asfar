@@ -22,7 +22,10 @@
         {{ t('support.addTokenPlan') }}
       </t-button>
       <t-button theme="primary" variant="text" size="small" :disabled="saving" @click="manage('aliyun')">
-        {{ t('support.addAliyunTokenPlan', { model: tokenPlans.aliyun.model_name }) }}
+        {{ t('support.addAliyunTokenPlan', { model: modelPresets.aliyun.model_name }) }}
+      </t-button>
+      <t-button theme="primary" variant="text" size="small" :disabled="saving" @click="manage('deepseek')">
+        {{ t('support.addDeepSeekFlash') }}
       </t-button>
     </div>
     <t-alert v-if="error" theme="error" :message="error" />
@@ -45,12 +48,13 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const ui = useUIStore()
 const assistant = useAssistantStore()
-const tokenPlans = {
-  tencent: { model_name: 'hy4', base_url: 'https://tokenhub.tencentmaas.com/plan/v3' },
+const modelPresets = {
+  tencent: { provider: 'generic', model_name: 'hy4', base_url: 'https://tokenhub.tencentmaas.com/plan/v3' },
   aliyun: {
-    model_name: 'qwen3.8-flash', base_url: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
-    supports_vision: true,
+    provider: 'generic', model_name: 'qwen3.8-flash', supports_vision: true,
+    base_url: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
   },
+  deepseek: { provider: 'deepseek', model_name: 'deepseek-flash', base_url: 'https://api.deepseek.com', supports_vision: true },
 }
 const models = ref<ModelConfig[]>([])
 const current = ref('')
@@ -69,8 +73,9 @@ function compatible(model: ModelConfig) {
   const base = url.replace(/\/$/, '')
   const hasKey = model.credentials?.api_key?.configured
   if (model.source === 'local') return !hasKey && (!url || base === 'http://127.0.0.1:11434/v1')
-  return model.source === 'remote' && hasKey &&
-    (base === 'https://api.openai.com/v1' || Object.values(tokenPlans).some(plan => plan.base_url === base))
+  if (model.source !== 'remote' || !hasKey) return false
+  return base === 'https://api.openai.com/v1' || base === modelPresets.deepseek.base_url + '/v1' ||
+    Object.values(modelPresets).some(preset => preset.base_url === base)
 }
 function modelName(model: ModelConfig) {
   return model.display_name && model.display_name !== model.name ? `${model.display_name} (${model.name})` : model.name
@@ -109,11 +114,11 @@ function edit() {
 }
 
 let returnToModel = false
-function manage(plan?: keyof typeof tokenPlans) {
+function manage(preset?: keyof typeof modelPresets) {
   visible.value = false
   returnToModel = true
-  if (plan) assistant.setPageDraft({ kind: 'model', draft: {
-    type: 'chat', source: 'remote', provider: 'generic', ...tokenPlans[plan],
+  if (preset) assistant.setPageDraft({ kind: 'model', draft: {
+    type: 'chat', source: 'remote', ...modelPresets[preset],
   } })
   ui.openSettings('models', 'knowledgeqa')
 }

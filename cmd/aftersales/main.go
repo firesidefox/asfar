@@ -82,7 +82,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 	links := flags.String("manual-links", "", "仅配合 -manual，已核对的可交付资料 JSON 数组")
 	repo := flags.String("manual-git", "", "与 -manual-commit 一起使用，离线 Git 仓库路径，只读绑定库及指定提交的产品指南")
 	commit := flags.String("manual-commit", "", "仅配合 -manual-git，完整提交哈希")
-	provider := flags.String("provider", "", "仅配合真实 SDK，留空使用默认服务，支持 tencent-token-plan 和 aliyun-token-plan")
+	provider := flags.String("provider", "", "仅配合真实 SDK，留空使用默认服务，支持 deepseek、tencent-token-plan 和 aliyun-token-plan")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}

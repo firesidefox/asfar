@@ -125,7 +125,7 @@ const instructions = (req.library ? libraryInstructions : [
   ] : []),
 ]).join("\n")
 writeFileSync(instructionPath, instructions, { mode: 0o600, flag: "wx" })
-const tokenPlan = req.token_plan
+const remoteProvider = req.responses_provider
 const sdk = new Codex({
   ...(req.key ? { apiKey: req.key } : {}),
   config: {
@@ -135,12 +135,12 @@ const sdk = new Codex({
     include_permissions_instructions: false,
     include_environment_context: false,
     include_apps_instructions: false,
-    ...(tokenPlan ? {
-      model_provider: tokenPlan.name,
+    ...(remoteProvider ? {
+      model_provider: remoteProvider.name,
       ...(req.handbook ? { model_reasoning_effort: "none" } : {}),
       model_providers: {
-        [tokenPlan.name]: {
-          ...tokenPlan, wire_api: "responses", requires_openai_auth: false,
+        [remoteProvider.name]: {
+          ...remoteProvider, wire_api: "responses", requires_openai_auth: false,
           request_max_retries: 0, stream_max_retries: 0,
         },
       },
@@ -159,7 +159,7 @@ const sdk = new Codex({
       },
       model_reasoning_effort: "none",
     } : {}),
-    ...(req.ollama_url || tokenPlan ? {
+    ...(req.ollama_url || remoteProvider ? {
       cli_auth_credentials_store: "file",
       check_for_update_on_startup: false,
     } : {}),
@@ -174,7 +174,7 @@ const sdk = new Codex({
     } : {}),
     analytics: { enabled: false },
     features: {
-      ...(req.ollama_url || tokenPlan ? {
+      ...(req.ollama_url || remoteProvider ? {
         api_key_model_discovery: false, system_proxy_fallback: false, respect_system_proxy: false, skill_search: false,
       } : {}),
       shell_tool: false, unified_exec: false, apps: false, plugins: false,
