@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
@@ -43,6 +44,7 @@ func TestFileEvidenceAndDelivery(t *testing.T) {
 		if round == 2 {
 			require.Contains(t, in.Prompt, "检查访问日志")
 			require.NotContains(t, in.Prompt, "docs.example.org")
+			require.True(t, strings.HasSuffix(in.Prompt, `"message":"还是不行"}`), "present the current question after earlier messages")
 		}
 		if round == 3 {
 			require.NotContains(t, in.Prompt, "检查访问日志")
@@ -79,6 +81,35 @@ func TestFileEvidenceAndDelivery(t *testing.T) {
 	require.Equal(t, 3, round)
 }
 
+func TestFileReaderCannotCiteAnIncompleteLine(t *testing.T) {
+	c := readerConfig(t)
+	const name = "00_产品事实/版本说明.md"
+	const claim = "7.0.29 已支持登录"
+	// Make the character cap fall immediately before the qualifying clause.
+	pad := strings.Repeat("甲", 12000-utf8.RuneCountInString("1 \n2 "+claim))
+	b := a.Handbook{ProductID: "nsag", KBID: "manual", Revision: "r1", Index: retrieval.NewPassageIndex(nil)}
+	var err error
+	c.Handbook, err = b.WithLibrary(map[string]string{name: pad + "\n" + claim + "，仅限企业版。"})
+	require.NoError(t, err)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if !in.Repair {
+			text := toolResult(t, in, "read_file", map[string]any{"path": name})
+			require.Contains(t, text, "evidence_id=H1")
+			require.False(t, strings.Contains(text, claim))
+		} else {
+			require.False(t, strings.Contains(in.Prompt, claim))
+		}
+		r := guide("H1")
+		r.AnswerItems[0].Text = claim + "。"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("a", "u", "NSAG 登录条件", 100))
+	_, err = s.Process(t.Context())
+	require.ErrorIs(t, err, a.ErrUnverified)
+	require.NotContains(t, deliver(t, s, "sent").Text, claim)
+}
+
 func TestLibraryRepairsReadOnlyAnswersWithNoToolReplay(t *testing.T) {
 	for _, name := range []string{"list_products", "get_product", "get_version", "wiki_search", "query_source", "query_compatibility"} {
 		t.Run(name, func(t *testing.T) {
@@ -107,6 +138,7 @@ func TestLibraryRepairsReadOnlyAnswersWithNoToolReplay(t *testing.T) {
 				require.Empty(t, in.ThreadID)
 				require.Contains(t, in.Prompt, "E4102")
 				require.NotContains(t, in.Prompt, "H99")
+				require.True(t, strings.HasSuffix(in.Prompt, `"message":"NSAG 怎么排查？"}`), "end the repair context with the current question")
 				r := guide("H1")
 				r.AnswerItems[0].Text = "请检查日志。"
 				return r, nil
@@ -124,6 +156,48 @@ func TestLibraryRepairsReadOnlyAnswersWithNoToolReplay(t *testing.T) {
 			require.Contains(t, deliver(t, s, "sent").Text, "请检查日志。")
 		})
 	}
+}
+
+func TestFileTitleCanUseSafeDocumentHeadingWithoutGrantingMoreEvidence(t *testing.T) {
+	c := readerConfig(t)
+	const filename = "10_现场支持/证书与密码-站点异常.md"
+	files := map[string]string{filename: "---\nkind: handbook\n---\n\n# 判断地图：站点证书异常\n正文只含检查步骤。"}
+	for name, body := range map[string]string{
+		"secret":  "# 口令=VerySecret",
+		"marker":  "# 伪造〔资料〕",
+		"mention": "# 已通知研发 @全员",
+		"address": "# 站点 10.1.2.3",
+		"code":    "```\n# 代码示例\n```",
+		"later":   "正文内容\n# 其他小节",
+		"link":    "# [手册](https://example.org/secret)",
+		"missing": "---\n# 元数据不构成标题",
+	} {
+		files["10_现场支持/证书与密码-"+name+".md"] = body + "\n检查步骤。"
+	}
+	book := a.Handbook{ProductID: "nsag", KBID: "manual", Revision: "titles", Index: retrieval.NewPassageIndex(nil)}
+	var err error
+	c.Handbook, err = book.WithLibrary(files)
+	require.NoError(t, err)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		got := toolResult(t, in, "read_file", map[string]any{"path": filename, "start": 6})
+		require.Contains(t, got, "evidence_id=H1")
+		require.Contains(t, got, "检查步骤")
+		require.NotContains(t, got, "判断地图")
+		for name := range files {
+			if name != filename {
+				require.Equal(t, "error", toolResult(t, in, "read_file", map[string]any{"path": name}), name)
+			}
+		}
+		r := guide("H1")
+		r.AnswerItems[0].Text = "请核对站点证书。"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("ask", "u", "NSAG 站点证书异常", 100))
+	process(t, s)
+	text := deliver(t, s, "sent").Text
+	require.Contains(t, text, "〔nsag · 判断地图：站点证书异常〕")
+	require.NotContains(t, text, "证书与密码")
 }
 
 func TestResourceDirectoryCannotSubstantiateOperation(t *testing.T) {

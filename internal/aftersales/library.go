@@ -75,7 +75,7 @@ func (b Handbook) WithLibrary(files map[string]string) (*Handbook, error) {
 func (tools *turnTools) registerFiles(s *server.MCPServer, ro mcp.ToolOption) {
 	s.AddTool(mcp.NewTool("list_files", ro, mcp.WithDescription("列出知识目录内的文件和子目录。省略 path 表示根目录。"), mcp.WithString("path")), tools.call)
 	s.AddTool(mcp.NewTool("search_files", ro, mcp.WithDescription("全文搜索本产品知识库与技能文档。关键词可用 | 分隔，path 可限定文件或目录。命中行仅用于定位。"), mcp.WithString("query", mcp.Required()), mcp.WithString("path"), mcp.WithNumber("limit")), tools.call)
-	s.AddTool(mcp.NewTool("read_file", ro, mcp.WithDescription("按相对路径逐行读产品手册、AGENTS.md、.agents/skills 下的技能文本和资料入口.md。start 从 1 开始，最多 200 行。正文最上方标出本轮证据编号。"), mcp.WithString("path", mcp.Required()), mcp.WithNumber("start"), mcp.WithNumber("limit")), tools.call)
+	s.AddTool(mcp.NewTool("read_file", ro, mcp.WithDescription("按相对路径逐行读产品手册、AGENTS.md、.agents/skills 下的技能文本和资料入口.md。手册引用的文件未必已收录。路径不存在时请用 list_files 或 search_files 定位已收录的正文，勿反复猜路径。start 从 1 开始，最多 200 行。正文最上方标出本轮证据编号。"), mcp.WithString("path", mcp.Required()), mcp.WithNumber("start"), mcp.WithNumber("limit")), tools.call)
 }
 
 func (tools *turnTools) fileTool(req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -120,7 +120,7 @@ func (tools *turnTools) fileTool(req mcp.CallToolRequest) (*mcp.CallToolResult, 
 	case "search_files":
 		text, err = lib.SearchFiles(name, req.GetString("query", ""), limit)
 	case "read_file":
-		text, err = lib.ReadFile(name, start, limit)
+		text, err = lib.ReadCompleteLines(name, start, limit)
 	default:
 		return fail()
 	}
@@ -139,8 +139,14 @@ func (tools *turnTools) fileTool(req mcp.CallToolRequest) (*mcp.CallToolResult, 
 			if title == "README" || title == "_INDEX" || title == "_MODULE_INDEX" {
 				title = path.Base(path.Dir(name)) + " · " + title
 			}
-			if title == "" || strings.ContainsAny(title, "@〔〕\r\n") || privacy.ManualText(title) != title {
+			if title == "" || strings.ContainsAny(title, "@〔〕\r\n") {
 				return fail()
+			}
+			if privacy.ManualText(title) != title {
+				title = documentHeading(lib, name)
+				if title == "" {
+					return fail()
+				}
 			}
 			hit := retrieval.Passage{ID: fmt.Sprintf("file:%s:%d:%d", name, start, limit), Title: title, Text: fileLineNumber.ReplaceAllString(text, "")}
 			if strings.TrimSpace(strings.ReplaceAll(hit.Text, types.RedactedMemoryPlaceholder, "")) == "" {
@@ -153,6 +159,32 @@ func (tools *turnTools) fileTool(req mcp.CallToolRequest) (*mcp.CallToolResult, 
 		}
 	}
 	return mcp.NewToolResultText(text), nil
+}
+
+// A filename can look like a credential even when its document has a
+// shareable title. Read only the opening heading from the same sanitized
+// file. The heading is display metadata, never added to the evidence span.
+func documentHeading(lib *retrieval.Library, name string) string {
+	lines, err := lib.ReadCompleteLines(name, 1, 40)
+	if err != nil {
+		return ""
+	}
+	body := strings.TrimSpace(fileLineNumber.ReplaceAllString(lines, ""))
+	if rest, ok := strings.CutPrefix(body, "---\n"); ok {
+		_, body, ok = strings.Cut(rest, "\n---\n")
+		if !ok {
+			return ""
+		}
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(body), "\n")
+	title, ok := strings.CutPrefix(first, "# ")
+	title = strings.TrimSpace(title)
+	if !ok || title == "" || utf8.RuneCountInString(title) > 100 || strings.ContainsAny(title, "[]<>\r\n`") ||
+		strings.Contains(title, types.RedactedMemoryPlaceholder) || fabricatedReceipt.MatchString(title) ||
+		privacy.HasPrivateAddress(title) || privacy.ManualText(title) != title {
+		return ""
+	}
+	return title
 }
 
 func (b *Handbook) renderResources(text string, evidence []string) (string, error) {

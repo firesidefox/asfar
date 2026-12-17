@@ -57,3 +57,16 @@ func TestManualDistinguishesBrowserDiagnosticsFromLongOpaqueValues(t *testing.T)
 		require.NotContains(t, privacy.ManualText(text), code)
 	}
 }
+
+func TestManualTerminologyInArticleTitlesAndAssignments(t *testing.T) {
+	for _, term := range []string{"密码代填", "密码找回", "密码重置", "密码审计", "密码卡", "密钥用法", "密钥不落地"} {
+		title := "产品" + term + "操作说明"
+		require.Equal(t, title, privacy.ManualText(title))
+		for _, tail := range []string{"=VerySecret", "的值是 VerySecret", " PIN: VerySecret", "VerySecret", "的密码：VerySecret"} {
+			require.NotContains(t, privacy.ManualText(term+tail), "VerySecret", term)
+		}
+	}
+	const article = "网页资源自动登录与账号密码代填"
+	require.Equal(t, article, privacy.ManualText(article))
+	require.NotContains(t, privacy.Text(article), "密码代填")
+}

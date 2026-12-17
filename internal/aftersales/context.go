@@ -42,7 +42,6 @@ type modelInput struct {
 	Matters       []duty.Registration     `json:"existing_matters,omitempty"`
 	PreviousUsage string                  `json:"previously_verified_usage,omitempty"`
 	Site          catalog.Observations    `json:"observations,omitempty"`
-	Message       string                  `json:"message"`
 	MessageRef    string                  `json:"message_ref"`
 	Products      []retrieval.ProductInfo `json:"available_products,omitempty"`
 	Defaults      []string                `json:"group_default_products,omitempty"`
@@ -54,6 +53,8 @@ type modelInput struct {
 	Recent        []string                `json:"recent_messages,omitempty"`
 	IssueLookup   bool                    `json:"issue_lookup,omitempty"`
 	History       []Issue                 `json:"checked_history,omitempty"`
+	// Keep the current request after history and retrieved material, including on repair.
+	Message string `json:"message"`
 }
 
 // For a single-product handbook only. This is a short transcript of user

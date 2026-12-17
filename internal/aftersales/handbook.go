@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 // Handbook enables synthesis from one explicitly selected, immutable manual.
@@ -141,8 +142,24 @@ var diagnosisLabel = regexp.MustCompile(`(?:排查|核查|检查|定位|分析)(
 
 var diagnosticTerms = strings.NewReplacer("兼容模式", "", "网络适配器", "", "联系技术支持", "")
 
+var manualListPrefix = regexp.MustCompile(`^(?:[-*+]|[1-9][0-9]?[.)])[ \t]+`)
+var manualInline = regexp.MustCompile(`\x60([^\x60\n]+)\x60|\*\*([^*\n]+)\*\*`)
+
+// Ignore paired inline formatting without deleting the words inside it.
+// Keep conditionals, punctuation, table cells and version numbers intact.
+func inlineText(text string) string {
+	if !strings.ContainsAny(text, "*`") {
+		return text
+	}
+	return manualInline.ReplaceAllString(text, "$1$2")
+}
+
+func manualSentence(text string) string {
+	return inlineText(manualListPrefix.ReplaceAllString(strings.TrimSpace(text), ""))
+}
+
 func claimContent(text string) string {
-	return diagnosisLabel.ReplaceAllString(diagnosticTerms.Replace(text), "")
+	return diagnosisLabel.ReplaceAllString(diagnosticTerms.Replace(inlineText(text)), "")
 }
 
 // A browser setting is not a compatibility decision. In contrast a
@@ -296,10 +313,16 @@ func (tools *turnTools) manualAnswer(item codex.AnswerItem) (string, error) {
 	// A paraphrase must not create a release commitment. Require the
 	// complete sentence from a cited passage, including any conditions.
 	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。！？\n", r) }) {
-		if releaseClaim.MatchString(claimContent(sentence)) && !slices.ContainsFunc(evidence, func(raw string) bool {
+		if !releaseClaim.MatchString(claimContent(sentence)) {
+			continue
+		}
+		quote := manualSentence(sentence)
+		if strings.Contains(quote, types.RedactedMemoryPlaceholder) || !slices.ContainsFunc(evidence, func(raw string) bool {
 			// Keep question marks. A heading that asks about a release
 			// cannot substantiate the corresponding declarative answer.
-			return slices.ContainsFunc(strings.FieldsFunc(raw, func(r rune) bool { return strings.ContainsRune("。！\n", r) }), func(line string) bool { return strings.TrimSpace(line) == strings.TrimSpace(sentence) })
+			return slices.ContainsFunc(strings.FieldsFunc(raw, func(r rune) bool { return strings.ContainsRune("。！\n", r) }), func(line string) bool {
+				return manualSentence(line) == quote
+			})
 		}) {
 			return "", errManualRelease
 		}

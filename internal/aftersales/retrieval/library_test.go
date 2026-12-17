@@ -92,6 +92,38 @@ func TestLibraryRejectsInvalidPathsAndArguments(t *testing.T) {
 	}
 }
 
+func TestLibraryCompleteLines(t *testing.T) {
+	full := strings.Repeat("甲", libraryCap-len("1 "))
+	pad := strings.Repeat("乙", libraryCap-len("1 \n2 ")-1)
+	lib, err := NewLibrary(map[string]string{
+		"exact":     full + "\n下一行",
+		"partial":   pad + "\n甲乙",
+		"oversized": full + "乙",
+		"prefix":    strings.TrimSuffix(full, "甲") + "\n乙",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		start int
+		want  string
+	}{
+		{"exact", 1, "1 " + full},
+		{"partial", 1, "1 " + pad},
+		{"partial", 2, "2 甲乙"},
+		{"prefix", 1, "1 " + strings.TrimSuffix(full, "甲")},
+	} {
+		got, err := lib.ReadCompleteLines(tc.name, tc.start, 10)
+		if err != nil || got != tc.want {
+			t.Errorf("%s:%d got %d runes, want %d, error %v", tc.name, tc.start, utf8.RuneCountInString(got), utf8.RuneCountInString(tc.want), err)
+		}
+	}
+	if got, err := lib.ReadCompleteLines("oversized", 1, 1); err == nil || got != "" {
+		t.Error("a partial first line cannot be evidence")
+	}
+}
+
 func TestLibraryBounds(t *testing.T) {
 	files := map[string]string{
 		"many": strings.Repeat("甲\n", 300),

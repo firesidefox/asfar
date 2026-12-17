@@ -76,21 +76,25 @@ func NewLibrary(files map[string]string) (*Library, error) {
 
 // Collect only the visible part, even if a file contains a very long line.
 type libraryOutput struct {
-	text []rune
-	left int
+	text    []rune
+	left    int
+	clipped bool // whether the last line was cut short
 }
 
 func (out *libraryOutput) add(prefix, line string, preview int) bool {
+	out.clipped = false
 	if len(out.text) > 0 {
 		out.text = append(out.text, '\n')
 	}
 	out.text = append(out.text, []rune(prefix)...)
 	if len(out.text) >= libraryCap {
+		out.clipped = len(out.text) > libraryCap || line != ""
 		out.text = out.text[:libraryCap]
 		return false
 	}
 	for _, r := range line {
 		if preview == 0 || len(out.text) == libraryCap {
+			out.clipped = true
 			break
 		}
 		out.text = append(out.text, r)
@@ -127,6 +131,16 @@ func (l *Library) ListFiles(dir string, limit int) (string, error) {
 
 // ReadFile uses one-based line numbers. Reading past EOF returns empty text.
 func (l *Library) ReadFile(name string, start, limit int) (string, error) {
+	return l.readFile(name, start, limit, false)
+}
+
+// ReadCompleteLines omits a partial last line so a size limit cannot
+// silently remove a qualification from a cited statement.
+func (l *Library) ReadCompleteLines(name string, start, limit int) (string, error) {
+	return l.readFile(name, start, limit, true)
+}
+
+func (l *Library) readFile(name string, start, limit int, completeOnly bool) (string, error) {
 	name, err := libraryPath(name)
 	if l == nil || err != nil || !libraryNumber(start) || !libraryNumber(limit) {
 		return "", errLibraryInput
@@ -137,7 +151,14 @@ func (l *Library) ReadFile(name string, start, limit int) (string, error) {
 	}
 	out := libraryOutput{left: min(limit, 200)}
 	for i := start - 1; i < len(f.lines); i++ {
+		before := len(out.text)
 		if !out.add(fmt.Sprintf("%d ", i+1), f.lines[i], libraryCap) {
+			if completeOnly && out.clipped {
+				if before == 0 {
+					return "", errors.New("line exceeds library read limit")
+				}
+				out.text = out.text[:before]
+			}
 			break
 		}
 	}

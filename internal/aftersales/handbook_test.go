@@ -135,6 +135,39 @@ func TestHandbookBoundToProductAndCurrentTurn(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnverified)
 }
 
+func TestManualReleaseCitationPreservesConditionsAcrossMarkdown(t *testing.T) {
+	tools := turnTools{service: &Service{cfg: Config{Handbook: &Handbook{ProductID: "gw"}}}, manualRefs: map[string]manualSection{}}
+	const quote = "仅企业版 7.0.29 已支持证书登录"
+	for _, tc := range []struct {
+		source, answer string
+		allow          bool
+	}{
+		{"- 仅企业版 `7.0.29` **已支持**证书登录。", quote + "。", true},
+		{quote + "。", "1. 仅企业版 **7.0.29** 已支持证书登录。", true},
+		{quote + "。", "**" + quote + "**。", true},
+		{"- 仅企业版 `7.0.29` **已支持**证书登录。", "7.0.29 已支持证书登录。", false},
+		{"仅企业版 `7.0.29` 尚未支持证书登录。", quote + "。", false},
+		{quote + "，还须启用插件。", quote + "。", false},
+		{quote + "；仅限内网。", quote + "。", false},
+		{"| 特定型号 | " + quote + " |", quote + "。", false},
+		{"- " + quote + "？", quote + "。", false},
+		{"仅企业版 7.0.28 已支持证书登录。", quote + "。", false},
+		{"版本可查。", "该型号已**支持**证书登录。", false},
+		{"版本可查。", "该型号**已**支持证书登录。", false},
+		{"验证 " + quote + "。", quote + "。", false},
+		{"该型号【已隐藏】已支持证书登录。", "该型号【已隐藏】已支持证书登录。", false},
+	} {
+		tools.manualRefs["one"] = manualSection{ID: "H1", Title: "变更说明", Text: tc.source}
+		item := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"H1"}, Text: tc.answer}
+		_, err := tools.manualAnswer(item)
+		if tc.allow {
+			require.NoError(t, err, tc)
+		} else {
+			require.ErrorIs(t, err, ErrUnverified, tc)
+		}
+	}
+}
+
 func TestManualQuestionDoesNotProveAReleaseClaim(t *testing.T) {
 	tools := turnTools{service: &Service{cfg: Config{Handbook: &Handbook{ProductID: "gw"}}}, manualRefs: map[string]manualSection{}}
 	item := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"H1"}, Text: "7.0.29 支持证书登录。"}
