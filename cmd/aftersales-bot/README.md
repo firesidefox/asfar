@@ -87,3 +87,15 @@ go test -mod=readonly -race ./cmd/aftersales-bot ./internal/im/dingtalk -count=1
 ```
 
 测试使用临时 SQLite、合成群消息、回环 MCP 以及模拟发信接口。安装上面的 SDK 依赖后，`TestPinnedSDKRegistersAndConfirmsEscalation` 还会通过真实 SDK 和 CLI 调用 `escalate`，用本地 Responses 回放确认登记的事项。缺少依赖时该项跳过。测试无需真实凭据，不连接真实模型或钉钉。
+
+## 单次真实群联调
+
+仅在明确允许发信的隔离群使用专用应用，先停掉同应用的其他 Stream 消费者。确保已安装上面的 SDK。下列测试默认跳过，显式开启后使用临时 SQLite 和本机 Responses 回放，**最多向指定原群发一条真实转研**。
+
+通过私有环境注入 `WEKNORA_PILOT_CLIENT_ID`、`WEKNORA_DINGTALK_SECRET`、`WEKNORA_PILOT_CORP_ID` 和 `WEKNORA_PILOT_CHAT_ID`。`WEKNORA_PILOT_SENDER_ID` 是唯一触发者的 staffId。`WEKNORA_PILOT_AT_ID` 填已核实在群且同意接收的 staffId，以英文逗号分隔，去重后仅限 1 至 3 人。每次为 `WEKNORA_PILOT_CHALLENGE` 生成全新 16 字节随机值，编码成 32 个小写十六进制字符，只交给指定触发者。不要把密钥或挑战码写进测试命令或日志。
+
+```sh
+go test ./cmd/aftersales-bot -run '^TestIsolatedDingTalkPilot$' -count=1 -v -timeout=3m -args -isolated-dingtalk-pilot
+```
+
+等待“售后频道已连接”，在 90 秒联调窗口内由指定人员于指定群单独 @ 该机器人，发送纯文本 `NSAG 联调测试，无需处理 <挑战码>`，替换尖括号及其内容，不引用消息或附图。只接收首条精确匹配的指令，用固定合成问题替换挑战，再通过本机 SDK 登记 NSAG 事项。出站须匹配原会话、完整名单和含“联调测试，无需处理”的固定正文。若超时或回执不明确，先人工核对原群。即使钉钉已受理，仍需向每位参与人确认是否收到提醒。

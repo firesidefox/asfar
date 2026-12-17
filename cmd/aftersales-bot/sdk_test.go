@@ -17,6 +17,18 @@ import (
 // A real SDK turn must be able to register a matter under the ordinary
 // restricted MCP policy. Only the Responses provider and DingTalk are faked.
 func TestPinnedSDKRegistersAndConfirmsEscalation(t *testing.T) {
+	sdk, calls := localEscalationSDK(t, pilotSummary, pilotPending)
+	d := serveEscalation(t, sdk, "gpt-5")
+	// The exact text rendered by the real escalation service must pass the
+	// same final guard as the isolated pilot. All recipients here are fake.
+	gate := pilotGate{webhook: "private-webhook", expiry: d.WebhookExpiry, staff: []string{"a", "b", "c"}}
+	require.True(t, gate.allow(d))
+	require.False(t, gate.allow(d))
+	require.EqualValues(t, 2, calls.Load())
+}
+
+func localEscalationSDK(t *testing.T, summary, pending string) (string, *atomic.Int32) {
+	t.Helper()
 	sdk, err := filepath.Abs("../aftersales/node_modules/@openai/codex-sdk/dist/index.js")
 	require.NoError(t, err)
 	if _, err := os.Stat(sdk); os.IsNotExist(err) {
@@ -36,7 +48,7 @@ func TestPinnedSDKRegistersAndConfirmsEscalation(t *testing.T) {
 			Input []struct{ Output json.RawMessage }
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Error(err)
+			t.Error("invalid local replay input")
 			http.Error(w, "bad request", 400)
 			return
 		}
@@ -60,7 +72,8 @@ func TestPinnedSDKRegistersAndConfirmsEscalation(t *testing.T) {
 				http.Error(w, "no escalation", 400)
 				return
 			}
-			item = map[string]any{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": name, "arguments": `{"product_id":"nsag","summary":"登录异常","reason":"核验现场","pending":["核对登录策略"]}`}
+			args, _ := json.Marshal(map[string]any{"product_id": "nsag", "summary": summary, "reason": "联调验证", "pending": []string{pending}})
+			item = map[string]any{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": name, "arguments": string(args)}
 			if namespace != "" {
 				item["namespace"] = namespace
 			}
@@ -91,7 +104,7 @@ func TestPinnedSDKRegistersAndConfirmsEscalation(t *testing.T) {
 			ref := registration.Ref
 			text, _ := json.Marshal(map[string]any{"answer_items": []any{}, "escalations": []any{map[string]any{
 				"product_id": "nsag", "event_id": registration.Event, "confirm_refs": []string{ref}, "cancel_refs": []string{}, "cancel_reasons": map[string]string{},
-				"details": map[string]any{ref: map[string]any{"summary": "登录异常", "pending": []string{"核对登录策略"}, "verification_refs": []any{}}},
+				"details": map[string]any{ref: map[string]any{"summary": summary, "pending": []string{pending}, "verification_refs": []any{}}},
 			}}})
 			item = map[string]any{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": []any{map[string]string{"type": "output_text", "text": string(text)}}}
 		default:
@@ -110,15 +123,16 @@ func TestPinnedSDKRegistersAndConfirmsEscalation(t *testing.T) {
 		event("response.output_item.done", map[string]any{"item": item, "output_index": 0})
 		event("response.completed", map[string]any{"response": map[string]any{"id": id, "status": "completed", "output": []any{item}, "usage": map[string]int{"input_tokens": 4, "output_tokens": 5, "total_tokens": 9}}})
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	require.True(t, strings.HasPrefix(server.URL, "http://127.0.0.1:"))
 	wrapper := filepath.Join(t.TempDir(), "tmp-20261217-local-escalation-sdk.mjs")
 	code := fmt.Sprintf(`import {Codex as SDK} from %q
  export class Codex extends SDK{
  constructor(opts){
+ if(Object.keys(process.env).some(name=>/^(DWS_|WEKNORA_PILOT_|WEKNORA_DINGTALK_)/i.test(name))) throw new Error("unexpected environment")
  super({...opts,baseUrl:%q,config:{...opts.config,model_provider:"replay",model_providers:{replay:{name:"replay",base_url:%q,wire_api:"responses",requires_openai_auth:false,request_max_retries:0,stream_max_retries:0}}}})
  }
  }`, sdk, server.URL, server.URL)
 	require.NoError(t, os.WriteFile(wrapper, []byte(code), 0600))
-	serveEscalation(t, wrapper, "gpt-5")
-	require.EqualValues(t, 2, calls.Load())
+	return wrapper, &calls
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type simulatedStream struct {
@@ -34,7 +35,8 @@ func (f *simulatedStream) Close()                          { f.closed = true }
 func TestHostDrainsDuplicateCallbackAndNotifiesOnlyOriginalGroup(t *testing.T) {
 	sdk, err := filepath.Abs("testdata/escalate.mjs")
 	require.NoError(t, err)
-	serveEscalation(t, sdk, "offline")
+	d := serveEscalation(t, sdk, "offline")
+	require.Contains(t, d.Text, "核对登录策略")
 }
 
 func testHost(t *testing.T, sdk, model, path, channel string) options {
@@ -52,10 +54,8 @@ func testHost(t *testing.T, sdk, model, path, channel string) options {
 	return o
 }
 
-func serveEscalation(t *testing.T, sdk, model string) {
+func installTestRoster(t *testing.T, db *gorm.DB, channel string, groups []roster.Group) {
 	t.Helper()
-	path, db := databaseFixture(t)
-	ch := cli(t, path, "provision", "", true)
 	r := gin.New()
 	g := r.Group("/support")
 	center.Register(g.Group("/products"), db)
@@ -69,16 +69,25 @@ func serveEscalation(t *testing.T, sdk, model string) {
 		ctx = context.WithValue(ctx, types.UserIDContextKey, "operator")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req.WithContext(ctx))
-		require.Equal(t, 200, w.Code, w.Body.String())
+		require.Equal(t, 200, w.Code)
 	}
 	call("POST", "/products", map[string]any{"name": "NSAG", "code": "NSAG", "enabled": true})
-	c := roster.Calendar{ChannelID: ch.ChannelID, Groups: []roster.Group{{ChatID: "room", Name: "试点", Enabled: true, StaffIDs: []string{"a", "b", "c"}}}}
-	for _, id := range c.Groups[0].StaffIDs {
-		c.Staff = append(c.Staff, roster.Staff{StaffID: id, Name: "研发" + id, Enabled: true})
+	c := roster.Calendar{ChannelID: channel, Groups: groups}
+	for i, id := range c.Groups[0].StaffIDs {
+		c.Staff = append(c.Staff, roster.Staff{StaffID: id, Name: fmt.Sprintf("测试研发%d", i+1), Enabled: true})
 		c.Shifts = append(c.Shifts, roster.Shift{ProductID: "nsag", Date: time.Now().In(time.FixedZone("Shanghai", 8*3600)).Format(time.DateOnly), StaffID: id})
 	}
-	c.Groups = append(c.Groups, roster.Group{ChatID: "wrong", Name: "其他已启用群", Enabled: true, StaffIDs: c.Groups[0].StaffIDs})
 	call("PUT", "/roster", map[string]any{"channel_id": c.ChannelID, "revision": 0, "groups": c.Groups, "shifts": c.Shifts, "staff": c.Staff})
+}
+
+func serveEscalation(t *testing.T, sdk, model string) dingtalk.SupportDelivery {
+	t.Helper()
+	path, db := databaseFixture(t)
+	ch := cli(t, path, "provision", "", true)
+	installTestRoster(t, db, ch.ChannelID, []roster.Group{
+		{ChatID: "room", Name: "试点", Enabled: true, StaffIDs: []string{"a", "b", "c"}},
+		{ChatID: "wrong", Name: "其他已启用群", Enabled: true, StaffIDs: []string{"a", "b", "c"}},
+	})
 	o := testHost(t, sdk, model, path, ch.ChannelID)
 	live, err := o.open()
 	require.NoError(t, err)
@@ -117,7 +126,7 @@ func serveEscalation(t *testing.T, sdk, model string) {
 	require.Len(t, sent, 1)
 	require.Equal(t, msg.Webhook, sent[0].Webhook)
 	require.ElementsMatch(t, []string{"a", "b", "c"}, sent[0].AtUserIDs)
-	require.Contains(t, sent[0].Text, "核对登录策略")
+	return sent[0]
 }
 
 func TestLimitDoesNotSwallowControlAndRotatedReceiverCannotCommit(t *testing.T) {
