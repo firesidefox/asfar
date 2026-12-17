@@ -3,9 +3,13 @@ package aftersales
 import (
 	"context"
 	"encoding/json"
+	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/google/uuid"
 )
@@ -16,9 +20,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	m := in.Message
 	next := conversation{CaseID: uuid.NewString(), Original: m.Text, Snapshot: s.cfg.Snapshot, Revision: t.BindingRevision, Instance: s.instance}
-	p := modelInput{Message: m.Text, MessageRef: t.ID}
-	if s.cfg.Knowledge != nil {
-		p.Products = s.cfg.Knowledge.Products()
+	p := modelInput{Message: m.Text, MessageRef: t.ID, Site: catalog.Observe(s.cfg.Products, m.Text, t.ID, m.CreatedAt)}
+	if s.cfg.Knowledge != nil || len(s.cfg.Products) > 0 {
+		p.Products = s.products()
 		for _, id := range s.cfg.Groups[t.ChatID] {
 			for _, product := range p.Products {
 				if id == product.ID {
@@ -76,6 +80,59 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	for _, pic := range next.Pictures {
 		p.Images = append(p.Images, pic.imageRef)
 	}
+	next.Site = p.Site
+	if p.Previous == nil && prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot &&
+		prior.VerifiedUsage != "" && m.CreatedAt > prior.AskedAt && len(m.Images) == 0 && !m.Quoted {
+		if corrected, ok := prior.Site.Correct(s.cfg.Products, m.Text, t.ID, m.CreatedAt); ok {
+			next.CaseID, next.Site, p.PreviousUsage = prior.CaseID, corrected, prior.VerifiedUsage
+		}
+	}
+	imageText := map[string]string{}
+	for _, pic := range next.Pictures {
+		if pic.Text == "" {
+			continue
+		}
+		imageText[pic.ObjectRef] = pic.Text
+		if pic.MessageRef != t.ID {
+			continue
+		}
+		rows := catalog.Observe(s.cfg.Products, pic.Text, pic.ObjectRef, m.CreatedAt)
+		for i := range rows {
+			rows[i].ObjectRef = pic.ObjectRef
+		}
+		next.Site = next.Site.Merge(rows)
+	}
+	if p.Previous != nil {
+		if len(next.Site) == 0 && versionAnswer.MatchString(strings.TrimSpace(m.Text)) && (len(prior.Site) == 1 || prior.PendingVersion != nil) && (prior.Question.Field == "version" || prior.Question.Field == "product_version") {
+			var old catalog.Observation
+			if prior.PendingVersion != nil {
+				var err error
+				old, err = prior.Site.Resolve(*prior.PendingVersion)
+				if err != nil {
+					return output{}, err
+				}
+			} else {
+				old = prior.Site[0]
+			}
+			old.Version = strings.ToLower(strings.TrimLeft(strings.TrimSpace(m.Text), "vV"))
+			old.Build, old.Branch = "", ""
+			old.Source = t.ID
+			old.At = m.CreatedAt
+			next.Site = catalog.Observations{old}
+		}
+		base := prior.Site
+		if selected := p.Previous.Selected; selected != nil && selected.ImageNo > 0 {
+			base = nil
+			for _, o := range prior.Site {
+				if o.Source != o.ObjectRef || o.ObjectRef == selected.ObjectRef {
+					base = append(base, o)
+				}
+			}
+		}
+		next.Site = base.Merge(next.Site)
+	}
+	next.Site.Annotate(s.cfg.Products)
+	p.Site = next.Site
 	prompt, err := json.Marshal(p)
 	if err != nil {
 		return output{}, err
@@ -89,7 +146,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if err := s.current(ctx, t); err != nil {
 		return output{}, err
 	}
-	tools := turnTools{service: s, turn: t, question: next.Original, evidence: make(map[string]citation)}
+	tools := turnTools{imageText: imageText, site: next.Site, answers: next.Facts, previousUsage: p.PreviousUsage, facts: make(map[string]fact), service: s, turn: t, question: next.Original, evidence: make(map[string]citation)}
 	closeTools, err := tools.start(ctx, &request)
 	if err != nil {
 		return output{}, err
@@ -112,13 +169,41 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
 	used := make(map[string]bool)
+	reported := make(map[string]bool)
+	usages := make(map[string]bool)
+	var suppressed bool
+	checkClaims := len(s.cfg.Products) > 0
+	compatibility := len(tools.facts) > 0 || strings.Contains(next.Original, "兼容")
+	var followUps []versionQuestion
 	for _, item := range res.AnswerItems {
+		if item.Kind == "fact" || item.Kind == "" {
+			line, err := tools.renderFact(item)
+			if err != nil {
+				return output{}, err
+			}
+			lines = append(lines, line)
+			f := tools.facts[item.VerificationRef]
+			reported[item.VerificationRef] = true
+			if !slices.Contains(f.Missing, "product_or_usage") {
+				usages[f.Usage] = true
+			}
+			if q, ok := tools.facts[item.VerificationRef].followUp(line); ok {
+				followUps = append(followUps, q)
+			}
+			continue
+		}
 		if item.Kind == "guidance" {
-			// P0 renders only the reviewed extract, never a generated claim.
+			// A reviewed excerpt may explain an independent operation, but
+			// cannot override a version or compatibility decision.
 			for _, id := range item.EvidenceIDs {
 				c, ok := tools.evidence[id]
 				if !ok || c.item.Excerpt == "" {
 					return output{}, ErrUnverified
+				}
+				if checkClaims && (claimText.MatchString(c.item.Title+" "+c.item.Excerpt) ||
+					compatibility && !operationText.MatchString(c.item.Excerpt)) {
+					suppressed = true
+					continue
 				}
 				if !used[id] {
 					lines = append(lines, c.item.Excerpt+"〔"+c.product+" · "+c.item.Title+"〕")
@@ -130,17 +215,35 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if item.Kind != "clarify" || next.Question != nil || !validOptions(item.Options, next.Pictures) || privacy.Text(item.Question) != item.Question {
 			return output{}, ErrUnverified
 		}
+		if checkClaims && claimText.MatchString(item.Question) {
+			// An asserted result embedded in a follow-up is still a claim.
+			suppressed = true
+			continue
+		}
 		next.Question = &item
 		lines = append(lines, item.Question)
+	}
+	if len(usages) == 1 {
+		for usage := range usages {
+			next.VerifiedUsage = usage
+		}
+	}
+	if len(reported) < len(tools.facts) || suppressed && len(reported) == 0 {
+		lines = append(lines, "版本或兼容性结论尚待核验，普通资料不能作为确认依据。")
+	}
+	if next.Question == nil && len(followUps) == 1 {
+		q := followUps[0]
+		next.PendingVersion = &q.slot
+		next.Question = &codex.AnswerItem{Kind: "clarify", Field: "version", Question: q.text}
 	}
 	if next.Question == nil {
 		next.Pictures = nil
 	}
-	if len(p.Missing) == 0 && !tools.called && next.Question != nil {
+	if len(p.Missing) == 0 && !tools.called && !suppressed && next.Question != nil {
 		next.ThreadID = res.ThreadID
 	}
 	out := output{Body: strings.Join(lines, "\n"), Next: &next, Snapshot: s.cfg.Snapshot}
-	if next.Question == nil && len(p.Missing) == 0 && len(res.Images) == 0 && len(used) > 0 {
+	if next.Question == nil && len(p.Missing) == 0 && len(res.Images) == 0 && len(used) > 0 && !suppressed && len(tools.facts) == 0 {
 		next.LastGuidance = out.Body
 		next.AcceptedSeq = t.Seq
 	}
@@ -152,4 +255,25 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		out.Images = append(out.Images, im)
 	}
 	return out, nil
+}
+
+var (
+	claimText     = regexp.MustCompile(`(?i)兼容|支持|适配|可用|不可用|能否|可以?登录|无法登录|允许登录|已修复|已解决|已知缺陷|compatib|support(ed|s)?\b`)
+	operationText = regexp.MustCompile(`点击|选择|打开|进入|导入|导出|查看|检查|核对|对比|下载|上传|填写|保存`)
+)
+
+func (s *Service) products() []retrieval.ProductInfo {
+	if len(s.cfg.Products) == 0 {
+		if s.cfg.Knowledge == nil {
+			return nil
+		}
+		return s.cfg.Knowledge.Products()
+	}
+	var active []retrieval.ProductInfo
+	for _, p := range s.cfg.Products {
+		if p.Enabled {
+			active = append(active, retrieval.ProductInfo{ID: p.ID, Name: p.Name, Aliases: p.Aliases})
+		}
+	}
+	return active
 }

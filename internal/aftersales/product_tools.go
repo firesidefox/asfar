@@ -1,0 +1,216 @@
+package aftersales
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+)
+
+type fact struct {
+	catalog.Verification
+	VerificationRef string `json:"verification_ref"`
+	Outcome         string `json:"outcome"`
+}
+
+func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, product mcp.ToolOption) {
+	common := []mcp.ToolOption{readOnly, product, mcp.WithString("version_role", mcp.Enum("current", "target", "previous")),
+		mcp.WithString("object_ref"), mcp.WithArray("evidence_refs", mcp.WithStringItems())}
+	add := func(name, desc string, opts ...mcp.ToolOption) {
+		args := slices.Concat(common, []mcp.ToolOption{mcp.WithDescription(desc)}, opts)
+		srv.AddTool(mcp.NewTool(name, args...), tools.call)
+	}
+	version := mcp.WithString("version")
+	add("search_product_knowledge", "在该产品已审核资料中查证。仅 evidence 可引用。省略版本参数仍使用本对象已确认的版本。", version, mcp.WithString("query"), mcp.WithString("purpose", mcp.Enum("answer", "identify")), mcp.WithString("image_ref"))
+	if len(tools.service.cfg.Products) == 0 {
+		return
+	}
+	add("wiki_index", "列出版本范围内已审核的专题。", version)
+	add("wiki_search", "检索版本范围内的专题。", version, mcp.WithString("query", mcp.Required()))
+	add("wiki_read_page", "展开已审核专题和原文引用。", version, mcp.WithString("page_ref", mcp.Required()))
+	add("read_document", "读取范围内的原文。B 组请传本轮已读专题的 source_ref。", version, mcp.WithString("document_id", mcp.Required()), mcp.WithString("source_ref"))
+	add("get_version", "查询发布记录。发布版本不能证明设备已安装此版。", mcp.WithString("version", mcp.Required()))
+	add("search_issues", "检索所选对象适用的已脱敏工单摘要。", version, mcp.WithString("query", mcp.Required()))
+	add("get_issue", "按返回的 issue_id 读取项目内工单详情。", version, mcp.WithString("issue_id", mcp.Required()))
+	add("query_source", "仅按当前设备的唯一现场版本和模块查询已配置的只读源码快照。", mcp.WithString("version", mcp.Required()), mcp.WithString("module_id"), mcp.WithString("query", mcp.Required()))
+	add("query_compatibility", "按产品方向、用途和各自角色核验。两个版本角色省略时分别使用现场版本。", version,
+		mcp.WithString("related_product_id", mcp.Required()), mcp.WithString("usage", mcp.Required()),
+		mcp.WithString("related_version"), mcp.WithString("related_version_role", mcp.Enum("current", "previous", "target")),
+		mcp.WithString("related_object_ref"), mcp.WithArray("related_evidence_refs", mcp.WithStringItems()))
+}
+
+func selection(req mcp.CallToolRequest, prefix string) catalog.Selection {
+	return catalog.Selection{ProductID: req.GetString(prefix+"product_id", ""), Version: req.GetString(prefix+"version", ""),
+		Role: catalog.Role(req.GetString(prefix+"version_role", "")), ObjectRef: req.GetString(prefix+"object_ref", ""), Refs: req.GetStringSlice(prefix+"evidence_refs", nil)}
+}
+
+func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	cfg := tools.service.cfg
+	q := selection(req, "")
+	product, ok := catalog.Find(cfg.Products, q.ProductID)
+	if !ok {
+		return mcp.NewToolResultError("产品未启用"), nil
+	}
+	switch req.Params.Name {
+	case "wiki_index", "wiki_search", "wiki_read_page", "read_document":
+		return tools.browse(ctx, req)
+	case "search_issues", "get_issue":
+		return tools.issues(ctx, req, product)
+	case "get_product", "get_version":
+		// Module pins, repositories and owner identities stay on the server.
+		var releases []map[string]any
+		v := q.Version
+		if req.Params.Name == "get_version" {
+			if v == "" || !catalog.ValidRole(q.Role) {
+				return mcp.NewToolResultError("需要明确的发布版本"), nil
+			}
+			q.Version = ""
+			if _, err := tools.site.Resolve(q); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+		}
+		for _, r := range product.Versions {
+			if r.Status == "draft" || v != "" && r.Version != v {
+				continue
+			}
+			var modules []string
+			for _, m := range r.Modules {
+				modules = append(modules, m.ModuleID)
+			}
+			releases = append(releases, map[string]any{"id": r.ID, "release_version": r.Version, "series": r.Series, "model": r.Model, "build": r.Build, "status": r.Status, "released_at": r.ReleasedAt, "changes": r.Changes, "module_ids": modules, "evidence_ref": r.EvidenceRef, "snapshot_ready": len(modules) > 0 && cfg.ReadSource != nil})
+		}
+		return toolJSON(map[string]any{"id": product.ID, "name": product.Name, "description": product.Description, "aliases": product.Aliases, "models": product.Models, "signatures": product.Signatures, "releases": releases})
+	case "query_source":
+		m, err := tools.site.Source(product, q, req.GetString("module_id", ""))
+		query := strings.TrimSpace(req.GetString("query", ""))
+		if err != nil || q.Version == "" || query == "" || cfg.ReadSource == nil {
+			return mcp.NewToolResultError("没有可读取的唯一现场源码快照"), nil
+		}
+		snippet, err := cfg.ReadSource(ctx, m, privacy.Text(query))
+		if err != nil || tools.service.current(ctx, tools.turn) != nil {
+			return mcp.NewToolResultError("源码不可用"), nil
+		}
+		return toolJSON(map[string]any{"module_id": m.ModuleID, "excerpt": privacy.Text(snippet)})
+	case "query_compatibility":
+		related := selection(req, "related_")
+		a, err := tools.site.Resolve(q)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		b, err := tools.site.Resolve(related)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		usage := req.GetString("usage", "")
+		if _, ok := catalog.Find(cfg.Products, b.ProductID); !ok || a.ProductID == b.ProductID || !catalog.ValidUsage(usage) {
+			return mcp.NewToolResultError("请指定启用的产品对和用途"), nil
+		}
+		check := catalog.Check(cfg.Products, catalog.Pair{ProductID: a.ProductID, Version: a.Version, VersionRole: a.Role, ObjectRef: a.ObjectRef,
+			RelatedProductID: b.ProductID, RelatedVersion: b.Version, RelatedVersionRole: b.Role, RelatedObjectRef: b.ObjectRef, Usage: usage})
+		// Both product identities and the usage must follow the case, not just
+		// exist in the release catalog. A CA could refer to an external issuer.
+		if a.Source == "" || b.Source == "" || !tools.confirmedUsage(usage) {
+			check = catalog.Verification{Pair: check.Pair, Status: "needs_verification", Missing: []string{"product_or_usage"}}
+		}
+		f := fact{Verification: check, VerificationRef: uuid.NewString(), Outcome: "unresolved"}
+		if check.Status == "verified" {
+			f.Outcome = "verified"
+		}
+		tools.mu.Lock()
+		tools.facts[f.VerificationRef] = f
+		tools.mu.Unlock()
+		return toolJSON(f)
+	}
+	return mcp.NewToolResultError("工具不可用"), nil
+}
+
+func (tools *turnTools) confirmedUsage(usage string) bool {
+	if tools.previousUsage == usage && usage != "" {
+		return true
+	}
+	text := strings.ToLower(tools.question + " " + strings.Join(tools.answers, " "))
+	switch usage {
+	case "client_certificate_login":
+		return strings.Contains(text, "登录") || strings.Contains(text, "client_certificate_login")
+	case "https":
+		return strings.Contains(text, "https")
+	default:
+		return strings.Contains(text, strings.ToLower(usage))
+	}
+}
+
+// Render the complete server-verified combination and its conditions. A
+// model cannot replace an unresolved result or omit a required condition.
+func (tools *turnTools) renderFact(item codex.AnswerItem) (string, error) {
+	f, ok := tools.facts[item.VerificationRef]
+	if !ok || f.Outcome != item.Outcome || f.Result != item.Result || !slices.Equal(f.Conditions, item.Conditions) {
+		return "", ErrUnverified
+	}
+	endpoint := func(id, role, version string) string {
+		if version == "" {
+			version = "版本未知"
+		}
+		return fmt.Sprintf("%s %s %s", strings.ToUpper(id), map[string]string{"current": "现场", "previous": "升级前", "target": "目标"}[role], version)
+	}
+	usage := f.Usage
+	if usage == "client_certificate_login" {
+		usage = "客户端证书登录"
+	}
+	line := endpoint(f.ProductID, f.VersionRole, f.Version) + " → " + endpoint(f.RelatedProductID, f.RelatedVersionRole, f.RelatedVersion) + " · " + usage + "，"
+	if f.Outcome != "verified" {
+		if f.Status == "conflict" {
+			return line + "验证记录冲突，尚无法确认兼容性。", nil
+		}
+		if slices.Contains(f.Missing, "product_or_usage") {
+			return line + "请明确两端产品及证书用途。", nil
+		}
+		var missing []string
+		if slices.Contains(f.Missing, "version") {
+			missing = append(missing, strings.ToUpper(f.ProductID))
+		}
+		if slices.Contains(f.Missing, "related_version") {
+			missing = append(missing, strings.ToUpper(f.RelatedProductID))
+		}
+		if len(missing) > 0 {
+			return line + "尚无法确认，请补充 " + strings.Join(missing, "、") + " 的完整版本号（含补丁）。", nil
+		}
+		return line + "暂无覆盖该组合的有效验证报告。", nil
+	}
+	line += map[string]string{"supported": "已验证兼容", "conditional": "满足条件时兼容", "unsupported": "已验证不兼容"}[f.Result]
+	if len(f.Conditions) > 0 {
+		line += "。条件为" + strings.Join(f.Conditions, "、")
+	}
+	for _, e := range f.Evidence {
+		line += "〔" + e.Ref + " · " + e.VerifiedAt + "〕"
+	}
+	return line, nil
+}
+
+type versionQuestion struct {
+	slot catalog.Selection
+	text string
+}
+
+func (f fact) followUp(text string) (versionQuestion, bool) {
+	if len(f.Missing) != 1 || f.Status != "needs_verification" {
+		return versionQuestion{}, false
+	}
+	var slot catalog.Selection
+	switch f.Missing[0] {
+	case "version":
+		slot = catalog.Selection{ProductID: f.ProductID, Role: f.VersionRole, ObjectRef: f.ObjectRef}
+	case "related_version":
+		slot = catalog.Selection{ProductID: f.RelatedProductID, Role: f.RelatedVersionRole, ObjectRef: f.RelatedObjectRef}
+	default:
+		return versionQuestion{}, false
+	}
+	return versionQuestion{slot, text}, true
+}

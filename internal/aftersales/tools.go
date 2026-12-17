@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	business "github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
@@ -21,12 +22,18 @@ import (
 // One short-lived loopback endpoint per SDK execution. The caller cannot set
 // a tenant, channel, knowledge base, publication group or original question.
 type turnTools struct {
-	service  *Service
-	turn     turn
-	question string
-	mu       sync.Mutex
-	called   bool
-	evidence map[string]citation
+	imageText     map[string]string
+	wiki          map[wikiGrant]bool
+	site          business.Observations
+	answers       []string
+	previousUsage string
+	facts         map[string]fact
+	service       *Service
+	turn          turn
+	question      string
+	mu            sync.Mutex
+	called        bool
+	evidence      map[string]citation
 }
 type citation struct {
 	product string
@@ -34,7 +41,7 @@ type citation struct {
 }
 
 func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func(), error) {
-	if tools.service.cfg.Knowledge == nil {
+	if tools.service.cfg.Knowledge == nil && len(tools.service.cfg.Products) == 0 {
 		return func() {}, nil
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -44,7 +51,7 @@ func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func()
 	key := uuid.NewString()
 	request.MCP = &codex.Endpoint{URL: "http://" + listener.Addr().String() + "/mcp", Token: key}
 	catalog := server.NewMCPServer("weknora-after-sales", "1", server.WithToolCapabilities(false), server.WithRecovery())
-	// These three tools only query an immutable catalog. mcp-go defaults to
+	// These tools only query an immutable catalog. mcp-go defaults to
 	// destructive/open-world hints, which require an interactive approval.
 	readOnly := func(t *mcp.Tool) {
 		mcp.WithReadOnlyHintAnnotation(true)(t)
@@ -55,7 +62,7 @@ func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func()
 	product := mcp.WithString("product_id", mcp.Required(), mcp.Description("已启用的产品 ID"))
 	catalog.AddTool(mcp.NewTool("list_products", readOnly, mcp.WithDescription("列出已启用的售后产品及别名")), tools.call)
 	catalog.AddTool(mcp.NewTool("get_product", readOnly, mcp.WithDescription("核对一个产品 ID"), product), tools.call)
-	catalog.AddTool(mcp.NewTool("search_product_knowledge", readOnly, mcp.WithDescription("在一个产品的已审核通用资料中查证。跨产品时分别查询。仅 evidence 可引用，leads 仅用于导航。"), product, mcp.WithString("query", mcp.Required())), tools.call)
+	tools.registerProducts(catalog, readOnly, product)
 	handler := server.NewStreamableHTTPServer(catalog, server.WithStateLess(true))
 	srv := &http.Server{
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 10 * time.Second,
@@ -86,6 +93,17 @@ func toolJSON(x any) (*mcp.CallToolResult, error) {
 }
 
 func (tools *turnTools) call(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if !tools.service.publicationCurrent(ctx) {
+		return mcp.NewToolResultError("资料发布已变更，请重新核查"), nil
+	}
+	result, err := tools.dispatch(ctx, req)
+	if tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
+		return mcp.NewToolResultError("本次查询已失效"), nil
+	}
+	return result, err
+}
+
+func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	tools.mu.Lock()
 	tools.called = true
 	tools.mu.Unlock()
@@ -94,9 +112,12 @@ func (tools *turnTools) call(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	product := req.GetString("product_id", "")
 	switch req.Params.Name {
 	case "list_products":
-		return toolJSON(engine.Products())
+		return toolJSON(s.products())
 	case "get_product":
-		for _, p := range engine.Products() {
+		if len(s.cfg.Products) > 0 {
+			return tools.product(ctx, req)
+		}
+		for _, p := range s.products() {
 			if p.ID == product {
 				return toolJSON(p)
 			}
@@ -105,15 +126,39 @@ func (tools *turnTools) call(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	case "search_product_knowledge":
 		// Fail closed on attempts to pass an inferred version or override scope.
 		for k := range req.GetArguments() {
-			if k != "query" && k != "product_id" {
+			if k != "query" && k != "product_id" && k != "version" && k != "version_role" && k != "purpose" && k != "object_ref" && k != "evidence_refs" && k != "image_ref" {
 				return mcp.NewToolResultError("不支持的查询字段"), nil
 			}
 		}
+		if engine == nil {
+			return mcp.NewToolResultError("无可用知识库"), nil
+		}
+		if len(s.cfg.Products) > 0 {
+			if _, ok := business.Find(s.cfg.Products, product); !ok {
+				return mcp.NewToolResultError("产品未启用"), nil
+			}
+		}
+		selected := selection(req, "")
 		query := privacy.Text(strings.TrimSpace(req.GetString("query", "")))
+		if ref := req.GetString("image_ref", ""); ref != "" {
+			label, ok := tools.imageText[ref]
+			if !ok || selected.ObjectRef != "" && selected.ObjectRef != ref {
+				return mcp.NewToolResultError("无法确认截图归属"), nil
+			}
+			selected.ObjectRef = ref
+			selected.Refs = append(selected.Refs, ref)
+			if query == "" {
+				query = label
+			}
+		}
+		observed, err := tools.site.Resolve(selected)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		if query == "" || len(query) > 4096 {
 			return mcp.NewToolResultError("请指定检索内容"), nil
 		}
-		result, err := engine.Search(ctx, retrieval.Query{ProductID: product, Query: query, OriginalQuestion: tools.question})
+		result, err := engine.Search(ctx, tools.knowledgeQuery(observed, req.GetString("purpose", "answer"), query))
 		if err != nil || s.current(ctx, tools.turn) != nil {
 			return mcp.NewToolResultError("产品或资料不可用"), nil
 		}
@@ -140,5 +185,5 @@ func (tools *turnTools) call(ctx context.Context, req mcp.CallToolRequest) (*mcp
 			Images map[string][]string `json:"images_by_evidence,omitempty"`
 		}{result, images})
 	}
-	return mcp.NewToolResultError("工具不可用"), nil
+	return tools.product(ctx, req)
 }

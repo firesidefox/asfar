@@ -113,7 +113,14 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			Updates(map[string]any{"status": "blocked", "lease_until": 0})
 		return true, errors.Join(ErrInput, r.Error)
 	}
-	out, runErr := s.execute(run, t, in, prior)
+	var out output
+	view, runErr := s.executionView(run)
+	if runErr == nil {
+		out, runErr = view.execute(run, t, in, prior)
+		if runErr == nil && !s.accepts(run, out.Snapshot) {
+			runErr = ErrUnverified
+		}
+	}
 	if run.Err() != nil {
 		runErr = run.Err()
 	}
@@ -162,7 +169,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		// a draft answer or a new SDK thread. A failed delivery can still
 		// repeat the last accepted extract from this binding and snapshot.
 		if next := out.Next; next != nil {
-			saved := conversation{CaseID: next.CaseID, Original: next.Original, Facts: next.Facts,
+			saved := conversation{CaseID: next.CaseID, Original: next.Original, Facts: next.Facts, Site: next.Site,
 				Revision: next.Revision, Snapshot: next.Snapshot}
 			if prior.Revision == next.Revision && prior.Snapshot == next.Snapshot {
 				saved.LastGuidance, saved.AcceptedSeq, saved.AskedAt = prior.LastGuidance, prior.AcceptedSeq, prior.AskedAt

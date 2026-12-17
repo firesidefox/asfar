@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
@@ -12,6 +13,9 @@ import (
 // Only confirmed deliveries become usable conversation context. A restarted
 // worker can restore the question without replaying the original SDK thread.
 type conversation struct {
+	VerifiedUsage                                           string
+	PendingVersion                                          *catalog.Selection
+	Site                                                    catalog.Observations
 	CaseID, ThreadID, Instance, Snapshot, Original, ReplyID string
 	Revision, AskedAt                                       int64
 	Question                                                *codex.AnswerItem
@@ -29,17 +33,20 @@ type previousCase struct {
 }
 
 type modelInput struct {
-	Message    string                  `json:"message"`
-	MessageRef string                  `json:"message_ref"`
-	Products   []retrieval.ProductInfo `json:"available_products,omitempty"`
-	Defaults   []string                `json:"group_default_products,omitempty"`
-	Images     []imageRef              `json:"images,omitempty"`
-	Missing    []int                   `json:"missing_images,omitempty"`
-	Previous   *previousCase           `json:"previous_case,omitempty"`
+	PreviousUsage string                  `json:"previously_verified_usage,omitempty"`
+	Site          catalog.Observations    `json:"observations,omitempty"`
+	Message       string                  `json:"message"`
+	MessageRef    string                  `json:"message_ref"`
+	Products      []retrieval.ProductInfo `json:"available_products,omitempty"`
+	Defaults      []string                `json:"group_default_products,omitempty"`
+	Images        []imageRef              `json:"images,omitempty"`
+	Missing       []int                   `json:"missing_images,omitempty"`
+	Previous      *previousCase           `json:"previous_case,omitempty"`
 }
 
 var faultTime = regexp.MustCompile(`^(今天|昨天|前天|昨晚|[0-9]{1,2}月[0-9]{1,2}[号日])?(早上|上午|中午|下午|傍晚|晚上|凌晨)?([0-9]{1,2}|[一二三四五六七八九十]{1,3})(点(半|[0-9]{1,2}分)?|[:：][0-9]{2})(左右)?$`)
-var versionAnswer = regexp.MustCompile(`^[vV]?[0-9]+(\.[0-9]+){1,4}$`)
+var versionAnswer = regexp.MustCompile(`^[vV]?[0-9]+(\.[0-9]+){0,4}\.(?:[0-9]+|[xX])$`)
+var namedVersionAnswer = regexp.MustCompile(`(?i)^[a-z0-9_-]+\s*(?:主机|备机)?\s*(?:现场|当前|目标|升级前)?\s*(?:版本号?|版)?\s*(?:是|为|:|：)?\s*v?[0-9]+(\.[0-9]+){0,4}\.(?:[0-9]+|x)$`)
 
 func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 	if prev.Question == nil || m.CreatedAt <= prev.AskedAt || len(m.Images) > 0 || len(prev.Facts) >= 8 {
@@ -86,8 +93,14 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 		if versionAnswer.MatchString(text) {
 			return out
 		}
+		if q := prev.PendingVersion; q != nil && len(p.Site) == 1 && namedVersionAnswer.MatchString(text) {
+			o := p.Site[0]
+			if o.ProductID == q.ProductID && o.Role == q.Role && o.ObjectRef == q.ObjectRef && o.Version != "" {
+				return out
+			}
+		}
 	case "purpose":
-		if m.Quoted && text != "" && len(text) < 120 {
+		if (m.Quoted || text == "给用户登录用" || text == "证书登录" || text == "登录" || strings.EqualFold(text, "https")) && text != "" && len(text) < 120 {
 			return out
 		}
 	}

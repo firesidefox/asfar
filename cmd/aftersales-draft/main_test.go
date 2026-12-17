@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -37,7 +38,7 @@ func TestReadOnlyDraftCommand(t *testing.T) {
 	before, err := os.ReadFile(path)
 	require.NoError(t, err)
 
-	ro, err := openReadOnly(path)
+	ro, err := publication.OpenReadOnly(path)
 	require.NoError(t, err)
 	require.Error(t, ro.Exec("CREATE TABLE unintended_write(value int)").Error)
 	conn, err = ro.DB()

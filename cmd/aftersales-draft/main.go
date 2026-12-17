@@ -9,16 +9,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 func main() {
@@ -44,7 +40,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	db, err := openReadOnly(*dbFile)
+	db, err := publication.OpenReadOnly(*dbFile)
 	if err != nil {
 		fmt.Fprintln(stderr, "无法只读打开数据库，请指定已有的独立 SQLite 离线副本。")
 		return 1
@@ -68,30 +64,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stderr, "仅供审核。请人工复核脱敏结果、版本范围、来源与 FAQ 反例后再逐条批准。")
 	return 0
-}
-
-func openReadOnly(path string) (*gorm.DB, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return nil, err
-	}
-	abs, err = filepath.EvalSymlinks(abs)
-	if err != nil {
-		return nil, err
-	}
-	stat, err := os.Stat(abs)
-	if err != nil || !stat.Mode().IsRegular() || stat.Size() == 0 {
-		return nil, errors.New("expected an existing nonempty SQLite file")
-	}
-	// SQLite immutable mode never creates lock files, ignores WAL recovery
-	// and assumes a frozen file. Do not accept a copy with pending journals.
-	for _, suffix := range []string{"-wal", "-journal"} {
-		if _, err := os.Stat(abs + suffix); !os.IsNotExist(err) {
-			return nil, errors.New("expected a standalone database snapshot")
-		}
-	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: "mode=ro&immutable=1&_query_only=1"}
-	return gorm.Open(sqlite.Open(u.String()), &gorm.Config{Logger: logger.Discard})
 }
 
 func redact(b *retrieval.Binding) bool {

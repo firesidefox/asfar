@@ -25,7 +25,11 @@ func fixture(t *testing.T) *retrieval.Engine {
 }
 func callMCP(t *testing.T, ep *codex.Endpoint, token, product string) (string, int) {
 	t.Helper()
-	payload, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "search_product_knowledge", "arguments": map[string]string{"product_id": product, "query": "诊断日志"}}})
+	return callTool(t, ep, token, "search_product_knowledge", map[string]any{"product_id": product, "query": "诊断日志"})
+}
+func callTool(t *testing.T, ep *codex.Endpoint, token, name string, args map[string]any) (string, int) {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
 	require.NoError(t, err)
 	req, err := http.NewRequest("POST", ep.URL, bytes.NewReader(payload))
 	require.NoError(t, err)

@@ -1,0 +1,37 @@
+[
+  {
+    "code": "NSAG", "name": "NSAG", "enabled": true,
+    "description": "仅用于回放的网关示例。版本、结论和资料均为虚构。",
+    "versions": [
+      {"id":"nsag-r7028","version":"7.0.28","series":"7.x","status":"active","released_at":"2026-08-01","evidence_ref":"demo-release-28"},
+      {"id":"nsag-r70292","version":"7.0.29.2","series":"7.x","status":"active","released_at":"2026-10-01","evidence_ref":"demo-release-29"}
+    ],
+    "resources": [{"kind":"document","ref":"nsag-manual","scope":{"all":true}}],
+    "compatibilities": [
+      {
+        "id":"demo-login-28", "related_product_id":"ca", "usage":"client_certificate_login",
+        "scope":{"include":["7.0.28"]}, "related_scope":{"include":["5.1.0"]},
+        "result":"conditional", "conditions":["已导入示例信任链"], "status":"published",
+        "verified_at":"2026-09-01", "evidence_ref":"demo-login-test"
+      },
+      {
+        "id":"demo-login-29", "related_product_id":"ca", "usage":"client_certificate_login",
+        "scope":{"include":["7.0.29.2"]}, "related_scope":{"include":["5.1.0"]},
+        "result":"unsupported", "status":"published",
+        "verified_at":"2026-11-01", "evidence_ref":"demo-login-exclusion"
+      }
+    ]
+  },
+  {
+    "code":"AISG", "name":"AISG", "enabled":true,
+    "description":"仅用于回放的服务网关示例。",
+    "versions":[{"id":"aisg-r31","version":"3.1.0","series":"3.x","status":"active","released_at":"2026-03-01","evidence_ref":"demo-release-aisg"}],
+    "resources":[{"kind":"document","ref":"aisg-manual","scope":{"all":true}}]
+  },
+  {
+    "code":"CA", "name":"CA", "enabled":true,
+    "description":"仅用于回放的证书签发端示例。",
+    "versions":[{"id":"ca-r51","version":"5.1.0","series":"5.x","status":"active","released_at":"2026-05-01","evidence_ref":"demo-release-ca"}],
+    "resources":[{"kind":"document","ref":"ca-manual","scope":{"all":true}}]
+  }
+]

@@ -1,0 +1,21 @@
+[
+  {
+    "id":"nsag", "name":"NSAG", "enabled":true,
+    "bindings":[{"kb_id":"nsag-manual","scope":{"all":true},"items":[
+      {"id":"logs","title":"NSAG 示例手册 · 诊断日志","content":"在示例网关的系统诊断页导出诊断日志。","revision":"r1","scope":{"include":["7.0.28"]},"approved":true},
+      {"id":"logs-new","title":"NSAG 示例手册 · 新版诊断日志","content":"在示例网关的运维中心导出诊断日志。","revision":"r2","scope":{"include":["7.0.29.2"]},"approved":true}
+    ]}]
+  },
+  {
+    "id":"aisg", "name":"AISG", "enabled":true,
+    "bindings":[{"kb_id":"aisg-manual","scope":{"all":true},"items":[
+      {"id":"logs","title":"AISG 示例手册 · 诊断日志","content":"在示例服务网关的监控页下载诊断日志。","revision":"r1","scope":{"all":true},"approved":true}
+    ]}]
+  },
+  {
+    "id":"ca", "name":"CA", "enabled":true,
+    "bindings":[{"kb_id":"ca-manual","scope":{"all":true},"items":[
+      {"id":"apply","title":"CA 示例手册 · 证书申请流程","content":"在示例证书中心选择证书申请，查看申请流程。","revision":"r1","scope":{"all":true},"approved":true}
+    ]}]
+  }
+]

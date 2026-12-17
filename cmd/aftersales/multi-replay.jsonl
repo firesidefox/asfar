@@ -1,0 +1,5 @@
+{"conversationType":"2","conversationId":"room","msgId":"multi-1","createAt":1000,"senderCorpId":"corp","senderStaffId":"alice","robotCode":"bot","isInAtList":true,"msgtype":"text","text":{"content":"NSAG 7.0.28 目标 7.0.29.2，CA 5.1.0，登录兼容吗"}}
+{"conversationType":"2","conversationId":"room","msgId":"multi-2","createAt":2000,"senderCorpId":"corp","senderStaffId":"bob","robotCode":"bot","isInAtList":true,"msgtype":"text","text":{"content":"AISG 怎么导出诊断日志？"}}
+{"conversationType":"2","conversationId":"room","msgId":"multi-3","createAt":3000,"senderCorpId":"corp","senderStaffId":"alice","robotCode":"bot","isInAtList":true,"msgtype":"text","text":{"content":"NSAG 7.x，CA 5.1.0，登录兼容吗"}}
+{"conversationType":"2","conversationId":"room","msgId":"multi-4","createAt":4000,"senderCorpId":"corp","senderStaffId":"bob","robotCode":"bot","isInAtList":true,"msgtype":"text","text":{"content":"CA 证书申请流程"}}
+{"conversationType":"2","conversationId":"room","msgId":"multi-5","createAt":5000,"senderCorpId":"corp","senderStaffId":"alice","robotCode":"bot","isInAtList":true,"msgtype":"text","text":{"content":"NSAG 7.0.28 怎么导出诊断日志？"}}

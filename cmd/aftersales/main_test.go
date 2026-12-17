@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -83,4 +84,72 @@ func TestReplayRejectsInvalidInputs(t *testing.T) {
 		require.Error(t, err)
 		require.NotContains(t, err.Error()+out.String(), "private-address")
 	}
+}
+
+func TestReplayMultipleProducts(t *testing.T) {
+	requireNode(t)
+	var out bytes.Buffer
+	require.NoError(t, run(t.Context(), []string{"-multi"}, strings.NewReader(""), &out), out.String())
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	require.Len(t, lines, 5)
+	var replies []string
+	for _, line := range lines {
+		var event struct {
+			Reply string `json:"simulated_reply"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &event))
+		require.NotEmpty(t, event.Reply)
+		replies = append(replies, event.Reply)
+	}
+	for _, part := range []string{"现场", "目标", "7.0.28", "7.0.29.2", "5.1.0", "已导入示例信任链", "不兼容", "demo-login-test", "demo-login-exclusion"} {
+		require.Contains(t, replies[0], part)
+	}
+	require.Contains(t, replies[1], "AISG 示例手册")
+	require.NotContains(t, replies[1], "NSAG 示例手册")
+	require.NotContains(t, replies[2], "已导入示例信任链")
+	require.Contains(t, replies[2], "版本")
+	require.Contains(t, replies[3], "CA 示例手册")
+	require.Contains(t, replies[4], "NSAG 示例手册")
+	require.Contains(t, replies[4], "系统诊断页")
+	require.NotContains(t, replies[4], "运维中心")
+	require.NotContains(t, replies[4], "AISG 示例手册")
+}
+
+func TestReplayExplicitProductsSelectVersionedKnowledge(t *testing.T) {
+	requireNode(t)
+	rows := strings.Split(strings.TrimSpace(string(multiInput)), "\n")
+	newer := strings.Replace(rows[4], "7.0.28", "7.0.29.2", 1)
+	var out bytes.Buffer
+	args := []string{"-products", "multi-products.json", "-catalog", "multi-catalog.json", "-input", "-"}
+	require.NoError(t, run(t.Context(), args, strings.NewReader(newer), &out))
+	require.Contains(t, out.String(), "运维中心")
+	require.NotContains(t, out.String(), "系统诊断页")
+}
+
+func TestReplayUpgradeRolesAndCorrection(t *testing.T) {
+	requireNode(t)
+	var input, out bytes.Buffer
+	for i, question := range []string{
+		"NSAG 计划升级到 7.0.29.2，CA 5.1.0，证书登录兼容吗？",
+		"刚才 NSAG 目标版本说错了，是 7.0.28",
+		"NSAG 升级前 7.0.28，CA 目标 5.1.0，登录兼容吗？",
+		"NSAG 计划升级到 7.0.29.2，怎么导出诊断日志？",
+	} {
+		require.NoError(t, json.NewEncoder(&input).Encode(map[string]any{
+			"conversationType": "2", "conversationId": "room", "msgId": strconv.Itoa(i + 1), "createAt": (i + 1) * 1000,
+			"senderCorpId": "corp", "senderStaffId": "alice", "robotCode": "bot", "isInAtList": true,
+			"msgtype": "text", "text": map[string]string{"content": question},
+		}))
+	}
+	require.NoError(t, run(t.Context(), []string{"-multi", "-input", "-"}, &input, &out))
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	require.Len(t, lines, 4)
+	require.Contains(t, lines[0], "NSAG 目标 7.0.29.2 → CA 现场 5.1.0")
+	require.NotContains(t, lines[0], "NSAG 现场")
+	require.Contains(t, lines[0], "不兼容")
+	require.Contains(t, lines[1], "NSAG 目标 7.0.28 → CA 现场 5.1.0")
+	require.Contains(t, lines[1], "已导入示例信任链")
+	require.NotContains(t, lines[1], "7.0.29.2")
+	require.Contains(t, lines[2], "NSAG 升级前 7.0.28 → CA 目标 5.1.0")
+	require.Contains(t, lines[3], "运维中心")
 }

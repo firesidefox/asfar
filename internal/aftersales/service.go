@@ -4,15 +4,19 @@ package aftersales
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -42,11 +46,18 @@ type Runtime interface {
 }
 
 type Config struct {
-	DB          *gorm.DB
-	Key         []byte
-	Binding     Binding
-	Runtime     Runtime
-	Knowledge   *retrieval.Engine
+	DB        *gorm.DB
+	Key       []byte
+	Binding   Binding
+	Runtime   Runtime
+	Knowledge *retrieval.Engine
+	// ProductDB uses live tenant publications. Products + Knowledge provide
+	// the self-contained alternative for isolated, reproducible replays.
+	ProductDB   *gorm.DB
+	ReadSource  func(context.Context, catalog.Module, string) (string, error)
+	ReadIssues  func(context.Context, IssueQuery) ([]Issue, error)
+	TrialGroup  string
+	Products    []catalog.Product
 	ReplyImages []PublishedImage
 	// Snapshot identifies the complete immutable catalog, model and policy.
 	// Changing it prevents reuse of queued results and previous SDK threads.
@@ -54,15 +65,19 @@ type Config struct {
 	Groups   map[string][]string
 	// The pilot only accepts sanitized data. The media resolver must return
 	// approved PNG/JPEG bytes, never a path supplied by a user.
-	Image   func(context.Context, string) ([]byte, error)
-	Timeout time.Duration
-	Clock   func() time.Time
+	Image func(context.Context, string) ([]byte, error)
+	// Optional trusted extraction of explicit product/version labels from
+	// approved images. No visual similarity inference is accepted here.
+	ImageText func(context.Context, []byte) (string, error)
+	Timeout   time.Duration
+	Clock     func() time.Time
 }
 
 type Service struct {
-	cfg      Config
-	instance string
-	active   sync.Map
+	cfg           Config
+	instance      string
+	publicationID string
+	active        sync.Map
 }
 
 func New(c Config) (*Service, error) {
@@ -71,6 +86,31 @@ func New(c Config) (*Service, error) {
 		return nil, errors.New("incomplete support binding, snapshot or encryption key")
 	}
 	c.Key = append([]byte(nil), c.Key...)
+	if c.ProductDB != nil && (c.Knowledge != nil || len(c.Products) != 0) {
+		return nil, ErrInput
+	}
+	if len(c.Products) > 0 {
+		raw, err := json.Marshal(c.Products)
+		if err != nil {
+			return nil, err
+		}
+		c.Products = nil
+		if err = json.Unmarshal(raw, &c.Products); err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{}
+		for i := range c.Products {
+			product := &c.Products[i]
+			if err = catalog.Normalize(product); err != nil {
+				return nil, err
+			}
+			if seen[product.ID] {
+				return nil, ErrInput
+			}
+			seen[product.ID] = true
+		}
+		c.Snapshot += fmt.Sprintf("-%x", sha256.Sum256(raw))
+	}
 	c.Groups = maps.Clone(c.Groups)
 	for chat, ids := range c.Groups {
 		c.Groups[chat] = slices.Clone(ids)
@@ -188,6 +228,36 @@ func lock(tx *gorm.DB) *gorm.DB {
 }
 
 func (s *Service) now() int64 { return s.cfg.Clock().UnixMilli() }
+
+func (s *Service) executionView(ctx context.Context) (*Service, error) {
+	if s.cfg.ProductDB == nil {
+		return s, nil
+	}
+	bundle, err := publication.Load(ctx, s.cfg.ProductDB, s.cfg.Binding.TenantID, s.cfg.TrialGroup)
+	if err != nil {
+		return nil, err
+	}
+	c := s.cfg
+	c.Products, c.Knowledge = bundle.Products, bundle.Engine
+	c.Snapshot += "/" + bundle.ID
+	return &Service{cfg: c, instance: s.instance, publicationID: bundle.ID}, nil
+}
+
+func (s *Service) publicationCurrent(ctx context.Context) bool {
+	if s.cfg.ProductDB == nil {
+		return true
+	}
+	bundle, err := publication.Load(ctx, s.cfg.ProductDB, s.cfg.Binding.TenantID, s.cfg.TrialGroup)
+	return err == nil && s.publicationID != "" && bundle.ID == s.publicationID
+}
+
+func (s *Service) accepts(ctx context.Context, snapshot string) bool {
+	if snapshot == "" {
+		return true
+	}
+	view, err := s.executionView(ctx)
+	return err == nil && view.cfg.Snapshot == snapshot
+}
 
 // The pilot binds a tenant's reasoning agent to an explicitly provisioned
 // runtime. Never let the native default agent or model fill a missing binding.

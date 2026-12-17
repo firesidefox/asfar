@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/google/uuid"
 )
@@ -25,6 +26,7 @@ type picture struct {
 	imageRef
 	Expires int64
 	Data    []byte
+	Text    string
 }
 
 // PublishedImage is supplied by the operator with the publication snapshot.
@@ -77,7 +79,16 @@ func (s *Service) pictures(ctx context.Context, t turn, in input, p *modelInput)
 			p.Missing = append(p.Missing, im.Number)
 			continue
 		}
-		pics = append(pics, picture{imageRef{t.ID, uuid.NewString(), im.Number}, s.cfg.Clock().Add(time.Hour).UnixMilli(), data})
+		pic := picture{imageRef: imageRef{t.ID, uuid.NewString(), im.Number}, Expires: s.cfg.Clock().Add(time.Hour).UnixMilli(), Data: data}
+		if s.cfg.ImageText != nil {
+			if err := s.current(ctx, t); err != nil {
+				return nil, err
+			}
+			if label, err := s.cfg.ImageText(ctx, data); err == nil && len(label) <= 4096 {
+				pic.Text = privacy.Text(label)
+			}
+		}
+		pics = append(pics, pic)
 	}
 	return pics, nil
 }

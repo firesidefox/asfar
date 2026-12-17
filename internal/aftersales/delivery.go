@@ -109,7 +109,7 @@ func (s *Service) Deliver(ctx context.Context, send Sender) (bool, error) {
 			receipt.Status = "cancelled"
 		case out.Snapshot != "" && s.checkAgent(ctx) != nil:
 			receipt.Status = "blocked"
-		case len(images) != len(out.Images) || (out.Snapshot != "" && out.Snapshot != s.cfg.Snapshot):
+		case len(images) != len(out.Images) || !s.accepts(ctx, out.Snapshot):
 			receipt.Status = "blocked"
 		case in.Expiry > 0 && in.Expiry <= s.now():
 			receipt.Status = "failed"

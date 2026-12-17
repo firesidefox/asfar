@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/center"
+	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/database"
@@ -40,6 +42,15 @@ var exampleCatalog []byte
 
 //go:embed replay.jsonl
 var exampleInput []byte
+
+//go:embed multi-products.json
+var multiProducts []byte
+
+//go:embed multi-catalog.json
+var multiCatalog []byte
+
+//go:embed multi-replay.jsonl
+var multiInput []byte
 
 //go:embed offline.mjs
 var offlineSDK []byte
@@ -57,7 +68,11 @@ func main() {
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	flags := flag.NewFlagSet("aftersales", flag.ContinueOnError)
-	catalog := flags.String("catalog", "", "产品知识快照 JSON 数组，默认使用 NSAG 演示数据")
+	catalogPath := flags.String("catalog", "", "产品知识快照 JSON 数组，默认使用 NSAG 演示数据")
+	multi := flags.Bool("multi", false, "回放 NSAG、AISG、CA 三产品及版本兼容性示例")
+	productPath := flags.String("products", "", "产品档案 JSON 数组，包含版本、资源和兼容记录")
+	centerPath := flags.String("center-db", "", "只读加载产品中心的独立 SQLite 离线副本，需指定 -tenant")
+	tenant := flags.Uint64("tenant", 0, "产品中心租户 ID，仅与 -center-db 一起使用")
 	group := flags.String("group", "D", "检索试验组 A、B、C 或 D")
 	input := flags.String("input", "", "脱敏钉钉 Stream JSONL，使用 - 从标准输入读取")
 	sdk := flags.String("sdk", "", "可选的真实 Codex SDK 绝对路径，会向模型发送数据，需设置 WEKNORA_CODEX_API_KEY 和 WEKNORA_CODEX_MODEL")
@@ -67,23 +82,42 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 	if flags.NArg() != 0 {
 		return errors.New("请使用 -input 指定回放文件")
 	}
-	raw := exampleCatalog
-	if *catalog != "" {
-		data, err := os.ReadFile(*catalog)
+	app := aftersales.Config{
+		Binding:    aftersales.Binding{TenantID: 1, ChannelID: "channel", BotID: "bot", AgentID: "agent", Revision: 1, Connection: 1},
+		TrialGroup: *group,
+		Image:      exampleImage,
+	}
+	rows := exampleInput
+	if *centerPath != "" {
+		if *tenant == 0 || *multi || *catalogPath != "" || *productPath != "" {
+			return errors.New("-center-db 需要指定非零 -tenant，不能与 -multi、-products 或 -catalog 混用")
+		}
+		db, err := publication.OpenReadOnly(*centerPath)
 		if err != nil {
+			return errors.New("无法只读打开产品中心，请指定已有的独立 SQLite 离线副本")
+		}
+		conn, err := db.DB()
+		if err != nil {
+			return errors.New("产品中心数据库不可用")
+		}
+		defer conn.Close()
+		products, err := center.List(ctx, db, *tenant)
+		if err != nil || len(products) == 0 {
+			return errors.New("无法加载产品档案，请检查租户和产品中心数据库结构")
+		}
+		app.ProductDB, app.Binding.TenantID, app.Snapshot = db, *tenant, "center"
+	} else {
+		if *tenant != 0 {
+			return errors.New("-tenant 仅与 -center-db 一起使用")
+		}
+		if *multi {
+			rows = multiInput
+		}
+		if err := loadCatalog(&app, *multi, *catalogPath, *productPath); err != nil {
 			return err
 		}
-		raw = data
 	}
-	var products []retrieval.Product
-	if err := json.Unmarshal(raw, &products); err != nil {
-		return err
-	}
-	engine, err := retrieval.New(products, retrieval.WithGroup(*group))
-	if err != nil {
-		return err
-	}
-	var source io.Reader = bytes.NewReader(exampleInput)
+	var source io.Reader = bytes.NewReader(rows)
 	if *input == "-" {
 		source = stdin
 	} else if *input != "" {
@@ -132,24 +166,62 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 		return err
 	}
 	defer conn.Close()
-	if err := db.Exec(`INSERT INTO custom_agents(id,tenant_id,name,config) VALUES ('agent',1,'售后','{"agent_mode":"smart-reasoning"}')`).Error; err != nil {
+	if err := db.Exec(`INSERT INTO custom_agents(id,tenant_id,name,config) VALUES ('agent',?,'售后','{"agent_mode":"smart-reasoning"}')`, app.Binding.TenantID).Error; err != nil {
 		return err
 	}
 	if err := db.Exec(`INSERT INTO im_channels (id,tenant_id,platform,agent_id,bot_identity,scenario,binding_revision,connection_epoch)
-		VALUES ('channel',1,'dingtalk','agent','dingtalk:bot','after_sales',1,1)`).Error; err != nil {
+		VALUES ('channel',?,'dingtalk','agent','dingtalk:bot','after_sales',1,1)`, app.Binding.TenantID).Error; err != nil {
 		return err
 	}
 	key := make([]byte, 32)
 	rand.Read(key)
-	return replay(ctx, aftersales.Config{
-		DB: db, Key: key, Runtime: rt, Knowledge: engine, Image: exampleImage,
-		Groups:   map[string][]string{"room": {"nsag"}},
-		Binding:  aftersales.Binding{TenantID: 1, ChannelID: "channel", BotID: "bot", AgentID: "agent", Revision: 1, Connection: 1},
-		Snapshot: fmt.Sprintf("%x-%s-%s", sha256.Sum256(raw), *group, cfg.Model),
-	}, source, stdout, *group)
+	app.DB, app.Key, app.Runtime = db, key, rt
+	app.Snapshot += "-" + *group + "-" + cfg.Model
+	return replay(ctx, app, source, stdout)
 }
 
-func replay(ctx context.Context, cfg aftersales.Config, source io.Reader, stdout io.Writer, group string) error {
+func loadCatalog(app *aftersales.Config, multi bool, catalogPath, productPath string) error {
+	raw := exampleCatalog
+	var profiles []byte
+	if multi {
+		raw, profiles = multiCatalog, multiProducts
+	}
+	if catalogPath != "" {
+		data, err := os.ReadFile(catalogPath)
+		if err != nil {
+			return err
+		}
+		raw = data
+	}
+	if productPath != "" {
+		data, err := os.ReadFile(productPath)
+		if err != nil {
+			return err
+		}
+		profiles = data
+	}
+	// aftersales.New validates and fingerprints this catalog exactly as it
+	// does for any other explicitly supplied set of product definitions.
+	if multi || productPath != "" {
+		if json.Unmarshal(profiles, &app.Products) != nil || len(app.Products) == 0 {
+			return errors.New("请输入有效的产品档案数组")
+		}
+	}
+	var products []retrieval.Product
+	if err := json.Unmarshal(raw, &products); err != nil {
+		return err
+	}
+	engine, err := retrieval.New(products, retrieval.WithGroup(app.TrialGroup))
+	if err != nil {
+		return err
+	}
+	app.Knowledge = engine
+	app.Groups = map[string][]string{"room": {"nsag"}}
+	app.Snapshot = fmt.Sprintf("%x", sha256.Sum256(raw))
+	return nil
+}
+
+func replay(ctx context.Context, cfg aftersales.Config, source io.Reader, stdout io.Writer) error {
 	now := time.UnixMilli(1)
 	cfg.Clock = func() time.Time { return now }
 	svc, err := aftersales.New(cfg)
@@ -176,7 +248,7 @@ func replay(ctx context.Context, cfg aftersales.Config, source io.Reader, stdout
 			return fmt.Errorf("第 %d 行 %w", line, err)
 		}
 		_, processErr := svc.Process(ctx)
-		record := map[string]any{"line": line, "group": group, "receipt": receipt.Status, "duplicate": receipt.Duplicate}
+		record := map[string]any{"line": line, "group": cfg.TrialGroup, "receipt": receipt.Status, "duplicate": receipt.Duplicate}
 		_, err = svc.Deliver(ctx, func(_ context.Context, d aftersales.Delivery) aftersales.Confirmation {
 			record["simulated_reply"] = d.Text
 			record["simulated_at_ms"] = cfg.Clock().UnixMilli()
