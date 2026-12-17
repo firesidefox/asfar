@@ -1,0 +1,145 @@
+<template>
+  <t-drawer :visible="true" :header="product.code + ' · ' + tr('验证中心', 'Verification')" size="min(680px, 96vw)"
+    :footer="false" @close="emit('close')">
+    <t-radio-group v-model="mode" variant="default-filled">
+      <t-radio-button value="search">{{ tr('检索测试', 'Search test') }}</t-radio-button>
+      <t-radio-button value="compatibility">{{ tr('兼容验证', 'Compatibility') }}</t-radio-button>
+    </t-radio-group>
+    <form @submit.prevent="run">
+      <label>{{ product.code }} · {{ tr('版本角色', 'Role') }}<t-select v-model="form.version_role" :options="roles" /></label>
+      <label>{{ tr('版本或系列', 'Release or series') }}
+        <t-select v-model="form.version" filterable creatable clearable :options="versions(product)" :placeholder="tr('未知版本', 'Unknown version')" />
+      </label>
+      <template v-if="mode === 'search'">
+        <label>{{ tr('检索方案', 'Search strategy') }}
+          <t-select v-model="form.group" :options="groups" />
+        </label>
+        <label>{{ tr('用途', 'Purpose') }}<t-select v-model="form.purpose" :options="purposes" /></label>
+        <label class="full">{{ tr('设备标识（可选）', 'Device reference (optional)') }}
+          <t-input v-model="form.object_ref" placeholder="gw-1" />
+        </label>
+        <label class="full">{{ tr('用户原问', 'Original question') }}
+          <t-input v-model="form.original" :placeholder="tr('留空时使用下方检索词', 'Defaults to search query')" />
+        </label>
+        <label class="full">{{ tr('检索词', 'Query') }}
+          <t-input v-model="form.query" :placeholder="tr('例如，如何导出诊断日志？', 'How do I export logs?')" />
+        </label>
+      </template>
+      <template v-else>
+        <label>{{ tr('对端产品', 'Related product') }}
+          <t-select v-model="form.related_product_id" filterable :options="peers.map(p => ({ label:p.code+' · '+p.name, value:p.id }))" @change="form.related_version=''" />
+        </label>
+        <label>{{ tr('业务用途', 'Usage') }}<t-select v-model="form.usage" filterable creatable :options="usages" /></label>
+        <label>{{ tr('对端角色', 'Related role') }}<t-select v-model="form.related_version_role" :options="roles" /></label>
+        <label>{{ tr('对端版本或系列', 'Related release or series') }}
+          <t-select v-model="form.related_version" filterable creatable clearable :options="versions(peer)" :placeholder="tr('未知版本', 'Unknown version')" />
+        </label>
+      </template>
+      <t-button theme="primary" type="submit" :loading="pending" :disabled="!canRun">{{ tr('开始验证', 'Run test') }}</t-button>
+    </form>
+    <t-alert v-if="error" theme="error" :message="error" />
+    <section v-if="result && mode === 'compatibility'" aria-live="polite">
+      <h3>{{ verdict }}</h3>
+      <p v-for="c in result.conditions" :key="c">{{ c }}</p>
+      <p v-if="result.missing?.length">{{ tr('需补充', 'Missing') }} · {{ result.missing.map(label).join(' / ') }}</p>
+      <p v-for="source in result.evidence" :key="source.evidence_ref">{{ source.evidence_ref }} · {{ source.verified_at }}</p>
+    </section>
+    <section v-else-if="result" aria-live="polite">
+      <h3>{{ tr('命中证据', 'Evidence') }} · {{ result.evidence?.length || 0 }}</h3>
+      <p>{{ label(result.status) }} · {{ tr('重排', 'Reranking') }} {{ result.rerank }}</p>
+      <div class="tags"><t-tag v-for="(state, route) in result.routes" :key="route" variant="light" :theme="state === 'hit' ? 'success' : 'default'">{{ label(String(route)) }} · {{ label(state) }}</t-tag></div>
+      <p v-for="gap in result.gaps" :key="gap">{{ gap }}</p>
+      <article v-for="item in result.evidence" :key="item.evidence_id">
+        <strong>{{ item.title }}</strong>
+        <p>{{ item.excerpt }}</p>
+        <small>{{ item.matched_by.map(label).join(' + ') }} · {{ item.source_ref }} · {{ item.applicable_to }}</small>
+        <small v-if="item.publication_ref">{{ tr('发布指纹', 'Publication') }} · {{ item.publication_ref }}</small>
+      </article>
+      <h4 v-if="result.leads?.length">{{ tr('仅供查找的线索', 'Navigation only') }}</h4>
+      <p v-for="lead in result.leads" :key="lead.evidence_id">{{ lead.title }} · {{ lead.source_ref }}</p>
+      <details v-if="result.groups?.length">
+        <summary>{{ tr('各路候选与入围排名', 'Candidate groups and ranks') }}</summary>
+        <p v-for="(g,i) in result.groups" :key="i">{{ label(g.Route) }} · {{ g.KBIDs?.join(', ') }} · {{ label(g.Status) }} · {{ g.ElapsedMS }} ms<br/><small>{{ g.Ranks }}</small></p>
+      </details>
+    </section>
+  </t-drawer>
+</template>
+
+<script setup lang="ts">
+import { ref, reactive, computed, watch, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { listProducts, type Product } from '@/api/products'
+import { post } from '@/utils/request'
+
+interface Result {
+  result?: string; status: string; missing?: string[]; conditions?: string[]
+  routes?: Record<string, string>; gaps?: string[]; rerank?: string
+  evidence: Array<{ evidence_id: string; title: string; excerpt: string; source_ref: string; applicable_to: string; matched_by: string[]; publication_ref?: string; evidence_ref?: string; verified_at?: string }>
+  leads?: Array<{ title: string; evidence_id: string; source_ref: string }>
+  groups?: Array<{ Route: string; Status: string; KBIDs: string[]; ElapsedMS: number; Ranks: Record<string, number> }>
+}
+const props = defineProps<{product: Product}>()
+const emit = defineEmits<{close: []}>()
+const { locale } = useI18n()
+const tr = (zh:string, en:string) => locale.value.startsWith('zh') ? zh : en
+const labels: Record<string, string> = {supported:'已验证兼容',conditional:'满足条件时兼容',unsupported:'已验证不兼容',conflict:'验证记录冲突',needs_verification:'尚无法确认',version:'产品版本',related_version:'对端版本',verified_report:'有效验证报告',product_or_usage:'产品与用途',vector:'向量',keyword:'关键词',faq:'FAQ',wiki:'Wiki',ok:'检索成功',partial:'结果不完整',hit:'命中',empty:'无命中',error:'失败',timeout:'超时',skipped:'跳过',unavailable:'无适用资源'}
+const label = (key:string) => tr(labels[key] ?? key, key.replaceAll('_',' '))
+const mode = ref('search')
+const form = reactive({version:'',version_role:'current',purpose:'answer',query:'',original:'',object_ref:'',group:'D',
+  related_product_id:'',related_version:'',related_version_role:'current',usage:'client_certificate_login'})
+const peers = ref<Product[]>([])
+const peer = computed(() => peers.value.find(p => p.id === form.related_product_id))
+const pending = ref(false)
+const error = ref('')
+const result = ref<Result|null>(null)
+const verdict = computed(() => label(result.value?.result || result.value?.status || ''))
+const canRun = computed(() => mode.value === 'search' ? !!form.query.trim() : !!form.related_product_id && !!form.usage)
+const options = (items:string[]) => [...new Set(items)].filter(Boolean).map(value => ({value,label:value}))
+const versions = (p?:Product) => options(p?.versions.filter(v => v.status !== 'draft').flatMap(v => [v.version,v.series]) || [])
+const usages = computed(() => options(['client_certificate_login','https',...props.product.compatibilities.filter(c=>c.related_product_id===form.related_product_id).map(c=>c.usage)]))
+const roles = computed(() => [{value:'current',label:tr('现场','Current')},{value:'previous',label:tr('升级前','Previous')},{value:'target',label:tr('目标','Target')}])
+const purposes = computed(() => [{value:'answer',label:tr('回答','Answer')},{value:'identify',label:tr('识别','Identify')}])
+const groups = [{value:'A',label:'A · RAG'},{value:'B',label:'B · Wiki'},{value:'C',label:'C · RAG + Wiki'},{value:'D',label:'D · RAG + Wiki + FAQ'}]
+onMounted(async () => {
+  try { peers.value = (await listProducts()).filter(p => p.enabled && p.id !== props.product.id) }
+  catch { error.value = tr('无法载入对端产品', 'Could not load related products') }
+})
+let sequence = 0
+watch([mode,form,() => props.product.revision], () => {
+  sequence++
+  pending.value = false
+  result.value = null
+  error.value = ''
+}, { deep:true, flush:'sync' })
+async function run() {
+  if (!canRun.value || pending.value) return
+  const token = ++sequence
+  pending.value=true
+  result.value=null
+  error.value=''
+  const {version, version_role, related_product_id, related_version, related_version_role, usage, ...search} = form
+  const payload = mode.value === 'search' ? {version, version_role,...search} :
+    {version, version_role, related_product_id, related_version, related_version_role, usage}
+  try {
+    const res = await post<{success:boolean;data:Result}>(`/api/v1/support/products/${props.product.id}/${mode.value}`,payload)
+    if (!res.success) throw new Error()
+    if (token===sequence) result.value=res.data
+  } catch {
+    if (token===sequence) error.value=tr('验证失败，请检查已启用的产品和资料范围。','Check the enabled products and resource scopes.')
+  } finally { if (token===sequence) pending.value=false }
+}
+</script>
+
+<style scoped lang="less">
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:14px;margin:20px 0}
+label{display:grid;gap:6px;min-width:0;color:var(--td-text-color-secondary)}
+.full{grid-column:1/-1}
+form :deep(button){justify-self:start}
+section{border-top:1px solid var(--td-component-stroke);padding:14px 0;overflow-wrap:anywhere}
+h3,h4,strong{color:var(--td-text-color-primary)}
+.tags{display:flex;gap:8px;flex-wrap:wrap}
+article,details{margin-top:16px;border-radius:var(--app-radius-md);border:1px solid var(--td-component-stroke);padding:14px}
+p{margin:8px 0;white-space:pre-wrap}
+small{display:block;color:var(--td-text-color-secondary);margin-top:4px}
+summary{cursor:pointer}
+</style>

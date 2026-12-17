@@ -26,10 +26,12 @@
       <ResourceListToolbar v-if="!authStore.isLiteMode" v-model="spaceSelection" v-model:query="keyword" :count-all="allKnowledgeBases"
       :count-mine="kbs.length" :count-by-org="effectiveSharedCountByOrg" :count-favorites="kbFavoritesCount"
       :count-recents="kbRecentsCount" />
+      <ProductFilter v-show="!spaceSelectionOrgId"
+        v-model:product-id="productId" v-model:version="productVersion" @loaded="products = $event" />
       <div class="kb-list-main">
-        <EmptyState v-if="keyword.trim() && !(loading || spaceKbsLoading) && visibleResultCount === 0" icon="search"
+        <EmptyState v-if="filtering && !(loading || spaceKbsLoading) && visibleResultCount === 0" icon="search"
           :title="$t('common.noResult')">
-          <t-button variant="outline" @click="keyword = ''">{{ $t('common.clear') }}</t-button>
+          <t-button variant="outline" @click="resetFilters">{{ $t('common.clear') }}</t-button>
         </EmptyState>
         <!-- Creator identity is shown by the section header or card badge, so
              a dedicated horizontal switch added more noise than signal.
@@ -211,6 +213,11 @@
                 </div>
               </div>
 
+              <div v-if="products.length && productsForKB(products, kb.id).length" class="product-links">
+                <router-link v-for="p in productsForKB(products, kb.id)" :key="p.id"
+                  :to="{ name: 'productCenter', params: { productId: p.id }, query: { tab: 'knowledge' } }"
+                  :title="p.name" @click.stop>{{ p.code }}</router-link>
+              </div>
               <!-- 卡片底部 -->
               <div class="card-bottom">
                 <div class="bottom-left">
@@ -442,6 +449,11 @@
                 </div>
               </div>
 
+              <div v-if="products.length && productsForKB(products, kb.id).length" class="product-links">
+                <router-link v-for="p in productsForKB(products, kb.id)" :key="p.id"
+                  :to="{ name: 'productCenter', params: { productId: p.id }, query: { tab: 'knowledge' } }"
+                  :title="p.name" @click.stop>{{ p.code }}</router-link>
+              </div>
               <!-- 卡片底部 -->
               <div class="card-bottom">
                 <div class="bottom-left">
@@ -595,7 +607,7 @@
         </div>
 
         <!-- 全部空状态：保留「新建知识库」CTA，因为是空间没有任何 KB 的真空场景 -->
-        <EmptyState v-if="!keyword.trim() && spaceSelection === 'all' && filteredKnowledgeBases.length === 0 && !loading" :title="$t('knowledgeList.empty.title')"
+        <EmptyState v-if="!filtering && spaceSelection === 'all' && filteredKnowledgeBases.length === 0 && !loading" :title="$t('knowledgeList.empty.title')"
           :description="$t('knowledgeList.empty.description')">
           <template #icon><ResourceIcon type="knowledge" :size="32" /></template>
           <t-button v-if="authStore.hasRole('contributor')" theme="primary" class="kb-create-btn"
@@ -607,15 +619,15 @@
 
         <!-- 收藏空状态：不放创建按钮——「没有收藏」 ≠ 「没有知识库」，
              正确引导是「去星标一下」，不是「再建一个」。 -->
-        <EmptyState v-if="!keyword.trim() && spaceSelection === 'favorites' && filteredKnowledgeBases.length === 0 && !loading" icon="star" :title="$t('knowledgeList.empty.favoritesTitle')"
+        <EmptyState v-if="!filtering && spaceSelection === 'favorites' && filteredKnowledgeBases.length === 0 && !loading" icon="star" :title="$t('knowledgeList.empty.favoritesTitle')"
           :description="$t('knowledgeList.empty.favoritesDescription')" />
 
         <!-- 最近空状态：同理，引导是「去打开一个」。 -->
-        <EmptyState v-if="!keyword.trim() && spaceSelection === 'recents' && filteredKnowledgeBases.length === 0 && !loading" icon="history" :title="$t('knowledgeList.empty.recentsTitle')"
+        <EmptyState v-if="!filtering && spaceSelection === 'recents' && filteredKnowledgeBases.length === 0 && !loading" icon="history" :title="$t('knowledgeList.empty.recentsTitle')"
           :description="$t('knowledgeList.empty.recentsDescription')" />
 
         <!-- 我的知识库空状态 -->
-        <EmptyState v-if="!keyword.trim() && spaceSelection === 'mine' && kbs.length === 0 && !loading" :title="$t('knowledgeList.empty.title')"
+        <EmptyState v-if="!filtering && spaceSelection === 'mine' && kbs.length === 0 && !loading" :title="$t('knowledgeList.empty.title')"
           :description="$t('knowledgeList.empty.description')">
           <template #icon><ResourceIcon type="knowledge" :size="32" /></template>
           <t-button v-if="authStore.hasRole('contributor')" theme="primary" class="kb-create-btn"
@@ -626,7 +638,7 @@
         </EmptyState>
 
         <!-- 空间下知识库空状态 -->
-        <EmptyState v-if="!keyword.trim() && spaceSelectionOrgId && !spaceKbsLoading && spaceKbsList.length === 0" :title="$t('knowledgeList.empty.sharedTitle')"
+        <EmptyState v-if="!filtering && spaceSelectionOrgId && !spaceKbsLoading && spaceKbsList.length === 0" :title="$t('knowledgeList.empty.sharedTitle')"
           :description="$t('knowledgeList.empty.sharedDescription')">
           <template #icon><ResourceIcon type="knowledge" :size="32" /></template>
         </EmptyState>
@@ -716,6 +728,9 @@ import { onMounted, onUnmounted, ref, computed, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { MessagePlugin, Icon as TIcon } from 'tdesign-vue-next'
 import EmptyState from '@/components/EmptyState.vue'
+import ProductFilter from '../products/ProductFilter.vue'
+import type { Product } from '@/api/products'
+import { matchesBinding, productsForKB } from '../products/release'
 import ResourceIcon from '@/components/icons/ResourceIcon.vue'
 import { useConfirmDelete } from '@/components/settings/useConfirmDelete'
 import { deleteKnowledgeBase, duplicateKnowledgeBase, togglePinKnowledgeBase } from '@/api/knowledge-base'
@@ -862,7 +877,18 @@ const unsearchedSortedMineKbs = computed<KB[]>(() => {
     flatKnowledgeBaseSortAccessors,
   )
 })
-const sortedMineKbs = computed(() => unsearchedSortedMineKbs.value.filter(item => matchesResourceQuery(item, keyword.value)))
+const products = ref<Product[]>([])
+const productId = ref('')
+const productVersion = ref('')
+const filtering = computed(() => !!keyword.value.trim() || (!!productId.value && !spaceSelectionOrgId.value))
+const matchesProduct = (id: string) => matchesBinding(products.value, id, productId.value, productVersion.value)
+function resetFilters() {
+  keyword.value = ''
+  productId.value = ''
+  productVersion.value = ''
+}
+
+const sortedMineKbs = computed(() => unsearchedSortedMineKbs.value.filter(item => matchesProduct(item.id) && matchesResourceQuery(item, keyword.value)))
 
 // 空间视角固定保持“我共享的 → 可编辑 → 仅查看”，用户选择只影响组内顺序。
 const unsearchedSortedSpaceKbsList = computed(() => {
@@ -1114,10 +1140,10 @@ const unsearchedFilteredKnowledgeBases = computed(() => {
     flatKnowledgeBaseSortAccessors,
   )
 })
-const filteredKnowledgeBases = computed(() => unsearchedFilteredKnowledgeBases.value.filter(item => matchesResourceQuery(item, keyword.value)))
+const filteredKnowledgeBases = computed(() => unsearchedFilteredKnowledgeBases.value.filter(item => (!productId.value || (item.isMine && matchesProduct(item.id))) && matchesResourceQuery(item, keyword.value)))
 
 const showKbListEmpty = computed(() => {
-  if (loading.value || keyword.value.trim()) return false
+  if (loading.value || filtering.value) return false
   if (!authStore.hasRole('contributor')) return false
   if (spaceSelection.value === 'all' && filteredKnowledgeBases.value.length === 0) return true
   if (spaceSelection.value === 'mine' && kbs.value.length === 0) return true
@@ -1461,6 +1487,11 @@ const handleDelete = (kb: KB) => {
 }
 
 const requestDelete = (kb: KB) => {
+  const references = productsForKB(products.value, kb.id)
+  if (references.length) {
+    MessagePlugin.warning(t('productCenter.boundWarning', { codes: references.map(p => p.code).join(', ') }))
+    return
+  }
   confirmDelete({
     title: t('knowledgeList.delete.confirmTitle'),
     body: t('knowledgeList.delete.confirmMessage', { name: kb.name }),
@@ -1589,7 +1620,7 @@ const handleUploadFinishedEvent = (event: Event) => {
 }
 const visibleResultCount = computed(() => spaceSelection.value === 'mine' ? sortedMineKbs.value.length : spaceSelectionOrgId.value ? sortedSpaceKbsList.value.length : filteredKnowledgeBases.value.length)
 // A new search reveals matching rows even if their group was previously collapsed.
-watch(keyword, () => { collapsedKbSections.value = new Set() })
+watch([keyword, productId, productVersion], () => { collapsedKbSections.value = new Set() })
 </script>
 
 <style scoped lang="less">
@@ -1762,6 +1793,15 @@ watch(keyword, () => { collapsedKbSections.value = new Set() })
     color: var(--td-warning-color);
     flex-shrink: 0;
   }
+}
+
+.product-links {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  a { color: var(--td-brand-color); font-size: var(--app-text-sm); text-decoration: none; overflow-wrap: anywhere; }
+  a:hover { text-decoration: underline; }
 }
 
 .kb-card-wrap {

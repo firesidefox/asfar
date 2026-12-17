@@ -110,6 +110,12 @@ const router = createRouter({
           meta: { requiresInit: true, requiresAuth: true }
         },
         {
+          path: "products/:productId?",
+          name: "productCenter",
+          component: () => import("../views/products/ProductCenter.vue"),
+          meta: { requiresAuth: true, requiresInit: true }
+        },
+        {
           path: "knowledge-bases",
           name: "knowledgeBaseList",
           component: () => import("../views/knowledge/KnowledgeBaseList.vue"),
