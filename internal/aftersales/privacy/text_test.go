@@ -70,3 +70,16 @@ func TestManualTerminologyInArticleTitlesAndAssignments(t *testing.T) {
 	require.Equal(t, article, privacy.ManualText(article))
 	require.NotContains(t, privacy.Text(article), "密码代填")
 }
+
+func TestManualProtocolTerminology(t *testing.T) {
+	for _, title := range []string{"通用密码机SSL字段", "密码机 SSL 流程", "密码机 TLS 配置"} {
+		require.Equal(t, title, privacy.ManualText(title))
+		require.NotEqual(t, title, privacy.Text(title))
+	}
+	for _, input := range []string{
+		"密码机SSLVerySecret", "密码机TLSVerySecret", "密码机 SSL PIN=VerySecret",
+		"密码机 TLS：VerySecret", "密码机SSL的值是 VerySecret", "密码=密码机SSLVerySecret",
+	} {
+		require.NotContains(t, privacy.ManualText(input), "VerySecret", input)
+	}
+}

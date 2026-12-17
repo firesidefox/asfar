@@ -200,6 +200,32 @@ func TestFileTitleCanUseSafeDocumentHeadingWithoutGrantingMoreEvidence(t *testin
 	require.NotContains(t, text, "证书与密码")
 }
 
+func TestFileReaderIndexCitesCategoryWithoutTreatingIndexAsPassword(t *testing.T) {
+	c := readerConfig(t)
+	const index = "10_现场支持/证书与密码/README.md"
+	const private = "10_现场支持/密码=VerySecret/README.md"
+	b := a.Handbook{ProductID: "nsag", KBID: "manual", Revision: "index", Index: retrieval.NewPassageIndex(nil)}
+	var err error
+	c.Handbook, err = b.WithLibrary(map[string]string{
+		index:   "# 证书与密码 Runbook 索引\n检查站点证书。",
+		private: "# 密码=VerySecret\n检查站点证书。",
+	})
+	require.NoError(t, err)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.Equal(t, "error", toolResult(t, in, "read_file", map[string]any{"path": private}))
+		body := toolResult(t, in, "read_file", map[string]any{"path": index, "start": 2})
+		require.Contains(t, body, "evidence_id=H1")
+		require.Contains(t, body, "检查站点证书。")
+		return guide("H1"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("idx", "u", "NSAG 证书排查入口", 100))
+	process(t, s)
+	text := deliver(t, s, "sent").Text
+	require.Contains(t, text, "〔nsag · README · 证书与密码〕")
+	require.NotContains(t, text, "VerySecret")
+}
+
 func TestResourceDirectoryCannotSubstantiateOperation(t *testing.T) {
 	c := readerConfig(t)
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {

@@ -137,7 +137,9 @@ func (tools *turnTools) fileTool(req mcp.CallToolRequest) (*mcp.CallToolResult, 
 		if name == resourceIndex || strings.HasPrefix(name, "00_产品事实/") || strings.HasPrefix(name, "10_现场支持/") {
 			title := strings.TrimSuffix(path.Base(name), ".md")
 			if title == "README" || title == "_INDEX" || title == "_MODULE_INDEX" {
-				title = path.Base(path.Dir(name)) + " · " + title
+				// Keep the index label before the category. After a category
+				// ending in 密码 it could be mistaken for a credential value.
+				title = title + " · " + path.Base(path.Dir(name))
 			}
 			if title == "" || strings.ContainsAny(title, "@〔〕\r\n") {
 				return fail()
