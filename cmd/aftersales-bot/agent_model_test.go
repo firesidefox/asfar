@@ -37,6 +37,8 @@ func TestAgentModelUsesNativeCredentials(t *testing.T) {
 	}{
 		{"hy4", "https://tokenhub.tencentmaas.com/plan/v3", "tencent-token-plan", ""},
 		{"tencent", "https://tokenhub.tencentmaas.com/plan/v3/", "tencent-token-plan", ""},
+		{"qwen3.8-flash", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", "aliyun-token-plan", ""},
+		{"aliyun", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/", "aliyun-token-plan", ""},
 		{"official", "https://api.openai.com/v1", "", ""},
 		{"local", "", "", "http://127.0.0.1:11434/v1"},
 	} {
@@ -107,8 +109,11 @@ func TestAgentModelRejectsInvalidBindingWithoutFallback(t *testing.T) {
 		"remote marked local": func(m *types.Model) { m.Source = types.ModelSourceLocal },
 		"unapproved source":   func(m *types.Model) { m.Source = types.ModelSourceAzureOpenAI },
 		"wrong host":          func(m *types.Model) { m.Parameters.BaseURL = "https://api.openai.com.invalid/v1" },
-		"extra path":          func(m *types.Model) { m.Parameters.BaseURL += "//" },
-		"query string":        func(m *types.Model) { m.Parameters.BaseURL += "?key=test-only-secret" },
+		"wrong aliyun host": func(m *types.Model) {
+			m.Parameters.BaseURL = "https://token-plan.cn-beijing.maas.aliyuncs.com.invalid/compatible-mode/v1"
+		},
+		"extra path":   func(m *types.Model) { m.Parameters.BaseURL += "//" },
+		"query string": func(m *types.Model) { m.Parameters.BaseURL += "?key=test-only-secret" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := types.Model{TenantID: 42, Name: "model", Source: types.ModelSourceRemote,

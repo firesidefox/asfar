@@ -5,6 +5,7 @@ import { reactive } from 'vue'
 import { fixture, flush } from '../../test-utils/vueFixture.ts'
 
 const base = 'https://tokenhub.tencentmaas.com/plan/v3'
+const aliyun = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
 function model(id: string, url = base, source = 'remote') {
   return {
     id, name: id, source, tenant_id: 42, type: 'KnowledgeQA', status: 'active',
@@ -80,9 +81,9 @@ test('an existing incompatible selection is never silently replaced', async t =>
   assert.equal(vm.current, 'proxy')
 })
 
-test('Token Plan setup hands a draft to model management and refreshes choices without binding', async t => {
+test('Tencent Token Plan setup hands a draft to model management and refreshes choices without binding', async t => {
   const { vm, calls, drafts, ui, models } = await setup(t, '')
-  vm.manage(true)
+  vm.manage('tencent')
   await flush()
   assert.equal(ui.showSettingsModal, true)
   assert.equal(drafts[0].kind, 'model')
@@ -95,4 +96,28 @@ test('Token Plan setup hands a draft to model management and refreshes choices w
   assert.ok(vm.options.some((o: any) => o.value === 'added'))
   assert.equal(vm.current, '')
   assert.equal(calls.length, 0)
+})
+
+test('Alibaba Cloud Token Plan prefills Flash and only binds a compatible configured model on save', async t => {
+  const { vm, calls, drafts, ui, models } = await setup(t)
+  vm.manage('aliyun')
+  await flush()
+  assert.equal(ui.showSettingsModal, true)
+  assert.deepEqual({ ...drafts[0].draft }, {
+    type: 'chat', source: 'remote', provider: 'generic', model_name: 'qwen3.8-flash', base_url: aliyun, supports_vision: true,
+  })
+  models.push(
+    model('qwen3.8-flash', aliyun), model('another', aliyun + '/'),
+    model('extra-path', aliyun + '/responses'), model('proxy-host', aliyun.replace('.com/', '.com.example/')),
+    { ...model('unconfigured', aliyun), credentials: { api_key: { configured: false } } },
+  )
+  ui.showSettingsModal = false
+  await flush()
+  assert.deepEqual(Array.from(vm.options, (o: any) => o.value), ['hy4', 'openai', 'local', 'ollama', 'qwen3.8-flash', 'another'])
+  assert.equal(vm.current, 'hy4')
+  assert.equal(calls.length, 0)
+  vm.selected = 'qwen3.8-flash'
+  await vm.save()
+  assert.deepEqual(calls, [['/api/v1/agents/support', { model_id: 'qwen3.8-flash' }]])
+  assert.equal(vm.label, 'qwen3.8-flash')
 })

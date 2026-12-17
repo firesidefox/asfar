@@ -125,7 +125,7 @@ const instructions = (req.library ? libraryInstructions : [
   ] : []),
 ]).join("\n")
 writeFileSync(instructionPath, instructions, { mode: 0o600, flag: "wx" })
-const tokenPlan = req.provider === "tencent-token-plan"
+const tokenPlan = req.token_plan
 const sdk = new Codex({
   ...(req.key ? { apiKey: req.key } : {}),
   config: {
@@ -136,12 +136,11 @@ const sdk = new Codex({
     include_environment_context: false,
     include_apps_instructions: false,
     ...(tokenPlan ? {
-      model_provider: "Tencent_Cloud_Token_Plan",
+      model_provider: tokenPlan.name,
       ...(req.handbook ? { model_reasoning_effort: "none" } : {}),
       model_providers: {
-        Tencent_Cloud_Token_Plan: {
-          name: "Tencent_Cloud_Token_Plan", base_url: "https://tokenhub.tencentmaas.com/plan/v3",
-          env_key: "Token_Plan_API_KEY", wire_api: "responses", requires_openai_auth: false,
+        [tokenPlan.name]: {
+          ...tokenPlan, wire_api: "responses", requires_openai_auth: false,
           request_max_retries: 0, stream_max_retries: 0,
         },
       },

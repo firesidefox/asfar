@@ -111,35 +111,44 @@ func TestSDKRequiresExplicitConfig(t *testing.T) {
 	require.ErrorIs(t, err, codex.ErrSDK)
 }
 
-func TestTencentTokenPlanUsesOnlyDedicatedCredentials(t *testing.T) {
-	cfg := fixture(t)
-	cfg.Provider, cfg.Model, cfg.APIKey = "tencent-token-plan", "hy4", "test-plan-token"
-	for _, key := range []string{"CODEX_API_KEY", "OPENAI_API_KEY", "Token_Plan_API_KEY", "HTTPS_PROXY", "WEKNORA_DINGTALK_SECRET"} {
-		t.Setenv(key, "not-for-this-provider")
+func TestTokenPlanUsesOnlyDedicatedCredentials(t *testing.T) {
+	for _, tc := range []struct{ provider, model, prompt string }{
+		{"tencent-token-plan", "hy4", "check-tencent"},
+		{"aliyun-token-plan", "qwen3.8-flash", "check-aliyun"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			cfg := fixture(t)
+			cfg.Provider, cfg.Model, cfg.APIKey = tc.provider, tc.model, "test-plan-token"
+			for _, key := range []string{"CODEX_API_KEY", "OPENAI_API_KEY", "Token_Plan_API_KEY", "ALIYUN_TOKEN_PLAN_API_KEY", "HTTPS_PROXY", "WEKNORA_DINGTALK_SECRET"} {
+				t.Setenv(key, "not-for-this-provider")
+			}
+			rt, err := codex.New(cfg)
+			require.NoError(t, err)
+			_, err = rt.Run(t.Context(), codex.Input{Prompt: tc.prompt})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "codex-home", "auth.json"), []byte("{}"), 0600))
+			_, err = rt.Run(t.Context(), codex.Input{Prompt: tc.prompt})
+			require.ErrorIs(t, err, codex.ErrConfiguration)
+		})
 	}
-	rt, err := codex.New(cfg)
-	require.NoError(t, err)
-	_, err = rt.Run(t.Context(), codex.Input{Prompt: "check-tencent"})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "codex-home", "auth.json"), []byte("{}"), 0600))
-	_, err = rt.Run(t.Context(), codex.Input{Prompt: "check-tencent"})
-	require.ErrorIs(t, err, codex.ErrConfiguration)
 }
 
-func TestTencentTokenPlanRejectsInvalidProviderAndCredentials(t *testing.T) {
+func TestTokenPlanRejectsInvalidProviderAndCredentials(t *testing.T) {
 	cfg := fixture(t)
 	cfg.Provider = "unknown"
 	_, err := codex.New(cfg)
 	require.ErrorIs(t, err, codex.ErrConfiguration)
-	cfg.Provider = "tencent-token-plan"
-	for _, key := range []string{"", "   ", "a\nb", "a\x00b"} {
-		cfg.APIKey = key
-		_, err := codex.New(cfg)
+	for _, provider := range []string{"tencent-token-plan", "aliyun-token-plan"} {
+		cfg.Provider, cfg.OllamaURL = provider, ""
+		for _, key := range []string{"", "   ", "a\nb", "a\x00b"} {
+			cfg.APIKey = key
+			_, err := codex.New(cfg)
+			require.ErrorIs(t, err, codex.ErrConfiguration)
+		}
+		cfg.OllamaURL, cfg.APIKey = "http://127.0.0.1:11434/v1", ""
+		_, err = codex.New(cfg)
 		require.ErrorIs(t, err, codex.ErrConfiguration)
 	}
-	cfg.OllamaURL, cfg.APIKey = "http://127.0.0.1:11434/v1", ""
-	_, err = codex.New(cfg)
-	require.ErrorIs(t, err, codex.ErrConfiguration)
 }
 
 func TestOllamaOnlyAcceptsAnExplicitLoopbackResponsesProvider(t *testing.T) {

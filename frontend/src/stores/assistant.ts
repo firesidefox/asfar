@@ -54,6 +54,7 @@ export interface AssistantModelDraft {
   model_name?: string
   display_name?: string
   base_url?: string
+  supports_vision?: boolean
 }
 
 /** A new remote MCP service's form, filled in by the assistant; never carries credentials. */

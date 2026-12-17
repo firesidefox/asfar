@@ -27,6 +27,7 @@ npm --prefix cmd/aftersales ci --ignore-scripts --no-audit --no-fund
 
 | 模型来源 | 连接方式 |
 | --- | --- |
+| 阿里云百炼 Token Plan | 选择阿里云预设并填写专属密钥。默认模型为 `qwen3.8-flash`，接口地址为 `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`。售后服务通过 [Responses 协议](https://help.aliyun.com/zh/model-studio/codex)接入。 |
 | 腾讯云 Token Plan | 「添加腾讯云 Token Plan（hy4）」会预填 `hy4` 和 `https://tokenhub.tencentmaas.com/plan/v3`。在模型管理中录入密钥。Codex SDK 使用专用的 `Tencent_Cloud_Token_Plan` 提供商和 Responses 协议。 |
 | OpenAI 官方 | 远程模型，接口地址为 `https://api.openai.com/v1`，在模型管理中录入密钥。 |
 | 本机 Ollama | 选择已安装的本地模型，售后服务连接 `http://127.0.0.1:11434/v1`。 |

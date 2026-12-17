@@ -33,23 +33,26 @@ export class Codex {
             }
           : {kind: "clarify", field: "product", question: "请补充产品名称。"}
         const prompt = input[0].text
-        if (prompt === "check-tencent") {
+        if (prompt === "check-tencent" || prompt === "check-aliyun") {
+          const aliyun = prompt === "check-aliyun"
           const config = this.options.config
-          assert.equal(opts.model, "hy4")
+          assert.equal(opts.model, aliyun ? "qwen3.8-flash" : "hy4")
           assert.equal(opts.webSearchMode, "disabled")
           assert.equal(opts.networkAccessEnabled, false)
           assert.equal(this.options.apiKey, undefined)
           assert.equal(JSON.stringify([this.options, input, process.argv]).includes("test-plan-token"), false)
-          assert.equal(process.env.Token_Plan_API_KEY, "test-plan-token")
+          const envKey = aliyun ? "ALIYUN_TOKEN_PLAN_API_KEY" : "Token_Plan_API_KEY"
+          assert.equal(process.env[envKey], "test-plan-token")
+          assert.equal(process.env[aliyun ? "Token_Plan_API_KEY" : "ALIYUN_TOKEN_PLAN_API_KEY"], undefined)
           for (const key of ["CODEX_API_KEY", "OPENAI_API_KEY", "HTTPS_PROXY", "WEKNORA_DINGTALK_SECRET"]) {
             assert.equal(process.env[key], undefined)
           }
-          assert.equal(config.model_provider, "Tencent_Cloud_Token_Plan")
+          assert.equal(config.model_provider, aliyun ? "Aliyun_Token_Plan" : "Tencent_Cloud_Token_Plan")
           assert.deepEqual(Object.keys(config.model_providers), [config.model_provider])
           const provider = config.model_providers[config.model_provider]
           assert.equal(provider.name, config.model_provider)
-          assert.equal(provider.base_url, "https://tokenhub.tencentmaas.com/plan/v3")
-          assert.equal(provider.env_key, "Token_Plan_API_KEY")
+          assert.equal(provider.base_url, aliyun ? "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1" : "https://tokenhub.tencentmaas.com/plan/v3")
+          assert.equal(provider.env_key, envKey)
           assert.equal(provider.wire_api, "responses")
           assert.equal(provider.requires_openai_auth, false)
           assert.equal(config.disable_response_storage, true)

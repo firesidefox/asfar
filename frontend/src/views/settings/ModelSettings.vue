@@ -949,6 +949,7 @@ const openModelDraft = (draft: AssistantModelDraft) => {
     ...(draft.model_name ? { modelName: draft.model_name } : {}),
     ...(draft.display_name ? { displayName: draft.display_name } : {}),
     ...(draft.base_url ? { baseUrl: draft.base_url } : {}),
+    ...(draft.supports_vision === true ? { supportsVision: true } : {}),
   }
   showDialog.value = true
 }

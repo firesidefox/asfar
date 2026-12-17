@@ -49,12 +49,11 @@ func (o options) agentModel(ctx context.Context, db *gorm.DB) (codex.Config, err
 	if m.Source != types.ModelSourceRemote || types.IsRedactedOrEmpty(strings.TrimSpace(key)) || strings.ContainsAny(key, "\x00\r\n") {
 		return codex.Config{}, errAgentModel
 	}
-	switch base {
-	case "https://tokenhub.tencentmaas.com/plan/v3":
-		return codex.Config{Model: m.Name, APIKey: key, Provider: "tencent-token-plan"}, nil
-	case "https://api.openai.com/v1":
-		return codex.Config{Model: m.Name, APIKey: key}, nil
-	default:
-		return codex.Config{}, errAgentModel
+	if provider := codex.TokenPlanProvider(base); provider != "" {
+		return codex.Config{Model: m.Name, APIKey: key, Provider: provider}, nil
 	}
+	if base == "https://api.openai.com/v1" {
+		return codex.Config{Model: m.Name, APIKey: key}, nil
+	}
+	return codex.Config{}, errAgentModel
 }

@@ -15,11 +15,14 @@
       :placeholder="t('model.selectModelPlaceholder')" :aria-label="t('support.agentModel')" />
     <p v-if="!options.length" class="warning">{{ t('support.noModels') }}</p>
     <div class="links">
-      <t-button theme="primary" variant="text" size="small" :disabled="saving" @click="manage(false)">
+      <t-button theme="primary" variant="text" size="small" :disabled="saving" @click="manage()">
         {{ t('settings.modelManagement') }}
       </t-button>
-      <t-button theme="primary" variant="text" size="small" :disabled="saving" @click="manage(true)">
+      <t-button theme="primary" variant="text" size="small" :disabled="saving" @click="manage('tencent')">
         {{ t('support.addTokenPlan') }}
+      </t-button>
+      <t-button theme="primary" variant="text" size="small" :disabled="saving" @click="manage('aliyun')">
+        {{ t('support.addAliyunTokenPlan', { model: tokenPlans.aliyun.model_name }) }}
       </t-button>
     </div>
     <t-alert v-if="error" theme="error" :message="error" />
@@ -42,7 +45,13 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const ui = useUIStore()
 const assistant = useAssistantStore()
-const tokenPlan = 'https://tokenhub.tencentmaas.com/plan/v3'
+const tokenPlans = {
+  tencent: { model_name: 'hy4', base_url: 'https://tokenhub.tencentmaas.com/plan/v3' },
+  aliyun: {
+    model_name: 'qwen3.8-flash', base_url: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    supports_vision: true,
+  },
+}
 const models = ref<ModelConfig[]>([])
 const current = ref('')
 const selected = ref('')
@@ -60,7 +69,8 @@ function compatible(model: ModelConfig) {
   const base = url.replace(/\/$/, '')
   const hasKey = model.credentials?.api_key?.configured
   if (model.source === 'local') return !hasKey && (!url || base === 'http://127.0.0.1:11434/v1')
-  return model.source === 'remote' && hasKey && (base === tokenPlan || base === 'https://api.openai.com/v1')
+  return model.source === 'remote' && hasKey &&
+    (base === 'https://api.openai.com/v1' || Object.values(tokenPlans).some(plan => plan.base_url === base))
 }
 function modelName(model: ModelConfig) {
   return model.display_name && model.display_name !== model.name ? `${model.display_name} (${model.name})` : model.name
@@ -99,11 +109,11 @@ function edit() {
 }
 
 let returnToModel = false
-function manage(prefill: boolean) {
+function manage(plan?: keyof typeof tokenPlans) {
   visible.value = false
   returnToModel = true
-  if (prefill) assistant.setPageDraft({ kind: 'model', draft: {
-    type: 'chat', source: 'remote', provider: 'generic', model_name: 'hy4', base_url: tokenPlan,
+  if (plan) assistant.setPageDraft({ kind: 'model', draft: {
+    type: 'chat', source: 'remote', provider: 'generic', ...tokenPlans[plan],
   } })
   ui.openSettings('models', 'knowledgeqa')
 }
