@@ -37,6 +37,8 @@ type previousCase struct {
 }
 
 type modelInput struct {
+	Guide         string                  `json:"product_guide,omitempty"`
+	LastReply     string                  `json:"last_delivered_reply,omitempty"`
 	Matters       []duty.Registration     `json:"existing_matters,omitempty"`
 	PreviousUsage string                  `json:"previously_verified_usage,omitempty"`
 	Site          catalog.Observations    `json:"observations,omitempty"`

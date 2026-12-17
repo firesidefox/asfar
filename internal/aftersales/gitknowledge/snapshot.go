@@ -28,7 +28,6 @@ var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // independently redacts every title before it can leave the workspace.
 var sensitivePath = regexp.MustCompile(`(?i)@|https?://|(?:密码|口令|密钥|秘钥|账号|客户名|token|passw(?:or)?d|secret|api[_-]?key)\s*[:=：＝]` +
 	`|(?:sk-|ghp_|github_pat_|AKIA|ASIA)[a-z0-9_-]{12,}|[a-z0-9]{32,}|1[3-9]\d{9}|\d{13,}`)
-var privateAddress = regexp.MustCompile(`\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b`)
 
 type file struct {
 	path, blob string
@@ -45,13 +44,19 @@ func git(ctx context.Context, repo string, args ...string) *exec.Cmd {
 }
 
 func documentPath(name string) bool {
-	if !utf8.ValidString(name) || strings.Contains(name, "\\") || strings.IndexFunc(name, unicode.IsControl) >= 0 ||
-		!(strings.HasPrefix(name, "00_产品事实/") || strings.HasPrefix(name, "10_现场支持/")) {
+	if !strings.HasPrefix(name, "00_产品事实/") && !strings.HasPrefix(name, "10_现场支持/") {
 		return false
 	}
 	switch strings.ToLower(path.Ext(name)) {
 	case ".md", ".markdown":
+		return safePath(name)
 	default:
+		return false
+	}
+}
+
+func safePath(name string) bool {
+	if !utf8.ValidString(name) || strings.Contains(name, "\\") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		return false
 	}
 	for _, part := range strings.Split(strings.ToLower(name), "/") {
@@ -64,7 +69,7 @@ func documentPath(name string) bool {
 		}
 	}
 	// A filename is visible in search, citations, metadata and the KB tree.
-	return !sensitivePath.MatchString(name) && !privateAddress.MatchString(name) && utils.CleanMarkdown(name) == name
+	return !sensitivePath.MatchString(name) && !privacy.HasPrivateAddress(name) && utils.CleanMarkdown(name) == name
 }
 
 func list(ctx context.Context, repo, commit string) ([]file, error) {
@@ -75,7 +80,13 @@ func list(ctx context.Context, repo, commit string) ([]file, error) {
 	if err != nil || string(kind) != "commit\n" {
 		return nil, errors.New("Git commit not available locally")
 	}
-	tree, err := git(ctx, repo, "ls-tree", "-rlz", commit, "--", "00_产品事实/", "10_现场支持/").Output()
+	return listTree(ctx, repo, commit, documentPath, "00_产品事实/", "10_现场支持/")
+}
+
+// Both readers require ordinary, non-executable blobs of bounded size.
+// Only the sync reader's documentPath filter decides what can enter a KB.
+func listTree(ctx context.Context, repo, commit string, accept func(string) bool, roots ...string) ([]file, error) {
+	tree, err := git(ctx, repo, append([]string{"ls-tree", "-rlz", commit, "--"}, roots...)...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("read Git tree: %w", err)
 	}
@@ -90,7 +101,7 @@ func list(ctx context.Context, repo, commit string) ([]file, error) {
 			return nil, errors.New("invalid Git tree entry")
 		}
 		name := string(raw)
-		if fields[0] != "100644" || fields[1] != "blob" || !documentPath(name) {
+		if fields[0] != "100644" || fields[1] != "blob" || !accept(name) {
 			continue
 		}
 		size, err := strconv.Atoi(fields[3])
@@ -137,8 +148,7 @@ func readChanges(ctx context.Context, repo string, files []file, apply func(file
 				continue
 			}
 			// Redact *before* chunking so multi-line credentials cannot straddle chunks.
-			body := privacy.ManualText(utils.CleanMarkdown(chunker.NormalizeLineEndings(string(raw))))
-			body = privateAddress.ReplaceAllString(body, types.RedactedMemoryPlaceholder)
+			body := privacy.RepositoryText(chunker.NormalizeLineEndings(string(raw)))
 			if strings.TrimSpace(strings.ReplaceAll(body, types.RedactedMemoryPlaceholder, "")) == "" {
 				continue
 			}

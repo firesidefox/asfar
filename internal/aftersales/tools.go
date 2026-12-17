@@ -36,6 +36,7 @@ type turnTools struct {
 	mu            sync.Mutex
 	called        bool
 	otherCall     bool
+	libraryReady  bool
 	history       []Issue
 	evidence      map[string]citation
 	evidenceRefs  map[string]string
@@ -71,6 +72,9 @@ func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func()
 	catalog.AddTool(mcp.NewTool("list_products", readOnly, mcp.WithDescription("列出已启用的售后产品及别名")), tools.call)
 	catalog.AddTool(mcp.NewTool("get_product", readOnly, mcp.WithDescription("核对一个产品 ID"), product), tools.call)
 	tools.registerProducts(catalog, readOnly, product)
+	if tools.libraryReady {
+		tools.registerFiles(catalog, readOnly)
+	}
 	if tools.service.cfg.CorpID != "" {
 		tools.registerEscalation(catalog, product)
 	}
@@ -118,7 +122,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 	tools.mu.Lock()
 	tools.called = true
 	switch req.Params.Name {
-	case "search_issues", "get_issue", "search_product_knowledge", "read_document":
+	case "search_issues", "get_issue", "search_product_knowledge", "read_document", "list_files", "read_file", "search_files":
 	default:
 		tools.otherCall = true
 	}
@@ -127,6 +131,8 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 	engine := s.cfg.Knowledge
 	product := req.GetString("product_id", "")
 	switch req.Params.Name {
+	case "list_files", "read_file", "search_files":
+		return tools.fileTool(req)
 	case "escalate":
 		return tools.escalate(ctx, req)
 	case "list_products":

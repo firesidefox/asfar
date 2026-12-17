@@ -1,0 +1,128 @@
+package retrieval
+
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func TestLibraryReadsSnapshotOnly(t *testing.T) {
+	files := map[string]string{
+		"00/登录.md":                   "# 登录\r\n\r\n错误 E401，查看 access.log。\r末行\n",
+		"00/说明/索引.md":                "登录入口",
+		"00-extra/登录.md":             "错误 E401",
+		".agents/skills/例子/SKILL.md": "纯文本\nname: 示例",
+	}
+	lib, err := NewLibrary(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(files)
+	check := func(want string) func(string, error) {
+		return func(got string, err error) {
+			t.Helper()
+			if err != nil || got != want {
+				t.Fatalf("got %q, %v, want %q", got, err, want)
+			}
+		}
+	}
+	check(".agents\n00\n00-extra")(lib.ListFiles(".", 100))
+	check(".agents")(lib.ListFiles("", 1))
+	check("登录.md\n说明")(lib.ListFiles("./00/", 10))
+	check("")(lib.ListFiles("missing", 10))
+	check("2 name: 示例")(lib.ReadFile(".agents/skills/例子/SKILL.md", 2, 1))
+	check("2 \n3 错误 E401，查看 access.log。\n4 末行")(lib.ReadFile("00/登录.md", 2, 50))
+	check("")(lib.ReadFile("00/登录.md", 5, 5))
+	check("00/登录.md\n00/登录.md:1: # 登录\n00/说明/索引.md:1: 登录入口")(lib.SearchFiles("00", "登录", 30))
+	check("00/登录.md:3: 错误 E401，查看 access.log。")(lib.SearchFiles("00/登录.md", " e401 | access.LOG | 无关词", 30))
+	check("00/登录.md:3: 错误 E401，查看 access.log。")(lib.SearchFiles("00", "re:^错误 e[0-9]{3}", 30))
+	check("00-extra/登录.md")(lib.SearchFiles("", "登录", 1))
+	check("")(lib.SearchFiles("", "E4.*", 30))
+	check("")(lib.SearchFiles("00/登", "登录", 30))
+	for _, phrase := range []string{" 错误 E401，查看 access.log。 ", "登录\r\n\r\n错误", "登录入口"} {
+		if !lib.Contains(phrase) {
+			t.Errorf("missing original phrase %q", phrase)
+		}
+	}
+	for _, phrase := range []string{"", " \n", "登录.md", "错误 e401", "3 错误", "末行\n登录入口", "登录错误"} {
+		if lib.Contains(phrase) {
+			t.Errorf("not original text: %q", phrase)
+		}
+	}
+}
+
+func TestLibraryRejectsInvalidPathsAndArguments(t *testing.T) {
+	lib, err := NewLibrary(map[string]string{"safe.md": "safe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/safe.md", "../safe.md", "a/../safe.md", "a/..", "C:/safe.md", `a\safe.md`, "a\x00b", "a\nb", "\xff", strings.Repeat("长", 513)} {
+		_, create := NewLibrary(map[string]string{p: "file"})
+		_, list := lib.ListFiles(p, 1)
+		_, search := lib.SearchFiles(p, "safe", 1)
+		_, read := lib.ReadFile(p, 1, 1)
+		if create == nil || list == nil || search == nil || read == nil {
+			t.Errorf("unsafe path %q", p)
+		}
+	}
+	for _, files := range []map[string]string{
+		{"": "empty"}, {".": "root"}, {"a/./b": "alias"}, {"a": "", "a/b": ""},
+		{"binary": "x\x00y"}, {"broken": "\xff"},
+	} {
+		if _, err := NewLibrary(files); err == nil {
+			t.Errorf("accepted invalid snapshot %v", files)
+		}
+	}
+	if _, err := lib.ReadFile("not-in-snapshot", 1, 1); err == nil {
+		t.Fatal("read missing file")
+	}
+	for _, n := range []int{0, -1, 100001} {
+		_, list := lib.ListFiles("", n)
+		_, search := lib.SearchFiles("", "safe", n)
+		_, read := lib.ReadFile("safe.md", 1, n)
+		_, start := lib.ReadFile("safe.md", n, 1)
+		if list == nil || search == nil || read == nil || start == nil {
+			t.Errorf("accepted invalid parameter %d", n)
+		}
+	}
+	for _, query := range []string{"", " | | ", "a\nb", "\xff", strings.Repeat("a|", 11), strings.Repeat("甲", 513), "re:", "re:[", "re:(?=foo)", "re:.{1000}x"} {
+		if _, err := lib.SearchFiles("", query, 10); err == nil {
+			t.Errorf("accepted invalid query %q", query)
+		}
+	}
+}
+
+func TestLibraryBounds(t *testing.T) {
+	files := map[string]string{
+		"many": strings.Repeat("甲\n", 300),
+		"long": strings.Repeat(strings.Repeat("乙", 14000)+"\n", 80),
+	}
+	for i := range 100 {
+		files["dir/"+strings.Repeat("名", 160)+string('一'+rune(i))] = ""
+	}
+	lib, err := NewLibrary(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := lib.ReadFile("many", 1, 100000)
+	if err != nil || strings.Count(lines, "\n") != 199 || !strings.HasSuffix(lines, "200 甲") {
+		t.Fatalf("read cap: %v", err)
+	}
+	hits, err := lib.SearchFiles("many", "甲", 100000)
+	if err != nil || strings.Count(hits, "\n") != 69 || !strings.HasSuffix(hits, "many:70: 甲") {
+		t.Fatalf("search cap: %v", err)
+	}
+	hits, err = lib.SearchFiles("long", "乙", 1)
+	if err != nil || hits != "long:1: "+strings.Repeat("乙", 350) {
+		t.Fatalf("unexpected preview size: %d, %v", len(hits), err)
+	}
+	check := func(got string, err error) {
+		t.Helper()
+		if err != nil || !utf8.ValidString(got) || utf8.RuneCountInString(got) != 12000 {
+			t.Fatalf("response cap: %d, %v", utf8.RuneCountInString(got), err)
+		}
+	}
+	check(lib.ReadFile("long", 1, 120))
+	check(lib.SearchFiles("long", "乙", 100))
+	check(lib.ListFiles("dir", 100000))
+}

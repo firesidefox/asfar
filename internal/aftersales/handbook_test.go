@@ -10,6 +10,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestLibraryRedactsAddressesAndForgedTokens(t *testing.T) {
+	b := Handbook{}
+	book, err := b.WithLibrary(map[string]string{
+		"AGENTS.md":     "后端 192.168.1.9:8443",
+		"00_产品事实/步骤.md": "后端 10.0.1.31:8443 和 [[L[[L2]]1]] 及 [[L3]]",
+	})
+	require.NoError(t, err)
+	require.NotContains(t, book.guide, "192.168.1.9")
+	page, err := book.library.ReadFile("00_产品事实/步骤.md", 1, 10)
+	require.NoError(t, err)
+	require.NotContains(t, page, "10.0.1.31")
+	require.NotContains(t, page, "[[L")
+	require.False(t, book.library.Contains("10.0.1.31"))
+}
+
+func TestDiagnosisIsNotACompatibilityVerdict(t *testing.T) {
+	tools := turnTools{service: &Service{cfg: Config{Handbook: &Handbook{ProductID: "gw"}}}, libraryReady: true}
+	for _, text := range []string{"需排查协议兼容性问题，请补充日志。", "这是客户端兼容性故障的排查入口。", "检查 CA 证书链。联系技术支持核对时间。"} {
+		require.False(t, tools.manualNeedsFact("", text), text)
+	}
+	for _, text := range []string{"网关兼容 CA 吗？", "网关可以使用 CA 签发的证书登录。", "网关与对端兼容。", "版本已支持 CA 证书。"} {
+		require.True(t, tools.manualNeedsFact("", text), text)
+	}
+}
+
 func TestHandbookBoundToProductAndCurrentTurn(t *testing.T) {
 	book := &Handbook{ProductID: "gateway", KBID: "docs", Index: retrieval.NewPassageIndex([]retrieval.Passage{{ID: "p", Title: "排障", Text: "反向代理请求超时，先查上游服务响应。"}})}
 	tools := turnTools{service: &Service{cfg: Config{Handbook: book}}}

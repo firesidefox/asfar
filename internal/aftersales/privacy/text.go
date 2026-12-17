@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/utils"
 )
 
 // Strip complete values before applying WeKnora's built-in patterns. For
@@ -38,6 +39,16 @@ func Text(s string) string {
 	out, _ := types.RedactSensitive(stripValues(s))
 	return out
 }
+
+var privateAddress = regexp.MustCompile(`\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b`)
+
+// RepositoryText is shared by Git ingestion and the replay-only file reader.
+// Apply it to whole files before splitting lines or indexing.
+func RepositoryText(s string) string {
+	return privateAddress.ReplaceAllString(ManualText(utils.CleanMarkdown(s)), types.RedactedMemoryPlaceholder)
+}
+
+func HasPrivateAddress(s string) bool { return privateAddress.MatchString(s) }
 
 const noun = `密码(?:机|策略|设备|安全|登录|算法)|口令(?:登录|认证)|密钥(?:交换|协商|管理|长度|对)`
 

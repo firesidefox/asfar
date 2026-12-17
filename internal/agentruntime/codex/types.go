@@ -28,6 +28,7 @@ type Endpoint struct {
 }
 
 type Input struct {
+	Library  bool      `json:"library,omitempty"`
 	Handbook bool      `json:"handbook,omitempty"`
 	Repair   bool      `json:"repair,omitempty"`
 	Prompt   string    `json:"prompt"`

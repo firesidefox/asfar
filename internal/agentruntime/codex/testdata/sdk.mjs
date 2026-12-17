@@ -103,6 +103,9 @@ export class Codex {
         }
         let text = JSON.stringify(canned[prompt] ?? {answer_items: [answer], escalations: []})
         if (prompt === "malformed") text = "private-input"
+        if (prompt === "read-guidance") text = "核对错误码。\nSOURCES: H2,H1"
+        if (prompt === "read-link") text = "[资料] [[L1]]\nSOURCES: H1"
+        if (prompt === "invalid-citation") text = "核对错误码。\nSOURCES: H0,fake"
         if (prompt === "trailing") text += "{}"
         async function* events() {
           yield {type: "thread.started", thread_id: prompt === "changed-thread" ? "other" : id}

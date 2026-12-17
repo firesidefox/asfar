@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/google/uuid"
@@ -197,7 +198,17 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			if p.Previous == nil && len(p.Recent) > 0 {
 				q.OriginalQuestion = strings.Join(p.Recent, " ")
 			}
-			p.Manual = tools.manualSearch(q)
+			if h.library != nil && len(p.Defaults) == 1 && slices.Contains(q.AllowedKBs, h.KBID) {
+				tools.libraryReady, request.Library = true, true
+				p.Guide = h.guide
+				// Carry delivered prose as context, never prior evidence or SDK tool grants.
+				if len(p.Recent) > 0 && prior.AcceptedSeq == t.Seq-1 {
+					last, _, _ := strings.Cut(prior.LastGuidance, "〔")
+					p.LastReply = privacy.ManualText(last)
+				}
+			} else {
+				p.Manual = tools.manualSearch(q)
+			}
 		}
 	}
 	request.Handbook = s.cfg.Handbook != nil

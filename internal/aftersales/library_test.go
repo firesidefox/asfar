@@ -1,0 +1,149 @@
+package aftersales_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	a "github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/stretchr/testify/require"
+)
+
+func readerConfig(t *testing.T) a.Config {
+	t.Helper()
+	c := setup(t)
+	c.Clock = func() time.Time { return time.UnixMilli(100) }
+	c.Knowledge = fixture(t)
+	c.Products = []catalog.Product{{Code: "NSAG", Name: "网关", Enabled: true, Resources: []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}}}
+	c.Groups = map[string][]string{"room": {"nsag"}}
+	b := a.Handbook{ProductID: "nsag", KBID: "manual", Revision: "r1", Index: retrieval.NewPassageIndex(nil)}
+	links, err := b.WithLinks([]a.ManualLink{{Title: "升级说明", URL: "https://docs.example.org/upgrade"}})
+	require.NoError(t, err)
+	c.Handbook, err = links.WithLibrary(map[string]string{
+		"AGENTS.md":                     "使用排障指引",
+		".agents/skills/fault/SKILL.md": "查访问日志",
+		"00_产品事实/步骤.md":                 "开始\n请在日志中检查 E4102。\n密钥对内容=-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n升级说明 https://docs.example.org/upgrade",
+	})
+	require.NoError(t, err)
+	return c
+}
+
+func TestFileEvidenceAndDelivery(t *testing.T) {
+	c := readerConfig(t)
+	round := 0
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		round++
+		require.True(t, in.Library)
+		require.False(t, in.Repair)
+		if round == 2 {
+			require.Contains(t, in.Prompt, "检查访问日志")
+			require.NotContains(t, in.Prompt, "docs.example.org")
+		}
+		if round == 3 {
+			require.NotContains(t, in.Prompt, "检查访问日志")
+		}
+		result := func(name string, args map[string]any) string { return toolResult(t, in, name, args) }
+		require.Contains(t, result("list_files", map[string]any{}), "00_产品事实")
+		require.Contains(t, result("search_files", map[string]any{"query": "E4102"}), "步骤.md")
+		skill := result("read_file", map[string]any{"path": ".agents/skills/fault/SKILL.md"})
+		require.Contains(t, skill, "查访问日志")
+		require.NotContains(t, skill, "H1")
+		for _, args := range []map[string]any{{"path": "../AGENTS.md"}, {"path": "00_产品事实/步骤.md", "limit": 1.5}, {"path": "00_产品事实/步骤.md", "product_id": "other"}} {
+			require.Equal(t, "error", result("read_file", args))
+		}
+		body := result("read_file", map[string]any{"path": "00_产品事实/步骤.md", "start": 2})
+		require.Contains(t, body, "E4102")
+		require.NotContains(t, body, "SECRET")
+		require.Contains(t, body, "H1")
+		require.Contains(t, body, "[[L1]]")
+		require.NotContains(t, body, "docs.example.org")
+		r := guide("H1")
+		r.AnswerItems[0].Text = "请检查访问日志。升级说明 [[L1]]"
+		return r, nil
+	})
+	s := open(t, c)
+	for i, who := range []string{"u", "u", "other"} {
+		receive(t, s, message(string(rune('a'+i)), who, []string{"NSAG E4102", "还是不行", "NSAG E4102"}[i], int64(i*1000+1)))
+		process(t, s)
+		text := deliver(t, s, "sent").Text
+		require.Contains(t, text, "请检查访问日志")
+		require.Contains(t, text, "https://docs.example.org/upgrade")
+		require.NotContains(t, text, "[[L")
+		require.NotContains(t, text, "00_产品事实")
+	}
+	require.Equal(t, 3, round)
+}
+
+func TestResourceDirectoryCannotSubstantiateOperation(t *testing.T) {
+	c := readerConfig(t)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.Contains(t, toolResult(t, in, "read_file", map[string]any{"path": "资料入口.md"}), "[[L1]]")
+		r := guide("H1")
+		r.AnswerItems[0].Text = "请直接重启。升级资料 [[L1]]"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("lookup", "u", "NSAG 升级资料", 100))
+	process(t, s)
+	txt := deliver(t, s, "sent").Text
+	require.NotContains(t, txt, "重启")
+	require.Contains(t, txt, "升级说明 https://docs.example.org/upgrade")
+}
+
+func TestFileReaderDoesNotExtendLinkOrTrustRawTags(t *testing.T) {
+	c := readerConfig(t)
+	var draft string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if !in.Repair {
+			require.Contains(t, toolResult(t, in, "read_file", map[string]any{"path": "资料入口.md"}), "[[L1]]")
+		}
+		r := guide("H1")
+		r.AnswerItems[0].Text = draft
+		return r, nil
+	})
+	s := open(t, c)
+	for i, bad := range []string{"[[L1]]/other", "[[L1]]?next=other", "[[L1]]#other", "[[L1]]%20", "abc[[L1]]"} {
+		draft = bad
+		id := string(rune('a' + i))
+		receive(t, s, message(id, id, "NSAG 升级方法", 100))
+		_, err := s.Process(t.Context())
+		require.ErrorIs(t, err, a.ErrUnverified)
+		require.NotContains(t, deliver(t, s, "sent").Text, "docs.example.org")
+	}
+}
+
+func TestFileReaderCannotResolveUnseenLink(t *testing.T) {
+	c := readerConfig(t)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if !in.Repair {
+			body := toolResult(t, in, "read_file", map[string]any{"path": "00_产品事实/步骤.md", "limit": 2})
+			require.NotContains(t, body, "[[L")
+		}
+		r := guide("H1")
+		r.AnswerItems[0].Text = "参考 [[L1]]"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("a", "u", "NSAG E4102", 100))
+	_, err := s.Process(t.Context())
+	require.ErrorIs(t, err, a.ErrUnverified)
+	require.NotContains(t, deliver(t, s, "sent").Text, "docs.example.org")
+}
+
+func TestLibraryDisabledOutsideSingleProductGroup(t *testing.T) {
+	c := readerConfig(t)
+	c.Groups = nil
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.False(t, in.Library)
+		raw, _ := callTool(t, in.MCP, in.MCP.Token, "read_file", map[string]any{"path": "00_产品事实/步骤.md"})
+		require.False(t, strings.Contains(raw, "E4102"))
+		return ask("product", "请确认产品。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("a", "u", "关于报错", 100))
+	process(t, s)
+}

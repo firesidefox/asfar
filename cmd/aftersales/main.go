@@ -27,6 +27,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/center"
+	"github.com/Tencent/WeKnora/internal/aftersales/gitknowledge"
 	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
@@ -79,6 +80,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 	sdk := flags.String("sdk", "", "可选的真实 Codex SDK 绝对路径，会向模型发送数据，需设置 WEKNORA_CODEX_API_KEY 和 WEKNORA_CODEX_MODEL")
 	manual := flags.String("manual", "", "仅回放，明确授权将指定文档库全文供模型查阅，格式 产品ID:知识库ID。不会修改线上发布。")
 	links := flags.String("manual-links", "", "仅配合 -manual，已核对的可交付资料 JSON 数组")
+	repo := flags.String("manual-git", "", "与 -manual-commit 一起使用，离线 Git 仓库路径，只读绑定库及指定提交的产品指南")
+	commit := flags.String("manual-commit", "", "仅配合 -manual-git，完整提交哈希")
 	provider := flags.String("provider", "", "仅配合真实 SDK，留空使用默认服务，腾讯混元填 tencent-token-plan")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -88,6 +91,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 	}
 	if *manual != "" && (*centerPath == "" || *group != "D") {
 		return errors.New("-manual 只用于 D 组的独立产品中心副本")
+	}
+	if (*repo == "") != (*commit == "") || *repo != "" && *manual == "" {
+		return errors.New("文件查证需要 -manual、-manual-git 和 -manual-commit")
 	}
 	if *links != "" && *manual == "" {
 		return errors.New("-manual-links 需指定手册")
@@ -135,6 +141,16 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 					return err
 				}
 			}
+			if *repo != "" {
+				files, err := gitknowledge.ReplayFiles(ctx, db, *tenant, kb, *repo, *commit)
+				if err != nil {
+					return err
+				}
+				app.Handbook, err = app.Handbook.WithLibrary(files)
+				if err != nil {
+					return err
+				}
+			}
 		}
 	} else {
 		if *tenant != 0 {
@@ -170,6 +186,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 		return err
 	}
 	cfg := codex.Config{NodePath: node, SDKPath: *sdk, HomeDir: filepath.Join(root, "runtime")}
+	if *repo != "" {
+		// Multi-step file inspection may take several tool rounds in a replay.
+		cfg.Timeout, app.Timeout = 6*time.Minute, 6*time.Minute
+	}
 	if *sdk == "" {
 		cfg.Model, cfg.APIKey = "offline", "offline"
 		cfg.SDKPath = filepath.Join(root, prefix+".mjs")

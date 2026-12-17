@@ -24,6 +24,9 @@ type Handbook struct {
 	Index                     *retrieval.PassageIndex
 	links                     map[string]string
 	directory                 *retrieval.PassageIndex
+	library                   *retrieval.Library
+	guide                     string
+	linkTitles                []string
 }
 
 // ManualLink is an operator-selected delivery resource. The model sees
@@ -35,6 +38,10 @@ type ManualLink struct {
 }
 
 func (b Handbook) WithLinks(links []ManualLink) (*Handbook, error) {
+	if b.library != nil {
+		return nil, ErrInput
+	}
+	b.linkTitles = nil
 	b.links = map[string]string{}
 	var entries []retrieval.Passage
 	for i, l := range links {
@@ -46,6 +53,10 @@ func (b Handbook) WithLinks(links []ManualLink) (*Handbook, error) {
 		}
 		key := fmt.Sprintf("link:%d", i)
 		b.links[key] = l.URL
+		if strings.Contains(l.Title, "[[L") || strings.ContainsAny(l.Title, "\r\n〔〕@") {
+			return nil, ErrInput
+		}
+		b.linkTitles = append(b.linkTitles, l.Title)
 		entries = append(entries, retrieval.Passage{ID: key, Title: l.Title, Text: privacy.Text(l.Text)})
 	}
 	raw, _ := json.Marshal(links)
@@ -122,6 +133,11 @@ func (tools *turnTools) readManual(q retrieval.Query, id, direction string) ([]m
 
 var fabricatedReceipt = regexp.MustCompile(`(?:已经|已|正在)(?:为您|帮您)?(?:通知|转交|提交|登记|转研|联系研发|安排研发)|〔|〕| · 提交 |@`)
 var certificateIssuer = regexp.MustCompile(`(?i)\bCA\b|签发|颁发机构`)
+var diagnosisLabel = regexp.MustCompile(`(?:排查|核查|检查|定位|分析)(?:协议|浏览器|客户端|版本)?兼容性问题|兼容性故障的排查入口`)
+
+func claimContent(text string) string {
+	return diagnosisLabel.ReplaceAllString(strings.ReplaceAll(text, "兼容模式", ""), "")
+}
 
 // A browser setting is not a compatibility decision. In contrast a
 // certificate issuer may not even be in the local product catalog.
@@ -129,7 +145,7 @@ func (tools *turnTools) manualNeedsFact(current, draft string) bool {
 	if len(tools.facts) != 0 {
 		return true
 	}
-	text := strings.ReplaceAll(tools.question+"\n"+current+"\n"+draft, "兼容模式", "")
+	text := claimContent(tools.question + "\n" + current + "\n" + draft)
 	if strings.Contains(text, "兼容") {
 		return true
 	}
@@ -141,7 +157,14 @@ func (tools *turnTools) manualNeedsFact(current, draft string) bool {
 			return true
 		}
 	}
-	return certificateIssuer.MatchString(text)
+	// A diagnosis can mention a CA and, in a separate step, explain how
+	// to contact support. Only claims about the issuer need this check.
+	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。！？\n", r) }) {
+		if certificateIssuer.MatchString(sentence) && claimText.MatchString(sentence) {
+			return true
+		}
+	}
+	return false
 }
 
 var releaseClaim = regexp.MustCompile(`(?i)兼容|适配|(?:已|现|开始|不再|正式|首次)支持|已(?:经)?(?:修复|解决)|已知缺陷|(?:版本|升级|[0-9]+\.[0-9]+)[^，。；！？\n]*(?:支持|可用|(?:可以?|能够?|无法|允许|禁止)[^，。；！？\n]*登录)|compatib|supported\b`)
@@ -151,10 +174,13 @@ var releaseClaim = regexp.MustCompile(`(?i)兼容|适配|(?:已|现|开始|不�
 func (tools *turnTools) needsManualRepair(p *modelInput, r codex.Result, err error) bool {
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
-	if tools.otherCall || len(tools.manualRefs) == 0 || len(tools.manualRefs) > 24 || len(r.Escalations) != 0 {
+	if tools.otherCall || len(tools.manualRefs) > 24 || len(r.Escalations) != 0 {
 		return false
 	}
 	repair := errors.Is(err, codex.ErrResult)
+	if len(tools.manualRefs) == 0 && !(tools.libraryReady && repair && !tools.called) {
+		return false
+	}
 	if err == nil {
 		for _, item := range r.AnswerItems {
 			if item.Kind != "guidance" {
@@ -206,13 +232,19 @@ func (tools *turnTools) manualAnswer(item codex.AnswerItem) (string, error) {
 	}
 	var names []string
 	var evidence []string
+	var linkEvidence []string
+	directoryOnly := tools.libraryReady
 	var links []string
 	for _, id := range item.EvidenceIDs {
 		var title string
-		for _, s := range tools.manualRefs {
+		for key, s := range tools.manualRefs {
 			if s.ID == id {
 				title = s.Title
+				directoryOnly = directoryOnly && strings.HasPrefix(key, "file:"+resourceIndex+":")
 				evidence = append(evidence, s.Text)
+				if strings.HasPrefix(key, "file:") {
+					linkEvidence = append(linkEvidence, s.Text)
+				}
 				if s.HasLink && !slices.Contains(links, s.link) {
 					links = append(links, s.link)
 				}
@@ -226,16 +258,27 @@ func (tools *turnTools) manualAnswer(item codex.AnswerItem) (string, error) {
 			names = append(names, title)
 		}
 	}
+	if directoryOnly {
+		// A directory can substantiate a title and a link, not instructions.
+		return tools.service.cfg.Handbook.directoryAnswer(text, linkEvidence)
+	}
 	// A paraphrase must not create a release commitment. Require the
 	// complete sentence from a cited passage, including any conditions.
 	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。！？\n", r) }) {
-		if releaseClaim.MatchString(strings.ReplaceAll(sentence, "兼容模式", "")) && !slices.ContainsFunc(evidence, func(raw string) bool {
+		if releaseClaim.MatchString(claimContent(sentence)) && !slices.ContainsFunc(evidence, func(raw string) bool {
 			// Keep question marks. A heading that asks about a release
 			// cannot substantiate the corresponding declarative answer.
 			return slices.ContainsFunc(strings.FieldsFunc(raw, func(r rune) bool { return strings.ContainsRune("。！\n", r) }), func(line string) bool { return strings.TrimSpace(line) == strings.TrimSpace(sentence) })
 		}) {
 			return "", fmt.Errorf("%w: unverified release statement", ErrUnverified)
 		}
+	}
+	if tools.libraryReady {
+		expanded, err := tools.service.cfg.Handbook.renderResources(text, linkEvidence)
+		if err != nil {
+			return "", err
+		}
+		text = expanded
 	}
 	if len(links) > 0 {
 		text += "\n" + strings.Join(links, "\n")

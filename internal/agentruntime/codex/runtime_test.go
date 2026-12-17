@@ -25,6 +25,26 @@ func fixture(t *testing.T) codex.Config {
 	return codex.Config{NodePath: node, SDKPath: sdk, HomeDir: t.TempDir(), Model: "test", APIKey: "fixture"}
 }
 
+func TestSDKConvertsOnlyCitedLibraryTextToGuidance(t *testing.T) {
+	rt, err := codex.New(fixture(t))
+	require.NoError(t, err)
+	in := codex.Input{Prompt: "read-guidance", Handbook: true}
+	_, err = rt.Run(t.Context(), in)
+	require.ErrorIs(t, err, codex.ErrResult)
+	in.Library = true
+	out, err := rt.Run(t.Context(), in)
+	require.NoError(t, err)
+	require.Equal(t, []codex.AnswerItem{{Kind: "guidance", EvidenceIDs: []string{"H2", "H1"}, Text: "核对错误码。"}}, out.AnswerItems)
+	require.Empty(t, out.Escalations)
+	in.Prompt = "read-link"
+	out, err = rt.Run(t.Context(), in)
+	require.NoError(t, err)
+	require.Equal(t, "[资料] [[L1]]", out.AnswerItems[0].Text)
+	in.Prompt = "invalid-citation"
+	_, err = rt.Run(t.Context(), in)
+	require.ErrorIs(t, err, codex.ErrResult)
+}
+
 func TestSDKCommitsOnlyFinalClarification(t *testing.T) {
 	rt, err := codex.New(fixture(t))
 	require.NoError(t, err)
