@@ -1,0 +1,88 @@
+# 钉钉售后专用进程
+
+一个进程连接一个钉钉企业应用。仅 `-mode serve` 会启动真实 Stream，读取已入库的任务并通过原群 Session Webhook 发送消息。默认 `check` 只查询指定数据库，不连接钉钉或模型。
+
+试点默认 `-configured-groups-only=true`，只服务该频道下已配置且启用的群。若要按 V1.7 同时支持未配置的综合群，在启动时显式传 `-configured-groups-only=false`。未配置群没有默认产品，可普通答复，不能提及研发。显式停用的群在两种模式下都拒绝服务。
+
+## 准备
+
+1. 先备份数据库，使用同版本 WeKnora 主服务完成迁移。P2 新增 SQLite 62、63 或 PostgreSQL 148、149。降级会丢失排班、事项、尝试与审批历史，须先停机并保留备份。创建本租户的自定义智能推理智能体，在产品中心启用待验证的产品并配置版本与知识。
+2. 使用专用钉钉应用，启用机器人 Stream 收消息并加入隔离试点群。记录企业 ID、应用 Client ID、群 conversationId 及本企业研发的 staffId。不要让普通 IM 或其他实例同时消费这个应用。
+3. 在 WeKnora 仓库根目录构建宿主并安装与回放命令共用的固定版本 SDK。运行环境需有 Node.js，并为 Codex 准备独占的持久化私有目录。
+
+```sh
+go build -o ./aftersales-bot ./cmd/aftersales-bot
+npm --prefix cmd/aftersales ci --ignore-scripts --no-audit --no-fund
+```
+
+通过进程的密钥管理环境注入变量。不要把密钥放入命令行、聊天或仓库。
+
+| 变量 | 用途 |
+| --- | --- |
+| `WEKNORA_SUPPORT_KEY` | 随机 32 字节，编码成 64 个十六进制字符。用于加密持久化状态和核验频道绑定，需备份并保持稳定。 |
+| `WEKNORA_DINGTALK_SECRET` | 对应应用的 Client Secret。除 `disable` 外均需提供。库中只保留校验值。 |
+| `SYSTEM_AES_KEY` | 与主服务 IM 凭据加密设置一致。 |
+| `WEKNORA_SUPPORT_POSTGRES_DSN` | 使用 `-postgres` 替换 `-db <路径>` 时提供。 |
+| `WEKNORA_CODEX_MODEL`、`WEKNORA_CODEX_API_KEY` | 只在 `serve` 时使用。 |
+
+## 建立频道与离线检查
+
+以下示例使用 Bash 或 Zsh，先替换标识和路径。`provision` 创建并启用专用频道记录，不会建立连接，也不会覆盖已绑定的机器人。
+
+```sh
+args=(-tenant 42 -agent '智能体ID' -bot 'ClientID' -corp 'CorpID' -db '/绝对路径/weknora.db')
+./aftersales-bot "${args[@]}" -mode provision
+```
+
+把输出的 `channel_id` 填到下面。空间管理员打开「售后管理」`/platform/support`，选择该频道。在「研发人员」添加员工，在「服务群」填写试点群、默认产品及可提及研发，在「值班表」按产品和日期选择一名或多名研发，保存配置。逐一确认排班中的 staffId 在该企业、该群有效。群成员名单需人工维护，日期按北京时间计算。
+
+```sh
+args+=(-channel '上一步的channel_id')
+./aftersales-bot "${args[@]}" -mode check -chat '试点群conversationId'
+```
+
+检查返回的 `enabled`、`binding_revision` 和 `connection_epoch`。`-chat` 只检查指定群的配置与启用状态，不限制启动后的收件范围。离线检查不能验证线上凭据有效性、真实在群状态、提及效果及消息限制。
+
+## 受控试点
+
+仅在允许向群发送消息时执行下面的命令。先在部署环境中按该应用已核验的消息限制设置 `MAX_JSON_BYTES` 和 `MAX_MENTIONS`，分别表示最终编码后整个 JSON 的字节数和单条消息可提及的人数。两项均无默认值。
+
+```sh
+./aftersales-bot "${args[@]}" -mode serve -configured-groups-only=true \
+  -home '/绝对路径/独占运行目录' \
+  -sdk "$PWD/cmd/aftersales/node_modules/@openai/codex-sdk/dist/index.js" \
+  -max-bytes "$MAX_JSON_BYTES" -max-mentions "$MAX_MENTIONS"
+```
+
+- 只在试点群用脱敏文字 @ 机器人，例如“NSAG 登录异常，已核对本地配置，请研发协助”。验证当天多人值班时，原群中一条产品转研消息完整提及当日人员，每位研发都收到真实提醒。跨产品时逐产品核对。`sent` 仅表示接口明确接受，不能证明已读或实际收到提醒。
+- 同一群内两人轮流提问，再单独 @ 机器人发送 `/clear` 或 `/new` 重开自己的会话，`/stop` 停止当前处理。普通消息按群和提问人限流，每分钟 10 次，控制指令独立处理。受理的消息在持久化后才确认。
+- 检查无排班、群成员缺失、人数超限等场景，无完整有效名单时不发送部分提及。Webhook 失效时不会改投其他群。明确拒绝记为 `failed`，回执不确定记为 `unknown`，发送前阻断记为 `blocked`。先人工核实原群，不自动重发。
+- 默认不下载图片。只有群内已强制预先脱敏时才可启用 `-trusted-redacted-images`。宿主限制大小，平台校验格式和元数据，不负责遮挡像素中的敏感内容，也未接入 OCR。原群出站仅支持文字和 Markdown 提及。
+
+## 投递记录与转研处置
+
+在「售后管理 → 投递记录」按群、产品和关联记录核查最近 200 个任务。模型登记事项时不会发信。终态必须逐项确认或取消，同产品确认的事项合为一条通知。操作时填写核查依据，避免附带客户原文、凭据或会话地址。
+
+| 记录状态 | 管理员操作 |
+| --- | --- |
+| 登记后执行失败或决议不完整 | 仅当本轮仍在队首且从未尝试投递时可重新执行，重新核验全部事项。 |
+| 回执未知 | 在原群核实后选择「核实已受理」或「核实未受理」。等待专用进程登记结果，无法核实时保持未知。 |
+| 明确失败、无人值班或超限 | 修正原因并确认未发出后才批准补发。默认保留原名单，需更正时勾选更正收件人并写明依据。仍按首次登记的日期核对，不转发到其他群。原回复地址过期后不能再使用。 |
+| 已受理 | 与研发核对处置结果，问题确实解决后选择「标记解决」。提问人可在原会话中询问“NSAG 转研进度”。 |
+
+补发复用原任务，只投递仍然有效的事项。已单独答复的普通段不会再发。审批后若收到旧请求的成功回执，系统会在再次外发前拦截并保留记录。
+
+## 停机与轮换
+
+正常停机使用 SIGTERM 或 Ctrl+C，保留数据库和运行目录。进程停止接收新任务，给在途工作 20 秒完成，再取消未结束的处理。重启时会处理已持久化任务，发送结果不确定的消息不会盲目重投。
+
+- 临时停用可执行 `./aftersales-bot "${args[@]}" -mode disable`。确认宿主已退出，恢复时执行 `-mode enable` 再启动 `serve`。停用与重新启用都会更新绑定版本，旧任务不会借新绑定发出。停用事务阻塞未交渠道的任务和事项。已交渠道的任务保留在途回执，停用时已超过两分钟仍无回执则标为 `unknown`，应人工核实。
+- 仅轮换同一应用的 Client Secret 时，停机后注入新值，执行 `./aftersales-bot "${args[@]}" -mode rotate`，随后 `check` 并重启。此操作只更新连接代次，保留原绑定和持久化密钥。企业和应用不可原地更换。
+
+## 本地验证
+
+```sh
+go test -mod=readonly -race ./cmd/aftersales-bot ./internal/im/dingtalk -count=1
+```
+
+测试使用临时 SQLite、合成群消息、回环 MCP 以及模拟发信接口。安装上面的 SDK 依赖后，`TestPinnedSDKRegistersAndConfirmsEscalation` 还会通过真实 SDK 和 CLI 调用 `escalate`，用本地 Responses 回放确认登记的事项。缺少依赖时该项跳过。测试无需真实凭据，不连接真实模型或钉钉。

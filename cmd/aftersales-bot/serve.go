@@ -1,0 +1,157 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/Tencent/WeKnora/internal/im/dingtalk"
+	"github.com/Tencent/WeKnora/internal/ratelimit"
+	"gorm.io/gorm"
+)
+
+type receiver func(context.Context, ingress.Message) error
+
+type stream interface {
+	Start(context.Context) error
+	Close()
+}
+
+func (o options) connect(receive receiver) stream {
+	return dingtalk.NewSupportLongConnClient(o.bot, o.secret, o.corp, receive)
+}
+
+func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, connect func(receiver) stream, post func(context.Context, dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error)) error {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		return codex.ErrConfiguration
+	}
+	model := os.Getenv("WEKNORA_CODEX_MODEL")
+	rt, err := codex.New(codex.Config{
+		NodePath: node, SDKPath: o.sdk, HomeDir: filepath.Join(o.home, b.ChannelID),
+		Model: model, APIKey: os.Getenv("WEKNORA_CODEX_API_KEY"),
+	})
+	if err != nil {
+		return err
+	}
+	sdk, err := os.ReadFile(o.sdk)
+	if err != nil {
+		return codex.ErrSDK
+	}
+
+	// Fence callbacks from an old process. Previously persisted work keeps
+	// its binding revision, so draining it is independent of Stream rotation.
+	b.Connection++
+	cfg := aftersales.Config{
+		DB: db, ProductDB: db, Binding: b, CorpID: o.corp, Key: o.key, TrialGroup: "D",
+		Runtime: rt, ValidateDelivery: o.validateDelivery, Image: o.imageResolver(), ConfiguredGroupsOnly: o.configuredGroupsOnly,
+		Snapshot: fmt.Sprintf("p2/%s/%x/images=%t/configured=%t", model, sha256.Sum256(sdk), o.images, o.configuredGroupsOnly),
+	}
+	svc, err := aftersales.New(cfg)
+	if err != nil {
+		return errors.New("无法初始化售后运行配置")
+	}
+	active := func(epoch int64) *gorm.DB {
+		return o.channelScope(db.WithContext(ctx)).Where("enabled=? AND binding_revision=? AND connection_epoch=?", true, b.Revision, epoch)
+	}
+	if result := active(b.Connection-1).UpdateColumn("connection_epoch", b.Connection); result.Error != nil || result.RowsAffected != 1 {
+		return errBinding
+	}
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	limiter := ratelimit.New(nil, "support:", time.Minute, "")
+	go limiter.StartCleanup(run.Done())
+	var receiving sync.RWMutex
+	conn := connect(func(_ context.Context, m ingress.Message) error {
+		receiving.RLock()
+		defer receiving.RUnlock()
+		if err := run.Err(); err != nil {
+			return err
+		}
+		if m.Command == "" && !limiter.Allow(run, m.ChatID+"\x00"+m.UserID, 10) {
+			return errors.New("support intake busy")
+		}
+		write, stop := context.WithTimeout(run, 10*time.Second)
+		defer stop()
+		_, err := svc.Receive(write, m)
+		// Ignore messages outside the configured service groups or triggers.
+		if errors.Is(err, aftersales.ErrInput) {
+			return nil
+		}
+		return err
+	})
+	defer func() {
+		cancel()
+		conn.Close()
+		receiving.Lock()
+		receiving.Unlock()
+	}()
+	if err := conn.Start(run); err != nil {
+		return errors.New("钉钉 Stream 连接失败")
+	}
+	log.Print("售后频道已连接，开始处理持久化队列")
+	var workers sync.WaitGroup
+	// Stop taking jobs at shutdown. Give an in-flight webhook time to record
+	// the actual result. The sender never retries on a transport error.
+	work, stop := context.WithCancel(context.WithoutCancel(ctx))
+	defer func() {
+		cancel()
+		deadline := time.AfterFunc(20*time.Second, stop)
+		workers.Wait()
+		deadline.Stop()
+		stop()
+	}()
+	send := o.sender(post)
+	for range 2 {
+		workers.Go(func() { drain(run, work, svc.Process) })
+	}
+	workers.Go(func() {
+		drain(run, work, func(ctx context.Context) (bool, error) { return svc.Deliver(ctx, send) })
+	})
+
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+			var n int64
+			if err := active(b.Connection).Count(&n).Error; err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return errors.New("无法复核频道状态")
+			}
+			if n != 1 {
+				return errBinding
+			}
+		}
+	}
+}
+
+func drain(run, work context.Context, next func(context.Context) (bool, error)) {
+	for run.Err() == nil {
+		did, err := next(work)
+		if err != nil {
+			log.Print("售后任务执行或记录失败，请检查后台状态")
+		} else if did {
+			continue
+		}
+		select {
+		case <-run.Done():
+			return
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}

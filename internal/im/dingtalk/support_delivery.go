@@ -35,6 +35,17 @@ type SupportReceipt struct {
 	MessageID    string
 }
 
+// ErrSupportWebhook means there is no usable original-group reply path.
+// A caller must not split off an ordinary message to the same target.
+var ErrSupportWebhook = errors.New("untrusted or expired support webhook")
+
+// ValidatePayload checks the final encoded bytes and the entire roster without
+// resolving a URL or sending anything. SendSupportReply repeats it at handoff.
+func (d SupportDelivery) ValidatePayload() error {
+	_, err := d.payload()
+	return err
+}
+
 func (d SupportDelivery) payload() ([]byte, error) {
 	if strings.TrimSpace(d.Text) == "" || !utf8.ValidString(d.Text) || d.MaxBytes <= 0 || d.MaxMentions < 0 {
 		return nil, errors.New("invalid support message or channel limits")
@@ -42,7 +53,7 @@ func (d SupportDelivery) payload() ([]byte, error) {
 	seen := make(map[string]bool)
 	var ids, mentions []string
 	for _, id := range d.AtUserIDs {
-		if id == "" || !utf8.ValidString(id) || strings.Contains(id, "@") ||
+		if id == "" || strings.EqualFold(id, "all") || !utf8.ValidString(id) || strings.Contains(id, "@") ||
 			strings.IndexFunc(id, unicode.IsSpace) >= 0 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
 			return nil, errors.New("invalid support recipient")
 		}
@@ -80,7 +91,7 @@ func SendSupportReply(ctx context.Context, d SupportDelivery) (SupportReceipt, e
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.Webhook, bytes.NewReader(body))
 	if err != nil || req.URL.RawQuery == "" || req.URL.RawPath != "" || req.URL.Fragment != "" ||
 		validateSessionWebhook(d.Webhook) != nil {
-		return receipt, errors.New("untrusted support webhook")
+		return receipt, ErrSupportWebhook
 	}
 	req.Header.Set("Content-Type", "application/json")
 	client := &http.Client{
@@ -88,8 +99,11 @@ func SendSupportReply(ctx context.Context, d SupportDelivery) (SupportReceipt, e
 		Timeout:       httpClient.Timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	if ctx.Err() != nil || d.WebhookExpiry <= time.Now().UnixMilli() {
-		return receipt, errors.New("cancelled or expired support delivery")
+	if ctx.Err() != nil {
+		return receipt, ctx.Err()
+	}
+	if d.WebhookExpiry <= time.Now().UnixMilli() {
+		return receipt, ErrSupportWebhook
 	}
 
 	// Transport errors may contain the webhook. Never return them or the raw

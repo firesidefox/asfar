@@ -65,6 +65,27 @@ func TestSupportDeliverySendsWholeRosterOnce(t *testing.T) {
 	require.NotContains(t, payloads[1], `"at"`)
 }
 
+func TestSupportDeliveryPreflightBeforeHTTP(t *testing.T) {
+	d := testSupportDelivery(t, func(*http.Request) (*http.Response, error) {
+		t.Fatal("preflight must not send a request")
+		return nil, nil
+	})
+	d.AtUserIDs = []string{"u1", "u2"}
+	require.NoError(t, d.ValidatePayload())
+	d.MaxMentions = 1
+	require.Error(t, d.ValidatePayload())
+	d.MaxMentions = 2
+	d.MaxBytes = len(d.Text) + 1
+	require.Error(t, d.ValidatePayload())
+	d.MaxBytes = 4096
+	d.AtUserIDs = []string{"ALL"}
+	require.Error(t, d.ValidatePayload())
+	d.AtUserIDs = nil
+	d.Webhook = "https://example.org/robot/sendBySession?session=secret"
+	_, err := SendSupportReply(t.Context(), d)
+	require.ErrorIs(t, err, ErrSupportWebhook)
+}
+
 func TestSupportDeliveryRejectsBeforeHTTP(t *testing.T) {
 	d := testSupportDelivery(t, func(_ *http.Request) (*http.Response, error) {
 		t.Fatal("invalid delivery reached HTTP transport")

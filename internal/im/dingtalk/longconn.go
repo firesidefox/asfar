@@ -86,10 +86,9 @@ func (c *LongConnClient) Start(ctx context.Context) error {
 	return c.streamClient.Start(ctx)
 }
 
-// Close tears down the stream connection. AutoReconnect is disabled first so
-// that closing the connection does not trigger the SDK's internal reconnect.
+// Close cancels the SDK lifecycle and closes the socket under its own lock.
+// Writing AutoReconnect here races with the SDK's disconnect handler.
 func (c *LongConnClient) Close() {
-	c.streamClient.AutoReconnect = false
 	c.streamClient.Close()
 }
 

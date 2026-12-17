@@ -1,0 +1,160 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/center"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/roster"
+	"github.com/Tencent/WeKnora/internal/database"
+	"github.com/Tencent/WeKnora/internal/im/dingtalk"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+type simulatedStream struct {
+	start  func(context.Context) error
+	closed bool
+}
+
+func (f *simulatedStream) Start(ctx context.Context) error { return f.start(ctx) }
+func (f *simulatedStream) Close()                          { f.closed = true }
+
+func TestHostDrainsDuplicateCallbackAndNotifiesOnlyOriginalGroup(t *testing.T) {
+	sdk, err := filepath.Abs("testdata/escalate.mjs")
+	require.NoError(t, err)
+	serveEscalation(t, sdk, "offline")
+}
+
+func testHost(t *testing.T, sdk, model, path, channel string) options {
+	t.Helper()
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("offline host tests require Node.js")
+	}
+	t.Setenv("WEKNORA_CODEX_MODEL", model)
+	t.Setenv("WEKNORA_CODEX_API_KEY", "local")
+	var o options
+	require.NoError(t, o.parse([]string{
+		"-mode", "serve", "-db", path, "-tenant", "42", "-agent", "agent", "-bot", "app", "-corp", "org",
+		"-channel", channel, "-max-bytes", "4096", "-max-mentions", "3", "-sdk", sdk, "-home", t.TempDir(), "-configured-groups-only=true",
+	}))
+	return o
+}
+
+func serveEscalation(t *testing.T, sdk, model string) {
+	t.Helper()
+	path, db := databaseFixture(t)
+	ch := cli(t, path, "provision", "", true)
+	r := gin.New()
+	g := r.Group("/support")
+	center.Register(g.Group("/products"), db)
+	roster.Register(g, db)
+	call := func(verb, path string, body any) {
+		t.Helper()
+		data, err := json.Marshal(body)
+		require.NoError(t, err)
+		req := httptest.NewRequest(verb, "/support"+path, strings.NewReader(string(data)))
+		ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(42))
+		ctx = context.WithValue(ctx, types.UserIDContextKey, "operator")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req.WithContext(ctx))
+		require.Equal(t, 200, w.Code, w.Body.String())
+	}
+	call("POST", "/products", map[string]any{"name": "NSAG", "code": "NSAG", "enabled": true})
+	c := roster.Calendar{ChannelID: ch.ChannelID, Groups: []roster.Group{{ChatID: "room", Name: "试点", Enabled: true, StaffIDs: []string{"a", "b", "c"}}}}
+	for _, id := range c.Groups[0].StaffIDs {
+		c.Staff = append(c.Staff, roster.Staff{StaffID: id, Name: "研发" + id, Enabled: true})
+		c.Shifts = append(c.Shifts, roster.Shift{ProductID: "nsag", Date: time.Now().In(time.FixedZone("Shanghai", 8*3600)).Format(time.DateOnly), StaffID: id})
+	}
+	call("PUT", "/roster", map[string]any{"channel_id": c.ChannelID, "revision": 0, "groups": c.Groups, "shifts": c.Shifts, "staff": c.Staff})
+	o := testHost(t, sdk, model, path, ch.ChannelID)
+	live, err := o.open()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.CloseDB(live) })
+	b, _, err := o.configure(live)
+	require.NoError(t, err)
+	msg := ingress.Message{ID: "m", ChatID: "room", RobotCode: "app", Mentioned: true, UserID: "user", CreatedAt: time.Now().UnixMilli(), Text: "NSAG 登录问题请研发帮忙", Webhook: "private-webhook", WebhookExpiry: time.Now().Add(time.Minute).UnixMilli()}
+	fake := &simulatedStream{}
+	connect := func(receive receiver) stream {
+		fake.start = func(ctx context.Context) error {
+			other := msg
+			other.ChatID = "wrong"
+			other.Webhook = "wrong"
+			for _, m := range []ingress.Message{other, msg, msg} {
+				if err := receive(ctx, m); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		return fake
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	var sent []dingtalk.SupportDelivery
+	post := func(_ context.Context, req dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error) {
+		sent = append(sent, req)
+		cancel()
+		return dingtalk.SupportReceipt{Status: "sent", MessageID: "m2"}, nil
+	}
+	require.NoError(t, o.serve(ctx, live, b, connect, post))
+	require.True(t, fake.closed)
+	require.Len(t, sent, 1)
+	require.Equal(t, msg.Webhook, sent[0].Webhook)
+	require.ElementsMatch(t, []string{"a", "b", "c"}, sent[0].AtUserIDs)
+	require.Contains(t, sent[0].Text, "核对登录策略")
+}
+
+func TestLimitDoesNotSwallowControlAndRotatedReceiverCannotCommit(t *testing.T) {
+	path, db := databaseFixture(t)
+	ch := cli(t, path, "provision", "", true)
+	require.NoError(t, db.Exec(`INSERT INTO support_roster_revisions(tenant_id,channel_id,revision,bot_identity,groups_json,edited_by,edited_ms)
+ VALUES (42,?,1,'dingtalk:app','[{"chat_id":"room","enabled":true}]','admin',1)`, ch.ChannelID).Error)
+	sdk, err := filepath.Abs("testdata/escalate.mjs")
+	require.NoError(t, err)
+	o := testHost(t, sdk, "offline", path, ch.ChannelID)
+	b, _, err := o.configure(db)
+	require.NoError(t, err)
+	fake := &simulatedStream{}
+	connect := func(receive receiver) stream {
+		fake.start = func(ctx context.Context) error {
+			m := ingress.Message{ChatID: "room", RobotCode: "app", Mentioned: true, UserID: "user", CreatedAt: time.Now().UnixMilli(), Text: "NSAG 登录问题"}
+			for i := range 10 {
+				m.ID = fmt.Sprint(i)
+				m.CreatedAt++
+				require.NoError(t, receive(ctx, m))
+			}
+			m.ID = "over-limit"
+			require.ErrorContains(t, receive(ctx, m), "busy")
+			m.ID, m.Command, m.Text = "control", "/clear", "/clear"
+			m.CreatedAt++
+			require.NoError(t, receive(ctx, m))
+			t.Setenv("WEKNORA_DINGTALK_SECRET", "secret-next")
+			cli(t, path, "rotate", ch.ChannelID, true)
+			m.ID = "stale"
+			m.CreatedAt++
+			require.ErrorIs(t, receive(ctx, m), aftersales.ErrBinding)
+			return errors.New("stop before launching workers")
+		}
+		return fake
+	}
+	require.ErrorContains(t, o.serve(t.Context(), db, b, connect, nil), "Stream")
+	require.True(t, fake.closed)
+	var ids []string
+	require.NoError(t, db.Table("support_turns").Pluck("source_message_id", &ids).Error)
+	require.Len(t, ids, 11)
+	require.Contains(t, ids, "control")
+	require.NotContains(t, ids, "over-limit")
+	require.NotContains(t, ids, "stale")
+}

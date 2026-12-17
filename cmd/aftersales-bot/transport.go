@@ -1,0 +1,65 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+
+	"github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/im/dingtalk"
+)
+
+func (o options) request(d aftersales.Delivery) dingtalk.SupportDelivery {
+	return dingtalk.SupportDelivery{Webhook: d.Webhook, WebhookExpiry: d.Expiry, Text: d.Text, AtUserIDs: d.AtUserIDs, MaxBytes: o.maxBytes, MaxMentions: o.maxMentions}
+}
+
+func (o options) validateDelivery(d aftersales.Delivery) error {
+	if len(d.Images) != 0 {
+		return errors.New("image_unsupported")
+	}
+	if (len(d.AtUserIDs) > 0) != (d.ProductID != "") {
+		return errors.New("invalid_roster")
+	}
+	return o.request(d).ValidatePayload()
+}
+
+func (o options) sender(post func(context.Context, dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error)) aftersales.Sender {
+	return func(ctx context.Context, d aftersales.Delivery) aftersales.Confirmation {
+		if o.validateDelivery(d) != nil {
+			return aftersales.Confirmation{Status: "blocked", Reason: "message_limit"}
+		}
+		r, err := post(ctx, o.request(d))
+		switch {
+		case errors.Is(err, dingtalk.ErrSupportWebhook):
+			return aftersales.Confirmation{Status: "blocked", Reason: "invalid_webhook"}
+		case r.Status == "sent" && err == nil:
+			return aftersales.Confirmation{Status: "sent", MessageID: r.MessageID}
+		case r.Status == "failed":
+			return aftersales.Confirmation{Status: "failed", Reason: "channel_rejected"}
+		default:
+			return aftersales.Confirmation{Status: "unknown", Reason: "receipt_unknown"}
+		}
+	}
+}
+
+// Enable only on a pilot channel restricted to sanitized screenshots. The
+// service applies its own format, pixel and metadata checks before staging.
+func (o options) imageResolver() func(context.Context, string) ([]byte, error) {
+	if !o.images {
+		return nil
+	}
+	adapter := dingtalk.NewAdapter(o.bot, o.secret, "")
+	return func(ctx context.Context, code string) ([]byte, error) {
+		stream, _, err := adapter.DownloadFile(ctx, &im.IncomingMessage{FileKey: code})
+		if err != nil {
+			return nil, errors.New("image_download_failed")
+		}
+		defer stream.Close()
+		data, err := io.ReadAll(io.LimitReader(stream, (5<<20)+1))
+		if err != nil || len(data) > 5<<20 {
+			return nil, errors.New("image_unavailable")
+		}
+		return data, nil
+	}
+}
