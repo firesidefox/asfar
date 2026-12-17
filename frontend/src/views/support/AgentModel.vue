@@ -1,0 +1,140 @@
+<template>
+  <t-loading v-if="loading" size="small" />
+  <t-button v-else-if="loadFailed" variant="text" theme="danger" size="small" @click="load()">
+    {{ t('model.loadFailed') }} · {{ t('common.retry') }}
+  </t-button>
+  <t-button v-else theme="primary" variant="text" size="small" @click="edit">
+    <span class="current" :title="label">{{ t('support.agentModel') }} · {{ label }}</span> <t-icon name="edit" />
+  </t-button>
+  <t-dialog v-if="visible" :visible="true" width="min(500px, 94vw)" :header="t('support.agentModel') + ' · ' + agentId"
+    :confirm-btn="{ content: t('common.save'), loading: saving, disabled: !canSave }"
+    :cancel-btn="t('common.cancel')" :close-on-overlay-click="false"
+    @confirm="save" @close="!saving && (visible = false)">
+    <p>{{ t('support.modelHint') }}</p>
+    <t-select v-model="selected" filterable :options="options" :disabled="saving"
+      :placeholder="t('model.selectModelPlaceholder')" :aria-label="t('support.agentModel')" />
+    <p v-if="!options.length" class="warning">{{ t('support.noModels') }}</p>
+    <div class="links">
+      <t-button theme="primary" variant="text" size="small" :disabled="saving" @click="manage(false)">
+        {{ t('settings.modelManagement') }}
+      </t-button>
+      <t-button theme="primary" variant="text" size="small" :disabled="saving" @click="manage(true)">
+        {{ t('support.addTokenPlan') }}
+      </t-button>
+    </div>
+    <t-alert v-if="error" theme="error" :message="error" />
+  </t-dialog>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { MessagePlugin } from 'tdesign-vue-next'
+import { getAgentById, updateAgentModel } from '@/api/agent'
+import { listModels, type ModelConfig } from '@/api/model'
+import { useAssistantStore } from '@/stores/assistant'
+import { useAuthStore } from '@/stores/auth'
+import { useUIStore } from '@/stores/ui'
+import { emitAssistantDataChange } from '@/utils/assistantDataChange'
+
+const props = defineProps<{ agentId: string }>()
+const { t } = useI18n()
+const auth = useAuthStore()
+const ui = useUIStore()
+const assistant = useAssistantStore()
+const tokenPlan = 'https://tokenhub.tencentmaas.com/plan/v3'
+const models = ref<ModelConfig[]>([])
+const current = ref('')
+const selected = ref('')
+const loading = ref(true)
+const loadFailed = ref(false)
+const visible = ref(false)
+const saving = ref(false)
+const error = ref('')
+
+// Match cmd/aftersales-bot/agent_model.go. Only credential presence is exposed by the model API.
+function compatible(model: ModelConfig) {
+  if (!model.id || !model.name.trim() || model.is_builtin || model.tenant_id !== auth.effectiveTenantId ||
+      model.type !== 'KnowledgeQA' || model.status !== 'active') return false
+  const url = model.parameters.base_url || ''
+  const base = url.replace(/\/$/, '')
+  const hasKey = model.credentials?.api_key?.configured
+  if (model.source === 'local') return !hasKey && (!url || base === 'http://127.0.0.1:11434/v1')
+  return model.source === 'remote' && hasKey && (base === tokenPlan || base === 'https://api.openai.com/v1')
+}
+function modelName(model: ModelConfig) {
+  return model.display_name && model.display_name !== model.name ? `${model.display_name} (${model.name})` : model.name
+}
+const options = computed(() => models.value.filter(compatible).map(m => ({ label: modelName(m), value: m.id! })))
+const label = computed(() => {
+  if (!current.value) return t('support.serviceDefault')
+  const model = models.value.find(m => m.id === current.value)
+  return model && compatible(model) ? modelName(model) : t('support.unavailableModel', { name: model ? modelName(model) : current.value })
+})
+const canSave = computed(() => !saving.value && selected.value !== current.value && options.value.some(o => o.value === selected.value))
+
+async function load() {
+  loading.value = true
+  loadFailed.value = false
+  try {
+    const [agent, rows] = await Promise.all([getAgentById(props.agentId), listModels('KnowledgeQA')])
+    if (agent.data.tenant_id !== auth.effectiveTenantId || agent.data.is_builtin) {
+      loadFailed.value = true
+      return
+    }
+    models.value = rows
+    current.value = agent.data.config.model_id || ''
+  } catch {
+    loadFailed.value = true
+  } finally {
+    loading.value = false
+  }
+}
+onMounted(load)
+
+function edit() {
+  selected.value = options.value.some(o => o.value === current.value) ? current.value : ''
+  error.value = ''
+  visible.value = true
+}
+
+let returnToModel = false
+function manage(prefill: boolean) {
+  visible.value = false
+  returnToModel = true
+  if (prefill) assistant.setPageDraft({ kind: 'model', draft: {
+    type: 'chat', source: 'remote', provider: 'generic', model_name: 'hy4', base_url: tokenPlan,
+  } })
+  ui.openSettings('models', 'knowledgeqa')
+}
+watch(() => ui.showSettingsModal, async open => {
+  if (open || !returnToModel) return
+  returnToModel = false
+  await load()
+  if (!loadFailed.value) edit()
+})
+
+async function save() {
+  if (!canSave.value) return
+  saving.value = true
+  error.value = ''
+  try {
+    const response = await updateAgentModel(props.agentId, selected.value)
+    current.value = response.data.config.model_id || ''
+    visible.value = false
+    emitAssistantDataChange({ area: 'agent', operation: 'agent.update', ids: { agent_id: [props.agentId] } })
+    MessagePlugin.success(t('common.saveSuccess'))
+  } catch (e) {
+    error.value = (e as Error)?.message || t('common.saveFailed')
+  } finally {
+    saving.value = false
+  }
+}
+</script>
+
+<style scoped>
+p { margin: 0 0 12px; }
+.current { max-width: min(360px, 67vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.warning { color: var(--td-warning-color-active); margin-top: 10px; }
+.links { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px -6px 0; }
+</style>

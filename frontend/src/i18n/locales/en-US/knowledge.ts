@@ -1,5 +1,11 @@
 export default {
   support: {
+    agentModel: 'Support model',
+    serviceDefault: 'Service default',
+    unavailableModel: '{name} (unavailable)',
+    modelHint: 'Supports Tencent Cloud Token Plan, the official OpenAI API and local Ollama. Changes apply to all channels using this agent from the next turn and may invalidate pending replies.',
+    noModels: 'No compatible chat model is available in this workspace. Add one or check its endpoint and credentials.',
+    addTokenPlan: 'Add Tencent Cloud Token Plan (hy4)',
     late: 'Late receipt indicates {result}',
     title: 'Support',
     adminOnly: 'Only workspace admins can manage support.',

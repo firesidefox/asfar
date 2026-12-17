@@ -1,4 +1,4 @@
-import { get, post, put, del } from "../../utils/request";
+import { get, post, put, del, patch } from "../../utils/request";
 import type { AssistantAccessLevel } from "../assistant";
 
 // 智能体配置
@@ -226,6 +226,11 @@ export function createAgent(data: CreateAgentRequest) {
 // 更新智能体
 export function updateAgent(id: string, data: UpdateAgentRequest) {
   return put<{ data: CustomAgent; allowed_tools_warnings?: AllowedToolsWarnings }>(`/api/v1/agents/${id}`, data);
+}
+
+// Only change the chat model. The server merges it into the latest stored configuration.
+export function updateAgentModel(id: string, modelId: string) {
+  return patch<{ data: CustomAgent }>(`/api/v1/agents/${encodeURIComponent(id)}`, { model_id: modelId });
 }
 
 // 删除智能体

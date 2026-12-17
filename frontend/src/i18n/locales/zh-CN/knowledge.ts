@@ -1,5 +1,11 @@
 export default {
   support: {
+    agentModel: '售后模型',
+    serviceDefault: '使用服务默认模型',
+    unavailableModel: '{name}（不可用）',
+    modelHint: '仅支持腾讯云 Token Plan、OpenAI 官方接口和本机 Ollama。更改将影响使用该智能体的所有频道，下一轮问答生效。正在生成的回复可能失效。',
+    noModels: '当前空间暂无可用的售后模型。请先添加对话模型并检查服务地址和凭据。',
+    addTokenPlan: '添加腾讯云 Token Plan（hy4）',
     late: '迟到回执显示{result}',
     title: '售后管理',
     adminOnly: '仅空间管理员可管理售后服务。',

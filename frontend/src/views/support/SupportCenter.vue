@@ -22,6 +22,7 @@
       <div class="meta">
         <code>{{ channel?.bot_identity }}</code>
         <span v-if="channel?.agent_id">{{ t('menu.agents') }} · {{ channel.agent_id }}</span>
+        <AgentModel v-if="channel?.agent_id" :key="channel.agent_id" :agent-id="channel.agent_id" />
         <t-tag v-if="!channel?.enabled" theme="warning" variant="light" size="small">{{ t('support.channelOff') }}</t-tag>
         <span v-if="dirty" class="warning">{{ t('common.unsavedChanges.title') }}</span>
       </div>
@@ -103,6 +104,7 @@ import { getRoster, saveRoster, type Roster } from '@/api/support'
 import EmptyState from '@/components/EmptyState.vue'
 import DirectoryEditor from './DirectoryEditor.vue'
 import DeliveryLog from './DeliveryLog.vue'
+import AgentModel from './AgentModel.vue'
 
 const { t, locale } = useI18n()
 const auth = useAuthStore()

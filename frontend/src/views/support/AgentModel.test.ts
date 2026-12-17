@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test, { type TestContext } from 'node:test'
+import { reactive } from 'vue'
+import { fixture, flush } from '../../test-utils/vueFixture.ts'
+
+const base = 'https://tokenhub.tencentmaas.com/plan/v3'
+function model(id: string, url = base, source = 'remote') {
+  return {
+    id, name: id, source, tenant_id: 42, type: 'KnowledgeQA', status: 'active',
+    parameters: { base_url: url }, credentials: { api_key: { configured: source === 'remote' } },
+  }
+}
+
+async function setup(t: TestContext, current = 'hy4') {
+  const f = fixture(t)
+  const models = [
+    model('hy4', base + '/'), model('openai', 'https://api.openai.com/v1'),
+    model('local', '', 'local'), model('ollama', 'http://127.0.0.1:11434/v1', 'local'),
+    model('unknown', base + '/anything'), model('proxy', 'https://api.openai.com.example/v1'),
+    model('wrong-port', 'http://127.0.0.1:8080/v1', 'local'),
+    { ...model('no-key'), credentials: { api_key: { configured: false } } },
+    { ...model('other'), tenant_id: 41 }, { ...model('builtin'), is_builtin: true },
+    { ...model('inactive'), status: 'downloading' }, { ...model('wrong-type'), type: 'Embedding' },
+  ]
+  const calls: unknown[] = []
+  const changed: string[] = []
+  f.window.addEventListener(f.dataChange.ASSISTANT_DATA_CHANGE_EVENT, event => {
+    changed.push(...(event as CustomEvent).detail.ids.agentIds)
+  })
+  const ui = reactive({ showSettingsModal: false, openSettings(section: string) {
+    assert.equal(section, 'models')
+    this.showSettingsModal = true
+  } })
+  const drafts: any[] = []
+  const agent = { id: 'support', tenant_id: 42, config: { model_id: current, knowledge_bases: ['kb'] } }
+  const api = f.evaluate(readFileSync(new URL('../../api/agent/index.ts', import.meta.url), 'utf8'), {
+    '../../utils/request': {
+      get: async () => ({ data: agent }),
+      patch: async (url: string, body: any) => {
+        calls.push([url, { ...body }])
+        return { data: { ...agent, config: { ...agent.config, ...body } } }
+      },
+    },
+  })
+  const { vm } = f.component(new URL('./AgentModel.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
+    'tdesign-vue-next': { MessagePlugin: { success() {} } },
+    '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 42 }) },
+    '@/stores/ui': { useUIStore: () => ui },
+    '@/stores/assistant': { useAssistantStore: () => ({ setPageDraft: (d: unknown) => drafts.push(d) }) },
+    '@/api/agent': api,
+    '@/api/model': { listModels: async (type: string) => { assert.equal(type, 'KnowledgeQA'); return models } },
+  }, { agentId: agent.id })
+  await flush()
+  return { vm, ui, drafts, calls, models, changed }
+}
+
+test('only compatible active workspace chat models can be bound, using a model-only PATCH', async t => {
+  const { vm, calls, changed } = await setup(t)
+  assert.equal(vm.current, 'hy4')
+  assert.deepEqual(Array.from(vm.options, (o: any) => o.value), ['hy4', 'openai', 'local', 'ollama'])
+  vm.selected = 'other'
+  await vm.save()
+  assert.equal(calls.length, 0)
+  vm.selected = 'openai'
+  await vm.save()
+  assert.deepEqual(calls, [['/api/v1/agents/support', { model_id: 'openai' }]])
+  assert.equal(vm.current, 'openai')
+  assert.deepEqual(changed, ['support'])
+})
+
+test('an existing incompatible selection is never silently replaced', async t => {
+  const { vm, calls } = await setup(t, 'proxy')
+  vm.edit()
+  assert.equal(vm.label, 'support.unavailableModel')
+  assert.equal(vm.selected, '')
+  await vm.save()
+  assert.equal(calls.length, 0)
+  assert.equal(vm.current, 'proxy')
+})
+
+test('Token Plan setup hands a draft to model management and refreshes choices without binding', async t => {
+  const { vm, calls, drafts, ui, models } = await setup(t, '')
+  vm.manage(true)
+  await flush()
+  assert.equal(ui.showSettingsModal, true)
+  assert.equal(drafts[0].kind, 'model')
+  assert.deepEqual({ ...drafts[0].draft }, {
+    type: 'chat', source: 'remote', provider: 'generic', model_name: 'hy4', base_url: base,
+  })
+  models.push(model('added'))
+  ui.showSettingsModal = false
+  await flush()
+  assert.ok(vm.options.some((o: any) => o.value === 'added'))
+  assert.equal(vm.current, '')
+  assert.equal(calls.length, 0)
+})
