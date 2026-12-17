@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,7 +21,7 @@ import (
 var bridge string
 
 var (
-	ErrConfiguration = errors.New("codex: configure an absolute Node.js executable, SDK entry, private home, model and API key")
+	ErrConfiguration = errors.New("codex: configure an absolute Node.js executable, SDK entry, private home, model and either an API key or a loopback Ollama URL")
 	ErrSDK           = errors.New("codex: cannot load @openai/codex-sdk")
 	ErrTurn          = errors.New("codex: SDK turn did not complete")
 	ErrResult        = errors.New("codex: invalid structured answer")
@@ -29,8 +30,27 @@ var (
 
 type Runtime struct{ config Config }
 
+const tencentTokenPlan = "tencent-token-plan"
+
 func New(c Config) (*Runtime, error) {
-	if !filepath.IsAbs(c.NodePath) || !filepath.IsAbs(c.HomeDir) || strings.TrimSpace(c.Model) == "" || strings.TrimSpace(c.APIKey) == "" || c.Timeout < 0 {
+	if c.Provider != "" && (c.Provider != tencentTokenPlan || c.OllamaURL != "" || strings.ContainsAny(c.APIKey, "\r\n\x00")) {
+		return nil, ErrConfiguration
+	}
+	if !filepath.IsAbs(c.NodePath) || !filepath.IsAbs(c.HomeDir) || strings.TrimSpace(c.Model) == "" || c.Timeout < 0 {
+		return nil, ErrConfiguration
+	}
+	if c.OllamaURL != "" {
+		// Match the whole URL to reject DNS names, userinfo, queries and
+		// alternate path encodings before anything reaches the SDK.
+		u, err := url.Parse(c.OllamaURL)
+		if err != nil || c.APIKey != "" {
+			return nil, ErrConfiguration
+		}
+		port, err := strconv.ParseUint(u.Port(), 10, 16)
+		if err != nil || port == 0 || c.OllamaURL != "http://127.0.0.1:"+u.Port()+"/v1" {
+			return nil, ErrConfiguration
+		}
+	} else if strings.TrimSpace(c.APIKey) == "" {
 		return nil, ErrConfiguration
 	}
 	if _, err := exec.LookPath(c.NodePath); err != nil {
@@ -66,7 +86,11 @@ func (r *Runtime) Run(ctx context.Context, in Input) (Result, error) {
 	// An SDK home persists thread data only. Runtime policy and MCP endpoints
 	// must not be merged with implicit settings from another deployment.
 	private := filepath.Join(c.HomeDir, "codex-home")
-	for _, name := range []string{"config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json"} {
+	forbidden := []string{"config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json"}
+	if c.OllamaURL != "" || c.Provider == tencentTokenPlan {
+		forbidden = append(forbidden, "auth.json")
+	}
+	for _, name := range forbidden {
 		if _, err := os.Lstat(filepath.Join(private, name)); !os.IsNotExist(err) {
 			return Result{}, ErrConfiguration
 		}
@@ -78,12 +102,20 @@ func (r *Runtime) Run(ctx context.Context, in Input) (Result, error) {
 		return Result{}, ErrConfiguration
 	}
 	defer os.RemoveAll(work)
+	// Token Plan authenticates via the provider's own environment variable.
+	// Never pass that credential to the OpenAI client's apiKey option.
+	openAIKey := c.APIKey
+	if c.Provider == tencentTokenPlan {
+		openAIKey = ""
+	}
 	payload, err := json.Marshal(struct {
 		Input
-		SDKPath string `json:"sdk"`
-		APIKey  string `json:"key"`
-		Model   string `json:"model"`
-	}{in, c.SDKPath, c.APIKey, c.Model})
+		SDKPath   string `json:"sdk"`
+		APIKey    string `json:"key,omitempty"`
+		Provider  string `json:"provider,omitempty"`
+		OllamaURL string `json:"ollama_url,omitempty"`
+		Model     string `json:"model"`
+	}{in, c.SDKPath, openAIKey, c.Provider, c.OllamaURL, c.Model})
 	if err != nil {
 		return Result{}, ErrConfiguration
 	}
@@ -97,6 +129,9 @@ func (r *Runtime) Run(ctx context.Context, in Input) (Result, error) {
 		"PATH=" + filepath.Dir(c.NodePath) + ":/usr/bin:/bin",
 		"HOME=" + work, "TMPDIR=" + work,
 		"CODEX_HOME=" + private,
+	}
+	if c.Provider == tencentTokenPlan {
+		cmd.Env = append(cmd.Env, "Token_Plan_API_KEY="+c.APIKey)
 	}
 	if in.MCP != nil {
 		cmd.Env = append(cmd.Env, "WEKNORA_SUPPORT_URL="+in.MCP.URL, "WEKNORA_SUPPORT_TOKEN="+in.MCP.Token)

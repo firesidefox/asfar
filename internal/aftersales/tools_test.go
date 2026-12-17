@@ -74,6 +74,22 @@ func lookup(t *testing.T, in codex.Input) retrieval.Evidence {
 func guide(id string) codex.Result {
 	return codex.Result{ThreadID: "thread", AnswerItems: []codex.AnswerItem{{Kind: "guidance", Text: "不要直接发送模型任意生成的文字", EvidenceIDs: []string{id}}}, Escalations: []json.RawMessage{}}
 }
+func TestRepeatedSearchCitesSamePassageOncePerTurn(t *testing.T) {
+	c := setup(t)
+	c.Knowledge = fixture(t)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		first, second := lookup(t, in), lookup(t, in)
+		require.Equal(t, first.ID, second.ID)
+		r := guide(first.ID)
+		r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, second.ID)
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("a", "one", "怎么导出诊断日志？", 100))
+	process(t, s)
+	require.Equal(t, 1, strings.Count(deliver(t, s, "sent").Text, "请在系统诊断页"))
+}
+
 func TestMCPOnlyCurrentEvidenceCanBeSent(t *testing.T) {
 	c := setup(t)
 	c.Knowledge = fixture(t)

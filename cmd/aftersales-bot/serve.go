@@ -31,22 +31,35 @@ func (o options) connect(receive receiver) stream {
 	return dingtalk.NewSupportLongConnClient(o.bot, o.secret, o.corp, receive)
 }
 
-func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, connect func(receiver) stream, post func(context.Context, dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error)) error {
+func (o options) runtime(ctx context.Context, db *gorm.DB) (aftersales.Runtime, string, error) {
+	model, err := o.agentModel(ctx, db)
+	if err != nil {
+		return nil, "", err
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
-		return codex.ErrConfiguration
+		return nil, "", codex.ErrConfiguration
 	}
-	model := os.Getenv("WEKNORA_CODEX_MODEL")
-	rt, err := codex.New(codex.Config{
-		NodePath: node, SDKPath: o.sdk, HomeDir: filepath.Join(o.home, b.ChannelID),
-		Model: model, APIKey: os.Getenv("WEKNORA_CODEX_API_KEY"),
-	})
+	model.NodePath, model.SDKPath = node, o.sdk
+	// A model switch or key rotation must not resume another provider's thread.
+	scope := sha256.Sum256([]byte(model.Provider + "\x00" + model.Model + "\x00" + model.OllamaURL + "\x00" + model.APIKey))
+	model.HomeDir = filepath.Join(o.home, o.channel, fmt.Sprintf("%x", scope[:16]))
+	rt, err := codex.New(model)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	sdk, err := os.ReadFile(o.sdk)
 	if err != nil {
-		return codex.ErrSDK
+		return nil, "", codex.ErrSDK
+	}
+	id := fmt.Sprintf("%x/%x/images=%t/configured=%t", scope, sha256.Sum256(sdk), o.images, o.configuredGroupsOnly)
+	return rt, id, nil
+}
+
+func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, connect func(receiver) stream, post func(context.Context, dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error)) error {
+	resolve := func(ctx context.Context) (aftersales.Runtime, string, error) { return o.runtime(ctx, db) }
+	if _, _, err := resolve(ctx); err != nil {
+		return err
 	}
 
 	// Fence callbacks from an old process. Previously persisted work keeps
@@ -54,8 +67,8 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 	b.Connection++
 	cfg := aftersales.Config{
 		DB: db, ProductDB: db, Binding: b, CorpID: o.corp, Key: o.key, TrialGroup: "D",
-		Runtime: rt, ValidateDelivery: o.validateDelivery, Image: o.imageResolver(), ConfiguredGroupsOnly: o.configuredGroupsOnly || o.chat != "", OnlyChatID: o.chat,
-		Snapshot: fmt.Sprintf("p2/%s/%x/images=%t/configured=%t", model, sha256.Sum256(sdk), o.images, o.configuredGroupsOnly),
+		ResolveRuntime: resolve, ValidateDelivery: o.validateDelivery, Image: o.imageResolver(), ConfiguredGroupsOnly: o.configuredGroupsOnly || o.chat != "", OnlyChatID: o.chat,
+		Snapshot: "p2",
 	}
 	svc, err := aftersales.New(cfg)
 	if err != nil {

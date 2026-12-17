@@ -36,6 +36,7 @@ type turnTools struct {
 	mu            sync.Mutex
 	called        bool
 	evidence      map[string]citation
+	evidenceRefs  map[string]string
 }
 type citation struct {
 	product string
@@ -172,9 +173,17 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		tools.mu.Lock()
 		defer tools.mu.Unlock()
 		images := map[string][]string{}
+		// The retrieval ID includes product, object, version, scope and
+		// passage revision. Give repeated hits one opaque ID within this turn.
+		if tools.evidenceRefs == nil {
+			tools.evidenceRefs = make(map[string]string)
+		}
 		for i := range result.Evidence {
 			e := &result.Evidence[i]
-			e.ID = uuid.NewString()
+			if tools.evidenceRefs[e.ID] == "" {
+				tools.evidenceRefs[e.ID] = uuid.NewString()
+			}
+			e.ID = tools.evidenceRefs[e.ID]
 			e.Excerpt = privacy.Text(e.Excerpt)
 			e.Title = privacy.Text(e.Title)
 			tools.evidence[e.ID] = citation{product, *e}

@@ -45,6 +45,7 @@ func testHost(t *testing.T, sdk, model, path, channel string) options {
 		t.Skip("offline host tests require Node.js")
 	}
 	t.Setenv("WEKNORA_CODEX_MODEL", model)
+	t.Setenv("WEKNORA_SUPPORT_OLLAMA_URL", "")
 	t.Setenv("WEKNORA_CODEX_API_KEY", "local")
 	var o options
 	require.NoError(t, o.parse([]string{
@@ -52,6 +53,29 @@ func testHost(t *testing.T, sdk, model, path, channel string) options {
 		"-channel", channel, "-chat", "room", "-max-bytes", "4096", "-max-mentions", "3", "-sdk", sdk, "-home", t.TempDir(), "-configured-groups-only=true",
 	}))
 	return o
+}
+
+func TestLocalProviderDoesNotNeedOrForwardAnAPIKey(t *testing.T) {
+	sdk, err := filepath.Abs("testdata/escalate.mjs")
+	require.NoError(t, err)
+	_, db := databaseFixture(t)
+	o := options{sdk: sdk, home: t.TempDir(), tenant: 42, agent: "agent", channel: "channel"}
+	t.Setenv("WEKNORA_CODEX_MODEL", "qwen3:4b-instruct")
+	t.Setenv("WEKNORA_CODEX_API_KEY", "")
+	t.Setenv("WEKNORA_SUPPORT_OLLAMA_URL", "http://127.0.0.1:11434/v1")
+	_, localID, err := o.runtime(t.Context(), db)
+	require.NoError(t, err)
+	t.Setenv("WEKNORA_CODEX_API_KEY", "unexpected")
+	_, _, err = o.runtime(t.Context(), db)
+	require.Error(t, err)
+	t.Setenv("WEKNORA_SUPPORT_OLLAMA_URL", "")
+	_, remoteID, err := o.runtime(t.Context(), db)
+	require.NoError(t, err)
+	require.NotEqual(t, localID, remoteID)
+	require.NotContains(t, remoteID, "unexpected")
+	require.NoError(t, db.Exec(`UPDATE custom_agents SET config='{"agent_mode":"smart-reasoning","model_id":"missing"}' WHERE id='agent'`).Error)
+	_, _, err = o.runtime(t.Context(), db)
+	require.ErrorIs(t, err, errAgentModel)
 }
 
 func installTestRoster(t *testing.T, db *gorm.DB, channel string, groups []roster.Group) {

@@ -96,6 +96,27 @@ func TestMCPVerifiesBothRolesAndRefusesInventedVersion(t *testing.T) {
 	require.False(t, strings.Contains(deliver(t, s, "sent").Text, "positive"))
 }
 
+func TestAgentModelSwitchFencesQueuedAnswerAndUsesNewRuntime(t *testing.T) {
+	c := setup(t)
+	c.ProductDB = c.DB
+	model := "first"
+	c.ResolveRuntime = func(context.Context) (a.Runtime, string, error) {
+		current := model
+		return runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+			require.Empty(t, in.ThreadID)
+			return ask("product", "请确认产品 "+current), nil
+		}), current, nil
+	}
+	s := open(t, c)
+	receive(t, s, message("m1", "alice", "导出失败", 100))
+	process(t, s)
+	model = "second"
+	require.Empty(t, deliver(t, s, "sent").Text)
+	receive(t, s, message("m2", "alice", "导出失败", 200))
+	process(t, s)
+	require.Contains(t, deliver(t, s, "sent").Text, "second")
+}
+
 func TestProductCenterWithdrawalStopsQueuedAnswer(t *testing.T) {
 	c := setup(t)
 	c.ProductDB = c.DB

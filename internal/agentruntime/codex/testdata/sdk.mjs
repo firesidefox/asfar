@@ -2,11 +2,18 @@
 import assert from "node:assert/strict"
 import { basename } from "node:path"
 import { spawn } from "node:child_process"
-import { writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 
 export class Codex {
   constructor(options) {
     this.options = options
+    const { config } = options
+    assert.equal(config.developer_instructions, undefined)
+    assert.equal(config.skills.bundled.enabled, false)
+    const instructions = readFileSync(config.model_instructions_file, "utf8")
+    assert.match(instructions, /^你是企业售后助手/)
+    assert.match(instructions, /search_product_knowledge/)
+    assert.match(instructions, /escalate/)
   }
 
   startThread(opts) {
@@ -26,6 +33,43 @@ export class Codex {
             }
           : {kind: "clarify", field: "product", question: "请补充产品名称。"}
         const prompt = input[0].text
+        if (prompt === "check-tencent") {
+          const config = this.options.config
+          assert.equal(opts.model, "hy4")
+          assert.equal(opts.webSearchMode, "disabled")
+          assert.equal(opts.networkAccessEnabled, false)
+          assert.equal(this.options.apiKey, undefined)
+          assert.equal(JSON.stringify([this.options, input, process.argv]).includes("test-plan-token"), false)
+          assert.equal(process.env.Token_Plan_API_KEY, "test-plan-token")
+          for (const key of ["CODEX_API_KEY", "OPENAI_API_KEY", "HTTPS_PROXY", "WEKNORA_DINGTALK_SECRET"]) {
+            assert.equal(process.env[key], undefined)
+          }
+          assert.equal(config.model_provider, "Tencent_Cloud_Token_Plan")
+          assert.deepEqual(Object.keys(config.model_providers), [config.model_provider])
+          const provider = config.model_providers[config.model_provider]
+          assert.equal(provider.name, config.model_provider)
+          assert.equal(provider.base_url, "https://tokenhub.tencentmaas.com/plan/v3")
+          assert.equal(provider.env_key, "Token_Plan_API_KEY")
+          assert.equal(provider.wire_api, "responses")
+          assert.equal(provider.requires_openai_auth, false)
+          assert.equal(config.disable_response_storage, true)
+          assert.equal(config.analytics.enabled, false)
+          assert.equal(config.features.system_proxy_fallback, false)
+          assert.equal(config.skills.bundled.enabled, false)
+        }
+        if (prompt === "check-ollama") {
+          const { config, apiKey } = this.options
+          assert.equal(apiKey, undefined)
+          for (const env of ["OPENAI_API_KEY", "CODEX_API_KEY", "HTTPS_PROXY"]) assert.equal(process.env[env], undefined)
+          assert.equal(config.model_provider, "local_ollama")
+          const provider = config.model_providers[config.model_provider]
+          assert.match(provider.base_url, /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9-]+\/v1$/)
+          assert.notEqual(provider.base_url, "http://127.0.0.1:32224/v1")
+          assert.equal(provider.wire_api, "responses")
+          assert.equal(provider.requires_openai_auth, false)
+          assert.equal(config.model_reasoning_effort, "none")
+          assert.equal(config.features.system_proxy_fallback, false)
+        }
         if (prompt === "hang") {
           const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {stdio:"ignore"})
           writeFileSync("../tmp-20261217-child-pid", String(child.pid))

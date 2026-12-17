@@ -10,12 +10,14 @@ import (
 // Config is provisioned by the operator. Use a separate private HomeDir per
 // tenant/trust boundary. No settings or credentials are read from a login shell.
 type Config struct {
-	NodePath string
-	SDKPath  string
-	HomeDir  string
-	Model    string
-	APIKey   string `json:"-"`
-	Timeout  time.Duration
+	NodePath  string
+	SDKPath   string
+	HomeDir   string
+	Model     string
+	Provider  string // Empty uses the existing OpenAI or loopback Ollama configuration.
+	APIKey    string `json:"-"`
+	OllamaURL string // Local Responses endpoint, mutually exclusive with APIKey.
+	Timeout   time.Duration
 }
 
 // Endpoint is created by the platform for one execution. It is never part of

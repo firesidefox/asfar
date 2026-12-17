@@ -6,7 +6,7 @@
 
 ## 准备
 
-1. 先备份数据库，使用同版本 WeKnora 主服务完成迁移。P2 新增 SQLite 62、63 或 PostgreSQL 148、149。降级会丢失排班、事项、尝试与审批历史，须先停机并保留备份。创建本租户的自定义智能推理智能体，在产品中心启用待验证的产品并配置版本与知识。
+1. 新建独立试点可使用 [aftersales-init](../aftersales-init/README.md) 导入已审核的真实文档。使用现有库时，先备份数据库，用同版本 WeKnora 主服务完成迁移。P2 新增 SQLite 62、63 或 PostgreSQL 148、149。降级会丢失排班、事项、尝试与审批历史，须先停机并保留备份。确认本租户的自定义智能推理智能体、产品、版本与知识在管理端可用。
 2. 创建专用钉钉企业内部应用，配置机器人使用 STREAM 接收消息。不要让普通 IM 或其他实例同时消费这个应用。
 3. 在钉钉开放平台[创建并发布应用版本](https://open.dingtalk.com/document/dingstart/publish-dingtalk-application)，选择机器人能力，核对应用可见范围仅包含试点成员。机器人状态为 `ONLINE` 或 Stream 建连成功时，仍需单独核实版本已发布。若工具未显示可见范围，在开放平台确认后再发布。
 4. [将机器人加入指定群](https://open.dingtalk.com/document/dingstart/add-robot-to-group)后回查群机器人列表，核对 robotCode。记录企业 ID、应用 Client ID、群 conversationId 及本企业研发的 staffId。单群运行时另用 `-chat` 限定收件与投递。若添加时提示 `robotCode不存在`，先核对企业、机器人编号、版本发布状态和当前账号可见范围。
@@ -17,7 +17,23 @@ go build -o ./aftersales-bot ./cmd/aftersales-bot
 npm --prefix cmd/aftersales ci --ignore-scripts --no-audit --no-fund
 ```
 
-通过进程的密钥管理环境注入变量。不要把密钥放入命令行、聊天或仓库。
+### 为售后智能体选择模型
+
+进入「售后管理」，选择钉钉频道，点击频道信息旁的「售后模型」。可选择本空间已启用的自建对话模型，或进入模型管理添加。选择后保存，只修改对应智能体的 `model_id`，保留知识库等设置。同一个智能体关联的其他频道也会使用此选择。
+
+| 模型来源 | 连接方式 |
+| --- | --- |
+| 腾讯云 Token Plan | 「添加腾讯云 Token Plan（hy4）」会预填 `hy4` 和 `https://tokenhub.tencentmaas.com/plan/v3`。在模型管理中录入密钥。Codex SDK 使用专用的 `Tencent_Cloud_Token_Plan` 提供商和 Responses 协议。 |
+| OpenAI 官方 | 远程模型，接口地址为 `https://api.openai.com/v1`，在模型管理中录入密钥。 |
+| 本机 Ollama | 选择已安装的本地模型，售后服务连接 `http://127.0.0.1:11434/v1`。 |
+
+模型服务会接收问题及本轮工具返回的必要资料。请核对资料范围和服务商条款。腾讯云的 [Codex 配置](https://cloud.tencent.com/document/product/1823/130071) 与 [个人版订阅须知](https://cloud.tencent.com/document/product/1823/130060) 分别说明接入方式和适用范围。个人版限制共享及自定义应用后端调用。
+
+保存后下一轮生效，无需重启。模型、服务商或密钥改变时不续用旧线程，投递前会再次核对配置。建议在没有在途任务时切换。已绑定的模型失效时暂停该模型的调用，不会自动切换到环境中的其他模型。后台和机器人应使用同一份 `SYSTEM_AES_KEY`，启动前先配置好，避免模型凭据无法加密或解密。
+
+### 服务环境
+
+通过进程的密钥管理环境注入变量。不要把密钥放入命令行、聊天或仓库。下表中的三项模型变量仅在售后智能体未指定模型时使用。
 
 | 变量 | 用途 |
 | --- | --- |
@@ -25,7 +41,23 @@ npm --prefix cmd/aftersales ci --ignore-scripts --no-audit --no-fund
 | `WEKNORA_DINGTALK_SECRET` | 对应应用的 Client Secret。除 `disable` 外均需提供。库中只保留校验值。 |
 | `SYSTEM_AES_KEY` | 与主服务 IM 凭据加密设置一致。 |
 | `WEKNORA_SUPPORT_POSTGRES_DSN` | 使用 `-postgres` 替换 `-db <路径>` 时提供。 |
-| `WEKNORA_CODEX_MODEL`、`WEKNORA_CODEX_API_KEY` | 只在 `serve` 时使用。 |
+| `WEKNORA_CODEX_MODEL` | `serve` 所用的对话模型名称。 |
+| `WEKNORA_CODEX_API_KEY` | 只用于默认 OpenAI 服务。其他服务商的密钥请在模型管理中按服务地址配置。 |
+| `WEKNORA_SUPPORT_OLLAMA_URL` | 使用本机 Ollama 时提供，必须与上面的 API Key 二选一。仅接受 `http://127.0.0.1:<端口>/v1`。 |
+
+### 使用本机模型
+
+用独立的 `-home` 运行，不要复用个人 Codex 登录目录。选择能调用工具并按要求输出 JSON 的模型，先确认本机 Ollama 已安装该模型，且支持 `/v1/responses` 流式工具调用。示例配置如下。
+
+```sh
+unset WEKNORA_CODEX_API_KEY
+export WEKNORA_SUPPORT_OLLAMA_URL=http://127.0.0.1:11434/v1
+export WEKNORA_CODEX_MODEL=qwen3:4b-instruct
+```
+
+Codex SDK 通过 `config.model_instructions_file` 设置售后指令，关闭 `skills.bundled.enabled`，在隔离目录中运行本轮会话和调用 MCP。本机适配层只向 Ollama 提供当轮售后工具，业务层核对证据、登记事项及值班名单，再由宿主在原群投递。售后检索读取产品中心已发布的原生分块。给知识库绑定嵌入模型不会自动启用售后向量召回。
+
+`check` 只验证频道配置。联调时先用产品中心的检索测试核对已审核条目，再到指定群验证准确引用、转研提及和进度。小模型可能漏调工具或生成错误引用，应检查投递记录和原群内容。
 
 ## 建立频道与离线检查
 

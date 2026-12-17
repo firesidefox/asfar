@@ -91,6 +91,67 @@ func TestSDKRequiresExplicitConfig(t *testing.T) {
 	require.ErrorIs(t, err, codex.ErrSDK)
 }
 
+func TestTencentTokenPlanUsesOnlyDedicatedCredentials(t *testing.T) {
+	cfg := fixture(t)
+	cfg.Provider, cfg.Model, cfg.APIKey = "tencent-token-plan", "hy4", "test-plan-token"
+	for _, key := range []string{"CODEX_API_KEY", "OPENAI_API_KEY", "Token_Plan_API_KEY", "HTTPS_PROXY", "WEKNORA_DINGTALK_SECRET"} {
+		t.Setenv(key, "not-for-this-provider")
+	}
+	rt, err := codex.New(cfg)
+	require.NoError(t, err)
+	_, err = rt.Run(t.Context(), codex.Input{Prompt: "check-tencent"})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "codex-home", "auth.json"), []byte("{}"), 0600))
+	_, err = rt.Run(t.Context(), codex.Input{Prompt: "check-tencent"})
+	require.ErrorIs(t, err, codex.ErrConfiguration)
+}
+
+func TestTencentTokenPlanRejectsInvalidProviderAndCredentials(t *testing.T) {
+	cfg := fixture(t)
+	cfg.Provider = "unknown"
+	_, err := codex.New(cfg)
+	require.ErrorIs(t, err, codex.ErrConfiguration)
+	cfg.Provider = "tencent-token-plan"
+	for _, key := range []string{"", "   ", "a\nb", "a\x00b"} {
+		cfg.APIKey = key
+		_, err := codex.New(cfg)
+		require.ErrorIs(t, err, codex.ErrConfiguration)
+	}
+	cfg.OllamaURL, cfg.APIKey = "http://127.0.0.1:11434/v1", ""
+	_, err = codex.New(cfg)
+	require.ErrorIs(t, err, codex.ErrConfiguration)
+}
+
+func TestOllamaOnlyAcceptsAnExplicitLoopbackResponsesProvider(t *testing.T) {
+	cfg := fixture(t)
+	cfg.OllamaURL = "http://127.0.0.1:11434/v1"
+	_, err := codex.New(cfg)
+	require.ErrorIs(t, err, codex.ErrConfiguration, "an API key must never reach Ollama")
+	cfg.APIKey = ""
+	for _, host := range []string{
+		"", "https://127.0.0.1:11434/v1", "http://localhost:11434/v1",
+		"http://127.0.0.1.invalid:11434/v1", "http://127.0.0.1:11434@remote/v1",
+		"http://key@127.0.0.1:11434/v1", "http://127.0.0.1:11434/v1?url=remote",
+		"http://127.0.0.1:11434/v1#other", "http://127.0.0.1:0/v1", "http://127.0.0.1:65536/v1",
+		"http://127.0.0.1:11434/v1/responses", "http://127.0.0.1/v1",
+	} {
+		cfg.OllamaURL = host
+		_, err := codex.New(cfg)
+		require.ErrorIs(t, err, codex.ErrConfiguration, host)
+	}
+	t.Setenv("CODEX_API_KEY", "do-not-inherit")
+	t.Setenv("OPENAI_API_KEY", "do-not-inherit")
+	t.Setenv("HTTPS_PROXY", "do-not-inherit")
+	cfg.OllamaURL = "http://127.0.0.1:32224/v1"
+	rt, err := codex.New(cfg)
+	require.NoError(t, err)
+	_, err = rt.Run(t.Context(), codex.Input{Prompt: "check-ollama"})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "codex-home", "auth.json"), []byte("{}"), 0600))
+	_, err = rt.Run(t.Context(), codex.Input{Prompt: "check-ollama"})
+	require.ErrorIs(t, err, codex.ErrConfiguration)
+}
+
 func TestSDKRejectsImplicitMCPConfig(t *testing.T) {
 	cfg := fixture(t)
 	rt, err := codex.New(cfg)

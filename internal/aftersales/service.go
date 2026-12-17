@@ -57,7 +57,10 @@ type Config struct {
 	Key                  []byte
 	Binding              Binding
 	Runtime              Runtime
-	Knowledge            *retrieval.Engine
+	// ResolveRuntime reads the agent's current model for live publications.
+	// Include its revision in the same snapshot checked before delivery.
+	ResolveRuntime func(context.Context) (Runtime, string, error)
+	Knowledge      *retrieval.Engine
 	// ProductDB uses live tenant publications. Products + Knowledge provide
 	// the self-contained alternative for isolated, reproducible replays.
 	ProductDB   *gorm.DB
@@ -252,6 +255,17 @@ func (s *Service) executionView(ctx context.Context) (*Service, error) {
 		return nil, err
 	}
 	c := s.cfg
+	if c.ResolveRuntime != nil {
+		rt, revision, err := c.ResolveRuntime(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if rt == nil || revision == "" {
+			return nil, ErrRuntime
+		}
+		c.Runtime = rt
+		c.Snapshot += "/" + revision
+	}
 	c.Products, c.Knowledge = bundle.Products, bundle.Engine
 	c.Snapshot += "/" + bundle.ID
 	return &Service{cfg: c, instance: s.instance, publicationID: bundle.ID}, nil
