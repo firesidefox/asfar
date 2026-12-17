@@ -50,6 +50,7 @@ type modelInput struct {
 	Missing       []int                   `json:"missing_images,omitempty"`
 	Previous      *previousCase           `json:"previous_case,omitempty"`
 	Manual        []manualSection         `json:"manual,omitempty"`
+	RepairHint    string                  `json:"repair_hint,omitempty"`
 	Recent        []string                `json:"recent_messages,omitempty"`
 	IssueLookup   bool                    `json:"issue_lookup,omitempty"`
 	History       []Issue                 `json:"checked_history,omitempty"`

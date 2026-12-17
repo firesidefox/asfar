@@ -175,6 +175,11 @@ func (tools *turnTools) manualNeedsFact(current, draft string) bool {
 
 var releaseClaim = regexp.MustCompile(`(?i)兼容|适配|(?:已|现|开始|不再|正式|首次)支持|已(?:经)?(?:修复|解决)|已知缺陷|(?:版本|升级|[0-9]+\.[0-9]+)[^，。；！？\n]*(?:支持|可用|(?:可以?|能够?|无法|允许|禁止)[^，。；！？\n]*登录)|compatib|supported\b`)
 
+var (
+	errRestrictedManual = fmt.Errorf("%w: manual response contains restricted text", ErrUnverified)
+	errManualRelease    = fmt.Errorf("%w: unverified release statement", ErrUnverified)
+)
+
 // Repair only a malformed draft, using the same turn's read-only results.
 // Never repeat an action, reuse the draft or let the second call use tools.
 func (tools *turnTools) needsManualRepair(p *modelInput, r codex.Result, err error) bool {
@@ -184,6 +189,7 @@ func (tools *turnTools) needsManualRepair(p *modelInput, r codex.Result, err err
 		return false
 	}
 	repair := errors.Is(err, codex.ErrResult)
+	var reason error
 	if len(tools.manualRefs) == 0 && !(tools.libraryReady && repair && !tools.called) {
 		return false
 	}
@@ -192,13 +198,32 @@ func (tools *turnTools) needsManualRepair(p *modelInput, r codex.Result, err err
 			if item.Kind != "guidance" {
 				continue
 			}
-			if _, e := tools.manualAnswer(item); e != nil && !tools.publishedReferences(item) {
-				repair = true
+			if tools.publishedReferences(item) {
+				continue
+			}
+			if _, e := tools.manualAnswer(item); e != nil {
+				repair, reason = true, e
+			} else if tools.libraryReady && !tools.manualNeedsFact(p.Message, "") && tools.manualNeedsFact(p.Message, item.Text) {
+				// A diagnosis may have introduced an unsolicited compatibility
+				// verdict. Keep explicit compatibility requests on the fact path.
+				repair, reason = true, errManualRelease
 			}
 		}
 	}
 	if !repair {
 		return false
+	}
+	if tools.libraryReady {
+		// Only fixed server text may explain a rejection. Do not feed the
+		// rejected response, credentials or arbitrary error messages back.
+		switch reason {
+		case errRestrictedManual:
+			p.RepairHint = "去掉敏感值、账号、密钥、网址、人员提及和操作回执。只说明必要的现场核对方法，不复述示例凭据。"
+		case errManualRelease:
+			p.RepairHint = "版本或兼容性表述未核实。保留已查明的现象、具体操作和验证方法，省略推测的支持范围及修复承诺。"
+		default:
+			p.RepairHint = "检查输出格式及引用。只用本轮正文的 H 编号，链接标记单独一行，正文不超过 3000 字。"
+		}
 	}
 	p.IssueLookup = false
 	p.History = slices.Clone(tools.history)
@@ -234,7 +259,7 @@ func (tools *turnTools) manualAnswer(item codex.AnswerItem) (string, error) {
 		return "", fmt.Errorf("%w: invalid manual response shape", ErrUnverified)
 	}
 	if fabricatedReceipt.MatchString(text) || privacy.ManualText(text) != text {
-		return "", fmt.Errorf("%w: manual response contains restricted text", ErrUnverified)
+		return "", errRestrictedManual
 	}
 	var names []string
 	var evidence []string
@@ -276,7 +301,7 @@ func (tools *turnTools) manualAnswer(item codex.AnswerItem) (string, error) {
 			// cannot substantiate the corresponding declarative answer.
 			return slices.ContainsFunc(strings.FieldsFunc(raw, func(r rune) bool { return strings.ContainsRune("。！\n", r) }), func(line string) bool { return strings.TrimSpace(line) == strings.TrimSpace(sentence) })
 		}) {
-			return "", fmt.Errorf("%w: unverified release statement", ErrUnverified)
+			return "", errManualRelease
 		}
 	}
 	if tools.libraryReady {

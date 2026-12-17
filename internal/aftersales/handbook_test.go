@@ -1,6 +1,7 @@
 package aftersales
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -33,6 +34,29 @@ func TestDiagnosisIsNotACompatibilityVerdict(t *testing.T) {
 	for _, text := range []string{"网关兼容 CA 吗？", "网关可以使用 CA 签发的证书登录。", "网关与对端兼容。", "版本已支持 CA 证书。"} {
 		require.True(t, tools.manualNeedsFact("", text), text)
 	}
+}
+
+func TestLibraryRepairIdentifiesProblemWithoutReturningDraft(t *testing.T) {
+	tools := turnTools{service: &Service{cfg: Config{Handbook: &Handbook{ProductID: "gw"}}}, libraryReady: true,
+		manualRefs: map[string]manualSection{"entry": {ID: "H1", Title: "诊断", Text: "请查日志。两者兼容。"}}}
+	for _, tc := range []struct{ draft, want string }{
+		{"密码=SecretValue", "敏感"},
+		{"此版本已经修复。", "版本"},
+		{"两者兼容。", "兼容"},
+		{"入口 [[L8]]", "引用"},
+	} {
+		p := modelInput{Message: "怎么排查异常？"}
+		r := codex.Result{AnswerItems: []codex.AnswerItem{{Kind: "guidance", Text: tc.draft, EvidenceIDs: []string{"H1"}}}}
+		require.True(t, tools.needsManualRepair(&p, r, nil), tc.draft)
+		data, err := json.Marshal(p)
+		require.NoError(t, err)
+		require.Contains(t, string(data), "repair_hint")
+		require.Contains(t, string(data), tc.want)
+		require.NotContains(t, string(data), "SecretValue")
+	}
+	p := modelInput{Message: "两者兼容吗？"}
+	r := codex.Result{AnswerItems: []codex.AnswerItem{{Kind: "guidance", Text: "两者兼容。", EvidenceIDs: []string{"H1"}}}}
+	require.False(t, tools.needsManualRepair(&p, r, nil))
 }
 
 func TestLibraryLookupOnlyGrantsLinksFromFiles(t *testing.T) {
