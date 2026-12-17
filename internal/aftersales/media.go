@@ -1,0 +1,129 @@
+package aftersales
+
+import (
+	"bytes"
+	"context"
+	"image"
+	_ "image/jpeg"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/google/uuid"
+)
+
+type imageRef struct {
+	MessageRef string `json:"message_ref"`
+	ObjectRef  string `json:"object_ref"`
+	Number     int    `json:"image_no"`
+}
+type picture struct {
+	imageRef
+	Expires int64
+	Data    []byte
+}
+
+// PublishedImage is supplied by the operator with the publication snapshot.
+// It cannot be created by a customer attachment or an SDK response.
+type PublishedImage struct {
+	ID, ProductID, SourceRef, Revision string
+	Expires                            time.Time
+	Data                               []byte
+}
+
+// The resolver supplies already redacted screenshots. Re-encoding also strips
+// metadata. Never treat a download code or a model reply as a local path.
+func cleanImage(raw []byte) []byte {
+	const limit = 5 << 20
+	if len(raw) == 0 || len(raw) > limit {
+		return nil
+	}
+	c, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || (format != "png" && format != "jpeg") || c.Width < 1 || c.Height < 1 || c.Width > 8192 || c.Height > 8192 || c.Width*c.Height > 12e6 {
+		return nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil
+	}
+	var b bytes.Buffer
+	if png.Encode(&b, img) != nil || b.Len() > limit {
+		return nil
+	}
+	return b.Bytes()
+}
+
+func (s *Service) pictures(ctx context.Context, t turn, in input, p *modelInput) ([]picture, error) {
+	var pics []picture
+	for i, im := range in.Message.Images {
+		if im.Number != i+1 || i >= len(in.Codes) {
+			return nil, ErrInput
+		}
+		var data []byte
+		if im.Number <= 4 && s.cfg.Image != nil && in.Codes[i] != "" {
+			if err := s.current(ctx, t); err != nil {
+				return nil, err
+			}
+			raw, err := s.cfg.Image(ctx, in.Codes[i])
+			if err == nil {
+				data = cleanImage(raw)
+			}
+		}
+		if len(data) == 0 {
+			p.Missing = append(p.Missing, im.Number)
+			continue
+		}
+		pics = append(pics, picture{imageRef{t.ID, uuid.NewString(), im.Number}, s.cfg.Clock().Add(time.Hour).UnixMilli(), data})
+	}
+	return pics, nil
+}
+
+func stageImages(pics []picture, in *codex.Input) (func(), error) {
+	if len(pics) == 0 {
+		return func() {}, nil
+	}
+	prefix := "tmp-" + time.Now().Format("20060102") + "-support-"
+	dir, err := os.MkdirTemp("", prefix+"images-")
+	if err != nil {
+		return nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	for _, pic := range pics {
+		path := filepath.Join(dir, prefix+"image-"+strconv.Itoa(pic.Number)+".png")
+		if err := os.WriteFile(path, pic.Data, 0600); err != nil {
+			cleanup()
+			return nil, err
+		}
+		in.Images = append(in.Images, path)
+	}
+	return cleanup, nil
+}
+
+func missingNotice(missing []int) string {
+	var labels []string
+	for _, n := range missing {
+		labels = append(labels, strconv.Itoa(n))
+	}
+	return "未能处理原图 " + strings.Join(labels, "、") + "，请单独补发脱敏截图。"
+}
+
+func (im PublishedImage) matches(c citation, now time.Time) bool {
+	return im.ProductID == c.product && im.SourceRef == c.item.SourceRef && im.Revision == c.item.SourceRevision && im.Expires.After(now)
+}
+func (tools *turnTools) approvedImage(id string, used map[string]bool) (PublishedImage, bool) {
+	for _, im := range tools.service.cfg.ReplyImages {
+		if im.ID != id {
+			continue
+		}
+		for evidenceID := range used {
+			if im.matches(tools.evidence[evidenceID], tools.service.cfg.Clock()) {
+				return im, true
+			}
+		}
+	}
+	return PublishedImage{}, false
+}

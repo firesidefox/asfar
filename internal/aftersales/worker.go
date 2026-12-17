@@ -1,0 +1,184 @@
+package aftersales
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+type execution struct{ cancel context.CancelFunc }
+
+// head selects at most one turn for this binding, excluding conversations
+// waiting for an earlier question's execution or first delivery outcome.
+func (s *Service) head(tx *gorm.DB) *gorm.DB {
+	b := s.cfg.Binding
+	return tx.Model(&turn{}).Where(
+		"tenant_id=? AND channel_id=? AND binding_revision=? AND bot_identity=?",
+		b.TenantID, b.ChannelID, b.Revision, "dingtalk:"+b.BotID).
+		Where(`kind='question' AND (status='queued' OR (status='running' AND lease_until<=?))
+        AND NOT EXISTS (SELECT 1 FROM support_turns AS prev
+          WHERE prev.state_id=support_turns.state_id AND prev.seq<support_turns.seq
+            AND prev.session_epoch=support_turns.session_epoch
+            AND prev.binding_revision=support_turns.binding_revision
+            AND prev.kind='question' AND prev.status IN ('queued','running','committed'))`, s.now())
+}
+
+func (s *Service) claim(ctx context.Context) (turn, conversation, error) {
+	var t turn
+	var prior conversation
+	err := s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.check(tx, false); err != nil {
+			return err
+		}
+		if err := s.head(tx).Order("created_ms,seq,id").Take(&t).Error; err != nil {
+			return err
+		}
+		var st session
+		if err := lock(tx).Where("id=? AND session_epoch=? AND agent_id=?", t.StateID, t.SessionEpoch, s.cfg.Binding.AgentID).Take(&st).Error; err != nil {
+			return err
+		}
+		t.ExecutionEpoch++
+		t.LeaseUntil = s.cfg.Clock().Add(s.cfg.Timeout + 5*time.Second).UnixMilli()
+		r := s.head(tx).Where("id=? AND execution_epoch=?", t.ID, t.ExecutionEpoch-1).
+			Updates(map[string]any{"status": "running", "execution_epoch": t.ExecutionEpoch, "lease_until": t.LeaseUntil})
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		if st.ContextCipher != "" {
+			if err := s.read(st.ContextCipher, &prior); err != nil {
+				// Never resume a partially decoded thread or let a damaged
+				// conversation stall other users on this channel.
+				prior = conversation{}
+				return tx.Model(&st).Update("context_cipher", "").Error
+			}
+			// Until a matching answer is acknowledged the writer may have
+			// altered the SDK thread. A successor can recover facts only.
+			if prior.ThreadID != "" {
+				saved := prior
+				saved.ThreadID = ""
+				cipher, err := s.seal(saved)
+				if err != nil {
+					return err
+				}
+				return tx.Model(&st).Update("context_cipher", cipher).Error
+			}
+		}
+		return nil
+	})
+	return t, prior, err
+}
+
+func (s *Service) current(ctx context.Context, t turn) error {
+	db := s.cfg.DB.WithContext(ctx)
+	if err := s.check(db, false); err != nil {
+		return err
+	}
+	var n int64
+	err := db.Model(&turn{}).Where("id=? AND session_epoch=? AND status='running' AND execution_epoch=? AND lease_until>?", t.ID, t.SessionEpoch, t.ExecutionEpoch, s.now()).Count(&n).Error
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrStale
+	}
+	return nil
+}
+
+// Process runs one available turn. The caller can drain this method after a
+// restart. No database lock is held during media, tool or SDK operations.
+func (s *Service) Process(ctx context.Context) (bool, error) {
+	t, prior, err := s.claim(ctx)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	run, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
+	defer cancel()
+	active := &execution{cancel}
+	s.active.Store(t.ID, active)
+	defer s.active.CompareAndDelete(t.ID, active)
+	if err := s.current(run, t); err != nil {
+		return true, err
+	}
+	var in input
+	if err := s.read(t.InputCipher, &in); err != nil {
+		r := s.cfg.DB.WithContext(ctx).Model(&turn{}).Where("id=? AND status='running' AND execution_epoch=?", t.ID, t.ExecutionEpoch).
+			Updates(map[string]any{"status": "blocked", "lease_until": 0})
+		return true, errors.Join(ErrInput, r.Error)
+	}
+	out, runErr := s.execute(run, t, in, prior)
+	if run.Err() != nil {
+		runErr = run.Err()
+	}
+	// Faults have a fixed, non-model reply. Never fall through to ordinary QA.
+	failure := ""
+	if runErr != nil {
+		switch {
+		case errors.Is(runErr, ErrAgent):
+			failure = "agent_unavailable"
+		case errors.Is(runErr, ErrRuntime):
+			failure = "runtime_unavailable"
+		case errors.Is(runErr, ErrUnverified):
+			failure = "unverified_output"
+		case errors.Is(runErr, context.DeadlineExceeded):
+			failure = "timeout"
+		default:
+			failure = "execution_failed"
+		}
+		out = output{Body: "本轮未能完成排查，请稍后重试。"}
+	}
+	cipher, err := s.seal(out)
+	if err != nil {
+		return true, err
+	}
+	err = s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.check(tx, false); err != nil {
+			return err
+		}
+		var st session
+		if err := lock(tx).Where("id=?", t.StateID).Take(&st).Error; err != nil {
+			return err
+		}
+		if st.SessionEpoch != t.SessionEpoch {
+			return ErrStale
+		}
+		r := tx.Model(&turn{}).Where("id=? AND status='running' AND execution_epoch=? AND lease_until>?", t.ID, t.ExecutionEpoch, s.now()).
+			Updates(map[string]any{"status": "committed", "result_cipher": cipher, "lease_until": 0, "failure_code": failure})
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected != 1 {
+			return ErrStale
+		}
+		// Committing a successful turn consumes the previous question. Retain
+		// user input, but never activate an unacknowledged candidate question,
+		// a draft answer or a new SDK thread. A failed delivery can still
+		// repeat the last accepted extract from this binding and snapshot.
+		if next := out.Next; next != nil {
+			saved := conversation{CaseID: next.CaseID, Original: next.Original, Facts: next.Facts,
+				Revision: next.Revision, Snapshot: next.Snapshot}
+			if prior.Revision == next.Revision && prior.Snapshot == next.Snapshot {
+				saved.LastGuidance, saved.AcceptedSeq, saved.AskedAt = prior.LastGuidance, prior.AcceptedSeq, prior.AskedAt
+			}
+			value, err := s.seal(saved)
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&st).Update("context_cipher", value).Error; err != nil {
+				return err
+			}
+		}
+		return enqueue(tx, t)
+	})
+	if err != nil {
+		return true, err
+	}
+	return true, runErr
+}

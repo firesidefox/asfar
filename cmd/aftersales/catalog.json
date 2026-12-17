@@ -1,0 +1,38 @@
+[
+  {
+    "id": "nsag", "name": "NSAG", "enabled": true,
+    "bindings": [
+      {
+        "kb_id": "nsag-manual", "scope": {"all": true},
+        "items": [
+          {
+            "id": "logs", "kind": "document", "revision": "r1",
+            "title": "示例手册 · 导出诊断日志",
+            "content": "在演示环境中打开系统诊断，选择导出诊断日志。",
+            "scope": {"all": true}, "approved": true
+          },
+          {
+            "id": "wiki-logs", "kind": "wiki", "revision": "w1",
+            "title": "示例 Wiki · 诊断日志",
+            "content": "诊断日志导出流程见示例手册。",
+            "scope": {"all": true}, "approved": true,
+            "sources": [{"id": "logs", "revision": "r1"}],
+            "source_id": "logs", "passage_ref": "wiki-logs/w1/p1"
+          }
+        ]
+      },
+      {
+        "kb_id": "nsag-faq", "scope": {"all": true},
+        "items": [
+          {
+            "id": "faq-logs", "kind": "faq", "revision": "f1",
+            "title": "示例 FAQ · 如何导出诊断日志？",
+            "content": "提交诊断日志前，请先移除其中的敏感信息。",
+            "aliases": ["诊断日志"], "negatives": ["无法导出诊断日志"],
+            "scope": {"all": true}, "approved": true
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,10 @@
+{
+  "name": "weknora-after-sales-replay",
+  "dependencies": {
+    "@openai/codex-sdk": "0.170.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "private": true
+}

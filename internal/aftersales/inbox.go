@@ -1,0 +1,205 @@
+package aftersales
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// Receipt acknowledges persistence only. It is not a delivery receipt.
+type Receipt struct {
+	TurnID    string
+	Status    string
+	Duplicate bool
+}
+
+func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, error) {
+	b := s.cfg.Binding
+	if m.ID == "" || m.ChatID == "" || m.UserID == "" || (!m.Mentioned && !m.ReplyToBot) || (m.RobotCode != "" && m.RobotCode != b.BotID) || len(m.Text) > 256<<10 {
+		return Receipt{}, ErrInput
+	}
+	if m.Command != "" && (!m.Mentioned || m.Quoted || len(m.Images) > 0 || m.Text != m.Command) {
+		return Receipt{}, ErrInput
+	}
+	if m.Command != "" && m.Command != "/new" && m.Command != "/clear" && m.Command != "/stop" {
+		return Receipt{}, ErrInput
+	}
+	m.Text = privacy.Text(m.Text)
+	m.QuotedText, m.QuotedImages = "", nil
+	in := input{Message: m, Webhook: m.Webhook, Expiry: m.WebhookExpiry}
+	for _, im := range m.Images {
+		in.Codes = append(in.Codes, im.Code)
+	}
+	cipher, err := s.seal(in)
+	if err != nil {
+		return Receipt{}, err
+	}
+	var receipt Receipt
+	var cancelID string
+	err = s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.check(tx, true); err != nil {
+			return err
+		}
+		key := session{TenantID: b.TenantID, Platform: "dingtalk", ChannelID: b.ChannelID, ChatID: m.ChatID, UserID: m.UserID, AgentID: b.AgentID}
+		initial := key
+		initial.ID = uuid.NewString()
+		initial.SessionEpoch = 1
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&initial).Error; err != nil {
+			return err
+		}
+		var st session
+		if err := lock(tx).Where(&key).Take(&st).Error; err != nil {
+			return err
+		}
+		var existing turn
+		err := tx.Where("tenant_id=? AND platform='dingtalk' AND channel_id=? AND chat_id=? AND source_message_id=?", b.TenantID, b.ChannelID, m.ChatID, m.ID).Take(&existing).Error
+		if err == nil {
+			if existing.StateID != st.ID {
+				return ErrInput
+			}
+			receipt = Receipt{existing.ID, existing.Status, true}
+			return nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+
+		st.NextSeq++
+		t := turn{ID: uuid.NewString(), TenantID: b.TenantID, Platform: "dingtalk", ChannelID: b.ChannelID,
+			ChatID: m.ChatID, SourceMessageID: m.ID, SourceCreatedAt: m.CreatedAt, BotIdentity: "dingtalk:" + b.BotID,
+			BindingRevision: b.Revision, StateID: st.ID, Seq: st.NextSeq, SessionEpoch: st.SessionEpoch,
+			Kind: "question", Status: "queued", InputCipher: cipher, CreatedMS: s.now()}
+		var notice string
+		switch {
+		case st.ClearCutoff > 0 && m.CreatedAt < st.ClearCutoff && m.CreatedAt > 0:
+			t.Status = "ignored"
+			t.InputCipher = ""
+		case m.CreatedAt <= 0 || m.CreatedAt == st.ClearCutoff || (m.Command != "" && m.CreatedAt <= st.LatestAt && m.Command != "/stop"):
+			notice = "无法确认消息与会话指令的先后顺序，请重新发送。"
+		case m.Command == "/new" || m.Command == "/clear":
+			cancelID, err = s.cancel(tx, &st, m.CreatedAt, true)
+			if err != nil {
+				return err
+			}
+			if st.ActiveSessionID != "" {
+				err = tx.Exec("UPDATE im_channel_sessions SET deleted_at=? WHERE session_id=? AND tenant_id=? AND im_channel_id=? AND deleted_at IS NULL", time.Now().UTC(), st.ActiveSessionID, b.TenantID, b.ChannelID).Error
+				if err != nil {
+					return err
+				}
+			}
+			st.ActiveSessionID = ""
+			st.ContextCipher = ""
+			st.ClearCutoff = m.CreatedAt
+			st.SessionEpoch++
+			t.SessionEpoch = st.SessionEpoch
+			notice = "已清空你在本群与我的对话上下文。下次提问会从头开始。群里的历史消息仍保留。"
+		case m.Command == "/stop":
+			cancelID, err = s.cancel(tx, &st, m.CreatedAt, false)
+			if err != nil {
+				return err
+			}
+			notice = "当前没有可停止的任务。"
+			if cancelID != "" {
+				notice = "已停止当前轮次。已交给渠道的消息仍可能送达。"
+			}
+			t.TargetTurnID = cancelID
+		default:
+			if st.ActiveSessionID == "" {
+				if err := createSession(tx, &st); err != nil {
+					return err
+				}
+			}
+		}
+		st.LatestAt = max(st.LatestAt, m.CreatedAt)
+		if err := tx.Save(&st).Error; err != nil {
+			return err
+		}
+		if notice != "" {
+			t.Kind = "control"
+			t.Status = "committed"
+			t.ResultCipher, err = s.seal(output{Body: notice})
+			if err != nil {
+				return err
+			}
+		}
+		if err := tx.Create(&t).Error; err != nil {
+			return err
+		}
+		if notice != "" {
+			if err := enqueue(tx, t); err != nil {
+				return err
+			}
+		}
+		receipt = Receipt{t.ID, t.Status, false}
+		return nil
+	})
+	if err != nil {
+		return Receipt{}, err
+	}
+	if fn, ok := s.active.Load(cancelID); ok {
+		fn.(*execution).cancel()
+	}
+	return receipt, nil
+}
+
+// The native session gives IM administration a stable mapping. Runtime
+// threads and customer attachments never become native QA history.
+func createSession(tx *gorm.DB, st *session) error {
+	// A migrated channel may still have a native mapping. Archive just that
+	// mapping, preserving the old session without inheriting its QA history.
+	if err := tx.Exec(`UPDATE im_channel_sessions SET deleted_at=?
+        WHERE tenant_id=? AND platform=? AND im_channel_id=? AND chat_id=? AND user_id=? AND agent_id=?
+        AND thread_id='' AND deleted_at IS NULL`, time.Now().UTC(), st.TenantID, st.Platform, st.ChannelID, st.ChatID, st.UserID, st.AgentID).Error; err != nil {
+		return err
+	}
+	st.ActiveSessionID = uuid.NewString()
+	if err := tx.Exec("INSERT INTO sessions (id,tenant_id,title) VALUES (?,?,?)", st.ActiveSessionID, st.TenantID, "售后会话").Error; err != nil {
+		return err
+	}
+	return tx.Exec(`INSERT INTO im_channel_sessions
+        (id,platform,user_id,chat_id,tenant_id,agent_id,im_channel_id,session_id)
+        VALUES (?, 'dingtalk', ?, ?, ?, ?, ?, ?)`, uuid.NewString(), st.UserID, st.ChatID, st.TenantID, st.AgentID, st.ChannelID, st.ActiveSessionID).Error
+}
+
+func (s *Service) cancel(tx *gorm.DB, st *session, at int64, clear bool) (string, error) {
+	scope := func() *gorm.DB {
+		return tx.Model(&turn{}).Where("state_id=? AND session_epoch=?", st.ID, st.SessionEpoch)
+	}
+	var running turn
+	err := scope().Where("kind='question' AND status IN ('running','committed') AND source_created_at < ? AND binding_revision=? AND bot_identity=?", at, s.cfg.Binding.Revision, "dingtalk:"+s.cfg.Binding.BotID).Order("seq").Take(&running).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", err
+	}
+	if !clear && running.ID == "" {
+		return "", nil
+	}
+	affected := func() *gorm.DB {
+		q := scope()
+		if !clear {
+			return q.Where("id=?", running.ID)
+		}
+		return q
+	}
+	if err := tx.Model(&task{}).Where("turn_id IN (?) AND status='pending'", affected().Select("id")).Update("status", "cancelled").Error; err != nil {
+		return "", err
+	}
+	if err := affected().Where("status IN ('queued','running','committed')").Update("status", "cancelled").Error; err != nil {
+		return "", err
+	}
+	// Preserve IDs for replay protection and keep only the delivery audit.
+	err = affected().Updates(map[string]any{"input_cipher": "", "result_cipher": ""}).Error
+	return running.ID, err
+}
+func enqueue(tx *gorm.DB, t turn) error {
+	kind := "reply"
+	if t.Kind == "control" {
+		kind = "control"
+	}
+	return tx.Create(&task{ID: uuid.NewString(), TurnID: t.ID, Kind: kind, Target: "ordinary", Status: "pending"}).Error
+}

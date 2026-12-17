@@ -1,0 +1,157 @@
+package codex
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+//go:embed bridge.mjs
+var bridge string
+
+var (
+	ErrConfiguration = errors.New("codex: configure an absolute Node.js executable, SDK entry, private home, model and API key")
+	ErrSDK           = errors.New("codex: cannot load @openai/codex-sdk")
+	ErrTurn          = errors.New("codex: SDK turn did not complete")
+	ErrResult        = errors.New("codex: invalid structured answer")
+	ErrInput         = errors.New("codex: invalid turn input")
+)
+
+type Runtime struct{ config Config }
+
+func New(c Config) (*Runtime, error) {
+	if !filepath.IsAbs(c.NodePath) || !filepath.IsAbs(c.HomeDir) || strings.TrimSpace(c.Model) == "" || strings.TrimSpace(c.APIKey) == "" || c.Timeout < 0 {
+		return nil, ErrConfiguration
+	}
+	if _, err := exec.LookPath(c.NodePath); err != nil {
+		return nil, ErrConfiguration
+	}
+	if info, err := os.Stat(c.SDKPath); !filepath.IsAbs(c.SDKPath) || err != nil || !info.Mode().IsRegular() {
+		return nil, ErrSDK
+	}
+	if err := os.MkdirAll(c.HomeDir, 0700); err != nil {
+		return nil, ErrConfiguration
+	}
+	if info, err := os.Lstat(c.HomeDir); err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 {
+		return nil, ErrConfiguration
+	}
+	private := filepath.Join(c.HomeDir, "codex-home")
+	if err := os.MkdirAll(private, 0700); err != nil {
+		return nil, ErrConfiguration
+	}
+	if info, err := os.Lstat(private); err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return nil, ErrConfiguration
+	}
+	if c.Timeout == 0 {
+		c.Timeout = 2 * time.Minute
+	}
+	return &Runtime{config: c}, nil
+}
+
+func (r *Runtime) Run(ctx context.Context, in Input) (Result, error) {
+	c := r.config
+	if err := checkInput(in); err != nil {
+		return Result{}, err
+	}
+	// An SDK home persists thread data only. Runtime policy and MCP endpoints
+	// must not be merged with implicit settings from another deployment.
+	private := filepath.Join(c.HomeDir, "codex-home")
+	for _, name := range []string{"config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json"} {
+		if _, err := os.Lstat(filepath.Join(private, name)); !os.IsNotExist(err) {
+			return Result{}, ErrConfiguration
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
+	defer cancel()
+	work, err := os.MkdirTemp(c.HomeDir, "tmp-"+time.Now().Format("20060102")+"-codex-turn-")
+	if err != nil {
+		return Result{}, ErrConfiguration
+	}
+	defer os.RemoveAll(work)
+	payload, err := json.Marshal(struct {
+		Input
+		SDKPath string `json:"sdk"`
+		APIKey  string `json:"key"`
+		Model   string `json:"model"`
+	}{in, c.SDKPath, c.APIKey, c.Model})
+	if err != nil {
+		return Result{}, ErrConfiguration
+	}
+	cmd := exec.CommandContext(ctx, c.NodePath, "--input-type=module", "--eval", bridge)
+	if err := ownProcessGroup(cmd); err != nil {
+		return Result{}, err
+	}
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Dir = work
+	cmd.Env = []string{
+		"PATH=" + filepath.Dir(c.NodePath) + ":/usr/bin:/bin",
+		"HOME=" + work, "TMPDIR=" + work,
+		"CODEX_HOME=" + private,
+	}
+	if in.MCP != nil {
+		cmd.Env = append(cmd.Env, "WEKNORA_SUPPORT_URL="+in.MCP.URL, "WEKNORA_SUPPORT_TOKEN="+in.MCP.Token)
+	}
+	cmd.Stdin = bytes.NewReader(payload)
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	// No stderr is captured. SDK errors may contain model input or credentials.
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		return Result{}, ctx.Err()
+	}
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 2 {
+			return Result{}, ErrSDK
+		}
+		return Result{}, ErrTurn
+	}
+	return decodeResult(output.Bytes())
+}
+
+func checkInput(in Input) error {
+	if strings.TrimSpace(in.Prompt) == "" || in.ThreadID != "" && !opaqueID.MatchString(in.ThreadID) || len(in.Images) > 4 {
+		return ErrInput
+	}
+	if ep := in.MCP; ep != nil {
+		u, err := url.Parse(ep.URL)
+		if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil ||
+			u.RawQuery != "" || u.Fragment != "" || ep.Token == "" || strings.ContainsAny(ep.Token, " \r\n\t\x00") {
+			return ErrInput
+		}
+	}
+	for _, path := range in.Images {
+		if !filepath.IsAbs(path) {
+			return ErrInput
+		}
+		stat, err := os.Lstat(path)
+		if err != nil || !stat.Mode().IsRegular() {
+			return ErrInput
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return ErrInput
+		}
+		prefix, err := io.ReadAll(io.LimitReader(f, 512))
+		f.Close()
+		if err != nil {
+			return ErrInput
+		}
+		switch http.DetectContentType(prefix) {
+		case "image/png", "image/jpeg", "image/webp":
+		default:
+			return ErrInput
+		}
+	}
+	return nil
+}
