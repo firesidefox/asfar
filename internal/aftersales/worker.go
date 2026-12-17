@@ -16,6 +16,9 @@ type execution struct{ cancel context.CancelFunc }
 // waiting for an earlier question's execution or first delivery outcome.
 func (s *Service) head(tx *gorm.DB) *gorm.DB {
 	b := s.cfg.Binding
+	if s.cfg.OnlyChatID != "" {
+		tx = tx.Where("chat_id=?", s.cfg.OnlyChatID)
+	}
 	return tx.Model(&turn{}).Where(
 		"tenant_id=? AND channel_id=? AND binding_revision=? AND bot_identity=?",
 		b.TenantID, b.ChannelID, b.Revision, "dingtalk:"+b.BotID).

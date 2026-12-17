@@ -51,6 +51,7 @@ type Config struct {
 	// a group without configuration has no default product or verified roster.
 	CorpID               string
 	ConfiguredGroupsOnly bool
+	OnlyChatID           string // Optional single-group pilot, including recovery of queued work.
 	ValidateDelivery     func(Delivery) error
 	DB                   *gorm.DB
 	Key                  []byte

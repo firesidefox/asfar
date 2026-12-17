@@ -200,6 +200,23 @@ func TestT55AndT62ExactDecisions(t *testing.T) {
 	}
 }
 
+func TestSingleGroupPilotDoesNotDrainOtherGroups(t *testing.T) {
+	p := operationPilot(t)
+	original := p.one(t, false)
+	next := message("second", "another", "NSAG 排查登录", p.now.UnixMilli()+10)
+	receive(t, original, next)
+	p.c.OnlyChatID = "isolated"
+	pilot := open(t, p.c)
+	_, err := pilot.Receive(t.Context(), message("new", "other", "NSAG", p.now.UnixMilli()+20))
+	require.ErrorIs(t, err, a.ErrInput)
+	did, err := pilot.Process(t.Context())
+	require.NoError(t, err)
+	require.False(t, did)
+	none(t, pilot)
+	require.ElementsMatch(t, []string{"a", "b"}, deliver(t, original, "sent").AtUserIDs)
+	process(t, original)
+}
+
 func TestT17ExpiredGroupReplyCannotBeApprovedForResend(t *testing.T) {
 	p := operationPilot(t)
 	p.c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {

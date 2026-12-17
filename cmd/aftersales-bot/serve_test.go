@@ -47,7 +47,7 @@ func testHost(t *testing.T, sdk, model, path, channel string) options {
 	var o options
 	require.NoError(t, o.parse([]string{
 		"-mode", "serve", "-db", path, "-tenant", "42", "-agent", "agent", "-bot", "app", "-corp", "org",
-		"-channel", channel, "-max-bytes", "4096", "-max-mentions", "3", "-sdk", sdk, "-home", t.TempDir(), "-configured-groups-only=true",
+		"-channel", channel, "-chat", "room", "-max-bytes", "4096", "-max-mentions", "3", "-sdk", sdk, "-home", t.TempDir(), "-configured-groups-only=true",
 	}))
 	return o
 }
@@ -77,6 +77,7 @@ func serveEscalation(t *testing.T, sdk, model string) {
 		c.Staff = append(c.Staff, roster.Staff{StaffID: id, Name: "研发" + id, Enabled: true})
 		c.Shifts = append(c.Shifts, roster.Shift{ProductID: "nsag", Date: time.Now().In(time.FixedZone("Shanghai", 8*3600)).Format(time.DateOnly), StaffID: id})
 	}
+	c.Groups = append(c.Groups, roster.Group{ChatID: "wrong", Name: "其他已启用群", Enabled: true, StaffIDs: c.Groups[0].StaffIDs})
 	call("PUT", "/roster", map[string]any{"channel_id": c.ChannelID, "revision": 0, "groups": c.Groups, "shifts": c.Shifts, "staff": c.Staff})
 	o := testHost(t, sdk, model, path, ch.ChannelID)
 	live, err := o.open()
@@ -110,6 +111,9 @@ func serveEscalation(t *testing.T, sdk, model string) {
 	}
 	require.NoError(t, o.serve(ctx, live, b, connect, post))
 	require.True(t, fake.closed)
+	var outside int64
+	require.NoError(t, db.Table("support_turns").Where("chat_id <> ?", "room").Count(&outside).Error)
+	require.Zero(t, outside)
 	require.Len(t, sent, 1)
 	require.Equal(t, msg.Webhook, sent[0].Webhook)
 	require.ElementsMatch(t, []string{"a", "b", "c"}, sent[0].AtUserIDs)

@@ -70,7 +70,11 @@ func (s *Service) claimDelivery(ctx context.Context) (dispatch, error) {
 		if err := s.check(tx, false); err != nil {
 			return err
 		}
-		err := tx.Table("support_delivery_tasks d").Select("d.*").Joins("JOIN support_turns t ON t.id=d.turn_id").
+		jobs := tx.Table("support_delivery_tasks d").Select("d.*").Joins("JOIN support_turns t ON t.id=d.turn_id")
+		if s.cfg.OnlyChatID != "" {
+			jobs = jobs.Where("t.chat_id=?", s.cfg.OnlyChatID)
+		}
+		err := jobs.
 			Where(`t.tenant_id=? AND t.channel_id=? AND t.bot_identity=? AND t.binding_revision=? AND
     ((d.status='pending' AND t.status NOT IN ('cancelled','running','queued','ignored')) OR
      d.status IN ('review_sent','review_failed') OR (d.status='sending' AND d.started_ms<?))`,

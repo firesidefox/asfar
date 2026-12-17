@@ -43,7 +43,7 @@ func (o *options) parse(args []string) error {
 	flags.StringVar(&o.bot, "bot", "", "DingTalk client ID (robot code)")
 	flags.StringVar(&o.corp, "corp", "", "DingTalk enterprise ID")
 	flags.StringVar(&o.channel, "channel", "", "Provisioned support channel ID")
-	flags.StringVar(&o.chat, "chat", "", "Optional conversation ID to verify in check mode")
+	flags.StringVar(&o.chat, "chat", "", "Verify a configured group in check mode or restrict serve to this one group")
 	flags.StringVar(&o.sdk, "sdk", "", "Absolute Codex SDK entry path")
 	flags.StringVar(&o.home, "home", "", "Absolute private runtime directory for this channel")
 	flags.IntVar(&o.maxBytes, "max-bytes", 0, "Verified encoded Session Webhook body limit")
@@ -58,7 +58,7 @@ func (o *options) parse(args []string) error {
 	default:
 		return errors.New("未知的运行模式")
 	}
-	if flags.NArg() != 0 || o.pg == (o.path != "") || o.tenant == 0 || (o.mode == "provision") != (o.channel == "") || o.mode != "check" && o.chat != "" {
+	if flags.NArg() != 0 || o.pg == (o.path != "") || o.tenant == 0 || (o.mode == "provision") != (o.channel == "") || o.mode != "check" && o.mode != "serve" && o.chat != "" {
 		return errors.New("请核对 -mode、数据库、租户与频道参数")
 	}
 	if o.pg && strings.TrimSpace(os.Getenv("WEKNORA_SUPPORT_POSTGRES_DSN")) == "" {
@@ -114,13 +114,13 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if o.mode == "serve" {
-		return o.serve(ctx, db, b, o.connect, dingtalk.SendSupportReply)
-	}
 	if o.chat != "" {
 		if _, err := roster.GroupFor(db.WithContext(ctx), b.TenantID, b.ChannelID, o.chat); err != nil {
 			return errors.New("指定服务群未配置或已停用，请核对群和频道")
 		}
+	}
+	if o.mode == "serve" {
+		return o.serve(ctx, db, b, o.connect, dingtalk.SendSupportReply)
 	}
 	return json.NewEncoder(stdout).Encode(map[string]any{"channel_id": b.ChannelID, "binding_revision": b.Revision, "connection_epoch": b.Connection, "enabled": enabled})
 }

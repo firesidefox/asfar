@@ -41,19 +41,20 @@ args+=(-channel '上一步的channel_id')
 ./aftersales-bot "${args[@]}" -mode check -chat '试点群conversationId'
 ```
 
-检查返回的 `enabled`、`binding_revision` 和 `connection_epoch`。`-chat` 只检查指定群的配置与启用状态，不限制启动后的收件范围。离线检查不能验证线上凭据有效性、真实在群状态、提及效果及消息限制。
+检查返回的 `enabled`、`binding_revision` 和 `connection_epoch`。离线检查不能验证线上凭据有效性、真实在群状态、提及效果及消息限制。
 
 ## 受控试点
 
 仅在允许向群发送消息时执行下面的命令。先在部署环境中按该应用已核验的消息限制设置 `MAX_JSON_BYTES` 和 `MAX_MENTIONS`，分别表示最终编码后整个 JSON 的字节数和单条消息可提及的人数。两项均无默认值。
 
 ```sh
-./aftersales-bot "${args[@]}" -mode serve -configured-groups-only=true \
+./aftersales-bot "${args[@]}" -mode serve -chat '试点群conversationId' -configured-groups-only=true \
   -home '/绝对路径/独占运行目录' \
   -sdk "$PWD/cmd/aftersales/node_modules/@openai/codex-sdk/dist/index.js" \
   -max-bytes "$MAX_JSON_BYTES" -max-mentions "$MAX_MENTIONS"
 ```
 
+- 单群试点须在 `serve` 命令中保留 `-chat`。此时只允许指定群收件、处理队列和投递。其他已配置群的历史任务也不会被领取。省略该参数后才按频道的群配置范围工作。
 - 只在试点群用脱敏文字 @ 机器人，例如“NSAG 登录异常，已核对本地配置，请研发协助”。验证当天多人值班时，原群中一条产品转研消息完整提及当日人员，每位研发都收到真实提醒。跨产品时逐产品核对。`sent` 仅表示接口明确接受，不能证明已读或实际收到提醒。
 - 同一群内两人轮流提问，再单独 @ 机器人发送 `/clear` 或 `/new` 重开自己的会话，`/stop` 停止当前处理。普通消息按群和提问人限流，每分钟 10 次，控制指令独立处理。受理的消息在持久化后才确认。
 - 检查无排班、群成员缺失、人数超限等场景，无完整有效名单时不发送部分提及。Webhook 失效时不会改投其他群。明确拒绝记为 `failed`，回执不确定记为 `unknown`，发送前阻断记为 `blocked`。先人工核实原群，不自动重发。

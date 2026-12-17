@@ -54,7 +54,7 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 	b.Connection++
 	cfg := aftersales.Config{
 		DB: db, ProductDB: db, Binding: b, CorpID: o.corp, Key: o.key, TrialGroup: "D",
-		Runtime: rt, ValidateDelivery: o.validateDelivery, Image: o.imageResolver(), ConfiguredGroupsOnly: o.configuredGroupsOnly,
+		Runtime: rt, ValidateDelivery: o.validateDelivery, Image: o.imageResolver(), ConfiguredGroupsOnly: o.configuredGroupsOnly || o.chat != "", OnlyChatID: o.chat,
 		Snapshot: fmt.Sprintf("p2/%s/%x/images=%t/configured=%t", model, sha256.Sum256(sdk), o.images, o.configuredGroupsOnly),
 	}
 	svc, err := aftersales.New(cfg)

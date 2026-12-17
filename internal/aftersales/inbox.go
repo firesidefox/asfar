@@ -22,6 +22,9 @@ type Receipt struct {
 
 func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, error) {
 	b := s.cfg.Binding
+	if s.cfg.OnlyChatID != "" && m.ChatID != s.cfg.OnlyChatID {
+		return Receipt{}, ErrInput
+	}
 	if m.ID == "" || m.ChatID == "" || m.UserID == "" || (!m.Mentioned && !m.ReplyToBot) || (m.RobotCode != "" && m.RobotCode != b.BotID) || len(m.Text) > 256<<10 {
 		return Receipt{}, ErrInput
 	}
