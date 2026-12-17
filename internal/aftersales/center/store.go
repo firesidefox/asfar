@@ -55,6 +55,15 @@ func read(db *gorm.DB, tenant uint64, id string) ([]catalog.Product, error) {
 	return result, nil
 }
 
+// Create registers a new product without allowing replacement of an existing revision.
+func Create(ctx context.Context, db *gorm.DB, p *catalog.Product) error {
+	tenant, ok := types.TenantIDFromContext(ctx)
+	if !ok || tenant == 0 || p == nil {
+		return invalid("缺少租户或产品")
+	}
+	return save(ctx, db, tenant, "", p)
+}
+
 func save(ctx context.Context, db *gorm.DB, tenant uint64, id string, p *catalog.Product) error {
 	if id == "" && p.Revision != 0 {
 		return invalid("首次创建时不能指定修订号")

@@ -188,6 +188,29 @@ func (s sheet) approvals(items []selection) (map[string]stamp, error) {
 	return out, nil
 }
 
+// PublishReviewedDocuments initializes a publication for an explicit, pre-reviewed
+// set of documents in a new KB. It cannot replace a review or include extra items.
+func PublishReviewedDocuments(ctx context.Context, db *gorm.DB, productID string, binding catalog.Resource, documentIDs []string) error {
+	tenant, ok := types.TenantIDFromContext(ctx)
+	if !ok || tenant == 0 || len(documentIDs) == 0 || binding.Kind != types.KnowledgeBaseTypeDocument {
+		return errInvalid
+	}
+	in := request{KBID: binding.Ref, Purpose: binding.Purpose}
+	current, err := edit(ctx, db, tenant, productID, in, false)
+	if err != nil {
+		return err
+	}
+	if current.Revision != 0 || len(current.Items) != len(documentIDs) {
+		return errChanged
+	}
+	in.Fingerprint = current.Fingerprint
+	for _, id := range documentIDs {
+		in.Items = append(in.Items, selection{ID: "document:" + id, Scope: binding.Scope})
+	}
+	_, err = edit(ctx, db, tenant, productID, in, true)
+	return err
+}
+
 func edit(ctx context.Context, db *gorm.DB, tenant uint64, id string, in request, write bool) (review, error) {
 	var result review
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
