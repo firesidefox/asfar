@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -28,9 +29,13 @@ type Engine struct {
 	group        string
 	lead, accept float64
 	timeout      time.Duration
-	embedder     Embedder
-	vectors      map[*Item][]float32
+	spaces       map[string]vectorIndex
 	ranker       Reranker
+}
+
+type vectorIndex struct {
+	embedder Embedder
+	vectors  map[*Item][]float32
 }
 
 type Option func(*Engine) error
@@ -93,6 +98,12 @@ func New(products []Product, opts ...Option) (*Engine, error) {
 				return nil, errors.New("invalid or duplicate product binding")
 			}
 			bindings[key] = true
+			slices.Sort(b.VectorSpaces)
+			for i, name := range b.VectorSpaces {
+				if strings.TrimSpace(name) == "" || i > 0 && b.VectorSpaces[i-1] == name {
+					return nil, errors.New("empty or duplicate vector space")
+				}
+			}
 			seen := map[string]bool{}
 			for k := range b.Items {
 				item := &b.Items[k]
@@ -123,16 +134,26 @@ func New(products []Product, opts ...Option) (*Engine, error) {
 // authorize both endpoints for the data and ensure model tracing is redacted.
 // Never silently switch to lexical ranking when an external model fails.
 func NewWithModels(ctx context.Context, products []Product, emb Embedder, rr Reranker, opts ...Option) (*Engine, error) {
-	if emb == nil || rr == nil {
+	return NewWithSpaces(ctx, products, map[string]Embedder{"default": emb}, rr, opts...)
+}
+
+// NewWithSpaces indexes the same reviewed content independently in each
+// declared space. Never compare raw scores across different embedding models.
+func NewWithSpaces(ctx context.Context, products []Product, models map[string]Embedder, rr Reranker, opts ...Option) (*Engine, error) {
+	if len(models) == 0 || rr == nil {
 		return nil, errors.New("both retrieval models required")
+	}
+	for _, m := range models {
+		if m == nil {
+			return nil, errors.New("embedding model required")
+		}
 	}
 	e, err := New(products, opts...)
 	if err != nil {
 		return nil, err
 	}
-	e.embedder, e.ranker = emb, rr
-	var docs []string
-	var keys []*Item
+	e.spaces, e.ranker = make(map[string]vectorIndex), rr
+	items := make(map[string][]*Item)
 	for _, p := range e.products {
 		if !p.Enabled {
 			continue
@@ -149,27 +170,38 @@ func NewWithModels(ctx context.Context, products []Product, emb Embedder, rr Rer
 				if item.Kind == "faq" && (e.group != "D" || b.Purpose != "answer" || item.Negatives == nil) {
 					continue
 				}
-				keys = append(keys, item)
-				docs = append(docs, indexText(item))
+				for _, name := range b.spaces() {
+					if models[name] == nil {
+						return nil, errors.New("unconfigured vector space")
+					}
+					items[name] = append(items[name], item)
+				}
 			}
 		}
 	}
-	if len(docs) == 0 {
-		return e, nil
-	}
-	vectors, err := emb.BatchEmbed(ctx, docs)
-	if err != nil || len(vectors) != len(keys) {
-		return nil, errors.New("failed to index retrieval snapshot")
-	}
-	e.vectors = make(map[*Item][]float32, len(keys))
-	for i, key := range keys {
-		if len(vectors[i]) == 0 || len(vectors[i]) != len(vectors[0]) {
-			return nil, errors.New("invalid index embedding dimensions")
+	for _, name := range slices.Sorted(maps.Keys(items)) {
+		keys := items[name]
+		docs := make([]string, len(keys))
+		for i, item := range keys {
+			docs[i] = indexText(item)
 		}
-		e.vectors[key] = slices.Clone(vectors[i])
+		vectors, err := models[name].BatchEmbed(ctx, docs)
+		if err != nil || len(vectors) != len(keys) {
+			return nil, errors.New("failed to index retrieval snapshot")
+		}
+		idx := vectorIndex{embedder: models[name], vectors: make(map[*Item][]float32, len(keys))}
+		for i, key := range keys {
+			if len(vectors[i]) == 0 || len(vectors[i]) != len(vectors[0]) {
+				return nil, errors.New("invalid index embedding dimensions")
+			}
+			idx.vectors[key] = slices.Clone(vectors[i])
+		}
+		e.spaces[name] = idx
 	}
 	return e, nil
 }
+
+func (e *Engine) Group() string { return e.group }
 
 func (e *Engine) Products() []ProductInfo {
 	var out []ProductInfo

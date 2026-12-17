@@ -32,8 +32,18 @@ type Scope struct {
 type Binding struct {
 	KBID    string `json:"kb_id"`
 	Purpose string `json:"purpose,omitempty"` // answer (default) or identify
-	Scope   Scope  `json:"scope"`
-	Items   []Item `json:"items"`
+	// Replicas use the same publication identity. An absent list selects
+	// the default local index or NewWithModels' single embedding model.
+	VectorSpaces []string `json:"vector_spaces,omitempty"`
+	Scope        Scope    `json:"scope"`
+	Items        []Item   `json:"items"`
+}
+
+func (b Binding) spaces() []string {
+	if len(b.VectorSpaces) == 0 {
+		return []string{"default"}
+	}
+	return b.VectorSpaces
 }
 
 type Source struct {
@@ -41,37 +51,48 @@ type Source struct {
 	Revision string `json:"revision"`
 }
 
+// WikiPassage maps a reviewed paragraph, not a whole page, to a source
+// chunk in the page's complete Sources set. Text must match a unique line.
+type WikiPassage struct {
+	Ref      string `json:"passage_ref"`
+	Text     string `json:"text"`
+	SourceID string `json:"source_id"`
+}
+
 // Item is a document passage, a Wiki entry or a FAQ entry. An approved
 // publication belongs to the binding that contains it. For a FAQ snapshot,
 // Title is the standard question, Content the approved answer, and an empty
 // negative list must be explicit. A nil list means the metadata was not read.
 type Item struct {
-	ID         string   `json:"id"`
-	Kind       string   `json:"kind,omitempty"` // document (default), wiki, faq
-	DocumentID string   `json:"document_id,omitempty"`
-	Title      string   `json:"title"`
-	Content    string   `json:"content"`
-	Revision   string   `json:"revision"`
-	Scope      Scope    `json:"scope"`
-	Approved   bool     `json:"approved"`
-	Aliases    []string `json:"aliases,omitempty"`
-	Negatives  []string `json:"negatives"`
-	Sources    []Source `json:"sources,omitempty"` // full Wiki source set
-	PassageRef string   `json:"passage_ref,omitempty"`
-	SourceID   string   `json:"source_id,omitempty"` // optional Wiki passage → exact source
+	ID         string        `json:"id"`
+	Kind       string        `json:"kind,omitempty"` // document (default), wiki, faq
+	DocumentID string        `json:"document_id,omitempty"`
+	Title      string        `json:"title"`
+	Content    string        `json:"content"`
+	Revision   string        `json:"revision"`
+	Scope      Scope         `json:"scope"`
+	Approved   bool          `json:"approved"`
+	Aliases    []string      `json:"aliases,omitempty"`
+	Negatives  []string      `json:"negatives"`
+	Sources    []Source      `json:"sources,omitempty"` // full Wiki source set
+	PassageRef string        `json:"passage_ref,omitempty"`
+	SourceID   string        `json:"source_id,omitempty"` // optional Wiki passage → exact source
+	Passages   []WikiPassage `json:"passages,omitempty"`
 }
 
 // Query is assembled by the caller. OriginalQuestion is the redacted user
 // question, not a model-controlled tool argument. Only pass a confirmed
 // version for the requested object and role.
 type Query struct {
-	ProductID        string `json:"product_id"`
-	Query            string `json:"query"`
-	OriginalQuestion string `json:"-"`
-	Version          string `json:"version,omitempty"`
-	VersionRole      string `json:"version_role,omitempty"`
-	Purpose          string `json:"purpose,omitempty"`
-	ObjectRef        string `json:"object_ref,omitempty"`
+	ProductID        string   `json:"product_id"`
+	Query            string   `json:"query"`
+	OriginalQuestion string   `json:"-"`
+	AllowedKBs       []string `json:"-"` // nil allows all matching bindings; [] allows none
+	RequiredKBs      []string `json:"-"` // platform policy, never model arguments
+	Version          string   `json:"version,omitempty"`
+	VersionRole      string   `json:"version_role,omitempty"`
+	Purpose          string   `json:"purpose,omitempty"`
+	ObjectRef        string   `json:"object_ref,omitempty"`
 }
 
 type Evidence struct {
@@ -93,7 +114,19 @@ type Evidence struct {
 	ContentHash    string   `json:"content_hash,omitempty"`
 }
 
+// GroupAudit is for operator diagnostics. Model responses contain only the
+// route summaries and sanitized gaps, never provider identifiers or errors.
+type GroupAudit struct {
+	Route, Space, Status string
+	KBIDs                []string
+	Required             bool
+	ElapsedMS            int64
+	Ranks                map[string]int
+	Selected             int
+}
+
 type Result struct {
+	Groups       []GroupAudit      `json:"-"`
 	Status       string            `json:"status"`
 	ProductID    string            `json:"product_id"`
 	Version      string            `json:"version"`

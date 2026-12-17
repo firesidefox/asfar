@@ -26,8 +26,15 @@ func ReadDraft(ctx context.Context, db *gorm.DB, tenantID uint64, kbID string) (
 
 	draft := Binding{KBID: kbID, Purpose: "answer", Items: []Item{}}
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var kb types.KnowledgeBase
-		if err := tx.Select("id", "type", "indexing_strategy").Where("tenant_id = ? AND id = ? AND is_temporary = ?", tenantID, kbID, false).Take(&kb).Error; err != nil {
+		// SQLite can return a JSON column either as text or as a blob.
+		// Preserve the actual persisted config for fingerprinting instead of
+		// letting a default-valued model scanner conflate different modes.
+		var kb struct {
+			Type             string
+			IndexingStrategy []byte
+			FAQConfig        []byte `gorm:"column:faq_config"`
+		}
+		if err := tx.Model(&types.KnowledgeBase{}).Select("type", "indexing_strategy", "faq_config").Where("tenant_id = ? AND id = ? AND is_temporary = ?", tenantID, kbID, false).Take(&kb).Error; err != nil {
 			return err
 		}
 		kind := types.ChunkTypeText
@@ -80,6 +87,7 @@ func ReadDraft(ctx context.Context, db *gorm.DB, tenantID uint64, kbID string) (
 					return fmt.Errorf("FAQ %s requires a single reviewed answer or the all-answers strategy", c.ID)
 				}
 				item.Kind = "faq"
+				item.Revision = digest(item.Revision, kb.FAQConfig)
 				item.Title = meta.StandardQuestion
 				item.Content = strings.Join(meta.Answers, "\n")
 				item.Aliases = meta.SimilarQuestions
@@ -87,7 +95,8 @@ func ReadDraft(ctx context.Context, db *gorm.DB, tenantID uint64, kbID string) (
 			}
 			draft.Items = append(draft.Items, item)
 		}
-		if kind == types.ChunkTypeText && kb.IsWikiEnabled() {
+		var strategy types.IndexingStrategy
+		if kind == types.ChunkTypeText && strategy.Scan(kb.IndexingStrategy) == nil && strategy.WikiEnabled {
 			var pages []types.WikiPage
 			if err := scoped().Select("id", "title", "content", "summary", "slug", "aliases", "source_refs", "chunk_refs", "out_links", "version").
 				Where("status = ?", types.WikiPageStatusPublished).Order("id").Find(&pages).Error; err != nil {

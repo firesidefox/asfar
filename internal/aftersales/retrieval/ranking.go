@@ -92,32 +92,34 @@ func cosine(q, d []float32) (float64, error) {
 	return s, nil
 }
 
-func (e *Engine) recall(ctx context.Context, route string, rows []row, text string, embed func() ([]float32, error)) ([]hit, error) {
+func (e *Engine) recall(ctx context.Context, route string, rows []row, text string, space *querySpace) ([]hit, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
 	vector := route == "vector" || route == "faq"
 	var dense []float32
-	if vector && embed != nil {
+	if vector && space != nil {
 		var err error
-		dense, err = embed()
+		dense, err = space.query()
 		if err != nil {
 			return nil, err
 		}
 	}
 	query := terms(text)
 	var results []hit
+	var partial error
 	for _, r := range rows {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		var score float64
 		switch {
-		case vector && embed != nil:
+		case vector && space != nil:
 			var err error
-			score, err = cosine(dense, e.vectors[r.item])
+			score, err = cosine(dense, space.vectors[r.item])
 			if err != nil {
-				return nil, err
+				partial = err
+				continue
 			}
 		case vector:
 			score = sparseCosine(query, terms(indexText(r.item)))
@@ -129,11 +131,7 @@ func (e *Engine) recall(ctx context.Context, route string, rows []row, text stri
 		}
 	}
 	slices.SortFunc(results, rankOrder)
-	limit := 20
-	if route == "wiki" || route == "faq" {
-		limit = 5
-	}
-	return results[:min(len(results), limit)], nil
+	return results[:min(len(results), quota(route))], partial
 }
 
 func rankOrder(a, b hit) int {
@@ -141,8 +139,8 @@ func rankOrder(a, b hit) int {
 }
 
 // fuse follows WeKnora's normalized RRF (knowledgebase_search_fusion.go).
-// There is one embedding space in the trial index. Positions in the two
-// document routes are one-based. FAQ and Wiki never contribute RRF scores.
+// A vector hit carries its best one-based rank across spaces, not a position
+// in the interleaved list. FAQ and Wiki never contribute RRF scores.
 func fuse(byRoute map[string][]hit) []hit {
 	var cfg *types.RetrievalConfig
 	k := cfg.GetEffectiveRRFK()
@@ -170,6 +168,7 @@ func fuse(byRoute map[string][]hit) []hit {
 			case "wiki":
 				if h.wiki == nil {
 					h.wiki = candidate.item
+					h.passage = candidate.passage
 				}
 			case "vector", "keyword":
 				if !hybrid {
@@ -183,10 +182,10 @@ func fuse(byRoute map[string][]hit) []hit {
 				if route == "keyword" {
 					weight = kw
 				}
-				h.score += weight / float64(k+pos+1) / ((vw + kw) / float64(k+1))
+				h.score += weight / float64(k+cmp.Or(candidate.rank, pos+1)) / ((vw + kw) / float64(k+1))
 			}
 		}
-		if route == "keyword" {
+		if route == "keyword" && len(byRoute[route]) > 0 {
 			slices.SortFunc(hits, rankOrder)
 			for i, h := range hits {
 				index[h.source] = i

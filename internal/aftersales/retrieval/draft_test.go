@@ -125,6 +125,19 @@ func TestReadDraftFAQ(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, i.Revision, updated.Items[0].Revision)
 	require.Equal(t, meta.NegativeQuestions, updated.Items[0].Negatives)
+	// A KB setting can change while the same FAQ row remains untouched.
+	previous := updated.Items[0].Revision
+	for _, mode := range []string{
+		`{"index_mode":"question_only","question_index_mode":"combined"}`,
+		`{"index_mode":"question_answer","question_index_mode":"combined"}`,
+		`{"index_mode":"question_answer","question_index_mode":"separate"}`,
+	} {
+		require.NoError(t, db.Model(&types.KnowledgeBase{}).Where("id=?", "faq").Update("faq_config", mode).Error)
+		draft, err := r.ReadDraft(ctx, db, 7, "faq")
+		require.NoError(t, err)
+		require.NotEqual(t, previous, draft.Items[0].Revision)
+		previous = draft.Items[0].Revision
+	}
 	require.NoError(t, db.Model(&c).Update("metadata", nil).Error)
 	_, err = r.ReadDraft(ctx, db, 7, "faq")
 	require.Error(t, err)

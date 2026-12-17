@@ -8,7 +8,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"sync"
 )
 
 // For mapped Wiki passages, source is the approved original. An unmapped
@@ -17,6 +16,7 @@ type row struct {
 	binding *Binding
 	item    *Item
 	source  *Item
+	passage string
 }
 
 var routes = []string{"vector", "keyword", "wiki", "faq"}
@@ -34,48 +34,92 @@ func faqAllowed(item *Item, q Query) bool {
 	return true
 }
 
-func wikiSource(item *Item, byID map[string]*Item) (*Item, bool) {
+func validWikiSources(item *Item, byID map[string]*Item) bool {
 	if len(item.Sources) == 0 {
-		return nil, false
+		return false
 	}
-	var source *Item
 	for _, ref := range item.Sources {
 		doc := byID[ref.ID]
 		if doc == nil || doc.Kind != "document" || ref.Revision != doc.Revision {
-			return nil, false
-		}
-		if ref.ID == item.SourceID && item.PassageRef != "" {
-			source = doc
+			return false
 		}
 	}
-	if source == nil {
-		source = item
-	}
-	return source, true
+	return true
 }
 
-// Filter before scoring, not after the Top K cut. Each binding has its own
-// document namespace. A page can never borrow a source from another KB.
+// Score all paragraphs, including unmapped ones. Choosing the closest
+// *mapped* paragraph would incorrectly attribute a hit when its source
+// mapping was never reviewed or has been removed.
+func matchedPassage(page *Item, query string) (string, string) {
+	if len(page.Passages) == 0 {
+		if strings.Contains(strings.TrimSpace(page.Content), "\n") {
+			return "", ""
+		}
+		return page.SourceID, page.PassageRef
+	}
+	var winner string
+	var best float64
+	tokens := terms(query)
+	for line := range strings.SplitSeq(page.Content, "\n") {
+		line = strings.TrimSpace(line)
+		score := coverage(tokens, terms(line))
+		switch {
+		case score > best:
+			best, winner = score, line
+		case score == best:
+			winner = ""
+		}
+	}
+	if winner == "" {
+		return "", ""
+	}
+	refs := map[string]bool{}
+	var chosen WikiPassage
+	for _, p := range page.Passages {
+		if p.Ref == "" || refs[p.Ref] {
+			return "", ""
+		}
+		refs[p.Ref] = true
+		if strings.TrimSpace(p.Text) == winner {
+			if chosen.Ref != "" {
+				return "", ""
+			}
+			chosen = p
+		}
+	}
+	return chosen.SourceID, chosen.Ref
+}
+
+// Search and direct reads both resolve Wiki sources in this binding alone.
+func (b *Binding) allowedItems(q Query) map[string]*Item {
+	if b.Purpose != q.Purpose || (q.AllowedKBs != nil && !slices.Contains(q.AllowedKBs, b.KBID)) || !b.Scope.Covers(q.Version) {
+		return nil
+	}
+	allowed := map[string]*Item{}
+	for j := range b.Items {
+		item := &b.Items[j]
+		if published(item) && item.Scope.Covers(q.Version) {
+			allowed[item.ID] = item
+		}
+	}
+	return allowed
+}
+
+// Filter before scoring, not after the Top K cut.
 func (e *Engine) candidates(p *Product, q Query) map[string][]row {
 	pool := make(map[string][]row)
 	for i := range p.Bindings {
 		b := &p.Bindings[i]
-		if b.Purpose != q.Purpose || !b.Scope.Covers(q.Version) {
+		allowed := b.allowedItems(q)
+		if len(allowed) == 0 {
 			continue
-		}
-		allowed := map[string]*Item{}
-		for j := range b.Items {
-			item := &b.Items[j]
-			if published(item) && item.Scope.Covers(q.Version) {
-				allowed[item.ID] = item
-			}
 		}
 		for j := range b.Items {
 			item := allowed[b.Items[j].ID]
 			if item == nil {
 				continue
 			}
-			r := row{b, item, item}
+			r := row{binding: b, item: item, source: item}
 			switch item.Kind {
 			case "document":
 				if e.group != "B" {
@@ -87,13 +131,15 @@ func (e *Engine) candidates(p *Product, q Query) map[string][]row {
 					pool["faq"] = append(pool["faq"], r)
 				}
 			case "wiki":
-				if e.group == "A" {
+				if e.group == "A" || !validWikiSources(item, allowed) {
 					continue
 				}
-				if source, ok := wikiSource(item, allowed); ok {
-					r.source = source
-					pool["wiki"] = append(pool["wiki"], r)
+				id, passage := matchedPassage(item, q.Query)
+				if passage != "" && slices.ContainsFunc(item.Sources, func(s Source) bool { return s.ID == id }) {
+					r.source = allowed[id]
+					r.passage = passage
 				}
+				pool["wiki"] = append(pool["wiki"], r)
 			}
 		}
 	}
@@ -102,6 +148,7 @@ func (e *Engine) candidates(p *Product, q Query) map[string][]row {
 
 type hit struct {
 	row
+	rank          int // one-based rank within a vector space
 	fallbackOrder int
 	score         float64
 	paths         []string
@@ -131,73 +178,9 @@ func (e *Engine) Search(ctx context.Context, q Query) (Result, error) {
 		Routes: map[string]string{}, Verification: "clear", Rerank: "skipped",
 		Facts: []json.RawMessage{}, MustKeep: []Evidence{}, Evidence: []Evidence{}, Leads: []Evidence{}, Gaps: []string{},
 	}
-	pool := e.candidates(product, q)
-	// Document and FAQ vectors share a model. Keyword and Wiki can still
-	// succeed when the model request fails or times out.
-	var queryVector func() ([]float32, error)
-	if e.embedder != nil {
-		queryVector = sync.OnceValues(func() ([]float32, error) {
-			timed, cancel := context.WithTimeout(ctx, e.timeout)
-			defer cancel()
-			return e.embedder.Embed(timed, q.Query)
-		})
-	}
-	type response struct {
-		route string
-		hits  []hit
-		err   error
-	}
-	responses := make(chan response, len(routes))
-	for _, route := range routes {
-		go func() {
-			c, cancel := context.WithTimeout(ctx, e.timeout)
-			defer cancel()
-			hits, err := e.recall(c, route, pool[route], q.Query, queryVector)
-			responses <- response{route, hits, err}
-		}()
-	}
-	byRoute := make(map[string][]hit)
-	var successes, failures int
-	for range routes {
-		select {
-		case <-ctx.Done():
-			return Result{}, ctx.Err()
-		case res := <-responses:
-			state := "empty"
-			switch {
-			case len(pool[res.route]) == 0:
-				state = "skipped"
-			case res.err != nil:
-				state = "error"
-				if errors.Is(res.err, context.DeadlineExceeded) {
-					state = "timeout"
-				}
-				failures++
-			default:
-				successes++
-				if len(res.hits) > 0 {
-					state = "hit"
-				}
-				byRoute[res.route] = res.hits
-			}
-			result.Routes[res.route] = state
-		}
-	}
-	for _, route := range routes {
-		if state := result.Routes[route]; state == "error" || state == "timeout" {
-			result.Gaps = append(result.Gaps, route+" "+state)
-		}
-	}
-	switch {
-	case successes == 0:
-		result.Status = "unavailable"
-		if failures > 0 {
-			result.Status = "error"
-		}
-		result.Verification = "needs_verification"
-		result.Gaps = append(result.Gaps, "no available source in scope")
-	case failures > 0:
-		result.Status = "partial"
+	byRoute := e.collect(ctx, q, e.candidates(product, q), &result)
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
 	}
 	candidates := fuse(byRoute)
 	if len(candidates) > 0 {
@@ -258,7 +241,8 @@ func (e *Engine) rerank(ctx context.Context, q Query, hits []hit, res *Result) {
 		if h.score < e.lead {
 			continue
 		}
-		if h.score >= e.accept && h.source.Kind != "wiki" && q.Purpose == "answer" {
+		faqBlocked := h.source.Kind == "faq" && (res.Status == "partial" || res.Verification != "clear")
+		if h.score >= e.accept && h.source.Kind != "wiki" && q.Purpose == "answer" && !faqBlocked {
 			res.Evidence = append(res.Evidence, e.reference(q, h, true))
 		} else {
 			res.Leads = append(res.Leads, e.reference(q, h, false))
@@ -271,7 +255,7 @@ func (e *Engine) reference(q Query, h hit, full bool) Evidence {
 	fingerprint := digest(q.ProductID, h.binding.KBID, h.binding.Scope, h.binding.Purpose, i)
 	id := digest(q.ProductID, q.ObjectRef, q.VersionRole, q.Version, q.Purpose, e.group, fingerprint)
 	out := Evidence{
-		ID: "E" + id[:24], SourceType: i.Kind, Title: i.Title, SourceRef: h.binding.KBID + "/" + i.ID,
+		ID: "E" + id[:24], SourceType: i.Kind, Title: i.Title, SourceRef: h.binding.ref(i.ID),
 		SourceRevision: i.Revision, ReviewStatus: "approved", MatchedBy: h.paths, ApplicableTo: cmp.Or(q.Version, "all"),
 	}
 	if full {
@@ -288,7 +272,7 @@ func (e *Engine) reference(q Query, h hit, full bool) Evidence {
 	}
 	if h.wiki != nil {
 		out.PageRef = h.wiki.ID
-		out.PassageRef = h.wiki.PassageRef
+		out.PassageRef = h.passage
 		out.PublicationRef = digest(q.ProductID, h.binding.KBID, h.binding.Scope, h.wiki)
 	}
 	return out
