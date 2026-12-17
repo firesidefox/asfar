@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/duty"
+
 	"gorm.io/gorm"
 )
 
@@ -38,6 +40,19 @@ func (s *Service) claim(ctx context.Context) (turn, conversation, error) {
 		var st session
 		if err := lock(tx).Where("id=? AND session_epoch=? AND agent_id=?", t.StateID, t.SessionEpoch, s.cfg.Binding.AgentID).Take(&st).Error; err != nil {
 			return err
+		}
+		if t.Status == "running" {
+			var pending int64
+			if err := tx.Model(&task{}).Where("turn_id=? AND status='registered'", t.ID).Count(&pending).Error; err != nil {
+				return err
+			}
+			if pending > 0 {
+				if err := blockTurn(tx, t, "execution_failed"); err != nil {
+					return err
+				}
+				t.Status = "blocked"
+				return nil
+			}
 		}
 		t.ExecutionEpoch++
 		t.LeaseUntil = s.cfg.Clock().Add(s.cfg.Timeout + 5*time.Second).UnixMilli()
@@ -101,6 +116,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 	}
 	run, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
+	if t.Status == "blocked" {
+		return true, ErrUnverified
+	}
 	active := &execution{cancel}
 	s.active.Store(t.ID, active)
 	defer s.active.CompareAndDelete(t.ID, active)
@@ -141,10 +159,6 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		}
 		out = output{Body: "本轮未能完成排查，请稍后重试。"}
 	}
-	cipher, err := s.seal(out)
-	if err != nil {
-		return true, err
-	}
 	err = s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.check(tx, false); err != nil {
 			return err
@@ -155,6 +169,30 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		}
 		if st.SessionEpoch != t.SessionEpoch {
 			return ErrStale
+		}
+		var head turn
+		if err := lock(tx).Where("id=? AND status='running' AND execution_epoch=? AND lease_until>?", t.ID, t.ExecutionEpoch, s.now()).Take(&head).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrStale
+			}
+			return err
+		}
+		planned, err := s.plan(tx, t, &out, runErr != nil)
+		if errors.Is(err, duty.ErrDecision) {
+			reason := "invalid_decision"
+			if runErr != nil {
+				reason = "execution_failed"
+			} else {
+				runErr = ErrUnverified
+			}
+			return blockTurn(tx, t, reason)
+		}
+		if err != nil {
+			return err
+		}
+		cipher, err := s.seal(out)
+		if err != nil {
+			return err
 		}
 		r := tx.Model(&turn{}).Where("id=? AND status='running' AND execution_epoch=? AND lease_until>?", t.ID, t.ExecutionEpoch, s.now()).
 			Updates(map[string]any{"status": "committed", "result_cipher": cipher, "lease_until": 0, "failure_code": failure})
@@ -181,6 +219,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			if err := tx.Model(&st).Update("context_cipher", value).Error; err != nil {
 				return err
 			}
+		}
+		if planned {
+			return s.commitEvents(tx, t, &out)
 		}
 		return enqueue(tx, t)
 	})

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/duty"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
@@ -46,11 +47,16 @@ type Runtime interface {
 }
 
 type Config struct {
-	DB        *gorm.DB
-	Key       []byte
-	Binding   Binding
-	Runtime   Runtime
-	Knowledge *retrieval.Engine
+	// A pilot can be restricted to explicitly enabled groups. Otherwise
+	// a group without configuration has no default product or verified roster.
+	CorpID               string
+	ConfiguredGroupsOnly bool
+	ValidateDelivery     func(Delivery) error
+	DB                   *gorm.DB
+	Key                  []byte
+	Binding              Binding
+	Runtime              Runtime
+	Knowledge            *retrieval.Engine
 	// ProductDB uses live tenant publications. Products + Knowledge provide
 	// the self-contained alternative for isolated, reproducible replays.
 	ProductDB   *gorm.DB
@@ -167,9 +173,12 @@ type turn struct {
 func (turn) TableName() string { return "support_turns" }
 
 type task struct {
-	ID, TurnID, Kind, Target, Status string
-	AttemptNo, StartedMS             int64
-	MessageID                        string
+	ID, TurnID, Kind, Target, Status             string
+	AttemptNo, StartedMS                         int64
+	MessageID                                    string
+	BusinessDate, StaffJSON, Reason, FallbackFor string
+	WithReply                                    bool
+	DecisionRevision, ResolvedMS                 int64
 }
 
 func (task) TableName() string { return "support_delivery_tasks" }
@@ -181,10 +190,14 @@ type input struct {
 	Expiry  int64
 }
 type output struct {
-	Body     string
-	Next     *conversation
-	Snapshot string
-	Images   []PublishedImage
+	proofs    map[string]fact
+	Events    []duty.Event
+	Decisions []json.RawMessage `json:"-"`
+	Joint     bool
+	Body      string
+	Next      *conversation
+	Snapshot  string
+	Images    []PublishedImage
 }
 
 func (s *Service) seal(value any) (string, error) {

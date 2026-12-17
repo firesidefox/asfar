@@ -2,12 +2,19 @@ package aftersales
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/duty"
+	"github.com/Tencent/WeKnora/internal/aftersales/roster"
 	"gorm.io/gorm"
 )
 
 type Delivery struct {
+	ProductID string   `json:"product_id,omitempty"`
+	AtUserIDs []string `json:"atUserIds,omitempty"`
 	TurnID    string   `json:"turn_id"`
 	ChatID    string   `json:"chat_id"`
 	MessageID string   `json:"source_message_id"`
@@ -17,148 +24,356 @@ type Delivery struct {
 	Expiry    int64    `json:"-"`
 }
 type Confirmation struct {
-	Status    string
-	MessageID string
+	Status, MessageID, Reason string
 }
 type Sender func(context.Context, Delivery) Confirmation
 
-// Deliver claims one actual request. A missing response (even a crash after
-// sending) is never permission to send the request again.
-func (s *Service) Deliver(ctx context.Context, send Sender) (bool, error) {
-	if send == nil {
-		return false, ErrInput
+type attempt struct {
+	TaskID                                                       string
+	AttemptNo, DecisionRevision, StartedMS, HandedMS, FinishedMS int64
+	Status, Reason, StaffJSON, MessageID, LateStatus             string
+}
+
+func (attempt) TableName() string { return "support_delivery_attempts" }
+
+type dispatch struct {
+	task
+	turn turn
+	out  output
+	in   input
+}
+
+func (d *dispatch) match(tx *gorm.DB) *gorm.DB {
+	return tx.Model(&task{}).Where("id=? AND decision_revision=? AND attempt_no=? AND status=?", d.ID, d.DecisionRevision, d.AttemptNo, d.Status)
+}
+
+func (d *dispatch) attempt(tx *gorm.DB) *gorm.DB {
+	return tx.Model(&attempt{}).Where("task_id=? AND decision_revision=? AND attempt_no=?", d.ID, d.DecisionRevision, d.AttemptNo)
+}
+
+func changed(r *gorm.DB) error {
+	if r.Error != nil {
+		return r.Error
 	}
-	var job task
-	var t turn
-	var out output
-	var in input
-	var invalid bool
+	if r.RowsAffected != 1 {
+		return ErrStale
+	}
+	return nil
+}
+
+// Claim under the session lock. Reconciliation and abandoned sends never
+// obtain a second delivery right. A retry requires an explicit admin action.
+func (s *Service) claimDelivery(ctx context.Context) (dispatch, error) {
+	var d dispatch
 	b := s.cfg.Binding
 	err := s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.check(tx, false); err != nil {
 			return err
 		}
-		err := tx.Model(&task{}).Select("support_delivery_tasks.*").
-			Joins("JOIN support_turns t ON t.id=support_delivery_tasks.turn_id").
-			Where(`t.tenant_id=? AND t.channel_id=? AND t.bot_identity=? AND t.binding_revision=? AND t.status='committed'
-            AND (support_delivery_tasks.status='pending' OR (support_delivery_tasks.status='sending' AND started_ms<?))`,
+		err := tx.Table("support_delivery_tasks d").Select("d.*").Joins("JOIN support_turns t ON t.id=d.turn_id").
+			Where(`t.tenant_id=? AND t.channel_id=? AND t.bot_identity=? AND t.binding_revision=? AND
+    ((d.status='pending' AND t.status NOT IN ('cancelled','running','queued','ignored')) OR
+     d.status IN ('review_sent','review_failed') OR (d.status='sending' AND d.started_ms<?))`,
 				b.TenantID, b.ChannelID, "dingtalk:"+b.BotID, b.Revision, s.cfg.Clock().Add(-s.cfg.Timeout).UnixMilli()).
-			Order("t.created_ms,t.seq").Take(&job).Error
+			Order("t.created_ms,t.seq,d.kind,d.target").Take(&d.task).Error
 		if err != nil {
 			return err
 		}
-		if err := tx.Where("id=? AND status='committed'", job.TurnID).Take(&t).Error; err != nil {
+		if err := tx.Where("id=?", d.TurnID).Take(&d.turn).Error; err != nil {
 			return err
 		}
 		var st session
-		if err := lock(tx).Where("id=? AND session_epoch=? AND agent_id=?", t.StateID, t.SessionEpoch, b.AgentID).Take(&st).Error; err != nil {
+		if err := lock(tx).Where("id=? AND agent_id=?", d.turn.StateID, b.AgentID).Take(&st).Error; err != nil {
 			return err
 		}
-		if job.Status == "sending" {
+		if err := lock(tx).Where("id=?", d.TurnID).Take(&d.turn).Error; err != nil {
+			return err
+		}
+		if d.Status != "pending" {
 			return nil
-		} // abandoned attempt, reconcile as unknown
-		if s.read(t.InputCipher, &in) != nil || s.read(t.ResultCipher, &out) != nil {
-			invalid = true
-			r := tx.Model(&task{}).Where("id=? AND status='pending'", job.ID).Update("status", "blocked")
-			if r.Error != nil {
-				return r.Error
-			}
-			if r.RowsAffected != 1 {
-				return gorm.ErrRecordNotFound
-			}
-			return tx.Model(&turn{}).Where("id=? AND status='committed'", t.ID).Update("status", "blocked").Error
 		}
-		job.AttemptNo++
-		r := tx.Model(&task{}).Where("id=? AND status='pending'", job.ID).
-			Updates(map[string]any{"status": "sending", "attempt_no": job.AttemptNo, "started_ms": s.now()})
-		if r.Error != nil {
-			return r.Error
+		if d.turn.SessionEpoch != st.SessionEpoch || d.turn.Status == "cancelled" {
+			return ErrStale
 		}
-		if r.RowsAffected != 1 {
-			return gorm.ErrRecordNotFound
+		now := s.now()
+		if err := changed(d.match(tx).Updates(map[string]any{"status": "sending", "attempt_no": d.AttemptNo + 1, "started_ms": now, "reason": ""})); err != nil {
+			return err
 		}
-		return nil
+		d.AttemptNo++
+		if err := setMatters(tx, d.ID, "pending", "sending"); err != nil {
+			return err
+		}
+		return tx.Create(&attempt{TaskID: d.ID, AttemptNo: d.AttemptNo, StartedMS: now, DecisionRevision: d.DecisionRevision, Status: "sending"}).Error
 	})
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	return d, err
+}
+
+func setMatters(tx *gorm.DB, id, from, to string) error {
+	return tx.Model(&matter{}).Where("event_id=? AND status=?", id, from).Update("status", to).Error
+}
+
+func (s *Service) Deliver(ctx context.Context, send Sender) (bool, error) {
+	if send == nil {
+		return false, ErrInput
+	}
+	d, err := s.claimDelivery(ctx)
+	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrStale) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-
-	if invalid {
-		return true, ErrInput
+	if d.Status == "sending" {
+		// Timeout is not evidence that the provider rejected the request.
+		return true, s.finishDelivery(ctx, &d, Confirmation{Status: "unknown", Reason: "receipt_unknown"})
 	}
-	receipt := Confirmation{Status: "unknown"}
-	if job.Status == "pending" {
-		if err := s.check(s.cfg.DB.WithContext(ctx), false); err != nil {
-			return true, err
+	if d.Status != "pending" {
+		// Already handed out. A manual finding records history only; after
+		// /clear private input may already have been removed.
+		if s.read(d.turn.ResultCipher, &d.out) != nil {
+			d.out = output{}
 		}
-		var n int64
-		if err := s.cfg.DB.WithContext(ctx).Model(&turn{}).Where("id=? AND status='committed'", t.ID).Count(&n).Error; err != nil {
-			return true, err
-		}
-		var images [][]byte
-		for _, im := range out.Images {
-			if im.Expires.After(s.cfg.Clock()) {
-				images = append(images, im.Data)
+		return true, s.finishDelivery(ctx, &d, Confirmation{Status: strings.TrimPrefix(d.Status, "review_")})
+	}
+	d.Status = "sending"
+	if s.read(d.turn.InputCipher, &d.in) != nil || s.read(d.turn.ResultCipher, &d.out) != nil {
+		return true, errors.Join(ErrInput, s.finishDelivery(ctx, &d, blocked("invalid_input")))
+	}
+	msg, receipt, err := s.prepareDelivery(ctx, &d)
+	if err != nil {
+		return true, err
+	}
+	if receipt.Status == "" {
+		receipt = send(ctx, msg)
+		switch receipt.Status {
+		case "sent":
+			receipt.Reason = ""
+		case "failed":
+			receipt.Reason = "rejected"
+		case "blocked":
+			if receipt.Reason != "invalid_webhook" {
+				receipt.Reason = "message_limit"
 			}
-		}
-		switch {
-		case n == 0:
-			receipt.Status = "cancelled"
-		case out.Snapshot != "" && s.checkAgent(ctx) != nil:
-			receipt.Status = "blocked"
-		case len(images) != len(out.Images) || !s.accepts(ctx, out.Snapshot):
-			receipt.Status = "blocked"
-		case in.Expiry > 0 && in.Expiry <= s.now():
-			receipt.Status = "failed"
 		default:
-			receipt = send(ctx, Delivery{TurnID: t.ID, ChatID: t.ChatID, MessageID: t.SourceMessageID, Text: out.Body, Images: images, Webhook: in.Webhook, Expiry: in.Expiry})
-			if receipt.Status != "sent" && receipt.Status != "failed" {
-				receipt.Status = "unknown"
+			receipt = Confirmation{Status: "unknown", Reason: "receipt_unknown"}
+		}
+	}
+	return true, s.finishDelivery(ctx, &d, receipt)
+}
+
+func blocked(reason string) Confirmation { return Confirmation{Status: "blocked", Reason: reason} }
+
+// Read the original business day up to the first handoff. Thereafter the
+// saved recipients are frozen, but every member must still be eligible.
+func (s *Service) recipients(tx *gorm.DB, d *dispatch) (duty.Roster, error) {
+	t := d.turn
+	if d.StaffJSON == "" {
+		return roster.Resolve(tx, t.TenantID, t.ChannelID, t.ChatID, s.cfg.CorpID, d.Target, d.BusinessDate)
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(d.StaffJSON), &ids); err != nil {
+		return nil, err
+	}
+	if err := roster.CheckMembers(tx, t.TenantID, t.ChannelID, t.ChatID, ids); err != nil {
+		return nil, err
+	}
+	var rows duty.Roster
+	for _, id := range ids {
+		rows = append(rows, duty.Shift{StaffID: id, ProductID: d.Target, Date: d.BusinessDate, CorpID: s.cfg.CorpID, Enabled: true})
+	}
+	return rows, nil
+}
+
+func (d *dispatch) event(tx *gorm.DB) (duty.Event, error) {
+	var ids []string
+	if err := tx.Model(&matter{}).Where("event_id=? AND status='sending'", d.ID).Pluck("id", &ids).Error; err != nil {
+		return duty.Event{}, err
+	}
+	for _, e := range d.out.Events {
+		if e.EventID != d.ID || e.ProductID != d.Target || e.Date != d.BusinessDate {
+			continue
+		}
+		var keep []string
+		details := map[string]duty.Detail{}
+		for _, ref := range e.ConfirmRefs {
+			if slices.Contains(ids, ref) {
+				keep = append(keep, ref)
+				details[ref] = e.Details[ref]
+			}
+		}
+		if len(keep) != len(ids) || len(keep) == 0 {
+			break
+		}
+		e.ConfirmRefs, e.Details = keep, details
+		return e, nil
+	}
+	return duty.Event{}, duty.ErrDecision
+}
+
+func (s *Service) compose(tx *gorm.DB, d *dispatch, short bool) (Delivery, error) {
+	t := d.turn
+	msg := Delivery{TurnID: t.ID, ChatID: t.ChatID, MessageID: t.SourceMessageID, Webhook: d.in.Webhook, Expiry: d.in.Expiry}
+	var lines []string
+	if d.WithReply {
+		if d.out.Body != "" {
+			lines = append(lines, strings.ReplaceAll(d.out.Body, "@", "＠"))
+		}
+		for _, im := range d.out.Images {
+			msg.Images = append(msg.Images, im.Data)
+		}
+	}
+	if d.FallbackFor != "" {
+		lines = append(lines, strings.ToUpper(d.FallbackFor)+" 暂未完成研发通知。")
+	}
+	if d.Kind == "escalation" {
+		e, err := d.event(tx)
+		if err != nil {
+			return msg, err
+		}
+		if short {
+			for ref, item := range e.Details {
+				item.Checked = nil
+				e.Details[ref] = item
+			}
+		}
+		rows, err := s.recipients(tx, d)
+		if err != nil {
+			return msg, err
+		}
+		notice, err := e.Notification(rows)
+		if err != nil {
+			return msg, err
+		}
+		msg.ProductID, msg.AtUserIDs = e.ProductID, notice.UserIDs
+		lines = append(lines, notice.Text)
+	}
+	if s.cfg.CorpID != "" {
+		group, err := s.group(tx, t.ChatID)
+		if err != nil {
+			return msg, err
+		}
+		if group.Footer != "" {
+			lines = append(lines, strings.ReplaceAll(group.Footer, "@", "＠"))
+		}
+	}
+	msg.Text = strings.Join(lines, "\n\n")
+	return msg, nil
+}
+
+func (s *Service) validOutput(ctx context.Context, d *dispatch) bool {
+	if d.out.Snapshot != "" && s.checkAgent(ctx) != nil || !s.accepts(ctx, d.out.Snapshot) {
+		return false
+	}
+	if d.WithReply {
+		for _, im := range d.out.Images {
+			if !im.Expires.After(s.cfg.Clock()) {
+				return false
 			}
 		}
 	}
-	err = s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var st session
-		if err := lock(tx).Where("id=?", t.StateID).Take(&st).Error; err != nil {
-			return err
+	return true
+}
+
+// Validation may take time. Compare the final rendered message and members
+// under the channel lock, retry preparation if a shift changed, then mark
+// the external handoff. No network call is made inside a database transaction.
+func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, Confirmation, error) {
+	db := s.cfg.DB.WithContext(ctx)
+	var msg Delivery
+	if d.in.Expiry > 0 && d.in.Expiry <= s.now() {
+		return msg, Confirmation{Status: "failed", Reason: "expired"}, nil
+	}
+	for range 3 {
+		var err error
+		msg, err = s.compose(db, d, false)
+		short := false
+		if err == nil && s.cfg.ValidateDelivery != nil && s.cfg.ValidateDelivery(msg) != nil {
+			short = true
+			msg, err = s.compose(db, d, true)
+			if err == nil && s.cfg.ValidateDelivery(msg) != nil {
+				return msg, blocked("message_limit"), nil
+			}
 		}
-		r := tx.Model(&task{}).Where("id=? AND status='sending' AND attempt_no=?", job.ID, job.AttemptNo).
-			Updates(map[string]any{"status": receipt.Status, "message_id": receipt.MessageID})
-		if r.Error != nil {
-			return r.Error
+		if err != nil {
+			switch {
+			case errors.Is(err, roster.ErrGroup):
+				return msg, blocked("inactive_group"), nil
+			case errors.Is(err, duty.ErrRoster):
+				return msg, blocked("roster_unavailable"), nil
+			case errors.Is(err, duty.ErrDecision):
+				return msg, blocked("invalid_decision"), nil
+			}
+			return msg, Confirmation{}, err
 		}
-		if r.RowsAffected != 1 {
-			return ErrStale
+		if !s.validOutput(ctx, d) {
+			return msg, blocked("publication_changed"), nil
 		}
-		// Clearing/stopping in flight never erases the actual receipt or
-		// restores an obsolete question, even if the channel accepted it.
-		if st.SessionEpoch != t.SessionEpoch {
-			return nil
-		}
-		r = tx.Model(&turn{}).Where("id=? AND status='committed'", t.ID).
-			Updates(map[string]any{"status": receipt.Status, "input_cipher": "", "result_cipher": ""})
-		if r.Error != nil {
-			return r.Error
-		}
-		if r.RowsAffected != 1 || out.Next == nil || receipt.Status != "sent" {
-			return nil
-		}
-		if err := s.check(tx, false); err != nil {
-			if errors.Is(err, ErrBinding) {
+		changedRoster := false
+		alreadyAccepted := false
+		err = db.Transaction(func(tx *gorm.DB) error {
+			if err := s.check(tx, false); err != nil {
+				return err
+			}
+			var st session
+			if err := lock(tx).Where("id=?", d.turn.StateID).Take(&st).Error; err != nil {
+				return err
+			}
+			var current turn
+			if err := lock(tx).Where("id=?", d.TurnID).Take(&current).Error; err != nil {
+				return err
+			}
+			if st.SessionEpoch != current.SessionEpoch || current.Status == "cancelled" {
+				return ErrStale
+			}
+			var row task
+			if err := lock(d.match(tx)).Take(&row).Error; err != nil {
+				return err
+			}
+			// Approval and actual handoff are separate transactions. A late
+			// acceptance of the first request invalidates a queued retry.
+			if d.AttemptNo > 1 {
+				var accepted int64
+				if err := tx.Model(&attempt{}).Where("task_id=? AND attempt_no<? AND (status='sent' OR late_status='sent')", d.ID, d.AttemptNo).Count(&accepted).Error; err != nil {
+					return err
+				}
+				if accepted > 0 {
+					alreadyAccepted = true
+					return nil
+				}
+			}
+			latest, err := s.compose(tx, d, short)
+			if errors.Is(err, duty.ErrRoster) || errors.Is(err, roster.ErrGroup) {
+				changedRoster = true
 				return nil
 			}
-			return err
+			if err != nil {
+				return err
+			}
+			if latest.Text != msg.Text || !slices.Equal(latest.AtUserIDs, msg.AtUserIDs) {
+				changedRoster = true
+				return nil
+			}
+			if len(msg.AtUserIDs) > 0 {
+				encoded, _ := json.Marshal(msg.AtUserIDs)
+				d.StaffJSON = string(encoded)
+				if err := changed(d.match(tx).Update("staff_json", d.StaffJSON)); err != nil {
+					return err
+				}
+			}
+			return changed(d.attempt(tx).Where("status='sending' AND handed_ms=0").Updates(map[string]any{"handed_ms": s.now(), "staff_json": d.StaffJSON}))
+		})
+		if errors.Is(err, ErrStale) || errors.Is(err, ErrBinding) || errors.Is(err, gorm.ErrRecordNotFound) {
+			return msg, Confirmation{Status: "cancelled", Reason: "cancelled"}, nil
 		}
-		out.Next.ReplyID = receipt.MessageID
-		out.Next.AskedAt = s.now()
-		cipher, err := s.seal(out.Next)
 		if err != nil {
-			return err
+			return msg, Confirmation{}, err
 		}
-		return tx.Model(&st).Update("context_cipher", cipher).Error
-	})
-	return true, err
+		if alreadyAccepted {
+			return msg, blocked("conflicting_receipt"), nil
+		}
+		if !changedRoster {
+			return msg, Confirmation{}, nil
+		}
+	}
+	return msg, blocked("roster_unavailable"), nil
 }

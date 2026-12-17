@@ -52,6 +52,16 @@ type Session struct {
 }
 
 func NewSession(caseID string, known []Registration) (*Session, error) {
+	return restore(caseID, known, false)
+}
+
+// Restore is only for rows read under the platform's lock on a running
+// turn. Only registrations of that exact execution may retain their mode.
+func Restore(caseID string, known []Registration) (*Session, error) {
+	return restore(caseID, known, true)
+}
+
+func restore(caseID string, known []Registration, current bool) (*Session, error) {
 	if strings.TrimSpace(caseID) == "" {
 		return nil, ErrRequest
 	}
@@ -62,7 +72,9 @@ func NewSession(caseID string, known []Registration) (*Session, error) {
 			return nil, ErrRequest
 		}
 		seen[m.MatterRef] = true
-		m.Mode = "existing"
+		if !current || m.Mode != "registered" {
+			m.Mode = "existing"
+		}
 		s.matters = append(s.matters, m)
 	}
 	return s, nil

@@ -22,6 +22,8 @@ import (
 // One short-lived loopback endpoint per SDK execution. The caller cannot set
 // a tenant, channel, knowledge base, publication group or original question.
 type turnTools struct {
+	caseID        string
+	renew         bool
 	imageText     map[string]string
 	wiki          map[wikiGrant]bool
 	site          business.Observations
@@ -63,6 +65,9 @@ func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func()
 	catalog.AddTool(mcp.NewTool("list_products", readOnly, mcp.WithDescription("列出已启用的售后产品及别名")), tools.call)
 	catalog.AddTool(mcp.NewTool("get_product", readOnly, mcp.WithDescription("核对一个产品 ID"), product), tools.call)
 	tools.registerProducts(catalog, readOnly, product)
+	if tools.service.cfg.CorpID != "" {
+		tools.registerEscalation(catalog, product)
+	}
 	handler := server.NewStreamableHTTPServer(catalog, server.WithStateLess(true))
 	srv := &http.Server{
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 10 * time.Second,
@@ -111,6 +116,8 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 	engine := s.cfg.Knowledge
 	product := req.GetString("product_id", "")
 	switch req.Params.Name {
+	case "escalate":
+		return tools.escalate(ctx, req)
 	case "list_products":
 		return toolJSON(s.products())
 	case "get_product":

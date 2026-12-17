@@ -3,6 +3,7 @@ package aftersales
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,9 +22,44 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	m := in.Message
 	next := conversation{CaseID: uuid.NewString(), Original: m.Text, Snapshot: s.cfg.Snapshot, Revision: t.BindingRevision, Instance: s.instance}
 	p := modelInput{Message: m.Text, MessageRef: t.ID, Site: catalog.Observe(s.cfg.Products, m.Text, t.ID, m.CreatedAt)}
+	defaults := s.cfg.Groups[t.ChatID]
+	renew := false
+	if s.cfg.CorpID != "" {
+		g, err := s.group(s.cfg.DB.WithContext(ctx), t.ChatID)
+		if err != nil {
+			return output{}, err
+		}
+		defaults = g.DefaultProducts
+		if prior.CaseID != "" && prior.Revision == t.BindingRevision && (!m.Quoted || m.ReplyToBot && m.QuotedID != "" && m.QuotedID == prior.ReplyID) && len(m.Images) == 0 {
+			text := strings.TrimSpace(m.Text)
+			renew = renewRequest.MatchString(text)
+			query := statusQuery.FindStringSubmatch(text)
+			if query != nil || renew || text == prior.Original {
+				regs, err := registrations(s.cfg.DB.WithContext(ctx), t, prior.CaseID)
+				if err != nil {
+					return output{}, err
+				}
+				if query != nil && query[1] != "" {
+					for i := len(regs) - 1; i >= 0; i-- {
+						if !strings.EqualFold(regs[i].ProductID, query[1]) {
+							regs = slices.Delete(regs, i, i+1)
+						}
+					}
+				}
+				if query != nil || len(regs) > 0 && text == prior.Original && !renew {
+					return output{Body: progress(regs), Snapshot: s.cfg.Snapshot}, nil
+				}
+				if renew && len(regs) > 0 && prior.Snapshot == s.cfg.Snapshot {
+					p.Matters = regs
+					next.CaseID = prior.CaseID
+					p.Site = prior.Site.Merge(p.Site)
+				}
+			}
+		}
+	}
 	if s.cfg.Knowledge != nil || len(s.cfg.Products) > 0 {
 		p.Products = s.products()
-		for _, id := range s.cfg.Groups[t.ChatID] {
+		for _, id := range defaults {
 			for _, product := range p.Products {
 				if id == product.ID {
 					p.Defaults = append(p.Defaults, id)
@@ -146,7 +182,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if err := s.current(ctx, t); err != nil {
 		return output{}, err
 	}
-	tools := turnTools{imageText: imageText, site: next.Site, answers: next.Facts, previousUsage: p.PreviousUsage, facts: make(map[string]fact), service: s, turn: t, question: next.Original, evidence: make(map[string]citation)}
+	tools := turnTools{caseID: next.CaseID, renew: renew, imageText: imageText, site: next.Site, answers: next.Facts, previousUsage: p.PreviousUsage, facts: make(map[string]fact), service: s, turn: t, question: next.Original, evidence: make(map[string]citation)}
 	closeTools, err := tools.start(ctx, &request)
 	if err != nil {
 		return output{}, err
@@ -159,7 +195,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if err := res.Validate(); err != nil {
 		return output{}, err
 	}
-	if len(res.Escalations) > 0 || len(res.Images) > 4 {
+	if len(res.Escalations) > 0 && s.cfg.CorpID == "" || len(res.Images) > 4 {
 		return output{}, ErrUnverified
 	}
 	var lines []string
@@ -242,7 +278,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if len(p.Missing) == 0 && !tools.called && !suppressed && next.Question != nil {
 		next.ThreadID = res.ThreadID
 	}
-	out := output{Body: strings.Join(lines, "\n"), Next: &next, Snapshot: s.cfg.Snapshot}
+	out := output{Body: strings.Join(lines, "\n"), Next: &next, Snapshot: s.cfg.Snapshot, Decisions: res.Escalations, proofs: maps.Clone(tools.facts), Joint: len(reported) > 0}
+	if s.cfg.CorpID != "" && unsupportedNotice.MatchString(out.Body) {
+		return output{}, ErrUnverified
+	}
 	if next.Question == nil && len(p.Missing) == 0 && len(res.Images) == 0 && len(used) > 0 && !suppressed && len(tools.facts) == 0 {
 		next.LastGuidance = out.Body
 		next.AcceptedSeq = t.Seq

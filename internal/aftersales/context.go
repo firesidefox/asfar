@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/duty"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
@@ -33,6 +34,7 @@ type previousCase struct {
 }
 
 type modelInput struct {
+	Matters       []duty.Registration     `json:"existing_matters,omitempty"`
 	PreviousUsage string                  `json:"previously_verified_usage,omitempty"`
 	Site          catalog.Observations    `json:"observations,omitempty"`
 	Message       string                  `json:"message"`

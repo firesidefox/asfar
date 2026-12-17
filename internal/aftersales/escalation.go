@@ -1,0 +1,343 @@
+package aftersales
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/duty"
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+	"gorm.io/gorm"
+)
+
+// Task IDs double as escalation event IDs. A registered event has no
+// delivery rights until the model's decision and turn commit together.
+type matter struct {
+	ID, EventID, CaseID, ObjectRef    string
+	ExecutionEpoch                    int64
+	Status, Supersedes, RequestCipher string
+	DecisionCipher                    string
+}
+
+func (matter) TableName() string { return "support_matters" }
+
+func registrations(tx *gorm.DB, t turn, caseID string) ([]duty.Registration, error) {
+	var regs []duty.Registration
+	err := tx.Table("support_matters m").Select(`m.id AS matter_ref,m.event_id,m.case_id,m.object_ref,d.target AS product_id,d.business_date AS date,
+ CASE WHEN d.resolved_ms>0 AND m.status='sent' THEN 'resolved' ELSE m.status END AS status,
+ CASE WHEN d.turn_id=? AND m.execution_epoch=? AND m.status='registered' THEN 'registered' ELSE 'existing' END AS mode`, t.ID, t.ExecutionEpoch).
+		Joins("JOIN support_delivery_tasks d ON d.id=m.event_id JOIN support_turns t ON t.id=d.turn_id").
+		Where("t.state_id=? AND t.session_epoch=? AND t.binding_revision=? AND m.case_id=? AND m.execution_epoch=d.decision_revision AND m.status <> 'superseded' AND d.status <> 'reopened'", t.StateID, t.SessionEpoch, t.BindingRevision, caseID).
+		Order("t.seq,d.target,m.id").Scan(&regs).Error
+	return regs, err
+}
+
+func (tools *turnTools) registerEscalation(srv *server.MCPServer, product mcp.ToolOption) {
+	srv.AddTool(mcp.NewTool("escalate", product, mcp.WithDescription("仅登记一个待查事项或查询原单。不会发信。提交终态时逐项确认或取消 registered，existing 只查状态。"),
+		mcp.WithDestructiveHintAnnotation(false), mcp.WithOpenWorldHintAnnotation(false), mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithString("reason"), mcp.WithString("summary"), mcp.WithArray("checked", mcp.WithStringItems()), mcp.WithArray("pending", mcp.WithStringItems()),
+		mcp.WithString("object_ref"), mcp.WithString("matter_ref")), tools.call)
+}
+
+func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	s, t := tools.service, tools.turn
+	raw, err := json.Marshal(req.GetArguments())
+	var r duty.Request
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err != nil || len(raw) > 8192 || dec.Decode(&r) != nil || s.cfg.CorpID == "" {
+		return mcp.NewToolResultError("登记字段无效"), nil
+	}
+	if _, ok := catalog.Find(s.cfg.Products, r.ProductID); !ok {
+		return mcp.NewToolResultError("责任产品未启用"), nil
+	}
+	// Different release roles of one device must not create different matters.
+	objects := map[string]bool{}
+	for _, o := range tools.site {
+		if o.ProductID == r.ProductID && o.Source != "" {
+			objects[o.ObjectRef] = true
+		}
+	}
+	if r.ObjectRef == "" && len(objects) == 1 {
+		for id := range objects {
+			r.ObjectRef = id
+		}
+	}
+	if r.MatterRef == "" && !objects[r.ObjectRef] {
+		return mcp.NewToolResultError("请核实责任产品和设备后再登记"), nil
+	}
+	r.Reason, r.Summary = privacy.Text(r.Reason), privacy.Text(r.Summary)
+	for _, list := range [][]string{r.Checked, r.Pending} {
+		for i := range list {
+			list[i] = privacy.Text(list[i])
+		}
+	}
+	var reg duty.Registration
+	err = s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.check(tx, false); err != nil {
+			return err
+		}
+		var st session
+		if err := lock(tx).Where("id=? AND session_epoch=?", t.StateID, t.SessionEpoch).Take(&st).Error; err != nil {
+			return err
+		}
+		var live turn
+		if err := lock(tx).Where("id=? AND status='running' AND execution_epoch=? AND lease_until>?", t.ID, t.ExecutionEpoch, s.now()).Take(&live).Error; err != nil {
+			return err
+		}
+		regs, err := registrations(tx, t, tools.caseID)
+		if err != nil {
+			return err
+		}
+		var old string
+		if tools.renew && r.MatterRef != "" {
+			for i, m := range regs {
+				if m.Mode == "existing" && m.ProductID == r.ProductID && m.MatterRef == r.MatterRef &&
+					(m.Status == "failed" || m.Status == "sent" || m.Status == "resolved" || m.Status == "cancelled") && (r.ObjectRef == "" || m.ObjectRef == r.ObjectRef) {
+					old = m.MatterRef
+					r.MatterRef, r.ObjectRef = "", m.ObjectRef
+					regs = slices.Delete(regs, i, i+1)
+					break
+				}
+			}
+		}
+		active, err := duty.Restore(tools.caseID, regs)
+		if err != nil {
+			return err
+		}
+		reg, err = active.Register(r, s.cfg.Clock())
+		if err != nil {
+			return err
+		}
+		if reg.Mode == "existing" {
+			return nil
+		}
+		newEvent := true
+		for _, m := range regs {
+			if m.MatterRef == reg.MatterRef {
+				return nil
+			}
+			if m.EventID == reg.EventID {
+				newEvent = false
+			}
+		}
+		if newEvent {
+			job := task{ID: reg.EventID, TurnID: t.ID, Kind: "escalation", Target: r.ProductID, Status: "registered", BusinessDate: reg.Date, DecisionRevision: t.ExecutionEpoch}
+			var original task
+			if err := tx.Where("turn_id=? AND kind='escalation' AND target=? AND status='reopened' AND attempt_no=0", t.ID, r.ProductID).Limit(1).Find(&original).Error; err != nil {
+				return err
+			}
+			if original.ID != "" {
+				// Keep the first registration day, never the old decisions.
+				reg.EventID, reg.Date = original.ID, original.BusinessDate
+				if err := changed(tx.Model(&original).Where("status='reopened'").Updates(map[string]any{"status": "registered", "decision_revision": t.ExecutionEpoch, "reason": ""})); err != nil {
+					return err
+				}
+			} else if err := tx.Create(&job).Error; err != nil {
+				return err
+			}
+		}
+		cipher, err := s.seal(r)
+		if err != nil {
+			return err
+		}
+		return tx.Create(&matter{ID: reg.MatterRef, CaseID: reg.CaseID, EventID: reg.EventID, ObjectRef: reg.ObjectRef, ExecutionEpoch: t.ExecutionEpoch, Status: "registered", Supersedes: old, RequestCipher: cipher}).Error
+	})
+	if err != nil {
+		return mcp.NewToolResultError("登记失败，请核实产品、设备或原事项"), nil
+	}
+	return toolJSON(reg)
+}
+
+// Only the server may add a verified technical conclusion to a handoff.
+func (tools *turnTools) validateDetails(events []duty.Event, regs []duty.Registration) error {
+	objects := make(map[string]string, len(regs))
+	for _, m := range regs {
+		objects[m.MatterRef] = m.ObjectRef
+	}
+	for _, e := range events {
+		for ref, d := range e.Details {
+			if d.VerificationRefs == nil {
+				return duty.ErrDecision
+			}
+			for i, list := range [][]string{{d.Summary}, d.Checked, d.Pending} {
+				for _, v := range list {
+					// A request to verify compatibility is allowed in the list
+					// of open questions. Any accompanying assertion still fails.
+					check := v
+					if i == 2 {
+						check = pendingQuestion.ReplaceAllString(v, "")
+					}
+					if len(v) > 4096 || v != privacy.Text(v) || claimText.MatchString(check) || unsupportedNotice.MatchString(v) {
+						return duty.ErrDecision
+					}
+				}
+			}
+			for _, id := range d.VerificationRefs {
+				f, ok := tools.facts[id]
+				object := objects[ref]
+				match := f.ProductID == e.ProductID && f.ObjectRef == object || f.RelatedProductID == e.ProductID && f.RelatedObjectRef == object
+				if !ok || f.Outcome != "verified" || object == "" || !match {
+					return duty.ErrDecision
+				}
+				line, err := tools.renderFact(codex.AnswerItem{VerificationRef: id, Outcome: f.Outcome, Result: f.Result, Conditions: f.Conditions})
+				if err != nil {
+					return err
+				}
+				d.Summary += "。" + line
+			}
+			e.Details[ref] = d
+		}
+		for ref, v := range e.CancelReasons {
+			e.CancelReasons[ref] = privacy.Text(v)
+		}
+	}
+	return nil
+}
+
+var pendingQuestion = regexp.MustCompile(`(?:是否|能否)(?:支持|兼容|适配|可用|登录|修复)`)
+var unsupportedNotice = regexp.MustCompile(`已(经)?(通知|转交|转研|联系|提及|发送给)|已@|@所有人|@全体`)
+var renewRequest = regexp.MustCompile(`(再次|重新|再一次)(申请)?(升级|转研|通知研发|联系研发)`)
+var statusQuery = regexp.MustCompile(`(?i)^(?:请问\s*)?(?:([a-z0-9_-]+)\s*(?:的)?(?:问题)?)?(?:研发)?(?:通知了吗|已通知了吗|通知了没|通知研发了吗|转研发了吗|转研了吗|转研进度|转研状态|进度如何|处理进度|帮我再看看|再看看|再通知一下|补发|申请补发|再发给研发)[？?。！!]?$`)
+
+func progress(regs []duty.Registration) string {
+	if len(regs) == 0 {
+		return "当前问题没有可查询的转研记录。"
+	}
+	var result []string
+	states := map[string]string{"pending": "等待发送", "sending": "发送中", "failed": "发送失败，需管理员核实后批准补发", "unknown": "渠道回执未知，正在等待核查", "sent": "钉钉已受理，尚未登记解决", "resolved": "已登记解决", "blocked": "未完成通知，需管理员核查", "cancelled": "已取消", "registered": "已登记，尚未发送"}
+	for _, m := range regs {
+		state := states[m.Status]
+		if state == "" {
+			state = "待核查"
+		}
+		result = append(result, fmt.Sprintf("%s %s · %s〔%s〕", strings.ToUpper(m.ProductID), m.ObjectRef, state, m.EventID))
+	}
+	return strings.Join(result, "\n")
+}
+
+// The caller holds both the session and turn row locks. This check includes
+// registrations arriving between SDK completion and the database commit.
+func (s *Service) plan(tx *gorm.DB, t turn, out *output, failed bool) (bool, error) {
+	if t.ExecutionEpoch > 1 {
+		var n int64
+		if err := tx.Model(&task{}).Where("turn_id=? AND status='reopened'", t.ID).Count(&n).Error; err != nil {
+			return false, err
+		}
+		if n > 0 {
+			if failed {
+				return false, duty.ErrDecision
+			}
+			if err := tx.Model(&task{}).Where("turn_id=? AND status='reopened'", t.ID).Updates(map[string]any{"status": "cancelled", "reason": "cancelled"}).Error; err != nil {
+				return false, err
+			}
+		}
+	}
+	var count int64
+	if err := tx.Model(&task{}).Where("turn_id=? AND status='registered'", t.ID).Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count == 0 && len(out.Decisions) == 0 {
+		return false, nil
+	}
+	if failed || out.Next == nil || count == 0 {
+		return false, duty.ErrDecision
+	}
+	regs, err := registrations(tx, t, out.Next.CaseID)
+	if err != nil {
+		return false, err
+	}
+	session, err := duty.Restore(out.Next.CaseID, regs)
+	if err != nil {
+		return false, err
+	}
+	events, err := session.Decide(out.Decisions)
+	if err != nil || len(events) != int(count) {
+		return false, duty.ErrDecision
+	}
+	if err = (&turnTools{facts: out.proofs}).validateDetails(events, regs); err != nil {
+		return false, err
+	}
+	if out.Body == "" && !slices.ContainsFunc(events, func(e duty.Event) bool { return e.Status == "pending" }) {
+		out.Body = "本轮已取消转研，未通知研发。"
+	}
+	out.Events = events
+	return true, nil
+}
+
+func (s *Service) commitEvents(tx *gorm.DB, t turn, out *output) error {
+	attached := false
+	for _, e := range out.Events {
+		withReply := !attached && e.Status == "pending" && out.Body != ""
+		attached = attached || withReply
+		r := tx.Model(&task{}).Where("turn_id=? AND id=? AND status='registered' AND decision_revision=?", t.ID, e.EventID, t.ExecutionEpoch).Updates(map[string]any{"status": e.Status, "with_reply": withReply})
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected != 1 {
+			return ErrStale
+		}
+		for _, ref := range append(slices.Clone(e.ConfirmRefs), e.CancelRefs...) {
+			state := "cancelled"
+			if _, ok := e.Details[ref]; ok {
+				state = "pending"
+			}
+			var m matter
+			if err := tx.Where("event_id=? AND id=? AND status='registered'", e.EventID, ref).Take(&m).Error; err != nil {
+				return err
+			}
+			if state == "pending" && m.Supersedes != "" {
+				// Never replace an unknown, queued or in-flight attempt.
+				r := tx.Model(&matter{}).Where("id=? AND case_id=? AND status IN ('sent','failed','cancelled')", m.Supersedes, m.CaseID).Update("status", "superseded")
+				if r.Error != nil {
+					return r.Error
+				}
+				if r.RowsAffected != 1 {
+					return ErrStale
+				}
+			}
+			// The turn payload is discarded after acceptance. Keep the
+			// per-matter decision separately, including the cancellation reason.
+			material, err := s.seal(struct {
+				Detail       duty.Detail
+				Cancellation string
+			}{e.Details[ref], e.CancelReasons[ref]})
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&m).Updates(map[string]any{"status": state, "decision_cipher": material}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	if !attached && out.Body != "" {
+		return enqueue(tx, t)
+	}
+	return nil
+}
+
+func blockTurn(tx *gorm.DB, t turn, reason string) error {
+	q := tx.Model(&task{}).Where("turn_id=? AND status='registered'", t.ID)
+	if err := tx.Model(&matter{}).Where("event_id IN (?) AND status='registered'", q.Select("id")).Update("status", "blocked").Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&task{}).Where("turn_id=? AND status IN ('registered','reopened')", t.ID).Updates(map[string]any{"status": "blocked", "reason": reason, "decision_revision": t.ExecutionEpoch}).Error; err != nil {
+		return err
+	}
+	r := tx.Model(&turn{}).Where("id=? AND execution_epoch=? AND status='running'", t.ID, t.ExecutionEpoch).Updates(map[string]any{"status": "blocked", "failure_code": reason, "lease_until": 0})
+	if r.Error != nil {
+		return r.Error
+	}
+	if r.RowsAffected != 1 {
+		return ErrStale
+	}
+	return nil
+}

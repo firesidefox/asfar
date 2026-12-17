@@ -7,6 +7,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/aftersales/roster"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -45,6 +46,14 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 	err = s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.check(tx, true); err != nil {
 			return err
+		}
+		if s.cfg.CorpID != "" {
+			if _, err := s.group(tx, m.ChatID); err != nil {
+				if errors.Is(err, roster.ErrGroup) {
+					return ErrInput
+				}
+				return err
+			}
 		}
 		key := session{TenantID: b.TenantID, Platform: "dingtalk", ChannelID: b.ChannelID, ChatID: m.ChatID, UserID: m.UserID, AgentID: b.AgentID}
 		initial := key
@@ -148,6 +157,15 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 	return receipt, nil
 }
 
+func (s *Service) group(tx *gorm.DB, chatID string) (roster.Group, error) {
+	b := s.cfg.Binding
+	group, err := roster.GroupFor(tx, b.TenantID, b.ChannelID, chatID)
+	if !s.cfg.ConfiguredGroupsOnly && errors.Is(err, roster.ErrUnconfigured) {
+		return roster.Group{ChatID: chatID, Enabled: true}, nil
+	}
+	return group, err
+}
+
 // The native session gives IM administration a stable mapping. Runtime
 // threads and customer attachments never become native QA history.
 func createSession(tx *gorm.DB, st *session) error {
@@ -186,7 +204,14 @@ func (s *Service) cancel(tx *gorm.DB, st *session, at int64, clear bool) (string
 		}
 		return q
 	}
-	if err := tx.Model(&task{}).Where("turn_id IN (?) AND status='pending'", affected().Select("id")).Update("status", "cancelled").Error; err != nil {
+	events := tx.Model(&task{}).Select("id").Where("turn_id IN (?)", affected().Select("id"))
+	if err := tx.Model(&matter{}).Where("event_id IN (?)", events).Updates(map[string]any{"request_cipher": "", "decision_cipher": ""}).Error; err != nil {
+		return "", err
+	}
+	if err := tx.Model(&matter{}).Where("event_id IN (?) AND status IN ('registered','pending','failed','blocked')", events).Update("status", "cancelled").Error; err != nil {
+		return "", err
+	}
+	if err := tx.Model(&task{}).Where("turn_id IN (?) AND status IN ('pending','registered','reopened','failed','blocked')", affected().Select("id")).Updates(map[string]any{"status": "cancelled", "reason": "cancelled"}).Error; err != nil {
 		return "", err
 	}
 	if err := affected().Where("status IN ('queued','running','committed')").Update("status", "cancelled").Error; err != nil {
@@ -201,5 +226,5 @@ func enqueue(tx *gorm.DB, t turn) error {
 	if t.Kind == "control" {
 		kind = "control"
 	}
-	return tx.Create(&task{ID: uuid.NewString(), TurnID: t.ID, Kind: kind, Target: "ordinary", Status: "pending"}).Error
+	return tx.Create(&task{ID: uuid.NewString(), TurnID: t.ID, Kind: kind, Target: "ordinary", Status: "pending", WithReply: true, DecisionRevision: t.ExecutionEpoch}).Error
 }

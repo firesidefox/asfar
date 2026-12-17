@@ -14,8 +14,10 @@ import (
 	"go.uber.org/dig"
 	"gorm.io/gorm"
 
+	"github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/center"
 	"github.com/Tencent/WeKnora/internal/aftersales/publication"
+	"github.com/Tencent/WeKnora/internal/aftersales/roster"
 	"github.com/Tencent/WeKnora/internal/agent/operations"
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/config"
@@ -269,7 +271,10 @@ func NewRouter(params RouterParams) *gin.Engine {
 		// Product administration uses the tenant's existing staff session.
 		// API keys have no route policy here and cannot publish resources.
 		if params.DB != nil {
-			products := v1.Group("/support/products", rbacGuards.Admin())
+			support := v1.Group("/support", rbacGuards.Admin())
+			roster.Register(support, params.DB)
+			aftersales.RegisterDeliveries(support, params.DB)
+			products := support.Group("/products")
 			center.Register(products, params.DB)
 			publication.Register(products, params.DB)
 		}
