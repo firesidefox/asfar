@@ -1,0 +1,169 @@
+package catalog
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Only bind an explicit version immediately attached to a recognized name
+// or a concrete reply to a version question. Do not route by substring,
+// infer a build from a menu, or promote a planned upgrade to current.
+var versionPhrase = regexp.MustCompile(`(?i)^[\s,，、:：]*(主机|备机)?[\s]*(?:的|是|为)?[\s]*(升级前|原来|之前|当前|现在|现场|目标|计划升级到|计划升到|拟升级到|升级到|升级后)?[\s]*(?:版本号?|版)?[\s:：]*(?:是|为)?[\s]*v?([0-9]+(?:\.[0-9]+){0,5}\.(?:[0-9]+|x))`)
+
+func asciiWord(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_'
+}
+
+var prefixRole = regexp.MustCompile(`(目标|计划升级到|计划升到|拟升级到|升级到|升级前|原来|之前)\s*$`)
+var buildPhrase = regexp.MustCompile(`(?i)^\s*(?:构建号?|build)\s*[:：]?\s*([a-z0-9][a-z0-9._+-]*)`)
+
+func observedRole(phrase string) string {
+	switch phrase {
+	case "升级前", "原来", "之前":
+		return "previous"
+	case "目标", "计划升级到", "计划升到", "拟升级到", "升级到":
+		return "target"
+	default:
+		return "current"
+	}
+}
+
+func Observe(products []Product, text, src string, at int64) Observations {
+	aliases := map[string]string{}
+	var names []string
+	for _, p := range products {
+		if !p.Enabled {
+			continue
+		}
+		for _, raw := range append([]string{p.ID, p.Name}, p.Aliases...) {
+			name := strings.ToLower(strings.TrimSpace(raw))
+			if name == "" {
+				continue
+			}
+			if old, ok := aliases[name]; ok {
+				if old != p.ID {
+					aliases[name] = ""
+				}
+			} else {
+				names = append(names, name)
+				aliases[name] = p.ID
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
+	for i, n := range names {
+		names[i] = regexp.QuoteMeta(n)
+	}
+	tokens := regexp.MustCompile("(?i)"+strings.Join(names, "|")).FindAllStringIndex(text, -1)
+	var out Observations
+	for i, pos := range tokens {
+		a, b := pos[0], pos[1]
+		name := strings.ToLower(text[a:b])
+		id := aliases[name]
+		if id == "" || a > 0 && asciiWord(text[a-1]) && asciiWord(text[a]) || b < len(text) && asciiWord(text[b]) && asciiWord(text[b-1]) {
+			continue
+		}
+		tail := text[b:]
+		if i+1 < len(tokens) {
+			tail = text[b:tokens[i+1][0]]
+		}
+		found := false
+		ref := id + "-1"
+		for {
+			parts := versionPhrase.FindStringSubmatch(tail)
+			if parts == nil {
+				break
+			}
+			tail = tail[len(parts[0]):]
+			if tail != "" && (asciiWord(tail[0]) || strings.ContainsRune(".-+", rune(tail[0]))) {
+				break
+			}
+			role := observedRole(parts[2])
+			if !found && parts[2] == "" {
+				if prefix := prefixRole.FindStringSubmatch(text[:a]); prefix != nil {
+					role = observedRole(prefix[1])
+				}
+			}
+			switch parts[1] {
+			case "主机":
+				ref = id + "-1"
+			case "备机":
+				ref = id + "-2"
+			}
+			var build string
+			if match := buildPhrase.FindStringSubmatch(tail); match != nil {
+				build = match[1]
+				tail = tail[len(match[0]):]
+			}
+			out = append(out, Observation{ProductID: id, ObjectRef: ref, Version: strings.ToLower(parts[3]), Build: build, Role: role, Source: src, At: at})
+			found = true
+		}
+		if !found && id != "ca" {
+			out = append(out, Observation{ProductID: id, ObjectRef: id + "-1", Role: "current", Source: src, At: at})
+		}
+	}
+	return out
+}
+
+// Accept only an explicit edit of a single known product and role. Never
+// infer which of several devices the user meant or replay the old prompt.
+var correction = regexp.MustCompile(`^(?:刚才\s*)?(.+?)\s*(目标|现场|当前|升级前)(?:版本号?|版)?\s*(?:说错了[，,]?\s*是|更正为|改为|改成)\s*[vV]?([0-9]+(?:\.[0-9]+){0,4}\.(?:[0-9]+|[xX]))[。.]?$`)
+
+func (site Observations) Correct(products []Product, text, src string, at int64) (Observations, bool) {
+	parts := correction.FindStringSubmatch(strings.TrimSpace(text))
+	if parts == nil {
+		return nil, false
+	}
+	name := strings.TrimSpace(parts[1])
+	var id string
+	for _, p := range products {
+		if !p.Enabled {
+			continue
+		}
+		for _, alias := range append([]string{p.ID, p.Name}, p.Aliases...) {
+			if strings.EqualFold(name, alias) {
+				if id != "" && id != p.ID {
+					return nil, false
+				}
+				id = p.ID
+			}
+		}
+	}
+	role := observedRole(parts[2])
+	old, err := site.Resolve(Selection{ProductID: id, Role: role})
+	if err != nil || old.Source == "" || at <= old.At {
+		return nil, false
+	}
+	update := Observation{ProductID: id, Role: role, ObjectRef: old.ObjectRef, Source: src, At: at, Version: strings.ToLower(parts[3])}
+	return site.Merge(Observations{update}), true
+}
+
+// Merge never lets an older correction or a different role replace a newer
+// observation. Keep simultaneous conflicting values ambiguous.
+func (site Observations) Merge(additions Observations) Observations {
+	result := slices.Clone(site)
+	for _, o := range additions {
+		handled := false
+		for i, old := range result {
+			if o.ProductID != old.ProductID || o.ObjectRef != old.ObjectRef || Role(o.Role) != Role(old.Role) {
+				continue
+			}
+			if o.At > old.At && o.Version != "" {
+				result[i] = o
+			}
+			same := o.Version == old.Version && o.Build == old.Build && o.Model == old.Model && o.Branch == old.Branch
+			if o.At != old.At || same || o.Version == "" {
+				handled = true
+				break
+			}
+		}
+		if !handled {
+			result = append(result, o)
+		}
+	}
+	return result
+}

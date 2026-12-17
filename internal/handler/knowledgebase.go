@@ -1400,6 +1400,7 @@ const knowledgeBaseProfileRequestTimeout = 2 * time.Minute
 // @Failure      400  {object}  errors.AppError          "请求参数错误"
 // @Failure      403  {object}  errors.AppError          "仅所有者可删除"
 // @Failure      404  {object}  errors.AppError          "知识库不存在"
+// @Failure      409  {object}  errors.AppError          "请先解除产品中心的知识库绑定"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @x-agent      {"id":"knowledge_base.delete","risk":"destructive","target":"knowledge_base.get","label":"name"}
@@ -1428,6 +1429,10 @@ func (h *KnowledgeBaseHandler) DeleteKnowledgeBase(c *gin.Context) {
 
 	// Delete the knowledge base
 	if err := h.service.DeleteKnowledgeBase(ctx, id); err != nil {
+		if stderrors.Is(err, repository.ErrKnowledgeBaseBound) {
+			c.Error(apperrors.NewConflictError("请先在产品中心解除该知识库的所有产品绑定"))
+			return
+		}
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(apperrors.NewInternalServerError(err.Error()))
 		return

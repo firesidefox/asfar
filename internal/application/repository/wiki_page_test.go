@@ -1096,9 +1096,12 @@ func TestFindSimilarPagesSQLitePunctuationVariants(t *testing.T) {
 	assert.Equal(t, page.Slug, pages[0].Slug)
 }
 
+const supportKBLinksTestDDL = "CREATE TABLE IF NOT EXISTS support_product_resources (tenant_id BIGINT, resource_ref VARCHAR(36))"
+
 func TestCreateWikiPageRequiresActiveKnowledgeBase(t *testing.T) {
 	db := setupWikiPagesTestDB(t)
 	require.NoError(t, db.Exec(knowledgeBasesTestDDL).Error)
+	require.NoError(t, db.Exec(supportKBLinksTestDDL).Error)
 	kb := makeKB(nil)
 	require.NoError(t, db.Create(kb).Error)
 	ctx := context.Background()
@@ -1123,6 +1126,7 @@ func TestCreateWikiPageRequiresActiveKnowledgeBase(t *testing.T) {
 func TestCreateWikiPageWaitsForKnowledgeBaseDeletionPostgres(t *testing.T) {
 	db := setupWikiSnapshotPostgresDB(t)
 	require.NoError(t, db.AutoMigrate(&types.KnowledgeBase{}))
+	require.NoError(t, db.Exec(supportKBLinksTestDDL).Error)
 	kb := makeKB(nil)
 	require.NoError(t, db.Create(kb).Error)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

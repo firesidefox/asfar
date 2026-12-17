@@ -12,7 +12,10 @@ import (
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 	"go.uber.org/dig"
+	"gorm.io/gorm"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/center"
+	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/agent/operations"
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/config"
@@ -31,6 +34,7 @@ import (
 type RouterParams struct {
 	dig.In
 
+	DB                           *gorm.DB
 	Config                       *config.Config
 	FileService                  interfaces.FileService
 	UserService                  interfaces.UserService
@@ -261,6 +265,14 @@ func NewRouter(params RouterParams) *gin.Engine {
 		// apiKeyGroup helpers. Must be attached BEFORE the Register* calls
 		// so that sub-groups inherit it.
 		v1.Use(rbacGuards.apiKeyAuthorizer.Middleware())
+
+		// Product administration uses the tenant's existing staff session.
+		// API keys have no route policy here and cannot publish resources.
+		if params.DB != nil {
+			products := v1.Group("/support/products", rbacGuards.Admin())
+			center.Register(products, params.DB)
+			publication.Register(products, params.DB)
+		}
 
 		RegisterAuthRoutes(v1, params.AuthHandler, rbacGuards, params.RedisClient, params.ResourceCleaner)
 		RegisterTenantRoutes(v1, params.TenantHandler, params.TenantMemberHandler, params.TenantInvitationHandler, params.AuditLogHandler, rbacGuards)

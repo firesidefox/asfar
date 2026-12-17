@@ -133,3 +133,23 @@ var (
 	_ = stderrors.Is
 	_ = apperrors.NewNotFoundError
 )
+
+type productBoundService struct{ *stubKBOnlyService }
+
+func (*productBoundService) DeleteKnowledgeBase(context.Context, string) error {
+	return fmt.Errorf("delete: %w", repository.ErrKnowledgeBaseBound)
+}
+
+func TestKBDeleteBlockedByProductReturnsConflict(t *testing.T) {
+	svc := &productBoundService{&stubKBOnlyService{getByID: func(_ context.Context, id string) (*types.KnowledgeBase, error) {
+		return &types.KnowledgeBase{ID: id, TenantID: 1}, nil
+	}}}
+	r := newKBHandlerTestRouter(svc)
+	h := &KnowledgeBaseHandler{service: svc}
+	r.DELETE("/knowledge-bases/:id", h.DeleteKnowledgeBase)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/knowledge-bases/kb", nil))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d: %s", w.Code, w.Body.String())
+	}
+}

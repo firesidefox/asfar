@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/datasource"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -134,9 +135,13 @@ var _ interfaces.SyncLogRepository = (*kbDeleteSyncLogRepo)(nil)
 type kbDeleteKBRepo struct {
 	fakeKBRepo
 	deletedID string
+	deleteErr error
 }
 
 func (r *kbDeleteKBRepo) DeleteKnowledgeBase(_ context.Context, id string) error {
+	if r.deleteErr != nil {
+		return r.deleteErr
+	}
 	r.deletedID = id
 	delete(r.rows, id)
 	return nil
@@ -172,6 +177,19 @@ func TestDeleteDataSourcesForKnowledgeBase(t *testing.T) {
 	assert.ElementsMatch(t, []string{"ds-1", "ds-2"}, dsRepo.deleteIDs)
 	assert.ElementsMatch(t, []string{"ds-1", "ds-2"}, syncLogRepo.canceled)
 	assert.Equal(t, 0, scheduler.EntryCount())
+}
+
+func TestDeleteKnowledgeBaseBoundProductKeepsDataSources(t *testing.T) {
+	const kbID = "kb-shared"
+	dsRepo := newKBDeleteDSRepo(kbID, &types.DataSource{ID: "ds", KnowledgeBaseID: kbID, Status: types.DataSourceStatusActive})
+	kbRepo := &kbDeleteKBRepo{fakeKBRepo: *newFakeKBRepo(), deleteErr: repository.ErrKnowledgeBaseBound}
+	kbRepo.rows[kbID] = &types.KnowledgeBase{ID: kbID, TenantID: 1}
+	syncLogRepo := &kbDeleteSyncLogRepo{}
+	svc := &knowledgeBaseService{repo: kbRepo, dsRepo: dsRepo, syncLogRepo: syncLogRepo}
+
+	require.ErrorIs(t, svc.DeleteKnowledgeBase(ctxWithTenantStorage(1, "local"), kbID), repository.ErrKnowledgeBaseBound)
+	require.Empty(t, dsRepo.deleteIDs)
+	require.Empty(t, syncLogRepo.canceled)
 }
 
 func TestDeleteKnowledgeBaseCleansUpDataSources(t *testing.T) {

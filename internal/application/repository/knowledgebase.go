@@ -8,9 +8,11 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrKnowledgeBaseNotFound = errors.New("knowledge base not found")
+var ErrKnowledgeBaseBound = errors.New("knowledge base is bound to an after-sales product")
 
 // knowledgeBaseRepository implements the KnowledgeBaseRepository interface
 type knowledgeBaseRepository struct {
@@ -195,7 +197,31 @@ func (r *knowledgeBaseRepository) UpdateKnowledgeBaseGeneratedProfile(
 
 // DeleteKnowledgeBase deletes a knowledge base
 func (r *knowledgeBaseRepository) DeleteKnowledgeBase(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Where("id = ?", id).Delete(&types.KnowledgeBase{}).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Product binding takes a shared lock on this same row. Check after
+		// acquiring it exclusively, before soft deletion or async cleanup.
+		var kb types.KnowledgeBase
+		q := tx.Select("id", "tenant_id").Where("id = ?", id)
+		if tenant, ok := types.TenantIDFromContext(ctx); ok {
+			q = q.Where("tenant_id = ?", tenant)
+		}
+		err := q.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&kb).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrKnowledgeBaseNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var count int64
+		if err := tx.Table("support_product_resources").Where("tenant_id = ? AND resource_ref = ?", kb.TenantID, id).
+			Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return ErrKnowledgeBaseBound
+		}
+		return tx.Where("tenant_id = ? AND id = ?", kb.TenantID, id).Delete(&types.KnowledgeBase{}).Error
+	})
 }
 
 // CountByVectorStoreID counts active knowledge bases that are bound to the
