@@ -119,7 +119,8 @@ func groupMarkdown(d aftersales.Delivery) string {
 		}
 	}
 	if len(blocks) != 0 && d.Footer != "" {
-		blocks = append(blocks, "> **提示** "+plainText.Replace(d.Footer))
+		// The DingTalk history API can omit blockquotes from card text.
+		blocks = append(blocks, "**提示** "+plainText.Replace(d.Footer))
 	}
 	return strings.Join(blocks, "\n\n")
 }

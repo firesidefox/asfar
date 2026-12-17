@@ -19,7 +19,7 @@ func TestOrdinaryMarkdownKeepsVerifiedContentAndFooter(t *testing.T) {
 	req := o.request(d)
 	require.Equal(t, "**结论** “自定义 Host 字段”位于标准 7.0.29.2 的 HTTP 反向代理资源中。\n\n"+
 		"**操作步骤**\n\n1. 进入目标资源。\n\n2. 依次选择“后端 HTTP 参数 → HTTP 请求 → 自定义 Host 字段”。\n\n"+
-		"**来源** NSAG · 反向代理请求头配置与发布\n\n> **提示** "+note, req.Text)
+		"**来源** NSAG · 反向代理请求头配置与发布\n\n**提示** "+note, req.Text)
 	require.Empty(t, req.AtUserIDs)
 	require.NoError(t, o.validateDelivery(d))
 	// Count the final escaped Markdown and JSON envelope before handoff.
@@ -72,7 +72,7 @@ func TestFormattingNeverCreatesRecipients(t *testing.T) {
 	require.NotContains(t, req.Text, "**已经解决**")
 	require.Contains(t, req.Text, "**现象** ＠all")
 	require.Contains(t, req.Text, "\n\n**请协助** ＠bad")
-	require.True(t, strings.HasSuffix(req.Text, "\n\n> **提示** 仅供测试 ＠all"))
+	require.True(t, strings.HasSuffix(req.Text, "\n\n**提示** 仅供测试 ＠all"))
 	d = aftersales.Delivery{Text: "请补充现场版本号。@abc"}
 	require.Empty(t, o.request(d).AtUserIDs)
 	require.NotContains(t, o.request(d).Text, "@")
