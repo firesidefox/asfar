@@ -20,6 +20,13 @@ type Receipt struct {
 	Duplicate bool
 }
 
+func (s *Service) sanitizeMessage(text string) string {
+	if s.cfg.Handbook != nil {
+		return privacy.ManualText(text)
+	}
+	return privacy.Text(text)
+}
+
 func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, error) {
 	b := s.cfg.Binding
 	if s.cfg.OnlyChatID != "" && m.ChatID != s.cfg.OnlyChatID {
@@ -34,11 +41,7 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 	if m.Command != "" && m.Command != "/new" && m.Command != "/clear" && m.Command != "/stop" {
 		return Receipt{}, ErrInput
 	}
-	if s.cfg.Handbook != nil {
-		m.Text = privacy.ManualText(m.Text)
-	} else {
-		m.Text = privacy.Text(m.Text)
-	}
+	m.Text = s.sanitizeMessage(m.Text)
 	m.QuotedText, m.QuotedImages = "", nil
 	in := input{Message: m, Webhook: m.Webhook, Expiry: m.WebhookExpiry}
 	for _, im := range m.Images {

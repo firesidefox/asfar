@@ -46,6 +46,13 @@ func (tools *turnTools) browse(ctx context.Context, req mcp.CallToolRequest) (*m
 			return mcp.NewToolResultError("缺少文档引用"), nil
 		}
 		grant.Page, grant.Doc = req.GetString("source_ref", ""), id
+		if tools.service.cfg.Handbook != nil && engine.Group() != "B" && grant.Page == "" && strings.HasPrefix(id, "manual:") {
+			sections, ok := tools.readManual(q, id, req.GetString("direction", "next"))
+			if !ok {
+				return mcp.NewToolResultError("本轮手册引用无效或已到章节边界"), nil
+			}
+			return toolJSON(sections)
+		}
 		if engine.Group() == "B" || grant.Page != "" {
 			tools.mu.Lock()
 			allowed := tools.wiki[grant]

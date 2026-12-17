@@ -19,6 +19,7 @@ type PassageIndex struct {
 	items     []Passage
 	postings  map[string][]passageScore
 	documents map[string]string
+	windows   map[string]map[string]*Passage
 }
 
 // NewManualIndex takes the ordered document chunks of one frozen manual.
@@ -45,6 +46,7 @@ func NewManualIndex(chunks []Item) *PassageIndex {
 	}
 	idx := NewPassageIndex(passages)
 	idx.documents = documents
+	idx.windows = map[string]map[string]*Passage{"previous": {}, "next": {}}
 	for j, hit := range idx.items {
 		pos := positions[hit.ID]
 		adjacent := func(k int) bool {
@@ -60,8 +62,30 @@ func NewManualIndex(chunks []Item) *PassageIndex {
 		if adjacent(pos + 1) {
 			idx.items[j].Text += "\n" + chunks[pos+1].Content
 		}
+		// The first neighbour is already displayed. Step up to three
+		// chunks to reach a fresh window, stopping at the first gap.
+		for direction, step := range map[string]int{"previous": -1, "next": 1} {
+			for distance := 1; distance <= 3 && adjacent(pos+distance*step); distance++ {
+				if distance > 1 {
+					idx.windows[direction][hit.ID] = &idx.items[j+distance*step]
+				}
+			}
+		}
 	}
 	return idx
+}
+
+// ReadAround follows a window in the original document order, never a
+// model-supplied path or a position in the cross-document ranking.
+func (i *PassageIndex) ReadAround(id, direction string) (Passage, bool) {
+	if i == nil {
+		return Passage{}, false
+	}
+	p := i.windows[direction][id]
+	if p == nil {
+		return Passage{}, false
+	}
+	return *p, true
 }
 
 func manualTitle(c Item) string {

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/google/uuid"
@@ -282,12 +281,14 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		if item.Kind == "guidance" {
 			if s.cfg.Handbook != nil && len(item.EvidenceIDs) > 0 && strings.HasPrefix(item.EvidenceIDs[0], "H") {
+				if tools.manualNeedsFact(m.Text, item.Text) {
+					// Keep independently verified facts, never their manual paraphrase.
+					suppressed = true
+					continue
+				}
 				line, err := tools.manualAnswer(item)
 				if err != nil {
 					return output{}, err
-				}
-				if compatibility {
-					return output{}, ErrUnverified
 				}
 				if !awaitingScope {
 					lines = append(lines, line)
@@ -326,7 +327,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 			continue
 		}
-		if item.Kind != "clarify" || next.Question != nil || !validOptions(item.Options, next.Pictures) || privacy.Text(item.Question) != item.Question {
+		if item.Kind != "clarify" || next.Question != nil || !validOptions(item.Options, next.Pictures) || s.sanitizeMessage(item.Question) != item.Question {
 			return output{}, ErrUnverified
 		}
 		// Only this service may emit the citation and source-location markers

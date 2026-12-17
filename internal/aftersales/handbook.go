@@ -55,11 +55,12 @@ func (b Handbook) WithLinks(links []ManualLink) (*Handbook, error) {
 }
 
 type manualSection struct {
-	ID      string `json:"evidence_id"`
-	Title   string `json:"title"`
-	Text    string `json:"passage"`
-	HasLink bool   `json:"has_link,omitempty"`
-	link    string
+	ID         string `json:"evidence_id"`
+	DocumentID string `json:"document_id,omitempty"`
+	Title      string `json:"title"`
+	Text       string `json:"passage"`
+	HasLink    bool   `json:"has_link,omitempty"`
+	link       string
 }
 
 func (tools *turnTools) manualSearch(q retrieval.Query) []manualSection {
@@ -75,6 +76,11 @@ func (tools *turnTools) manualSearch(q retrieval.Query) []manualSection {
 	}
 	hits := b.Index.Search(queries, 6)
 	hits = append(hits, b.directory.Search(queries, 2)...)
+	return tools.registerSections(hits)
+}
+
+func (tools *turnTools) registerSections(hits []retrieval.Passage) []manualSection {
+	b := tools.service.cfg.Handbook
 	if tools.manualRefs == nil {
 		tools.manualRefs = map[string]manualSection{}
 	}
@@ -84,6 +90,11 @@ func (tools *turnTools) manualSearch(q retrieval.Query) []manualSection {
 		if !found {
 			link := b.links[hit.ID]
 			ref = manualSection{ID: fmt.Sprintf("H%d", len(tools.manualRefs)+1), Title: hit.Title, Text: hit.Text, HasLink: link != "", link: link}
+			_, before := b.Index.ReadAround(hit.ID, "previous")
+			_, after := b.Index.ReadAround(hit.ID, "next")
+			if !ref.HasLink && (before || after) {
+				ref.DocumentID = "manual:" + ref.ID
+			}
 			tools.manualRefs[hit.ID] = ref
 		}
 		out = append(out, ref)
@@ -91,7 +102,48 @@ func (tools *turnTools) manualSearch(q retrieval.Query) []manualSection {
 	return out
 }
 
+func (tools *turnTools) readManual(q retrieval.Query, id, direction string) ([]manualSection, bool) {
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	b := tools.service.cfg.Handbook
+	if b == nil || id == "" || q.ProductID != b.ProductID || !slices.Contains(q.AllowedKBs, b.KBID) {
+		return nil, false
+	}
+	for key, ref := range tools.manualRefs {
+		if ref.DocumentID == id {
+			if page, ok := b.Index.ReadAround(key, direction); ok {
+				return tools.registerSections([]retrieval.Passage{page}), true
+			}
+			break
+		}
+	}
+	return nil, false
+}
+
 var fabricatedReceipt = regexp.MustCompile(`(?:已经|已|正在)(?:为您|帮您)?(?:通知|转交|提交|登记|转研|联系研发|安排研发)|〔|〕| · 提交 |@`)
+var certificateIssuer = regexp.MustCompile(`(?i)\bCA\b|签发|颁发机构`)
+
+// A browser setting is not a compatibility decision. In contrast a
+// certificate issuer may not even be in the local product catalog.
+func (tools *turnTools) manualNeedsFact(current, draft string) bool {
+	if len(tools.facts) != 0 {
+		return true
+	}
+	text := strings.ReplaceAll(tools.question+"\n"+current+"\n"+draft, "兼容模式", "")
+	if strings.Contains(text, "兼容") {
+		return true
+	}
+	if !claimText.MatchString(text) {
+		return false
+	}
+	for _, o := range tools.site {
+		if o.ProductID != "" && o.ProductID != tools.service.cfg.Handbook.ProductID {
+			return true
+		}
+	}
+	return certificateIssuer.MatchString(text)
+}
+
 var releaseClaim = regexp.MustCompile(`(?i)兼容|适配|(?:已|现|开始|不再|正式|首次)支持|已(?:经)?(?:修复|解决)|已知缺陷|(?:版本|升级|[0-9]+\.[0-9]+)[^，。；！？\n]*(?:支持|可用|(?:可以?|能够?|无法|允许|禁止)[^，。；！？\n]*登录)|compatib|supported\b`)
 
 // Repair only a malformed draft, using the same turn's read-only results.
@@ -177,7 +229,7 @@ func (tools *turnTools) manualAnswer(item codex.AnswerItem) (string, error) {
 	// A paraphrase must not create a release commitment. Require the
 	// complete sentence from a cited passage, including any conditions.
 	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。！？\n", r) }) {
-		if releaseClaim.MatchString(sentence) && !slices.ContainsFunc(evidence, func(raw string) bool {
+		if releaseClaim.MatchString(strings.ReplaceAll(sentence, "兼容模式", "")) && !slices.ContainsFunc(evidence, func(raw string) bool {
 			// Keep question marks. A heading that asks about a release
 			// cannot substantiate the corresponding declarative answer.
 			return slices.ContainsFunc(strings.FieldsFunc(raw, func(r rune) bool { return strings.ContainsRune("。！\n", r) }), func(line string) bool { return strings.TrimSpace(line) == strings.TrimSpace(sentence) })

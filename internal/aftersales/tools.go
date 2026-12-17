@@ -118,7 +118,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 	tools.mu.Lock()
 	tools.called = true
 	switch req.Params.Name {
-	case "search_issues", "get_issue", "search_product_knowledge":
+	case "search_issues", "get_issue", "search_product_knowledge", "read_document":
 	default:
 		tools.otherCall = true
 	}

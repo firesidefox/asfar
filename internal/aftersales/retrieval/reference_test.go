@@ -44,6 +44,29 @@ func TestManualContextStaysInOneDocumentAndRankUsesTheHit(t *testing.T) {
 	}
 }
 
+func TestReadAroundNeverCrossesDocumentOrGap(t *testing.T) {
+	var chunks []Item
+	for _, id := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		chunks = append(chunks, Item{ID: id, DocumentID: "one", Kind: "document", Title: "手册", Content: id})
+	}
+	chunks[5].Content = ""
+	chunks[7].DocumentID = "two"
+	index := NewManualIndex(chunks)
+	page, ok := index.ReadAround("a", "next")
+	if !ok || page.ID != "d" || page.Text != "c\nd\ne" {
+		t.Fatalf("expected next window, got %#v", page)
+	}
+	page, ok = index.ReadAround("d", "previous")
+	if !ok || page.ID != "a" || page.Text != "a\nb" {
+		t.Fatalf("expected previous window, got %#v", page)
+	}
+	for _, bad := range [][2]string{{"a", "previous"}, {"e", "next"}, {"g", "previous"}, {"g", "next"}, {"h", "previous"}, {"fake", "next"}, {"a", "elsewhere"}} {
+		if _, ok := index.ReadAround(bad[0], bad[1]); ok {
+			t.Fatalf("unexpected grant for %v", bad)
+		}
+	}
+}
+
 func TestManualUsesMarkdownHeadingForGenericTitles(t *testing.T) {
 	items := []Item{
 		{ID: "1", DocumentID: "a", Kind: "document", Title: "README.md", Content: "---\ntitle: \"客户端日志\"\n---\n导出日志"},

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -509,6 +510,79 @@ func TestIssueToolsRespectObjectAndProject(t *testing.T) {
 	s := open(t, c)
 	receive(t, s, message("tickets", "member", "NSAG 主机 5.1.0，备机 7.0.28，查备机诊断问题", 100))
 	process(t, s)
+}
+
+func TestReadDocumentUsesOnlyCurrentManualReferences(t *testing.T) {
+	c := setup(t)
+	c.Knowledge = fixture(t)
+	c.Products = []catalog.Product{{Code: "NSAG", Name: "网关", Enabled: true, Resources: []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}}}
+	c.Groups = map[string][]string{"room": {"nsag"}}
+	var chunks []retrieval.Item
+	for _, text := range []string{"E4102", "现场条件", "第二步", "检查上游响应", "回退设置"} {
+		chunks = append(chunks, retrieval.Item{ID: text, DocumentID: "one", Kind: "document", Title: "排障手册", Content: text})
+	}
+	c.Handbook = &a.Handbook{ProductID: "nsag", KBID: "manual", Revision: "p1", Index: retrieval.NewManualIndex(chunks)}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.Contains(t, in.Prompt, "manual:H1")
+		require.NotContains(t, in.Prompt, "检查上游响应")
+		args := map[string]any{"product_id": "nsag", "document_id": "manual:H1", "direction": "next"}
+		for k, v := range map[string]string{"document_id": "manual:H2", "source_ref": "unrelated", "product_id": "other", "version": "9.9.9", "direction": "raw"} {
+			bad := maps.Clone(args)
+			bad[k] = v
+			require.Equal(t, "error", toolResult(t, in, "read_document", bad))
+		}
+		page := toolResult(t, in, "read_document", args)
+		require.Contains(t, page, "检查上游响应")
+		require.Contains(t, page, "H2")
+		r := guide("H2")
+		r.AnswerItems[0].Text = "请检查上游响应。"
+		return r, nil
+	})
+	s := open(t, c)
+	for _, id := range []string{"one", "two"} {
+		receive(t, s, message(id, id, "NSAG E4102", 100))
+		process(t, s)
+		require.Contains(t, deliver(t, s, "sent").Text, "请检查上游响应。〔nsag · 排障手册〕")
+	}
+}
+
+func TestManualGuidanceDoesNotDecideCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, prompt, draft, want string
+		clarify                   bool
+	}{
+		{"ca", "NSAG 支持公司 CA 签发的证书吗？", "NSAG 支持公司 CA 签发的证书。", "尚待核验", false},
+		{"claim", "NSAG 如何查看证书？", "公司 CA 签发的证书可以直接登录。", "尚待核验", false},
+		{"browser", "NSAG 浏览器兼容模式在哪里关闭？", "打开浏览器设置，关闭兼容模式。", "关闭兼容模式", false},
+		{"device", "NSAG 密码机连接失败", "请确认密码机连接状态？", "密码机连接状态", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := setup(t)
+			c.Knowledge = fixture(t)
+			c.Products = []catalog.Product{{Code: "NSAG", Name: "网关", Enabled: true, Resources: []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}}}
+			c.Groups = map[string][]string{"room": {"nsag"}}
+			// Even an exact sentence in an unreviewed manual is not a compatibility fact.
+			c.Handbook = &a.Handbook{ProductID: "nsag", KBID: "manual", Revision: "p1", Index: retrieval.NewPassageIndex([]retrieval.Passage{{ID: "D", Title: "排查手册", Text: tc.draft}})}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				if tc.clarify {
+					return ask("affected_object", tc.draft), nil
+				}
+				require.Contains(t, in.Prompt, "H1")
+				r := guide("H1")
+				r.AnswerItems[0].Text = tc.draft
+				return r, nil
+			})
+			s := open(t, c)
+			receive(t, s, message(tc.name, "member", tc.prompt, 100))
+			_, err := s.Process(t.Context())
+			require.NoError(t, err)
+			text := deliver(t, s, "sent").Text
+			require.Contains(t, text, tc.want)
+			if tc.want == "尚待核验" {
+				require.NotContains(t, text, tc.draft)
+			}
+		})
+	}
 }
 
 func TestManualRepairUsesFreshThreadNoToolsAndCurrentCitations(t *testing.T) {

@@ -39,7 +39,13 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 	add("wiki_index", "列出版本范围内已审核的专题。", version)
 	add("wiki_search", "检索版本范围内的专题。", version, mcp.WithString("query", mcp.Required()))
 	add("wiki_read_page", "展开已审核专题和原文引用。", version, mcp.WithString("page_ref", mcp.Required()))
-	add("read_document", "读取范围内的原文。B 组请传本轮已读专题的 source_ref。", version, mcp.WithString("document_id", mcp.Required()), mcp.WithString("source_ref"))
+	readDesc := "读取范围内的原文。B 组请传本轮已读专题的 source_ref。"
+	readOpts := []mcp.ToolOption{version, mcp.WithString("document_id", mcp.Required()), mcp.WithString("source_ref")}
+	if tools.service.cfg.Handbook != nil {
+		readDesc += "手册需续读时用本轮返回的 manual: 开头的 document_id，direction 选 previous 查上文或 next 查下文，不传 source_ref。只引用返回的 evidence_id。"
+		readOpts = append(readOpts, mcp.WithString("direction", mcp.Enum("previous", "next")))
+	}
+	add("read_document", readDesc, readOpts...)
 	add("get_version", "查询发布记录。发布版本不能证明设备已安装此版。", mcp.WithString("version", mcp.Required()))
 	add("search_issues", "检索所选对象适用的已脱敏工单摘要。", version, mcp.WithString("query", mcp.Required()))
 	add("get_issue", "按返回的 issue_id 读取项目内工单详情。", version, mcp.WithString("issue_id", mcp.Required()))
