@@ -210,6 +210,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	var suppressed, located bool
 	checkClaims := len(s.cfg.Products) > 0
 	compatibility := len(tools.facts) > 0 || strings.Contains(next.Original, "兼容")
+	// A general search hit is not a safe instruction while the model is
+	// still asking which product or release the user has. Keep validating
+	// citations but defer those instructions until the follow-up turn.
+	awaitingScope := slices.ContainsFunc(res.AnswerItems, func(item codex.AnswerItem) bool {
+		return item.Kind == "clarify" && (item.Field == "version" || item.Field == "product_version" ||
+			item.Field == "product" || item.Field == "product_id")
+	})
 	var followUps []versionQuestion
 	for _, item := range res.AnswerItems {
 		if item.Kind == "fact" || item.Kind == "" {
@@ -243,6 +250,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				if !ok || c.item.Excerpt == "" {
 					return output{}, ErrUnverified
 				}
+				if awaitingScope {
+					continue
+				}
 				if checkClaims && (claimText.MatchString(c.item.Title+" "+c.item.Excerpt) ||
 					compatibility && !operationText.MatchString(c.item.Excerpt)) {
 					suppressed = true
@@ -256,6 +266,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			continue
 		}
 		if item.Kind != "clarify" || next.Question != nil || !validOptions(item.Options, next.Pictures) || privacy.Text(item.Question) != item.Question {
+			return output{}, ErrUnverified
+		}
+		// Only this service may emit the citation and source-location markers
+		// recognized by the group renderer. A model-authored clarification
+		// cannot grant itself a verified heading.
+		if strings.ContainsAny(item.Question, "〔〕") || strings.Contains(item.Question, " · 提交 ") {
 			return output{}, ErrUnverified
 		}
 		if checkClaims && claimText.MatchString(item.Question) {
@@ -288,7 +304,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if len(p.Missing) == 0 && !tools.called && !suppressed && next.Question != nil {
 		next.ThreadID = res.ThreadID
 	}
-	out := output{Body: strings.Join(lines, "\n"), Next: &next, Snapshot: s.cfg.Snapshot, Decisions: res.Escalations, proofs: maps.Clone(tools.facts), Joint: len(reported) > 0}
+	out := output{Body: strings.Join(lines, "\n\n"), Next: &next, Snapshot: s.cfg.Snapshot, Decisions: res.Escalations, proofs: maps.Clone(tools.facts), Joint: len(reported) > 0}
 	if s.cfg.CorpID != "" && unsupportedNotice.MatchString(out.Body) {
 		return output{}, ErrUnverified
 	}
@@ -297,6 +313,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		next.AcceptedSeq = t.Seq
 	}
 	for _, id := range res.Images {
+		if awaitingScope {
+			break
+		}
 		im, ok := tools.approvedImage(id, used)
 		if !ok {
 			return output{}, ErrUnverified

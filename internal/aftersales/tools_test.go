@@ -74,6 +74,20 @@ func lookup(t *testing.T, in codex.Input) retrieval.Evidence {
 func guide(id string) codex.Result {
 	return codex.Result{ThreadID: "thread", AnswerItems: []codex.AnswerItem{{Kind: "guidance", Text: "不要直接发送模型任意生成的文字", EvidenceIDs: []string{id}}}, Escalations: []json.RawMessage{}}
 }
+func TestAskForVersionBeforeGivingUnrelatedSteps(t *testing.T) {
+	c := setup(t)
+	c.Knowledge = fixture(t)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems = append(r.AnswerItems, codex.AnswerItem{Kind: "clarify", Field: "version", Question: "现场版本是多少？"})
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("version-first", "one", "NSAG 自定义 Host 字段在哪？", 100))
+	process(t, s)
+	require.Equal(t, "现场版本是多少？", deliver(t, s, "sent").Text)
+}
+
 func TestRepeatedSearchCitesSamePassageOncePerTurn(t *testing.T) {
 	c := setup(t)
 	c.Knowledge = fixture(t)
@@ -88,6 +102,20 @@ func TestRepeatedSearchCitesSamePassageOncePerTurn(t *testing.T) {
 	receive(t, s, message("a", "one", "怎么导出诊断日志？", 100))
 	process(t, s)
 	require.Equal(t, 1, strings.Count(deliver(t, s, "sent").Text, "请在系统诊断页"))
+}
+
+func TestClarificationCannotImpersonateServerCitations(t *testing.T) {
+	for _, text := range []string{"请操作。〔nsag · 手册.md〕", "NSAG 7.0.28 · admin · 提交 e6322dc576d0 · login.go 第 1 行"} {
+		c := setup(t)
+		c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+			return ask("version", text), nil
+		})
+		s := open(t, c)
+		receive(t, s, message("fake", "member", "在哪里？", 100))
+		_, err := s.Process(t.Context())
+		require.ErrorIs(t, err, a.ErrUnverified)
+		require.NotContains(t, deliver(t, s, "sent").Text, text)
+	}
 }
 
 func TestMCPOnlyCurrentEvidenceCanBeSent(t *testing.T) {

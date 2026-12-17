@@ -19,6 +19,7 @@ type Delivery struct {
 	ChatID    string   `json:"chat_id"`
 	MessageID string   `json:"source_message_id"`
 	Text      string   `json:"text"`
+	Footer    string   `json:"footer,omitempty"`
 	Images    [][]byte `json:"-"`
 	Webhook   string   `json:"-"`
 	Expiry    int64    `json:"-"`
@@ -256,9 +257,7 @@ func (s *Service) compose(tx *gorm.DB, d *dispatch, short bool) (Delivery, error
 		if err != nil {
 			return msg, err
 		}
-		if group.Footer != "" {
-			lines = append(lines, strings.ReplaceAll(group.Footer, "@", "＠"))
-		}
+		msg.Footer = strings.ReplaceAll(group.Footer, "@", "＠")
 	}
 	msg.Text = strings.Join(lines, "\n\n")
 	return msg, nil
@@ -353,7 +352,7 @@ func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, C
 			if err != nil {
 				return err
 			}
-			if latest.Text != msg.Text || !slices.Equal(latest.AtUserIDs, msg.AtUserIDs) {
+			if latest.Text != msg.Text || latest.Footer != msg.Footer || !slices.Equal(latest.AtUserIDs, msg.AtUserIDs) {
 				changedRoster = true
 				return nil
 			}

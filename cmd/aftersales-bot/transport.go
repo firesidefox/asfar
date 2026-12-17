@@ -11,7 +11,7 @@ import (
 )
 
 func (o options) request(d aftersales.Delivery) dingtalk.SupportDelivery {
-	return dingtalk.SupportDelivery{Webhook: d.Webhook, WebhookExpiry: d.Expiry, Text: d.Text, AtUserIDs: d.AtUserIDs, MaxBytes: o.maxBytes, MaxMentions: o.maxMentions}
+	return dingtalk.SupportDelivery{Webhook: d.Webhook, WebhookExpiry: d.Expiry, Text: groupMarkdown(d), AtUserIDs: d.AtUserIDs, MaxBytes: o.maxBytes, MaxMentions: o.maxMentions}
 }
 
 func (o options) validateDelivery(d aftersales.Delivery) error {

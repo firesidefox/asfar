@@ -55,7 +55,7 @@ func TestPilotGuardsVerifyStreamIdentityAndSingleExactNotification(t *testing.T)
 	require.False(t, strings.Contains(actual.Text, challenge))
 	require.False(t, gate.accept(&msg))
 	d := dingtalk.SupportDelivery{
-		Text:    "nsag 需要研发协助\n现象　联调测试，无需处理\n请协助　仅验证提醒，无需操作\n关联记录　" + uuid.NewString(),
+		Text:    "**NSAG · 需要研发协助**\n\n**现象** 联调测试，无需处理\n\n**请协助** 仅验证提醒，无需操作\n\n**关联记录**\n\n" + uuid.NewString(),
 		Webhook: msg.Webhook, WebhookExpiry: msg.WebhookExpiry,
 		AtUserIDs: []string{"demo-b", "demo-a"}, MaxBytes: 4096, MaxMentions: 2,
 	}

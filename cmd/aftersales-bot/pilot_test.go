@@ -26,7 +26,7 @@ var isolatedPilot = flag.Bool("isolated-dingtalk-pilot", false, "Enable the sing
 
 const pilotSummary = "联调测试，无需处理"
 const pilotPending = "仅验证提醒，无需操作"
-const pilotText = "nsag 需要研发协助\n现象　" + pilotSummary + "\n请协助　" + pilotPending + "\n关联记录　"
+const pilotText = "**NSAG · 需要研发协助**\n\n**现象** " + pilotSummary + "\n\n**请协助** " + pilotPending + "\n\n**关联记录**\n\n"
 
 type pilotConfig struct {
 	bot, corp, chat, sender, challenge, staff string

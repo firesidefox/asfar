@@ -3,12 +3,80 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/im/dingtalk"
 	"github.com/stretchr/testify/require"
 )
+
+func TestOrdinaryMarkdownKeepsVerifiedContentAndFooter(t *testing.T) {
+	const guide = "在标准 7.0.29.2 的 HTTP 反向代理资源中，进入目标资源的“后端 HTTP 参数 → HTTP 请求 → 自定义 Host 字段”。"
+	const note = "联调测试，无需实际处理。"
+	o := options{maxBytes: 4096, maxMentions: 3}
+	d := aftersales.Delivery{Text: guide + "〔nsag · 反向代理请求头配置与发布.md〕", Footer: note}
+	req := o.request(d)
+	require.Equal(t, "**结论** “自定义 Host 字段”位于标准 7.0.29.2 的 HTTP 反向代理资源中。\n\n"+
+		"**操作步骤**\n\n1. 进入目标资源。\n\n2. 依次选择“后端 HTTP 参数 → HTTP 请求 → 自定义 Host 字段”。\n\n"+
+		"**来源** NSAG · 反向代理请求头配置与发布\n\n> **提示** "+note, req.Text)
+	require.Empty(t, req.AtUserIDs)
+	require.NoError(t, o.validateDelivery(d))
+	// Count the final escaped Markdown and JSON envelope before handoff.
+	o.maxBytes = len(req.Text)
+	require.Error(t, o.validateDelivery(d))
+	d.Footer = ""
+	d.Text = "先检查网络。再核实终端版本。〔aisg · 运维说明.MD〕"
+	req = o.request(d)
+	require.Contains(t, req.Text, "AISG · 运维说明")
+	require.NotContains(t, req.Text, "**结论**")
+	require.Equal(t, 1, strings.Count(req.Text, "检查网络"))
+	require.Equal(t, 1, strings.Count(req.Text, "核实终端版本"))
+	d.Text = "NSAG 现场 7.0.28 → CA 现场 5.1.0，HTTPS，已验证兼容〔check · 2026-02-01〕"
+	require.Equal(t, d.Text, o.request(d).Text)
+}
+
+func TestApprovedOperationsPreserveOrderContextAndInlineTerms(t *testing.T) {
+	o := options{}
+	const steps = "在 NSAG 网关管理页面以管理员身份登录，进入「日志审计」→「用户访问日志」，从页面导出用户访问日志。"
+	d := aftersales.Delivery{Text: steps + "〔nsag · 用户访问日志.md〕"}
+	require.Equal(t, "**操作步骤**\n\n1. 在 NSAG 网关管理页面以管理员身份登录。\n\n2. 进入「日志审计」→「用户访问日志」。\n\n3. 从页面导出用户访问日志。\n\n**来源** NSAG · 用户访问日志", o.request(d).Text)
+	d.Text = "适用版本为 \x607.0.29.2\x60。\n进入系统设置，选择\x60日志导出\x60。〔nsag · 配置说明.md〕"
+	require.Equal(t, "**结论** 适用版本为 7.0.29.2。\n\n**操作步骤**\n\n1. 进入系统设置。\n\n2. 选择日志导出。\n\n**来源** NSAG · 配置说明", o.request(d).Text)
+	d.Text = "如果尚未备份，请先导出配置。〔nsag · 备份.md〕"
+	require.Contains(t, o.request(d).Text, "如果尚未备份，请先导出配置。")
+}
+
+func TestLocationAndProgressKeepTheExactIdentifiers(t *testing.T) {
+	o := options{maxBytes: 4096}
+	location := "NSAG 7.0.29.2 · console · 提交 e6322dc576d0 · format.ts 第 246 行"
+	warning := "以上仅为关键词命中的源码位置，无法据此确认功能或故障原因。"
+	d := aftersales.Delivery{Text: location + "\n" + warning}
+	require.Equal(t, "**源码定位** NSAG 7.0.29.2 · console\n\n**位置** format.ts 第 246 行\n\n"+
+		"**提交** e6322dc576d0\n\n**说明** "+warning, o.request(d).Text)
+	const id = "7cdd3a00-2293-43fb-a0fe-961ef1cac525"
+	d.Text = "NSAG nsag-1 · 钉钉已受理，尚未登记解决〔" + id + "〕"
+	req := o.request(d)
+	require.Equal(t, "**NSAG · 转研进度**\n\n**状态** 钉钉已受理，尚未登记解决\n\n**关联记录**\n\n"+id, req.Text)
+	require.NotContains(t, req.Text, "nsag-1")
+}
+
+func TestFormattingNeverCreatesRecipients(t *testing.T) {
+	o := options{maxBytes: 4096, maxMentions: 2}
+	d := aftersales.Delivery{ProductID: "nsag", AtUserIDs: []string{"a", "b"},
+		Text: "nsag 需要研发协助\n现象　@all 核对 &#64;everyone\n已查　**已经解决**\n请协助　@bad\n关联记录　record", Footer: "仅供测试 @all"}
+	req := o.request(d)
+	require.Equal(t, d.AtUserIDs, req.AtUserIDs)
+	require.NotContains(t, req.Text, "@")
+	require.NotContains(t, req.Text, "&#64;")
+	require.NotContains(t, req.Text, "**已经解决**")
+	require.Contains(t, req.Text, "**现象** ＠all")
+	require.Contains(t, req.Text, "\n\n**请协助** ＠bad")
+	require.True(t, strings.HasSuffix(req.Text, "\n\n> **提示** 仅供测试 ＠all"))
+	d = aftersales.Delivery{Text: "请补充现场版本号。@abc"}
+	require.Empty(t, o.request(d).AtUserIDs)
+	require.NotContains(t, o.request(d).Text, "@")
+}
 
 func TestOriginalGroupDispatch(t *testing.T) {
 	o := options{maxBytes: 512, maxMentions: 2}
