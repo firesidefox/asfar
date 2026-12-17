@@ -281,7 +281,7 @@ func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, C
 	db := s.cfg.DB.WithContext(ctx)
 	var msg Delivery
 	if d.in.Expiry > 0 && d.in.Expiry <= s.now() {
-		return msg, Confirmation{Status: "failed", Reason: "expired"}, nil
+		return msg, blocked("expired"), nil
 	}
 	for range 3 {
 		var err error

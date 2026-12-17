@@ -200,6 +200,25 @@ func TestT55AndT62ExactDecisions(t *testing.T) {
 	}
 }
 
+func TestT17ExpiredGroupReplyCannotBeApprovedForResend(t *testing.T) {
+	p := operationPilot(t)
+	p.c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
+		return final(t, decision(register(t, in, "nsag", ""))), nil
+	})
+	s := open(t, p.c)
+	m := message("expire", "one", "NSAG 登录异常，请转研", p.now.UnixMilli())
+	m.WebhookExpiry = p.now.Add(time.Minute).UnixMilli()
+	receive(t, s, m)
+	process(t, s)
+	p.now = p.now.Add(2 * time.Minute)
+	require.Empty(t, deliver(t, s, "sent").Text)
+	row := deliveries(t, p)
+	require.Equal(t, "blocked", row["status"])
+	require.Equal(t, "expired", row["reason"])
+	require.Equal(t, false, row["can_retry"])
+	none(t, s)
+}
+
 func TestT66LateAcceptanceDuringApprovedRetry(t *testing.T) {
 	p := operationPilot(t)
 	s := p.one(t, false)
