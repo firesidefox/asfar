@@ -46,6 +46,10 @@ func NewIMHandler(imService *im.Service) *IMHandler {
 
 // ── Channel CRUD handlers ──
 
+// Explicitly bind scenario so an opt-in to the isolated workflow cannot
+// silently create or edit a native QA channel.
+const unsupportedIMScenarioError = "dedicated scenarios are unavailable on native IM channels"
+
 // CreateIMChannel creates a new IM channel for an agent.
 func (h *IMHandler) CreateIMChannel(c *gin.Context) {
 	agentID := c.Param("id")
@@ -62,6 +66,7 @@ func (h *IMHandler) CreateIMChannel(c *gin.Context) {
 
 	var req struct {
 		Platform        string     `json:"platform" binding:"required"`
+		Scenario        string     `json:"scenario"`
 		Name            string     `json:"name"`
 		Mode            string     `json:"mode"`
 		OutputMode      string     `json:"output_mode"`
@@ -76,6 +81,10 @@ func (h *IMHandler) CreateIMChannel(c *gin.Context) {
 		return
 	}
 
+	if req.Scenario != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": unsupportedIMScenarioError})
+		return
+	}
 	if !validIMPlatforms[req.Platform] {
 		c.JSON(http.StatusBadRequest, gin.H{"error": invalidIMPlatformError})
 		return
@@ -226,6 +235,7 @@ func (h *IMHandler) UpdateIMChannel(c *gin.Context) {
 	}
 
 	var req struct {
+		Scenario        string     `json:"scenario"`
 		Name            *string    `json:"name"`
 		Mode            *string    `json:"mode"`
 		OutputMode      *string    `json:"output_mode"`
@@ -241,6 +251,10 @@ func (h *IMHandler) UpdateIMChannel(c *gin.Context) {
 		return
 	}
 
+	if req.Scenario != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": unsupportedIMScenarioError})
+		return
+	}
 	originalMode := channel.Mode
 	if req.Name != nil {
 		channel.Name = *req.Name

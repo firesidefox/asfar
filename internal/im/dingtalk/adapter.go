@@ -524,7 +524,7 @@ func (a *Adapter) SendReply(ctx context.Context, incoming *im.IncomingMessage, r
 	return a.replyViaOpenAPI(ctx, incoming, content)
 }
 
-func (a *Adapter) replyViaSessionWebhook(ctx context.Context, webhookURL, content string) error {
+func validateSessionWebhook(webhookURL string) error {
 	u, err := url.Parse(webhookURL)
 	if err != nil || u.Scheme != "https" || u.Host != "oapi.dingtalk.com" ||
 		u.User != nil || u.Path != "/robot/sendBySession" {
@@ -532,6 +532,13 @@ func (a *Adapter) replyViaSessionWebhook(ctx context.Context, webhookURL, conten
 	}
 	if err := secutils.ValidateURLForSSRF(webhookURL); err != nil {
 		return fmt.Errorf("dingtalk sessionWebhook rejected by SSRF policy: %w", err)
+	}
+	return nil
+}
+
+func (a *Adapter) replyViaSessionWebhook(ctx context.Context, webhookURL, content string) error {
+	if err := validateSessionWebhook(webhookURL); err != nil {
+		return err
 	}
 	body := map[string]interface{}{
 		"msgtype": "markdown",

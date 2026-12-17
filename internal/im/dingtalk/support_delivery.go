@@ -1,0 +1,123 @@
+package dingtalk
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Tencent/WeKnora/internal/im"
+)
+
+// SupportDelivery represents one complete message for the original group.
+// The caller supplies the trusted reply target, the full verified roster (nil
+// for ordinary messages) and tested limits for the configured channel.
+type SupportDelivery struct {
+	Webhook       string `json:"-"`
+	WebhookExpiry int64  // milliseconds since the Unix epoch
+	Text          string
+	AtUserIDs     []string
+	MaxBytes      int // encoded JSON, including title, mentions and footer
+	MaxMentions   int
+}
+
+// SupportReceipt reports channel acceptance only. Unknown outcomes need
+// reconciliation even when the caller receives a transport error.
+type SupportReceipt struct {
+	Status       string
+	HTTPStatus   int
+	BusinessCode *int64
+	MessageID    string
+}
+
+func (d SupportDelivery) payload() ([]byte, error) {
+	if strings.TrimSpace(d.Text) == "" || !utf8.ValidString(d.Text) || d.MaxBytes <= 0 || d.MaxMentions < 0 {
+		return nil, errors.New("invalid support message or channel limits")
+	}
+	seen := make(map[string]bool)
+	var ids, mentions []string
+	for _, id := range d.AtUserIDs {
+		if id == "" || !utf8.ValidString(id) || strings.Contains(id, "@") ||
+			strings.IndexFunc(id, unicode.IsSpace) >= 0 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+			return nil, errors.New("invalid support recipient")
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+			mentions = append(mentions, "@"+id)
+		}
+	}
+	if len(ids) > d.MaxMentions {
+		return nil, errors.New("support recipient limit exceeded")
+	}
+	text := d.Text
+	body := map[string]any{"msgtype": "markdown"}
+	if len(ids) != 0 {
+		text = strings.Join(mentions, " ") + "\n\n" + text
+		body["at"] = map[string]any{"atUserIds": ids, "isAtAll": false}
+	}
+	body["markdown"] = map[string]string{"title": "售后支持", "text": text}
+	encoded, err := json.Marshal(body)
+	if err != nil || len(encoded) > d.MaxBytes {
+		return nil, errors.New("invalid or oversized support payload")
+	}
+	return encoded, nil
+}
+
+// SendSupportReply makes at most one Session Webhook request. No fallback to
+// OpenAPI, redirect, splitting or automatic resend is safe after handoff.
+func SendSupportReply(ctx context.Context, d SupportDelivery) (SupportReceipt, error) {
+	receipt := SupportReceipt{Status: "failed"}
+	body, err := d.payload()
+	if err != nil {
+		return receipt, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.Webhook, bytes.NewReader(body))
+	if err != nil || req.URL.RawQuery == "" || req.URL.RawPath != "" || req.URL.Fragment != "" ||
+		validateSessionWebhook(d.Webhook) != nil {
+		return receipt, errors.New("untrusted support webhook")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{
+		Transport:     httpClient.Transport,
+		Timeout:       httpClient.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	if ctx.Err() != nil || d.WebhookExpiry <= time.Now().UnixMilli() {
+		return receipt, errors.New("cancelled or expired support delivery")
+	}
+
+	// Transport errors may contain the webhook. Never return them or the raw
+	// channel response to the caller.
+	receipt.Status = "unknown"
+	resp, err := client.Do(req)
+	if err != nil {
+		return receipt, errors.New("support delivery outcome unknown")
+	}
+	defer resp.Body.Close()
+	receipt.HTTPStatus = resp.StatusCode
+	raw, err := im.ReadIMResponse(resp.Body)
+	var result struct {
+		Code      *int64 `json:"errcode"`
+		MessageID string `json:"msgId"`
+	}
+	if err != nil || json.Unmarshal(raw, &result) != nil || result.Code == nil {
+		return receipt, errors.New("missing or malformed support receipt")
+	}
+	receipt.BusinessCode = result.Code
+	if *result.Code != 0 {
+		receipt.Status = "failed"
+		return receipt, errors.New("support delivery rejected")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return receipt, errors.New("inconsistent support receipt")
+	}
+	receipt.Status = "sent"
+	receipt.MessageID = result.MessageID
+	return receipt, nil
+}

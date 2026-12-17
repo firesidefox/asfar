@@ -661,6 +661,9 @@ func TestCredentials_PostgreSQLRoundTrip(t *testing.T) {
 	require.NoError(t, db.Exec(`
 		CREATE TABLE IF NOT EXISTS im_channels (
 			id VARCHAR(36) PRIMARY KEY,
+			scenario VARCHAR(32) NOT NULL DEFAULT '',
+			binding_revision BIGINT NOT NULL DEFAULT 1,
+			connection_epoch BIGINT NOT NULL DEFAULT 1,
 			tenant_id BIGINT NOT NULL,
 			agent_id VARCHAR(36) NOT NULL,
 			platform VARCHAR(20) NOT NULL,

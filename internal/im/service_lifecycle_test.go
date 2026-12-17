@@ -74,6 +74,9 @@ func newLifecycleTestDB(t *testing.T) *gorm.DB {
 	// lifecycle tests; IDs are assigned explicitly below.
 	if err := db.Exec(`CREATE TABLE im_channels (
 		id TEXT PRIMARY KEY,
+		scenario TEXT NOT NULL DEFAULT '',
+		binding_revision INTEGER NOT NULL DEFAULT 1,
+		connection_epoch INTEGER NOT NULL DEFAULT 1,
 		tenant_id INTEGER NOT NULL,
 		agent_id TEXT NOT NULL,
 		platform TEXT NOT NULL,

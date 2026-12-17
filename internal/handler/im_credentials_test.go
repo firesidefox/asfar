@@ -52,6 +52,9 @@ func setupIMHandlerTestEnv(t *testing.T, tenantID uint64, agentID string) (*gin.
 
 	require.NoError(t, db.Exec(`CREATE TABLE im_channels (
 		id TEXT PRIMARY KEY,
+		scenario TEXT NOT NULL DEFAULT '',
+		binding_revision INTEGER NOT NULL DEFAULT 1,
+		connection_epoch INTEGER NOT NULL DEFAULT 1,
 		tenant_id INTEGER NOT NULL,
 		agent_id TEXT NOT NULL,
 		platform TEXT NOT NULL,
@@ -288,6 +291,32 @@ func TestIMChannelEndpoints_NeverReturnCredentialsAndEncryptAtRest(t *testing.T)
 	assert.Equal(t, http.StatusNotFound, missingToggle.Code)
 	foreignUpdate := doIMJSONRequest(t, router, http.MethodPut, "/im-channels/"+channelID, `{"name":"x"}`, 999)
 	assert.Equal(t, http.StatusNotFound, foreignUpdate.Code)
+}
+
+func TestIMChannelEndpoints_RejectDedicatedScenario(t *testing.T) {
+	const path = "/agents/agent/im-channels"
+	router, svc, db := setupIMHandlerTestEnv(t, 1, "agent")
+	denied := doIMJSONRequest(t, router, http.MethodPost, path,
+		`{"platform":"dingtalk","scenario":"after_sales","credentials":{"client_id":"bot","client_secret":"private"}}`, 1)
+	require.Equal(t, http.StatusBadRequest, denied.Code)
+	var count int64
+	require.NoError(t, db.Model(&im.IMChannel{}).Count(&count).Error)
+	require.Zero(t, count)
+
+	created := doIMJSONRequest(t, router, http.MethodPost, path,
+		`{"platform":"dingtalk","scenario":"","credentials":{"client_id":"bot","client_secret":"private"}}`, 1)
+	require.Equal(t, http.StatusOK, created.Code)
+	var response struct{ Data im.IMChannelSummary }
+	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &response))
+	update := "/im-channels/" + response.Data.ID
+	edited := doIMJSONRequest(t, router, http.MethodPut, update, `{"scenario":"","name":"ordinary"}`, 1)
+	require.Equal(t, http.StatusOK, edited.Code)
+	denied = doIMJSONRequest(t, router, http.MethodPut, update, `{"scenario":"after_sales","name":"support"}`, 1)
+	require.Equal(t, http.StatusBadRequest, denied.Code)
+	ch, err := svc.GetChannelByID(response.Data.ID)
+	require.NoError(t, err)
+	require.Empty(t, ch.Scenario)
+	require.Equal(t, "ordinary", ch.Name)
 }
 
 func TestIMChannelEndpoints_RejectNonObjectCredentials(t *testing.T) {

@@ -16,6 +16,9 @@ import (
 // IMChannel represents an IM channel configuration stored in the database.
 // Each channel binds to an agent and contains platform-specific credentials.
 type IMChannel struct {
+	Scenario        string         `json:"scenario,omitempty" gorm:"type:varchar(32);not null;default:''"`
+	BindingRevision int64          `json:"-" gorm:"not null;default:1"`
+	ConnectionEpoch int64          `json:"-" gorm:"not null;default:1"`
 	ID              string         `json:"id"          gorm:"type:varchar(36);primaryKey;default:uuid_generate_v4()"`
 	TenantID        uint64         `json:"tenant_id"   gorm:"not null;index:idx_im_channels_tenant"`
 	AgentID         string         `json:"agent_id"    gorm:"type:varchar(36);not null;index:idx_im_channels_agent"`
@@ -36,6 +39,28 @@ type IMChannel struct {
 
 func (IMChannel) TableName() string {
 	return "im_channels"
+}
+
+// A support channel always represents one DingTalk application. Metadata
+// edits must remain possible when the credential encryption key is offline.
+func (ch *IMChannel) validateScenario(requireCredentials bool) error {
+	if ch.Scenario == "" {
+		return nil
+	}
+	if ch.Scenario != "after_sales" || ch.Platform != string(PlatformDingtalk) ||
+		ch.Mode != "websocket" || strings.TrimSpace(ch.AgentID) == "" ||
+		ch.SessionMode != string(SessionModeUser) {
+		return fmt.Errorf("after-sales requires a DingTalk Stream channel, user sessions and a bound agent")
+	}
+	if requireCredentials || imCredentialsConfigured(ch.Credentials) {
+		creds, err := ParseCredentials(ch.Credentials)
+		clientID := GetString(creds, "client_id")
+		if err != nil || clientID == "" || clientID != strings.TrimSpace(clientID) ||
+			strings.TrimSpace(GetString(creds, "client_secret")) == "" {
+			return fmt.Errorf("after-sales requires a DingTalk application ID and secret")
+		}
+	}
+	return nil
 }
 
 // IMChannelSummary is the HTTP-safe response shape for IM channels.

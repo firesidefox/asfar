@@ -268,6 +268,8 @@ const (
 // callers can tell it apart from a missing channel or a transient failure.
 var ErrChannelDisabled = errors.New("channel is disabled")
 
+var errDedicatedIntake = errors.New("channel requires the dedicated Stream intake")
+
 // channelState holds runtime state for a running IM channel.
 type channelState struct {
 	Channel      *IMChannel
@@ -1126,6 +1128,12 @@ func (s *Service) reloadChannelFromDB(channelID, reason string) {
 // the leader lock and opens the connection; other instances periodically
 // retry so they can take over if the leader dies.
 func (s *Service) StartChannel(channel *IMChannel) error {
+	// Isolated after-sales channels use the raw Stream intake. Never attach
+	// the native handler, even if no support runtime has been provisioned.
+	if channel != nil && channel.Scenario != "" {
+		s.StopChannel(channel.ID)
+		return errDedicatedIntake
+	}
 	if err := validateChannelTransport(channel); err != nil {
 		return err
 	}
@@ -1162,11 +1170,43 @@ func (s *Service) StartChannel(channel *IMChannel) error {
 	return s.startChannelInternal(channel, factory)
 }
 
+// A Stream connection can outlive a config change on another replica.
+// Reject its callbacks before native dedup, file ingestion or command handling.
+func (s *Service) checkNativeChannel(channel *IMChannel) error {
+	if channel.Scenario != "" {
+		return errDedicatedIntake
+	}
+	if channel.Platform != string(PlatformDingtalk) {
+		return nil
+	}
+	current, err := s.GetChannelByID(channel.ID)
+	if err != nil {
+		return err
+	}
+	if current.Scenario != "" {
+		return errDedicatedIntake
+	}
+	if !current.Enabled || !sameChannelRuntimeConfig(channel, current) {
+		return errors.New("stale DingTalk channel configuration")
+	}
+	return nil
+}
+
 // startChannelInternal does the actual adapter creation and registration.
 func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactory) error {
-	// Build the message handler that delegates to HandleMessage with this channel's config
+	// Leader takeover calls this directly, bypassing StartChannel.
+	if err := s.checkNativeChannel(channel); err != nil {
+		s.releaseWSLeader(channel.ID)
+		return err
+	}
+	// Give each Stream connection a distinct snapshot, even on restart with
+	// unchanged credentials. A late callback may never resolve a new adapter.
+	if channel.Platform == string(PlatformDingtalk) {
+		snapshot := *channel
+		channel = &snapshot
+	}
 	msgHandler := func(msgCtx context.Context, msg *IncomingMessage) error {
-		return s.HandleMessage(msgCtx, msg, channel.ID)
+		return s.handleChannelMessage(msgCtx, msg, channel.ID, channel)
 	}
 
 	ctx := context.Background()
@@ -1607,6 +1647,10 @@ func (s *Service) EnsureChannelAdapter(channelID string) (Adapter, *IMChannel, e
 		s.StopChannel(channelID)
 		return nil, fresh, ErrChannelDisabled
 	}
+	if fresh.Scenario != "" {
+		s.StopChannel(channelID)
+		return nil, fresh, errDedicatedIntake
+	}
 
 	adapter, cached, ok := s.GetChannelAdapter(channelID)
 	if !ok || !sameChannelRuntimeConfig(cached, fresh) {
@@ -1630,6 +1674,9 @@ func sameChannelRuntimeConfig(cached, fresh *IMChannel) bool {
 		return false
 	}
 	return cached.ID == fresh.ID &&
+		cached.Scenario == fresh.Scenario &&
+		cached.BindingRevision == fresh.BindingRevision &&
+		cached.ConnectionEpoch == fresh.ConnectionEpoch &&
 		cached.TenantID == fresh.TenantID &&
 		cached.AgentID == fresh.AgentID &&
 		cached.Platform == fresh.Platform &&
@@ -1699,6 +1746,25 @@ func (s *Service) isDuplicate(ctx context.Context, messageID string) bool {
 
 // HandleMessage processes an incoming IM message end-to-end using channel config.
 func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, channelID string) error {
+	return s.handleChannelMessage(ctx, msg, channelID, nil)
+}
+
+func (s *Service) handleChannelMessage(ctx context.Context, msg *IncomingMessage, channelID string, source *IMChannel) error {
+	adapter, channel, ok := s.GetChannelAdapter(channelID)
+	if source != nil && source.Platform == string(PlatformDingtalk) && source != channel {
+		return errors.New("stale DingTalk connection")
+	}
+	if !ok {
+		// A newly created channel may not be active on this replica yet.
+		var err error
+		adapter, channel, err = s.EnsureChannelAdapter(channelID)
+		if err != nil {
+			return err
+		}
+	} else if err := s.checkNativeChannel(channel); err != nil {
+		return err
+	}
+
 	// Dedup: skip if this message was already processed (IM platforms may retry)
 	if msg.MessageID != "" {
 		if s.isDuplicate(ctx, msg.MessageID) {
@@ -1712,24 +1778,6 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	if len(contentRunes) > maxContentLength {
 		logger.Warnf(ctx, "[IM] Message too long (%d runes), truncating to %d", len(contentRunes), maxContentLength)
 		msg.Content = string(contentRunes[:maxContentLength])
-	}
-
-	// Get channel config (moved before rate limit so we can reply to the user)
-	adapter, channel, ok := s.GetChannelAdapter(channelID)
-	if !ok {
-		// Try loading from DB (channel might have been created after service start)
-		ch, err := s.GetChannelByID(channelID)
-		if err != nil {
-			return fmt.Errorf("channel not found: %s", channelID)
-		}
-		// Start it dynamically
-		if err := s.StartChannel(ch); err != nil {
-			return fmt.Errorf("start channel %s: %w", channelID, err)
-		}
-		adapter, channel, ok = s.GetChannelAdapter(channelID)
-		if !ok {
-			return fmt.Errorf("channel adapter not available after start: %s", channelID)
-		}
 	}
 
 	// Resolve threadID for key building — only include in thread mode to avoid
@@ -2317,7 +2365,7 @@ func imInitialSessionTitle(msg *IncomingMessage, identityTitle func(*IncomingMes
 	return identityTitle(msg)
 }
 
-// resolveUserSession finds or creates a ChannelSession keyed by (platform, user_id, chat_id, tenant_id, agent_id).
+// resolveUserSession scopes a member's history to this channel, group and agent.
 // Only mappings with an empty thread_id belong to user mode.
 //
 // Invariant: a cache miss creates a brand-new session — we never attach a second
@@ -2326,11 +2374,14 @@ func imInitialSessionTitle(msg *IncomingMessage, identityTitle func(*IncomingMes
 // re-maps an existing session, that JOIN needs a one-row-per-session guard.
 func (s *Service) resolveUserSession(ctx context.Context, msg *IncomingMessage, tenantID uint64, agentID string, imChannelID string) (*ChannelSession, error) {
 	var cs ChannelSession
-	result := s.db.Where(
-		"platform = ? AND user_id = ? AND chat_id = ? AND tenant_id = ? "+
-			"AND agent_id = ? AND thread_id = '' AND deleted_at IS NULL",
-		string(msg.Platform), msg.UserID, msg.ChatID, tenantID, agentID).
-		First(&cs)
+	lookup := func(dst *ChannelSession) *gorm.DB {
+		return s.db.WithContext(ctx).Where(
+			"tenant_id = ? AND platform = ? AND im_channel_id = ? AND chat_id = ? "+
+				"AND user_id = ? AND agent_id = ? AND thread_id = '' AND deleted_at IS NULL",
+			tenantID, string(msg.Platform), imChannelID, msg.ChatID, msg.UserID, agentID).
+			First(dst)
+	}
+	result := lookup(&cs)
 
 	if result.Error == nil {
 		return &cs, nil
@@ -2372,11 +2423,7 @@ func (s *Service) resolveUserSession(ctx context.Context, msg *IncomingMessage, 
 			logger.Warnf(ctx, "[IM] Failed to clean up orphaned session %s: %v", createdSession.ID, delErr)
 		}
 		var existing ChannelSession
-		if findErr := s.db.Where(
-			"platform = ? AND user_id = ? AND chat_id = ? AND tenant_id = ? "+
-				"AND agent_id = ? AND thread_id = '' AND deleted_at IS NULL",
-			string(msg.Platform), msg.UserID, msg.ChatID, tenantID, agentID).
-			First(&existing).Error; findErr != nil {
+		if findErr := lookup(&existing).Error; findErr != nil {
 			return nil, fmt.Errorf("create channel session: %w (lookup fallback: %v)", err, findErr)
 		}
 		return &existing, nil
@@ -3257,6 +3304,9 @@ func relocalizeBuiltinChannelAgentNames(ctx context.Context, rows []ChannelWithA
 // CreateChannel creates a new IM channel and optionally starts it.
 // Returns a duplicate_bot error if the bot identity is already used by another channel.
 func (s *Service) CreateChannel(channel *IMChannel) error {
+	if err := channel.validateScenario(true); err != nil {
+		return err
+	}
 	if err := validateChannelTransport(channel); err != nil {
 		return err
 	}
@@ -3316,6 +3366,53 @@ func (s *Service) SetChannelKnowledgeBaseID(ctx context.Context, channel *IMChan
 	return nil
 }
 
+// Channel edits cannot change scenario or platform. Guard those fields in
+// SQL too, so a stale native editor cannot overwrite a support binding.
+func (s *Service) updateChannelColumns(channel *IMChannel, cols map[string]any) error {
+	q := s.db.Model(&IMChannel{}).Where(
+		"id = ? AND tenant_id = ? AND platform = ? AND scenario = ? AND deleted_at IS NULL",
+		channel.ID, channel.TenantID, channel.Platform, channel.Scenario,
+	)
+	binding, epoch := channel.BindingRevision, channel.ConnectionEpoch
+	if channel.Scenario != "" {
+		_, rotating := cols["credentials"]
+		if err := channel.validateScenario(rotating); err != nil {
+			return err
+		}
+		old, err := s.GetChannelByIDAndTenant(channel.ID, channel.TenantID)
+		if err != nil {
+			return err
+		}
+		if old.BotIdentity == "" || old.BotIdentity != channel.BotIdentity ||
+			(imCredentialsConfigured(channel.Credentials) && channel.computeBotIdentity() != old.BotIdentity) {
+			return errors.New("changing a DingTalk application requires a new after-sales channel")
+		}
+		if binding != old.BindingRevision || epoch != old.ConnectionEpoch {
+			return errors.New("stale after-sales channel configuration")
+		}
+		q = q.Where("binding_revision = ? AND connection_epoch = ? AND bot_identity = ?", binding, epoch, old.BotIdentity)
+		// A disable/re-enable cycle must not resurrect pending work. Secret
+		// rotation alone invalidates callbacks but keeps queued turns valid.
+		if channel.AgentID != old.AgentID || channel.Enabled != old.Enabled {
+			binding++
+			cols["binding_revision"] = binding
+		}
+		if binding != old.BindingRevision || (rotating && !equalChannelCredentials(channel.Credentials, old.Credentials)) {
+			epoch++
+			cols["connection_epoch"] = epoch
+		}
+	}
+	res := q.UpdateColumns(cols)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	channel.BindingRevision, channel.ConnectionEpoch = binding, epoch
+	return nil
+}
+
 // UpdateChannel updates a channel and restarts it if needed.
 // Returns a duplicate_bot error if the bot identity is already used by another channel.
 func (s *Service) UpdateChannel(channel *IMChannel) error {
@@ -3331,26 +3428,20 @@ func (s *Service) UpdateChannel(channel *IMChannel) error {
 	now := time.Now()
 	// Use a tenant- and soft-delete-scoped UPDATE rather than gorm.Save so a
 	// concurrent DELETE cannot be resurrected by gorm.Save's upsert fallback.
-	res := s.db.Model(&IMChannel{}).
-		Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", channel.ID, channel.TenantID).
-		UpdateColumns(map[string]any{
-			"name":              channel.Name,
-			"mode":              channel.Mode,
-			"output_mode":       channel.OutputMode,
-			"locale":            channel.Locale,
-			"session_mode":      channel.SessionMode,
-			"knowledge_base_id": channel.KnowledgeBaseID,
-			"enabled":           channel.Enabled,
-			"agent_id":          channel.AgentID,
-			"bot_identity":      channel.BotIdentity,
-			"credentials":       channel.Credentials,
-			"updated_at":        now,
-		})
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
+	if err := s.updateChannelColumns(channel, map[string]any{
+		"name":              channel.Name,
+		"mode":              channel.Mode,
+		"output_mode":       channel.OutputMode,
+		"locale":            channel.Locale,
+		"session_mode":      channel.SessionMode,
+		"knowledge_base_id": channel.KnowledgeBaseID,
+		"enabled":           channel.Enabled,
+		"agent_id":          channel.AgentID,
+		"bot_identity":      channel.BotIdentity,
+		"credentials":       channel.Credentials,
+		"updated_at":        now,
+	}); err != nil {
+		return err
 	}
 	channel.UpdatedAt = now
 	// Restart channel: stop old, start new if enabled
@@ -3404,14 +3495,8 @@ func (s *Service) UpdateChannelMetadata(channel *IMChannel, modeChanged bool) er
 		cols["bot_identity"] = channel.BotIdentity
 	}
 
-	res := s.db.Model(&IMChannel{}).
-		Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", channel.ID, channel.TenantID).
-		UpdateColumns(cols)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
+	if err := s.updateChannelColumns(channel, cols); err != nil {
+		return err
 	}
 	channel.UpdatedAt = now
 
@@ -3472,17 +3557,11 @@ func (s *Service) ToggleChannel(channelID string, tenantID uint64) (*IMChannel, 
 	now := time.Now()
 	// Update only enabled/updated_at so toggling never rewrites or blanks
 	// encrypted credentials (even if SYSTEM_AES_KEY was temporarily rotated).
-	res := s.db.Model(&IMChannel{}).
-		Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", channelID, tenantID).
-		UpdateColumns(map[string]any{
-			"enabled":    ch.Enabled,
-			"updated_at": now,
-		})
-	if res.Error != nil {
-		return nil, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return nil, gorm.ErrRecordNotFound
+	if err := s.updateChannelColumns(&ch, map[string]any{
+		"enabled":    ch.Enabled,
+		"updated_at": now,
+	}); err != nil {
+		return nil, err
 	}
 	ch.UpdatedAt = now
 	if ch.Enabled {
