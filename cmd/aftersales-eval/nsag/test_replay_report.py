@@ -35,7 +35,49 @@ class ReplayReportTest(unittest.TestCase):
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
         return path
 
-    def test_version_check_does_not_count_as_model_repair(self):
+    def test_link_is_a_simulated_delivery_attribute(self):
+        row = self.row(0)
+        event = dict(stage="published_link", outcome="attached", sources=["a"*16])
+        row["trace"].insert(-1, event)
+        self.assertEqual("attached", audit.outcome(row)["published_link"])
+        self.assertNotIn("a"*16, json.dumps(audit.outcome(row)))
+        row["trace"][-2] = dict(stage="published_link", outcome="absent")
+        self.assertEqual("absent", audit.outcome(row)["published_link"])
+        for invalid in (dict(event, sources=[]), dict(event, sources=["private URL"]),
+                        dict(event, outcome="absent"), dict(event, outcome="unexpected")):
+            row["trace"][-2] = invalid
+            with self.assertRaises(ValueError):
+                audit.outcome(row)
+        reused = self.row(0, "reused")
+        reused["trace"].insert(-1, event)
+        self.assertEqual("unconfirmed", audit.outcome(reused)["output"])
+        for kind in ("fallback", "timeout"):
+            row = self.row(0, kind)
+            row["trace"].insert(-1, event)
+            with self.assertRaises(ValueError):
+                audit.outcome(row)
+        row = self.row(0)
+        row["trace"].insert(0, event)
+        with self.assertRaises(ValueError):
+            audit.outcome(row)
+
+    def test_command_inference_keeps_both_rejection_stages(self):
+        row = self.row(0, "fallback")
+        row["trace"][:0] = [
+            dict(stage="markup_check", outcome="version_comparison"),
+            dict(stage="markup_check", outcome="private-draft"),
+            dict(stage="privacy_check", outcome="placeholder"),
+            dict(stage="privacy_check", outcome="private-value"),
+            dict(stage="claim_check", outcome="usage_phrase"),
+            dict(stage="guidance", outcome="command_inference"),
+            dict(stage="repair", outcome="command_inference"),
+            dict(stage="repair", outcome="private-command"),
+        ]
+        self.assertEqual(audit.outcome(row).get("validation"),
+                         ["markup_check/version_comparison", "privacy_check/placeholder", "claim_check/usage_phrase",
+                          "guidance/command_inference", "repair/command_inference"])
+
+    def test_verified_excerpt_does_not_count_as_model_repair(self):
         row = self.row(0)
         digest = "7" * 16
         row["trace"] = [
@@ -48,6 +90,10 @@ class ReplayReportTest(unittest.TestCase):
         result = audit.outcome(row)
         self.assertEqual(result["accepted_by"], "version_check")
         self.assertEqual(result["citations"]["in_search"], 1)
+        row["trace"][2]["stage"] = "menu_check"
+        result = audit.outcome(row)
+        self.assertEqual(result["accepted_by"], "menu_check")
+        self.assertEqual(result["citations"]["dropped"], 0)
 
     def test_failed_checks_distinguish_read_search_and_unconfirmed_without_leaking_details(self):
         rows = [self.row(i, "fallback") for i in range(3)] + [self.row(3, "repaired")]
@@ -110,6 +156,35 @@ class ReplayReportTest(unittest.TestCase):
         self.assertFalse(report["turns"][2]["status_changed"])
         self.assertEqual(report["turns"][2]["runs"][0]["output"], "clarify")
         self.assertEqual(report["turns"][3]["reply_variants"], 0)
+
+    def test_only_confirmed_changes_in_composition_are_compared_between_adjacent_runs(self):
+        unknown = self.row(3, "fallback")
+        unknown["trace"][-1]["outcome"] = "unknown"
+        failed = self.row(3)
+        failed["trace"][-1]["outcome"] = "failed"
+        one = self.write([self.row(0), self.row(1, "timeout"), unknown])
+        two = self.write([self.row(0, "fallback"), self.row(1), self.row(2), self.row(3)], "b")
+        three = self.write([self.row(0, "repaired"), self.row(1, "timeout"), self.row(2, "reused"), failed], "c")
+        report = audit.report(self.refs, [one, two, three])
+        self.assertEqual(report["semantic"], "unscored")
+        self.assertEqual([t["composition_changes"] for t in report["turns"]], [
+            [dict(before_run=1, after_run=2, before="composed", after="fallback"),
+             dict(before_run=2, after_run=3, before="fallback", after="composed")],
+            [dict(before_run=1, after_run=2, before="failed", after="composed"),
+             dict(before_run=2, after_run=3, before="composed", after="failed")],
+            [],
+            [dict(before_run=2, after_run=3, before="composed", after="delivery_failed")],
+        ])
+        self.assertNotIn("private-", json.dumps(report))
+
+    def test_composition_comparison_does_not_bridge_gaps_or_score_clarifications(self):
+        first = self.write([self.row(i) for i in range(4)])
+        middle = self.write([self.row(1, "clarify"), self.row(2, "reused"), self.row(3, "repaired")], "b")
+        last = self.write([self.row(i, "fallback") for i in range(3)] + [self.row(3)], "c")
+        report = audit.report(self.refs, [first, middle, last])
+        for turn in report["turns"]:
+            self.assertTrue(turn["status_changed"])
+            self.assertEqual(turn["composition_changes"], [])
 
     def test_scope_redirect_is_not_a_composed_answer_or_evidence_fallback(self):
         row = self.row(0, "recorded")

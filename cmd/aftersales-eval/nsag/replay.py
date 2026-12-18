@@ -22,6 +22,8 @@ def main(argv=None):
     parser.add_argument("--selector", action="append", help="精确题号，可重复，基线需指定 --suite baseline")
     parser.add_argument("--live-deepseek", type=Path, metavar="SERVICE_DIR",
                         help="使用本机售后频道绑定的 DeepSeek Flash，实际消耗模型额度")
+    parser.add_argument("--published-links", type=Path, metavar="MANIFEST",
+                        help="实答时使用指定的资料入口清单，在模拟投递记录中核对链接")
     parser.add_argument("--out", type=Path, help="实答结果 JSONL 新文件")
     args = parser.parse_args(argv)
     if not (args.suite or args.selector):
@@ -34,6 +36,8 @@ def main(argv=None):
             parser.error("基线题号不能重复")
     if bool(args.live_deepseek) != bool(args.out):
         parser.error("实答需同时指定 --live-deepseek 和 --out")
+    if args.published_links and (not args.live_deepseek or not args.published_links.is_file()):
+        parser.error("--published-links 仅限实答，需指定已有资料入口清单文件")
     try:
         rows = registry.select(args.suite or SUPPLEMENTAL, args.selector)
         payload, images = registry.inputs(rows)
@@ -58,6 +62,8 @@ def main(argv=None):
             ]
             if baseline:
                 cmd.extend(["-nsag-baseline-sha256", hashlib.sha256(payload).hexdigest()])
+            if args.published_links:
+                cmd.extend(["-nsag-published-links", str(args.published_links.resolve())])
             subprocess.run(cmd, cwd=REPO, check=True)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

@@ -18,13 +18,15 @@ MISSING = {"delivery": "missing", "output": "missing"}
 REJECTIONS = frozenset("""
     format private_or_invalid restricted_markup reserved unverified_claim unsupported_value
     management_access mode_mismatch passage_not_used missing_argument unsupported_block
-    listener_inference port_inference menu_order unsafe_operation target_mismatch probe_change
+    command_inference listener_inference port_inference menu_order unsafe_operation target_mismatch probe_change
     probe_neighbor probe_protocol probe_inference response_body_inference handshake_inference
 """.split())
 VALIDATION = {
     "guidance": REJECTIONS,
     "repair": REJECTIONS | {"invalid_result", "invalid_citations", "runtime_error", "timeout", "canceled"},
-    "claim_check": {"ha_term", "intended_use", "availability", "support", "question",
+    "markup_check": {"version_comparison", "square_bracket", "angle_bracket"},
+    "privacy_check": {"placeholder", "address", "url", "redaction", "citation", "receipt"},
+    "claim_check": {"ha_term", "intended_use", "availability", "availability_question", "usage_phrase", "support", "question",
                     "compatibility", "login", "version", "release"},
     "operation_check": {"service_state", "destructive", "force", "bypass", "command"},
 }
@@ -46,10 +48,13 @@ def unique(pairs):
     return row
 
 
+ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check")
+
+
 def citation_counts(events, accepted_by):
     # A digest can occur in both a search excerpt and the original page.
     # Count only observed matches. Older traces lack the selection entirely.
-    groups = {stage: set() for stage in ("retrieval", "read_document", "guidance", "repair", "version_check")}
+    groups = {stage: set() for stage in ("retrieval", "read_document", *ACCEPTANCE_STAGES)}
     for event in events:
         stage = event["stage"]
         if stage not in groups or "sources" not in event:
@@ -65,7 +70,7 @@ def citation_counts(events, accepted_by):
     if final:
         counts.update(accepted=len(final), in_search=len(final & groups["retrieval"]),
                       in_read=len(final & groups["read_document"]))
-        if accepted_by in ("repair", "version_check") and draft:
+        if accepted_by != "guidance" and draft:
             counts["dropped"] = len(draft - final)
     return counts
 
@@ -95,6 +100,22 @@ def outcome(row):
     if len({e.get("turn") for e in events}) > 1:
         raise ValueError("混入其他轮次")
     stages = [(e["stage"], e["outcome"]) for e in events]
+    # An optional manifest annotates only the simulated message that
+    # reached the sender, never a link in a draft or a search result.
+    links = [e for e in events if e["stage"] == "published_link"]
+    if links:
+        if (len(links) != 1 or len(events) < 3 or events[-2] is not links[0]
+                or stages[-3][0] != "execute" or stages[-1] != ("delivery", "sent")):
+            raise ValueError("资料入口标记与模拟投递不匹配")
+        _, link = stages.pop(-2)
+        sources = links[0].get("sources", [])
+        if link == "attached":
+            if (not row["composed"] or row["execution_failed"] or stages[-2][1] != "composed"
+                    or not isinstance(sources, list) or len(sources) != 1
+                    or not isinstance(sources[0], str) or not re.fullmatch(r"[0-9a-f]{16}", sources[0])):
+                raise ValueError("资料入口缺少成文记录或摘要")
+        elif link != "absent" or sources != []:
+            raise ValueError("无效资料入口状态")
     execute = [v for k, v in stages if k == "execute"]
     delivery = [v for k, v in stages if k == "delivery"]
     if (len(execute) > 1 or len(delivery) > 1 or (delivery and stages[-1][0] != "delivery")
@@ -104,7 +125,9 @@ def outcome(row):
     if receipt not in ("sent", "unknown", "missing"):
         receipt = "failed"
     result = {"delivery": receipt}
-    accepted = [k for k, v in stages if k in ("guidance", "repair", "version_check") and v == "accepted"]
+    if links:
+        result["published_link"] = link
+    accepted = [k for k, v in stages if k in ACCEPTANCE_STAGES and v == "accepted"]
     fallback = ("guidance", "fallback") in stages
     action = execute[0] if execute else ""
     if row["execution_failed"] or (action and action not in ("composed", "recorded", "clarify", "escalation")):
@@ -171,6 +194,24 @@ def read_run(path, refs, number):
     return evidence, results, replies
 
 
+def composition_changes(states):
+    # A missing round or unknown receipt breaks the comparison. Do not
+    # infer a regression from a clarification, redirect or reused answer.
+    changes = []
+    previous = None
+    for n, state in enumerate(states, 1):
+        current = None
+        if state["output"] in ("composed", "fallback", "failed"):
+            if state["delivery"] == "sent":
+                current = state["output"]
+            elif state["delivery"] == "failed":
+                current = "delivery_failed"
+        if previous and current and previous != current and "composed" in (previous, current):
+            changes.append(dict(before_run=n - 1, after_run=n, before=previous, after=current))
+        previous = current
+    return changes
+
+
 def report(refs, files):
     records = [read_run(path, refs, n) for n, path in enumerate(files, 1)]
     runs = [run for run, _, _ in records]
@@ -181,7 +222,7 @@ def report(refs, files):
         variants = {replies[i] for _, _, replies in records if i in replies}
         statuses = {(s["delivery"], s["output"], s.get("accepted_by")) for s in states}
         turns.append(dict(ref, runs=states, status_changed=len(statuses) > 1,
-                          reply_variants=len(variants)))
+                          composition_changes=composition_changes(states), reply_variants=len(variants)))
     return dict(mode="isolated_replay", semantic="unscored", runs=runs, turns=turns,
                 snapshot_changed=len(snapshots) > 1)
 

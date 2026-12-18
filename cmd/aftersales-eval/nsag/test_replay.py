@@ -12,6 +12,32 @@ import replay
 
 class ReplayTest(unittest.TestCase):
     @patch("replay.subprocess.run")
+    def test_link_manifest_is_explicit_and_separate_from_turns(self, run):
+        args = ["--suite", "baseline", "--selector", "LINK-CASE-038"]
+        with tempfile.TemporaryDirectory(prefix="tmp-20261218-nsag-links-") as tmp:
+            manifest = Path(tmp) / "tmp-20261218-published-links.json"
+            live = [*args, "--live-deepseek", tmp, "--out", str(Path(tmp) / "tmp-20261218-results.jsonl")]
+            flags = ["--published-links", str(manifest)]
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                replay.main([*live, *flags])
+            manifest.write_text('[{"url":"https://docs.example.org/guide"}]')
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                replay.main([*args, *flags])
+            run.assert_not_called()
+            replay.main(live)
+            self.assertNotIn("-nsag-published-links", run.call_args.args[0])
+
+            def check(cmd, **kwargs):
+                self.assertEqual(cmd[cmd.index("-nsag-published-links") + 1], str(manifest.resolve()))
+                payload = Path(cmd[cmd.index("-nsag-input") + 1]).read_bytes()
+                expected, _ = replay.registry.inputs(replay.registry.select(["baseline"], ["LINK-CASE-038"]))
+                self.assertEqual(payload, expected)
+
+            run.side_effect = check
+            replay.main([*live, *flags])
+            self.assertEqual(run.call_count, 2)
+
+    @patch("replay.subprocess.run")
     def test_selected_baseline_keeps_whole_cases_and_original_fingerprints(self, run):
         ids = ["LINK-CASE-038", "SKILL-CASE-001", "NEW-MGMT-PROXY-CLARIFY-001",
                "FB-20261206-APISIX-KONG-VERSION-BOUNDARY-001"]

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -40,6 +41,7 @@ var (
 	nsagBaseline = flag.String("nsag-baseline-sha256", "", "digest of the selected baseline text turns from replay.py")
 	nsagVisual   = flag.String("nsag-visual-sha256", "", "verified visual_cases.py input digest including ordered image IDs")
 	nsagDirect   = flag.Bool("nsag-direct-images", false, "send the selected screenshots to the model instead of local OCR")
+	nsagLinks    = flag.String("nsag-published-links", "", "optional approved link manifest for simulated delivery")
 	nsagOut      = flag.String("nsag-out", "", "new private JSONL answer file")
 )
 
@@ -267,6 +269,13 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 	c.ComposeGuidance = true
 	c.Groups = map[string][]string{"room": {"nsag"}}
 	s := open(t, c)
+	snapshot := c.Snapshot + "/" + a.GuidanceRevision
+	if len(c.ReplyLinks) > 0 {
+		// Match the service's canonical manifest digest without exporting URLs.
+		raw, err := json.Marshal(c.ReplyLinks)
+		require.NoError(t, err)
+		snapshot += fmt.Sprintf("/links/%x", sha256.Sum256(raw))
+	}
 	enc := json.NewEncoder(out)
 	var sender string
 	for i, row := range turns {
@@ -288,6 +297,22 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 		events := trace
 		trace = nil
 		mu.Unlock()
+		if len(c.ReplyLinks) > 0 {
+			// Observe the actual handoff. A valid citation may lose its link
+			// when the channel requests a shorter message.
+			require.NotEmpty(t, events)
+			last := len(events) - 1
+			require.Equal(t, "delivery", events[last].Stage)
+			link := a.Diagnostic{Turn: events[last].Turn, Stage: "published_link", Outcome: "absent"}
+			if d.Link != nil {
+				require.True(t, d.Composed && slices.Contains(c.ReplyLinks, *d.Link))
+				raw, err := json.Marshal(d.Link)
+				require.NoError(t, err)
+				digest := sha256.Sum256(raw)
+				link.Outcome, link.Sources = "attached", []string{fmt.Sprintf("%x", digest[:8])}
+			}
+			events = slices.Insert(events, last, link)
+		}
 		require.NoError(t, enc.Encode(struct {
 			replayRef
 			Snapshot string         `json:"snapshot"`
@@ -295,7 +320,7 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 			Composed bool           `json:"composed"`
 			Failed   bool           `json:"execution_failed"`
 			Trace    []a.Diagnostic `json:"trace"`
-		}{row.replayRef, c.Snapshot + "/" + a.GuidanceRevision, d.Text, d.Composed, err != nil, events}))
+		}{row.replayRef, snapshot, d.Text, d.Composed, err != nil, events}))
 		if err != nil {
 			t.Errorf("execution failed at turn %d (%T)", i+1, err)
 		}
@@ -327,6 +352,12 @@ func TestLiveNSAGReplay(t *testing.T) {
 	require.True(t, filepath.IsAbs(root) && filepath.IsAbs(*nsagInput) && filepath.IsAbs(*nsagOut))
 	turns, images, err := readNSAGSelection(*nsagInput, *nsagVisual, *nsagBaseline)
 	require.NoError(t, err)
+	var links []a.PublishedLink
+	if *nsagLinks != "" {
+		require.True(t, filepath.IsAbs(*nsagLinks))
+		links, err = a.LoadPublishedLinks(*nsagLinks)
+		require.NoError(t, err)
+	}
 	out, err := os.OpenFile(*nsagOut, os.O_WRONLY|os.O_EXCL|os.O_CREATE, 0600)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, out.Close()) }()
@@ -378,6 +409,7 @@ func TestLiveNSAGReplay(t *testing.T) {
 	c.Runtime, err = codex.New(model)
 	require.NoError(t, err)
 	c.Timeout = 115 * time.Second
+	c.ReplyLinks = links
 	c.Knowledge, c.Products = bundle.Engine, bundle.Products
 	c.ClientKnowledge, c.ReadIssues = kb, idx.Read
 	c.Snapshot = strings.Join([]string{model.Model, bundle.ID, kb.Revision(), idx.Revision(), codex.BridgeRevision()}, "/")
