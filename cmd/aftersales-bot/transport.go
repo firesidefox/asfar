@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/im"
@@ -11,7 +12,11 @@ import (
 )
 
 func (o options) request(d aftersales.Delivery) dingtalk.SupportDelivery {
-	return dingtalk.SupportDelivery{Webhook: d.Webhook, WebhookExpiry: d.Expiry, Text: groupMarkdown(d), AtUserIDs: d.AtUserIDs, MaxBytes: o.maxBytes, MaxMentions: o.maxMentions}
+	req := dingtalk.SupportDelivery{Webhook: d.Webhook, WebhookExpiry: d.Expiry, Text: groupMarkdown(d), AtUserIDs: d.AtUserIDs, MaxBytes: o.maxBytes, MaxMentions: o.maxMentions}
+	if d.Composed && utf8.ValidString(d.Text) && req.ValidatePayload() != nil {
+		req.Text = composedMarkdown(d, true)
+	}
+	return req
 }
 
 func (o options) validateDelivery(d aftersales.Delivery) error {

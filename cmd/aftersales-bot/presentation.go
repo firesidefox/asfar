@@ -74,7 +74,40 @@ func composedInline(line string, allowed *regexp.Regexp) string {
 	return out.String()
 }
 
-func composedMarkdown(d aftersales.Delivery) string {
+// A revision may come back as one long paragraph. Preserve an existing
+// layout and never insert a break into a quoted message or inline markup.
+func separateProse(body string) string {
+	if strings.Contains(body, "\n") || !strings.HasPrefix(body, "**") || utf8.RuneCountInString(body) < 220 {
+		return body
+	}
+	lead, rest, ok := strings.Cut(body[2:], "**")
+	if !ok || strings.ContainsAny(rest, "*`\"") || strings.TrimSpace(rest) == "" {
+		return body
+	}
+	lines := []string{"**" + lead + "**"}
+	start, width, depth := 0, 0, 0
+	for i, r := range rest {
+		width++
+		switch r {
+		case '“', '「', '（', '《':
+			depth++
+		case '”', '」', '）', '》':
+			depth--
+		case '。':
+			if depth == 0 && width >= 90 {
+				end := i + len("。")
+				lines = append(lines, rest[start:end])
+				start, width = end, 0
+			}
+		}
+	}
+	if start < len(rest) {
+		lines = append(lines, rest[start:])
+	}
+	return strings.Join(lines, "\n\n")
+}
+
+func composedMarkdown(d aftersales.Delivery, compact bool) string {
 	text := strings.ReplaceAll(d.Text, "\r\n", "\n")
 	match := citation.FindStringSubmatch(strings.TrimSpace(text))
 	if match == nil || verificationDate.MatchString(match[3]) {
@@ -82,6 +115,9 @@ func composedMarkdown(d aftersales.Delivery) string {
 	}
 	const retry = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。"
 	body := withoutLinks(strings.TrimSpace(match[1]))
+	if !compact {
+		body = separateProse(body)
+	}
 	lines := strings.Split(body, "\n")
 	for i := 0; i < len(lines); i++ {
 		open := strings.TrimSpace(lines[i])
@@ -172,7 +208,7 @@ func groupMarkdown(d aftersales.Delivery) string {
 		return d.Text // The payload validator must still reject invalid UTF-8.
 	}
 	if d.Composed {
-		return composedMarkdown(d)
+		return composedMarkdown(d, false)
 	}
 	var blocks []string
 	for _, block := range strings.Split(strings.ReplaceAll(d.Text, "\r\n", "\n"), "\n\n") {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -45,6 +46,33 @@ func TestApprovedOperationsPreserveOrderContextAndInlineTerms(t *testing.T) {
 	require.Equal(t, "**结论** 适用版本为 7.0.29.2。\n\n**操作步骤**\n\n1. 进入系统设置。\n\n2. 选择日志导出。\n\n**来源** NSAG · 配置说明", o.request(d).Text)
 	d.Text = "如果尚未备份，请先导出配置。〔nsag · 备份.md〕"
 	require.Contains(t, o.request(d).Text, "如果尚未备份，请先导出配置。")
+}
+
+func TestComposedMarkdownSeparatesDenseProseWithoutRewriting(t *testing.T) {
+	const intro = "**先核对两台设备的接线。**"
+	const footer = "〔nsag · 热备.md〕"
+	const quote = "界面上有“未同步。请检查心跳。”的提示。"
+	long := strings.Repeat("核对两端业务口、管理口和心跳口的用途，再复测同一项业务。", 10)
+	body := intro + long + quote + long
+	render := func(text string) string {
+		return groupMarkdown(aftersales.Delivery{Composed: true, Text: text + footer})
+	}
+	got := render(body)
+	require.True(t, strings.HasPrefix(got, intro+"\n\n"))
+	require.Greater(t, strings.Count(got, "\n\n"), 4)
+	require.Contains(t, got, quote)
+	require.Equal(t, body+"**来源** NSAG · 热备", strings.ReplaceAll(got, "\n", ""))
+	// Optional paragraph breaks must not block a previously fitting reply.
+	original := body + "\n\n**来源** NSAG · 热备"
+	payload, err := json.Marshal(map[string]any{"msgtype": "markdown", "markdown": map[string]string{"title": "售后支持", "text": original}})
+	require.NoError(t, err)
+	small := options{maxBytes: len(payload), maxMentions: 1}
+	req := small.request(aftersales.Delivery{Composed: true, Text: body + footer})
+	require.NoError(t, req.ValidatePayload())
+	require.Equal(t, original, req.Text)
+	for _, text := range []string{intro + " 简短说明。", intro + "\n\n1. " + long, intro + "\n\n```text\n" + long + "\n```"} {
+		require.Equal(t, text+"\n\n**来源** NSAG · 热备", render(text))
+	}
 }
 
 func TestComposedMarkdownPreservesDiagnosisAndOneSource(t *testing.T) {
