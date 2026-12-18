@@ -139,7 +139,11 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 	}
 	ref := sourceHash(*e)
 	e.ID = tools.evidenceRefs[key]
-	e.Excerpt = privacy.Text(e.Excerpt)
+	if q.ProductID == "nsag" && e.Readable && e.SourceType == "document" && e.ReviewStatus == "approved" {
+		e.Excerpt = privacy.LoginText(e.Excerpt)
+	} else {
+		e.Excerpt = privacy.Text(e.Excerpt)
+	}
 	e.Title = privacy.Text(e.Title)
 	if e.Readable && e.DocumentID != "" {
 		tools.allowDocument(q, e.DocumentID)

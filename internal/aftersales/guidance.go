@@ -464,7 +464,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 	plain := inlineText(text)
 	for _, s := range []string{text, plain} {
-		if category := privacyCategory(s); category != "" {
+		if category := privacyCategory(tools.loginPrivacyText(s, item.EvidenceIDs)); category != "" {
 			if tools.service != nil {
 				tools.activity("privacy_check", category)
 			}

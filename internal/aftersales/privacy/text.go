@@ -55,8 +55,16 @@ func ScreenText(s string) string {
 	return privateAddress.ReplaceAllString(ManualText(s), types.RedactedMemoryPlaceholder)
 }
 
-const noun = `密码(?:机(?:[ \t]*(?:SSL|TLS))?|策略|设备|安全|登录|算法|代填|找回|重置|审计|卡|认证|错误)|口令(?:登录|认证|错误|策略)|密钥(?:交换|协商|管理|长度|对|用法|不落地|文件)`
+const loginNoun = `(?:密码|口令)登录|口令认证|口令 vs UKey|密码/(?:UKey|证书)/(?:外部 )?SSO|(?:密码|口令)与证书|密码且已绑证书`
+const noun = loginNoun + `|密码(?:机(?:[ \t]*(?:SSL|TLS))?|策略|设备|安全|算法|代填|找回|重置|审计|卡|认证|错误)|口令(?:错误|策略)|密钥(?:交换|协商|管理|长度|对|用法|不落地|文件)`
 
+var loginTerm = regexp.MustCompile(loginNoun)
+
+// The memory filter accepts a value on a later line. Only a standalone
+// local Markdown image can follow this UI label without being a value.
+var forgotPasswordImage = regexp.MustCompile(`(?m)忘记密码([ \t]*\r?\n[\t \r\n]*!\[[\p{Han}_0-9 -]{1,80}\]\(uploads/[\p{Han}_0-9 -]{1,100}\.(?:png|jpe?g)\)[ \t]*\r?)$`)
+var loginValue = regexp.MustCompile(`(?:` + loginNoun + `)[ \t]*[a-zA-Z0-9_][^\s,;，。、；]*`)
+var loginBoundary = regexp.MustCompile(`^[ \t]*(?:$|[\r\n，。、；！？（）「」“”【】|)\].,;?!]|\*\*(?:$|[\p{Han}\s。，）])|[\p{Han}])`)
 var technicalTerm = regexp.MustCompile(noun)
 var diagnosticName = regexp.MustCompile(`\b(?:ERR_(?:SSL|CERT|HTTP2|CONNECTION)|SSL_ERROR|SEC_ERROR|NS_ERROR)(?:_[A-Z0-9]{1,16}){2,10}\b`)
 var technicalAssignment = regexp.MustCompile(`(?i)(?:` + noun + `)[*_\s]*(?:的?(?:值|内容|pin|密码|口令|密钥|秘钥))?[*_\s]*[:=：＝是为]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;，。、；]+)`)
@@ -66,24 +74,49 @@ var technicalAssignment = regexp.MustCompile(`(?i)(?:` + noun + `)[*_\s]*(?:的?
 // Break only known nouns before that filter, leaving assignments, URLs,
 // credential prefixes and adjacent values subject to the normal checks.
 func ManualText(s string) string {
+	return filterTerms(s, technicalTerm)
+}
+
+// LoginText preserves authentication terminology in full Git publications.
+// Other manual exceptions, including diagnostic identifiers, do not apply.
+func LoginText(s string) string {
+	if !loginTerm.MatchString(s) {
+		return Text(s)
+	}
+	return filterTerms(s, loginTerm)
+}
+
+func filterTerms(s string, terms *regexp.Regexp) string {
 	// A technical assignment can start with a PEM header or Bearer.
 	// Strip the complete value before consuming its first word.
 	s = technicalAssignment.ReplaceAllString(stripValues(s), types.RedactedMemoryPlaceholder)
+	s = loginValue.ReplaceAllString(s, types.RedactedMemoryPlaceholder)
 	const marker = "\uE000"
 	if strings.Contains(s, marker) {
 		return Text(s)
 	}
+	if terms == technicalTerm {
+		s = forgotPasswordImage.ReplaceAllString(s, "忘记密"+marker+"码${1}")
+	}
 	// Uppercase diagnostic names may exceed the generic opaque token limit.
 	// Always remove labelled credentials before treating a name as public.
-	s = diagnosticName.ReplaceAllStringFunc(s, func(name string) string {
-		return strings.ReplaceAll(name, "_", "_"+marker)
-	})
+	if terms == technicalTerm {
+		s = diagnosticName.ReplaceAllStringFunc(s, func(name string) string {
+			return strings.ReplaceAll(name, "_", "_"+marker)
+		})
+	}
 	var b strings.Builder
 	start := 0
-	for _, m := range technicalTerm.FindAllStringIndex(s, -1) {
+	for _, m := range terms.FindAllStringIndex(s, -1) {
 		tail := strings.TrimLeftFunc(s[m[1]:], unicode.IsSpace)
 		r, _ := utf8.DecodeRuneInString(tail)
-		if tail != "" && (strings.ContainsRune(":=：＝是为", r) || !unicode.Is(unicode.Han, r) && !unicode.IsPunct(r)) {
+		if loginTerm.MatchString(s[m[0]:m[1]]) {
+			// A Markdown table cell can end with a vertical bar. Neither
+			// a token suffix nor most ASCII punctuation ends a label.
+			if strings.ContainsRune("是为", r) || !loginBoundary.MatchString(s[m[1]:]) {
+				continue
+			}
+		} else if tail != "" && (strings.ContainsRune(":=：＝是为", r) || !unicode.Is(unicode.Han, r) && !unicode.IsPunct(r)) {
 			continue
 		}
 		_, size := utf8.DecodeRuneInString(s[m[0]:])

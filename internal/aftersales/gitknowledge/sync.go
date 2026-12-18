@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,8 +47,9 @@ func (source) TableName() string { return "support_git_documents" }
 // Sync applies a full immutable snapshot to the caller's SQLite transaction.
 // Return the error to the transaction owner so all changes (including native
 // FTS and any publication updates made by the caller) roll back together.
-func Sync(ctx context.Context, db *gorm.DB, kbID, repo, commit string) (Report, error) {
-	return syncDocuments(ctx, db, kbID, repo, commit, false)
+// Optional full blob IDs reapply the importer to verified unchanged files.
+func Sync(ctx context.Context, db *gorm.DB, kbID, repo, commit string, refresh ...string) (Report, error) {
+	return syncDocuments(ctx, db, kbID, repo, commit, false, refresh...)
 }
 
 // Check verifies the same fingerprints and paths as Sync on a read snapshot.
@@ -56,7 +58,7 @@ func Check(ctx context.Context, db *gorm.DB, kbID, repo, commit string) (Report,
 	return syncDocuments(ctx, db, kbID, repo, commit, true)
 }
 
-func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, checkOnly bool) (Report, error) {
+func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, checkOnly bool, refresh ...string) (Report, error) {
 	tenant, ok := types.TenantIDFromContext(ctx)
 	if !ok || tenant == 0 || kbID == "" || db == nil || db.Dialector.Name() != "sqlite" {
 		return Report{}, errors.New("tenant and SQLite knowledge base required")
@@ -114,6 +116,7 @@ func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, 
 	}
 	result := Report{Paths: make(map[string]string), Blobs: make(map[string]string)}
 	var pending []file
+	recheck := make(map[string]string)
 	for _, f := range files {
 		if s, ok := prior[f.path]; ok && s.Blob == f.blob {
 			// An earlier import hid the entire listener. Rebuild just that
@@ -128,6 +131,16 @@ func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, 
 					pending = append(pending, f)
 					continue
 				}
+			}
+			if slices.Contains(refresh, f.blob) {
+				var body string
+				if err := db.Model(&types.Knowledge{}).Where("tenant_id=? AND knowledge_base_id=? AND id=?", tenant, kbID, s.KnowledgeID).
+					Select("json_extract(metadata, '$.content')").Scan(&body).Error; err != nil {
+					return Report{}, err
+				}
+				recheck[f.path] = body
+				pending = append(pending, f)
+				continue
 			}
 			result.Paths[f.path], result.Blobs[f.path] = s.KnowledgeID, s.Blob
 			result.Unchanged++
@@ -152,6 +165,15 @@ func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, 
 	index := sqlite.NewSQLiteRetrieveEngineRepository(db)
 	err = readChanges(ctx, repo, pending, func(f file, raw []byte, body string) error {
 		s, exists := prior[f.path]
+		if old, ok := recheck[f.path]; ok {
+			delete(recheck, f.path)
+			if old == body {
+				result.Paths[f.path], result.Blobs[f.path] = s.KnowledgeID, s.Blob
+				result.Unchanged++
+				delete(prior, f.path)
+				return nil
+			}
+		}
 		if exists {
 			if err := s.clear(ctx, db, index); err != nil {
 				return err
@@ -172,6 +194,10 @@ func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, 
 	})
 	if err != nil {
 		return Report{}, err
+	}
+	// A skipped blob during reprocessing cannot authorize a withdrawal.
+	if len(recheck) != 0 {
+		return Report{}, ErrConflict
 	}
 	// A rename is a withdrawal plus a new document. Never carry an approval
 	// across paths, including when two documents have identical contents.

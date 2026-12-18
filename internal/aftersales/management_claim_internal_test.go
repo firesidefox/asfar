@@ -8,6 +8,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestManagementLoginLabelsRequireApprovedDocument(t *testing.T) {
+	const phrase = "请先核对管理员登录方式。"
+	const answer = "**请先核对管理员登录方式。** 如果使用密码登录，请核对登录结果。"
+	for _, tc := range []struct {
+		product, status string
+		readable        bool
+		want            string
+	}{
+		{"nsag", "approved", true, ""},
+		{"other", "approved", true, "private_or_invalid"},
+		{"nsag", "unreviewed", true, "private_or_invalid"},
+		{"nsag", "approved", false, "private_or_invalid"},
+	} {
+		tools := turnTools{question: "管理员登录方式怎么核对？", evidence: map[string]citation{}}
+		e := retrieval.Evidence{ID: "sample", DocumentID: "doc", SourceType: "document", ReviewStatus: tc.status, Readable: tc.readable, Excerpt: phrase + "管理员密码登录，口令 vs UKey 证书。密码=VerySecret"}
+		tools.retainEvidence(retrieval.Query{ProductID: tc.product}, &e)
+		require.NotContains(t, e.Excerpt, "VerySecret")
+		if tc.want == "" {
+			require.Contains(t, e.Excerpt, "密码登录")
+		} else {
+			require.NotContains(t, e.Excerpt, "密码登录")
+		}
+		check := func(text string) string {
+			_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: text, EvidenceIDs: []string{e.ID}})
+			return reason
+		}
+		require.Equal(t, tc.want, check(answer))
+		for _, suffix := range []string{"密码登录=VerySecret", "密码登录：VerySecret", "密码登录的值是 VerySecret", "密码登录VerySecret", "口令登录。", "token=VerySecret", "密码登录，口令=VerySecret"} {
+			require.Equal(t, "private_or_invalid", check(answer+suffix), suffix)
+		}
+	}
+}
+
 func TestManagementAccessSeparatesNetworkAndAuthentication(t *testing.T) {
 	const remote = "外地临时维护本机管理台，用 UKey 登录，应该优先用什么接入方式？"
 	const evidence = "远程运维优先受控管理通道。"

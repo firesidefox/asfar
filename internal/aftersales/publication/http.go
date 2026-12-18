@@ -95,7 +95,11 @@ func Register(group *gin.RouterGroup, db *gorm.DB) {
 			return nil, errInvalid
 		}
 		in.ProductID = c.Param("id")
-		in.Query.Query = privacy.Text(in.Query.Query)
+		if in.ProductID == "nsag" && (in.Purpose == "" || in.Purpose == "answer") {
+			in.Query.Query = privacy.LoginText(in.Query.Query)
+		} else {
+			in.Query.Query = privacy.Text(in.Query.Query)
+		}
 		in.OriginalQuestion = privacy.Text(in.Original)
 		if in.OriginalQuestion == "" {
 			in.OriginalQuestion = in.Query.Query

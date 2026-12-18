@@ -3,7 +3,29 @@ package aftersales
 import (
 	"regexp"
 	"strings"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 )
+
+var citedLoginMethod = regexp.MustCompile(`(?:使用|采用|核对|确认|管理员|账号)(密码登录|口令登录|口令认证)[，。；、！？]`)
+
+// Permit a cited method name at the end of a clause. Do not use the
+// broader manual filter for a draft. Check the rest of the draft intact.
+func (tools *turnTools) loginPrivacyText(s string, ids []string) string {
+	if !citedLoginMethod.MatchString(s) || privacy.LoginText(s) != s {
+		return s
+	}
+	return citedLoginMethod.ReplaceAllStringFunc(s, func(part string) string {
+		term := citedLoginMethod.FindStringSubmatch(part)[1]
+		for _, id := range ids {
+			c := tools.evidence[id]
+			if c.product == "nsag" && c.item.Readable && c.item.SourceType == "document" && c.item.ReviewStatus == "approved" && strings.Contains(c.item.Excerpt, term) {
+				return strings.Replace(part, term, "认证方式", 1)
+			}
+		}
+		return part
+	})
+}
 
 // Using a token does not establish a TLS handshake. Network reachability
 // and proxy transport also do not establish administrator authentication.

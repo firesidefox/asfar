@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -103,7 +104,7 @@ func ReadReferences(ctx context.Context, tx *gorm.DB, tenant uint64, kbID string
 // SyncReferences runs in the full publication transaction. Only changed
 // blobs go through readChanges, which sanitizes each complete file before
 // any text is persisted. An ineligible replacement withdraws its old text.
-func SyncReferences(ctx context.Context, tx *gorm.DB, tenant uint64, kbID, repo, commit string) (int, error) {
+func SyncReferences(ctx context.Context, tx *gorm.DB, tenant uint64, kbID, repo, commit string, refresh ...string) (int, error) {
 	old, err := referenceRows(ctx, tx, tenant, kbID)
 	if err != nil {
 		return 0, err
@@ -128,7 +129,7 @@ func SyncReferences(ctx context.Context, tx *gorm.DB, tenant uint64, kbID, repo,
 		if remaining < 0 || len(files) > maxReplayFiles {
 			return 0, errors.New("Git reference limit exceeded")
 		}
-		if old[f.path].Blob == f.blob {
+		if old[f.path].Blob == f.blob && !slices.Contains(refresh, f.blob) {
 			delete(old, f.path)
 			count++
 		} else {
@@ -138,14 +139,21 @@ func SyncReferences(ctx context.Context, tx *gorm.DB, tenant uint64, kbID, repo,
 	err = readChanges(ctx, repo, changed, func(f file, _ []byte, body string) error {
 		r := gitReference{TenantID: tenant, KBID: kbID, Path: f.path, Blob: f.blob, Content: body}
 		r.Fingerprint = r.fingerprint()
+		prior := old[f.path]
 		delete(old, f.path)
 		count++
+		if prior.Fingerprint == r.Fingerprint {
+			return nil
+		}
 		return tx.Clauses(clause.OnConflict{DoUpdates: clause.AssignmentColumns([]string{"blob", "content", "fingerprint"})}).Create(&r).Error
 	})
 	if err != nil {
 		return 0, err
 	}
 	for _, r := range old {
+		if slices.Contains(refresh, r.Blob) {
+			return 0, ErrConflict
+		}
 		if err := tx.Delete(&r).Error; err != nil {
 			return 0, err
 		}

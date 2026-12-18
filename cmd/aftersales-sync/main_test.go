@@ -168,6 +168,15 @@ func TestSyncExistingTenant(t *testing.T) {
 			require.EqualValues(t, 1, report["git_references"])
 		}
 		publish(true, 1)
+		recheck := opt
+		recheck.refresh = []string{"short"}
+		require.ErrorContains(t, run(ctx, recheck), "未在当前知识库跟踪")
+		var blob string
+		require.NoError(t, db.Table("support_git_documents").Select("blob").Where("kb_id=?", opt.kb).Scan(&blob).Error)
+		recheck.refresh = []string{blob}
+		require.NoError(t, run(ctx, recheck))
+		recheck.publishFull = false
+		require.ErrorContains(t, run(ctx, recheck), "-publish-full")
 		require.Equal(t, map[string]string{"AGENTS.md": "referenceonly"}, refs())
 		require.Empty(t, search("referenceonly", "7.0.21.1"))
 		hits := search("运行状态", "7.0.21.1")
