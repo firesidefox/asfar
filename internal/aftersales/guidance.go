@@ -171,7 +171,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	case "missing_argument":
 		p.RepairHint = "命令缺少原文要求的参数。省略命令，说明应核对的实际参数、结果和判断依据，不猜参数值。"
 	case "menu_order":
-		p.RepairHint = "菜单层级未能核准。省略菜单路径，只用原文中已核实的字段说明位置、实际结果和下一步。"
+		p.RepairHint = "所引原文有明确完整的菜单路径时，用一对中文引号逐字引用整条路径，角色和操作说明写在引号外。不得拼接、增删或重排层级。缺少完整依据时才省略路径，改用已核实的字段说明位置和下一步。"
 	case "unverified_claim":
 		p.RepairHint = "删去没有原文依据的版本、兼容性和能力结论。只描述本次可核实的现象及只读核对方法，区分截图中的报错和待确认的原因。"
 	}

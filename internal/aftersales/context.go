@@ -137,6 +137,8 @@ var (
 	stepObject     = regexp.MustCompile(`(?i)保存|发布|配置|回退|复测|证书|登录|网关地址|接口|路由|资源|后端|请求|节点|代理|日志|客户端|host|http|vpn|dns`)
 	stepQuestion   = regexp.MustCompile(`^(?:那|那么|请问|接下来)?(?:然后呢|下一步(?:呢|怎么(?:做|操作|查|排查))?|接下来呢|第\s*[一二三四五六七八九十0-9]+\s*步(?:呢|怎么(?:做|操作|查)|在哪里)|(?:怎么|如何)(?:确认生效|验证(?:是否生效)?|复测|回退|恢复原值)|这个(?:在哪(?:里)?|怎么(?:看|查|验证|操作)))(?:呢)?[？?。！!]?$`)
 	imageSelection = regexp.MustCompile(`^(?:选|选择|看|是)?\s*(?:图|第)\s*([1-4一二三四])\s*(?:张(?:截图|图片|图)?|台)?[。.!！]?$`)
+	displayReply   = regexp.MustCompile(`^(?:页面|管理台)?右上角\s*(?:显示|标注)(?:的)?(?:是|为|[：:])?\s*[vV]?[0-9]{1,3}\.[0-9]{1,3}[。.]?$`)
+	menuContext    = regexp.MustCompile(`菜单|页面|管理台|管理界面|入口|右上角`)
 )
 
 func (prev conversation) recentReply(m ingress.Message) bool {
@@ -171,6 +173,13 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		return nil
 	}
 	if probeResult(prev.Original, text) {
+		return out
+	}
+	// A short UI label can clarify a menu question without establishing
+	// an installed release. Do not apply it to a different or ambiguous device.
+	if prev.LastComposed && len(prev.Site) <= 1 && len(p.Site) == 0 && displayReply.MatchString(text) &&
+		!deviceLabel.MatchString(prev.Original) && menuContext.MatchString(prev.Original+" "+prev.LastGuidance) &&
+		(len(prev.Site) == 0 || prev.Site[0].Version == "") {
 		return out
 	}
 	if !stepQuestion.MatchString(text) {

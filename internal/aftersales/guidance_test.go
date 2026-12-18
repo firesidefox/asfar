@@ -143,6 +143,55 @@ func TestPublishedGuidanceCanRecoverWithoutToolsOrNewReferences(t *testing.T) {
 	}
 }
 
+func TestPublishedGuidanceRepairKeepsVerifiedMenuOrder(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	all := retrieval.Scope{All: true}
+	const excerpt = "系统管理员进入「网络配置 → 网络诊断」核对诊断日志。"
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "manual", Scope: all, Items: []retrieval.Item{{
+			ID: "A", DocumentID: "doc", Title: "诊断日志", GitPath: "guide.md", Original: excerpt,
+			Content: excerpt, Approved: true, Revision: "1", Scope: all,
+		}}}}}})
+	require.NoError(t, err)
+	var id, path, outcome string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "repair" {
+			outcome = d.Outcome
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if !in.Repair {
+			id = lookup(t, in).ID
+			r := guide(id)
+			r.AnswerItems[0].Text = "**系统管理员的标准入口是网络配置 → 网络诊断。**"
+			return r, nil
+		}
+		require.Nil(t, in.MCP)
+		require.Contains(t, in.Prompt, excerpt)
+		require.Contains(t, in.Prompt, "中文引号")
+		require.Contains(t, in.Prompt, "逐字引用")
+		require.Contains(t, in.Prompt, "缺少完整依据时才省略路径")
+		r := guide(id)
+		r.AnswerItems[0].Text = "**系统管理员的标准入口是「" + path + "」。**"
+		return r, nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct{ path, outcome string }{
+		{"网络配置 → 网络诊断", "accepted"},
+		{"网络诊断 → 网络配置", "menu_order"},
+	} {
+		path, outcome = tc.path, ""
+		receive(t, s, message(tc.outcome, tc.outcome, "系统管理员在哪里看网络诊断？", 100))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Equal(t, tc.outcome, outcome)
+		require.Equal(t, tc.outcome == "accepted", d.Composed)
+		require.Equal(t, d.Composed, strings.Contains(d.Text, "「"+path+"」"))
+	}
+}
+
 func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing.T) {
 	c := setup(t)
 	c.Clock = func() time.Time { return time.UnixMilli(100) }

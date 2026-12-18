@@ -46,7 +46,7 @@ type Binding struct {
 
 // GuidanceRevision identifies the host's routing and conversation rules.
 // Replays and live service snapshots must invalidate old guidance together.
-const GuidanceRevision = "guidance-v7"
+const GuidanceRevision = "guidance-v8"
 
 type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)

@@ -48,6 +48,51 @@ func TestContinuationReviewSelectedDeviceWithoutOCR(t *testing.T) {
 	require.Empty(t, selected.ThreadID, "the original thread still contains both images")
 }
 
+func TestMenuFollowupPreservesDisplayValueAsClueOnly(t *testing.T) {
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Knowledge = fixture(t)
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	var got string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var p struct{ Message string }
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		if p.Message != "系统管理员看不到诊断菜单，它在什么位置？" {
+			got = in.Prompt
+			return ask("version", "请核对完整版本。"), nil
+		}
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = "**请在系统诊断页导出诊断日志。**"
+		return r, nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		user, text string
+		keep       bool
+	}{
+		{"display", "右上角显示的是 7.0。", true},
+		{"display2", "页面右上角显示为 v8.1", true},
+		{"other", "另一台网关右上角显示的是 7.0。", false},
+		{"change", "右上角显示的是 7.0，刚升级到 7.0.29.2。", false},
+		{"bare", "7.0", false},
+	} {
+		receive(t, s, message("q-"+tc.user, tc.user, "系统管理员看不到诊断菜单，它在什么位置？", 900))
+		process(t, s)
+		require.True(t, deliver(t, s, "sent").Composed)
+		receive(t, s, message("follow-"+tc.user, tc.user, tc.text, 1100))
+		process(t, s)
+		deliver(t, s, "sent")
+		if tc.keep {
+			require.Contains(t, got, `"previous_case"`)
+			require.Contains(t, got, "系统管理员看不到诊断菜单")
+			require.NotContains(t, got, `"observed_version"`)
+		} else {
+			require.NotContains(t, got, `"previous_case"`)
+		}
+	}
+}
+
 func TestContinuationReviewGuidanceWindowAndTopic(t *testing.T) {
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
@@ -79,6 +124,7 @@ func TestContinuationReviewGuidanceWindowAndTopic(t *testing.T) {
 		{"upgrade", "已经升级到 7.0.29.2，登录还是失败。", 1100, false},
 		{"downgrade", "降级至 v7.0.27，登录还是失败。", 1100, false},
 		{"version", "现场版本号是 7.0.29，登录还是失败。", 1100, false},
+		{"display-after-version", "右上角显示的是 8.1。", 1100, false},
 		{"ip", "后端地址改为 192.0.2.8，登录还是失败。", 1100, true},
 		{"status", "登录还是失败，HTTP/1.1 502。", 1100, true},
 	} {
