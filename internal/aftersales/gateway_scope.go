@@ -19,7 +19,9 @@ const (
 var (
 	// The shared interface table describes multiple HA modes. Only catch
 	// positive assignments, not a warning or an explicit mode comparison.
-	standbyLVS        = regexp.MustCompile(`(?i)(?:业务(?:网)?口|业务网卡|热备(?:模式)?)(?:需要|应当|应|要|还需|负责)?\s*(?:承载|承担|启用|配置|建立|开启|运行)[^不无未非。；，,;\n]{0,34}\bLVS\b`)
+	standbyLVS = regexp.MustCompile(`(?i)(?:业务(?:网)?口|业务网卡|热备(?:模式)?)(?:需要|应当|应|要|还需|负责)?\s*(?:承载|承担|启用|配置|建立|开启|运行)[^不无未非。；，,;\n]{0,34}\bLVS\b`)
+	// Distinguish identical versions from the complementary roles of a standby pair.
+	identicalRoles    = regexp.MustCompile(`(?:^|[，,。；;、\n])\s*(?:(?:请|先)?(?:核对|确认|确保|要求|保持))?(?:两台(?:设备)?|两端|主备|集群模式[和与及])角色(?:必须|应当|应|需|保持)?一致`)
 	gatewayStart      = regexp.MustCompile("^(?:请问|咨询一下|刚才说错了|更正一下|新问题)?[，,：:]?(?:实际是|现场是|我用的是)?")
 	gatewayCorrection = regexp.MustCompile("^(?:刚才说错了|更正一下|实际是|现场是|我用的是)")
 	gatewaySubject    = regexp.MustCompile("^(?:(" + legacySeries + ")(?:版本)?的?" + gatewayNoun +

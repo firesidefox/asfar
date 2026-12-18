@@ -22,6 +22,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 	const method = "右上角展示值可修改。请核对升级历史的成功记录，查看升级后的版本。"
 	const checkedMethod = "右上角展示值可修改，不是版本证据。请核对升级历史，回传成功记录，保留“升级后的版本”、升级包完整名称。"
 	const specific = "网络诊断入口没显示时，核对诊断工具开关。"
+	const row = "| 2 | `networkDiagnosis` | 启用网络诊断工具 | `true` | `sys`「网络配置 → 网络诊断」（`/network/debug`）及资源发布诊断入口 | 共有 |"
 	const skill = ".agents/skills/nsag-menu/SKILL.md"
 	all := catalog.Scope{All: true}
 	c := setup(t)
@@ -32,6 +33,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 	var err error
 	items := []retrieval.Item{
 		{ID: "location", DocumentID: "where", Title: "菜单位置.md", Content: general, GitPath: "where.md", Original: general, Approved: true, Scope: all, Revision: "a"},
+		{ID: "visibility", DocumentID: "visibility", Title: "菜单权限矩阵.md", Content: row, GitPath: "visibility.md", Original: row, Approved: true, Scope: all, Revision: "a"},
 		{ID: "method", DocumentID: "history", Title: "版本取证.md", Content: method, GitPath: "history.md", Original: method, Approved: true, Scope: all, Revision: "a"},
 		{ID: "checked", DocumentID: "checked", Title: "现场版本核实.md", Content: checkedMethod, GitPath: "checked.md", Original: checkedMethod, Approved: true, Scope: all, Revision: "a"},
 		{ID: "switch", DocumentID: "switch", Title: "版本专用.md", Content: specific, GitPath: "switch.md", Original: specific, Approved: true, Scope: catalog.Scope{Include: []string{"7.0.29.2"}}, Revision: "a"},
@@ -156,6 +158,9 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 				return ask("affected_object", "请发当前页面的脱敏截图。"), nil
 			}
 		}
+		if mode == "checked-menu" && turn != 2 {
+			id, body = "visibility", row
+		}
 		read := toolResult(t, in, "read_document", map[string]any{"product_id": product, "document_id": id})
 		var page struct {
 			Passages []struct {
@@ -168,6 +173,9 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		require.Equal(t, body, page.Passages[0].Text)
 		r := guide(page.Passages[0].ID)
 		r.AnswerItems[0].Text = "**" + body + "**"
+		if mode == "checked-menu" && turn != 2 {
+			r.AnswerItems[0].Text = "**请进入「错误的入口 → 网络诊断」。**"
+		}
 		if mode == "requested" && turn == 2 {
 			r.AnswerItems[0].Text += " 请提供本机后台输出里的 upgradeVersion 字段值。"
 		}
@@ -184,6 +192,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		{"confirmed", original, report, true},
 		{"repair-display", original, report, true},
 		{"checked-display", original, report, true},
+		{"checked-menu", original, report, true},
 		{"direct", original, report, true},
 		{"reversed", original, "我确认登录的是 sys，还是没看到网络诊断，后台输出里 upgradeVersion=7.0.29.2。", true},
 		{"requested", original, "upgradeVersion: 7.0.29.2", true},
@@ -229,6 +238,21 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 				receive(t, s, m)
 				process(t, s)
 				d := deliver(t, s, status)
+				if mode == "checked-menu" && turn != 2 {
+					require.True(t, d.Composed, d.Text)
+					if turn == 1 {
+						require.Contains(t, d.Text, "网络配置 → 网络诊断")
+					} else {
+						require.Contains(t, d.Text, "已确认用 sys 登录")
+					}
+					require.Contains(t, d.Text, "启用网络诊断工具")
+					require.Contains(t, d.Text, "networkDiagnosis")
+					require.Contains(t, d.Text, "读取失败")
+					require.Contains(t, d.Text, "菜单权限矩阵.md")
+					require.NotContains(t, d.Text, "错误的入口")
+					require.NotContains(t, d.Text, "已关闭")
+					continue
+				}
 				if mode == "checked-display" && turn == 2 {
 					require.Contains(t, d.Text, "最近")
 					require.Contains(t, d.Text, "升级包完整名称")

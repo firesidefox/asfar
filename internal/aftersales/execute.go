@@ -555,11 +555,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		if out.Body == "" {
 			access := accessRequest(observations)
+			wiring := wiringRequest(tools.question, m.Text, p.LastReply)
 			switch {
 			case commandFailure.MatchString(m.Text):
 				out.Body = "仅凭命令报错还不能判断服务是否异常。请保留当前运行状态，先核对命令适用的版本和实际部署的组件。若业务也受影响，请补充业务侧的现象和发生时间。"
-			case wiringPlan.MatchString(m.Text):
-				out.Body = wiringCheck
+			case wiring != "":
+				out.Body = wiring
 			case access != "":
 				out.Body = access
 			case p.LastReply != "":

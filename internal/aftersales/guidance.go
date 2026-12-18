@@ -238,6 +238,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if body := tools.versionCheck(item.EvidenceIDs); body != "" {
 		return body, 0
 	}
+	if body := tools.menuCheck(item.EvidenceIDs); body != "" {
+		return body, 0
+	}
 	if req.Repair {
 		return "", 0
 	}
@@ -245,7 +248,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	case "management_access":
 		p.RepairHint = "先说明访问范围与受控运维路径，不先承诺能发布。已有条件沿用，不要求公开管理面。管理员认证仍须独立验证。UKey 先确认登录页签名还是握手选证书，不能据此限定唯一代理方案。"
 	case "mode_mismatch":
-		p.RepairHint = "只回答用户指定的热备模式。剔除通用接口表中属于自负载的职责。逐项说明管理、业务和心跳接口的准备与验收，不添加其他模式的配置。"
+		p.RepairHint = "只回答用户指定的热备模式。剔除通用接口表中属于自负载的职责。分别核对承载端和待命端的角色，不能把版本一致写成主备角色一致。逐项说明管理、业务和心跳接口的准备与验收。"
 	case "port_inference":
 		p.RepairHint = "保留原文明确的组件和版本分界。去掉未核实的端口排除结论，说明应独立核对现场监听进程。"
 	case "listener_inference":
@@ -257,7 +260,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	case "restricted_markup":
 		p.RepairHint = "去掉半角尖括号、方括号和命令占位符。用中文准确表达原文的版本边界，区分“早于”和“该版本及以前”、“晚于”和“从该版本起”。先核对现场版本与检查对象是否对应，不推测安装状态。"
 	case "private_or_invalid":
-		p.RepairHint = "省略敏感值、网址、来源标记、人员提及和操作回执。按角色区分设备，只保留已核实的判据和只读核对方法。"
+		p.RepairHint = "不要复写链接、脱敏占位符、来源标记、人员提及或操作回执。涉及认证只说明需核实的管理权限，不给出或索取凭据。保留已核实的准备项、判据和只读核对方法。"
 	case "target_mismatch":
 		p.RepairHint = p.ProbeTarget
 	case "probe_protocol":
@@ -278,7 +281,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	case "missing_argument":
 		p.RepairHint = "命令缺少原文要求的参数。省略命令，说明应核对的实际参数、结果和判断依据，不猜参数值。"
 	case "menu_order", "unsupported_block":
-		p.RepairHint = "省略未经核对的代码块。所引原文有明确完整的菜单路径时，用一对中文引号逐字引用整条路径，角色和操作说明写在引号外。不得拼接、增删或重排层级。缺少完整依据时才省略路径，改用已核实的字段说明位置和下一步。"
+		p.RepairHint = "省略未经核对的代码块。所引原文有明确完整的菜单路径时，用一对中文引号逐字引用整条路径，角色和操作说明写在引号外。不得拼接、增删或重排层级。隐藏页和常规菜单分开说明，不从其他菜单推导页签归属。缺少完整依据时才省略路径，改用已核实的字段说明位置和下一步。"
 		if reason == "unsupported_block" && tools.probe != unspecified {
 			p.RepairHint = "省略未核实的探测命令。用文字说明逐台核对的字段、从哪里读取实际值、如何比较结果和下一步，不把参数名当作实参。"
 		}
@@ -288,8 +291,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			p.RepairHint += "将原文中“可用于”等用途说明改写为进场前的核对项。按所选模式和原文列出两端接口、地址与创建前提，交代同步方向、接管验证和回退安排。缺依据的项目明确待确认。"
 		}
 	}
-	if commandFailure.MatchString(tools.message) && strings.Contains(tools.message, "端口") {
-		p.RepairHint += "分别保留组件的版本分界、命令适用范围与端口用途。原文列明端口分工时保留具体数字和对应引用。只有组件依据时明确端口用途待核实，建议只读核对实际监听进程。"
+	if commandFailure.MatchString(tools.message) {
+		p.RepairHint += "先写现场版本实际使用的组件和原命令适用范围。用“请核对”直接写只读动作，避免“可用”“支持”等措辞，不复制命令或原文里的比较符。"
+		if strings.Contains(tools.message, "端口") {
+			p.RepairHint += "分别保留组件的版本分界与端口用途。原文列明端口分工时保留具体数字和对应引用。只有组件依据时明确端口用途待核实，建议只读核对实际监听进程。"
+		}
 	}
 	start := time.Now()
 	res, failure := tools.repairPublished(ctx, p, req, item.EvidenceIDs)
@@ -409,6 +415,27 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	return res, ""
 }
 
+// Record the rule only. A URL, identifier, or excerpt from the draft must
+// not enter diagnostics even when the same validation fails on repair.
+func privacyCategory(s string) string {
+	switch {
+	case strings.Contains(s, types.RedactedMemoryPlaceholder):
+		return "placeholder"
+	case privacy.HasPrivateAddress(s):
+		return "address"
+	case privacy.Text(s) != s:
+		if strings.Contains(s, "://") {
+			return "url"
+		}
+		return "redaction"
+	case strings.ContainsAny(s, "〔〕"):
+		return "citation"
+	case fabricatedReceipt.MatchString(s) || unsupportedNotice.MatchString(s):
+		return "receipt"
+	}
+	return ""
+}
+
 func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string) {
 	text := strings.TrimSpace(strings.ReplaceAll(item.Text, "\r\n", "\n"))
 	// Some manuals use an ASCII arrow. Normalize quoted paths only, then
@@ -421,13 +448,18 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 	plain := inlineText(text)
 	for _, s := range []string{text, plain} {
-		if privacy.Text(s) != s || privacy.HasPrivateAddress(s) || strings.Contains(s, types.RedactedMemoryPlaceholder) ||
-			fabricatedReceipt.MatchString(s) || unsupportedNotice.MatchString(s) {
+		if category := privacyCategory(s); category != "" {
+			if tools.service != nil {
+				tools.activity("privacy_check", category)
+			}
 			return "", "private_or_invalid"
 		}
 		// Rewriting version operators in a draft could silently change
 		// a command or redirection. Rephrase from the original passages.
-		if strings.ContainsAny(s, "[]<>") {
+		if category := markupCategory(s); category != "" {
+			if tools.service != nil {
+				tools.activity("markup_check", category)
+			}
 			return "", "restricted_markup"
 		}
 	}
@@ -467,7 +499,8 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		return "", "management_access"
 	}
 	if first.product == "nsag" && strings.Contains(tools.question, "热备") &&
-		!strings.Contains(tools.question, "自负载") && standbyLVS.MatchString(plain) {
+		!strings.Contains(tools.question, "自负载") && (standbyLVS.MatchString(plain) ||
+		(wiringPlan.MatchString(tools.question) || strings.Contains(tools.question, "首次组建")) && identicalRoles.MatchString(plain)) {
 		return "", "mode_mismatch"
 	}
 	var titles, passages []string
@@ -522,6 +555,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	if strings.Contains(plain, "→") {
 		menus := menuSpacing.Replace(reviewed)
 		normalized := menuSpacing.Replace(plain)
+		if !verifiedMenuChildren(normalized, menus) {
+			return "", "menu_order"
+		}
 		opening, _, _ := strings.Cut(normalized, "\n")
 		for i, part := range strings.FieldsFunc(normalized, func(r rune) bool {
 			return strings.ContainsRune("“”「」。，、：；！？\n", r)

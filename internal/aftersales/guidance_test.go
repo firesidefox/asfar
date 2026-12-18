@@ -372,6 +372,8 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 		require.Equal(t, mode == "ok" || mode == "port" || mode == "health", d.Composed)
 		if mode == "port" {
 			require.Contains(t, hint, "端口用途")
+			require.Contains(t, hint, "请核对")
+			require.Contains(t, hint, "可用")
 			require.NotContains(t, hint, "省略端口号")
 		}
 		require.Contains(t, d.Text, tc.want)

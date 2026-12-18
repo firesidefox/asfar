@@ -25,6 +25,51 @@ func TestHandshakeEvidenceCannotProveClientOfferFromSelectedCertificate(t *testi
 	}
 }
 
+func TestMenuCheckRequiresSingleReviewedCurrentRow(t *testing.T) {
+	const question = "系统管理员登录后找不到链路检测"
+	const row = "| 3 | `linkTest` | 启用链路检测 | `false` | `sys`「维护 → 链路检测」（`/check/link`） | 共有 |"
+	c := citation{product: "nsag", role: "current", item: retrieval.Evidence{SourceType: "document",
+		Title: "菜单权限矩阵.md", ReviewStatus: "approved", Readable: true, ApplicableTo: "all", Excerpt: row}}
+	tools := turnTools{service: &Service{}, question: question, message: question, evidence: map[string]citation{"x": c}}
+	check := func() string { return tools.menuCheck([]string{"x"}) }
+	require.Contains(t, check(), "维护 → 链路检测")
+	other := c
+	other.item.Excerpt = "维护 -> 链路检测 -> 诊断记录"
+	tools.evidence["y"] = other
+	require.Contains(t, tools.menuCheck([]string{"x", "y"}), "维护 → 链路检测")
+	require.Empty(t, tools.menuCheck([]string{"y"}), "a descendant alone is not a visibility row")
+	delete(tools.evidence, "y")
+	require.NotContains(t, check(), "已关闭")
+	require.Empty(t, tools.menuCheck([]string{"other"}))
+	for _, tc := range []func(*citation){
+		func(v *citation) { v.product = "other" },
+		func(v *citation) { v.role = "target" },
+		func(v *citation) { v.item.ApplicableTo = "7.0.29.2" },
+		func(v *citation) { v.item.Readable = false },
+		func(v *citation) { v.item.ReviewStatus = "pending" },
+		func(v *citation) { v.item.Excerpt = row + "\n" + strings.Replace(row, "维护", "监控", 1) },
+		func(v *citation) {
+			v.item.Excerpt = row + "\n系统管理员不能进入「维护 → 链路检测」。"
+		},
+		func(v *citation) { v.item.Excerpt = strings.Replace(row, "共有", "补丁专用", 1) },
+		func(v *citation) { v.item.Excerpt = strings.Replace(row, "sys", "admin", 1) },
+		func(v *citation) {
+			v.item.Excerpt = strings.Replace(row, "启用链路检测", "启用网络诊断", 1)
+		},
+		func(v *citation) { v.item.Excerpt = strings.Replace(row, "维护", "维护\n", 1) },
+	} {
+		item := c
+		tc(&item)
+		tools.evidence["x"] = item
+		require.Empty(t, check())
+	}
+	tools.evidence["x"] = c
+	for _, msg := range []string{"登录的是 admin，还是没看到链路检测。", "还是没看到其他入口。", "右上角显示的是 7.0。"} {
+		tools.message = msg
+		require.Empty(t, check())
+	}
+}
+
 func TestMenuSentenceOnlyVerifiesTheOpeningAndKeepsOtherChecks(t *testing.T) {
 	tools := turnTools{evidence: map[string]citation{"x": {item: retrieval.Evidence{Excerpt: "系统管理员进入「网络配置 → 网络诊断」。"}}}}
 	const menu = "系统管理员的标准入口是网络配置 → 网络诊断"
@@ -97,6 +142,9 @@ func TestGuidanceRecordsOnlyBoundedClaimCategories(t *testing.T) {
 	for _, tc := range []struct{ text, category string }{
 		{"现场版本为 9.8.7.6。", "version"},
 		{"核对可用地址。", "availability"},
+		{"管理页面是否可用？", "availability_question"},
+		{"可用 docker ps 核对容器清单。", "usage_phrase"},
+		{"该版本可用。可用工具核对。", "availability"},
 		{"核对高可用网络的接口。", "ha_term"},
 		{"当前版本可用，高可用网络正常。", "availability"},
 		{"此账号可用于其他设备。", "intended_use"},
@@ -108,6 +156,61 @@ func TestGuidanceRecordsOnlyBoundedClaimCategories(t *testing.T) {
 		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**核对部署清单。** " + tc.text, EvidenceIDs: []string{"A"}})
 		require.Equal(t, "unverified_claim", reason)
 		require.Equal(t, []string{"claim_check/" + tc.category}, events)
+	}
+}
+
+func TestGuidanceRecordsOnlyPrivacyCategory(t *testing.T) {
+	var events []string
+	s := &Service{cfg: Config{Observe: func(d Diagnostic) { events = append(events, d.Stage+"/"+d.Outcome) }}}
+	tools := turnTools{service: s, evidence: map[string]citation{"A": {item: retrieval.Evidence{Excerpt: "核对部署清单。"}}}}
+	for _, tc := range []struct{ text, category string }{
+		{"查看【已隐藏】。", "placeholder"},
+		{"请查看 192.168.1.1。", "address"},
+		{"账号=private-test-value。", "redaction"},
+		{"打开 https://docs.example.org/manual 查看。", "url"},
+		{"〔自拟来源〕", "citation"},
+		{"已提交给运维人员。", "receipt"},
+	} {
+		events = nil
+		body, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**核对部署清单。** " + tc.text, EvidenceIDs: []string{"A"}})
+		require.Empty(t, body)
+		require.Equal(t, "private_or_invalid", reason)
+		require.Equal(t, []string{"privacy_check/" + tc.category}, events)
+	}
+}
+
+func TestGuidanceDoesNotJoinUnrelatedMenuAndTab(t *testing.T) {
+	const excerpt = "核对诊断开关。查看「设备配置 → 审计」。\n独立的高级配置里有「自定义功能」页签。"
+	for _, tc := range []struct{ body, extra, reason string }{
+		{"请进入「设备配置 → 审计」的「自定义功能」页。", "", "menu_order"},
+		{"打开“设备配置 → 审计”下的“自定义功能”页签。", "", "menu_order"},
+		{"请进入「设备配置 → 审计」的「自定义功能」页。", "入口为「设备配置 → 审计 → 自定义功能」。", ""},
+		{"请进入「设备配置 → 审计」的「自定义功能」页。", "请进入「设备配置 → 审计」的「自定义功能」页。", ""},
+		{"请先查看「设备配置 → 审计」。另查「自定义功能」页。", "", ""},
+		{"请核对「设备配置 → 审计」的「自定义功能」字段。", "", ""},
+	} {
+		tools := turnTools{evidence: map[string]citation{"A": {item: retrieval.Evidence{Excerpt: excerpt + tc.extra}}}}
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**核对诊断开关。** " + tc.body, EvidenceIDs: []string{"A"}})
+		require.Equal(t, tc.reason, reason, tc.body)
+	}
+}
+
+func TestGuidanceRecordsOnlyMarkupCategory(t *testing.T) {
+	var events []string
+	s := &Service{cfg: Config{Observe: func(d Diagnostic) { events = append(events, d.Stage+"/"+d.Outcome) }}}
+	tools := turnTools{service: s, evidence: map[string]citation{"A": {item: retrieval.Evidence{Excerpt: "核对部署清单。"}}}}
+	for _, tc := range []struct{ text, category string }{
+		{"版本 <= 9.8.7.6 使用旧组件。", "version_comparison"},
+		{"在 >3.2.1 版本找不到服务。", "version_comparison"},
+		{"[旧组件] 当前未发现。", "square_bracket"},
+		{"执行 inspect <服务名>。", "angle_bracket"},
+		{"版本 > result.log", "angle_bracket"},
+	} {
+		events = nil
+		body, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**核对部署清单。** " + tc.text, EvidenceIDs: []string{"A"}})
+		require.Empty(t, body)
+		require.Equal(t, "restricted_markup", reason)
+		require.Equal(t, []string{"markup_check/" + tc.category}, events)
 	}
 }
 
@@ -153,6 +256,11 @@ func TestGuidanceKeepsStandbySeparateFromSelfBalancing(t *testing.T) {
 	for _, tc := range []struct{ product, question, answer, reason string }{
 		{"nsag", "怎么首次组建热备？", "业务口承载用户业务流量、LVS 负载均衡和业务 VIP。", "mode_mismatch"},
 		{"nsag", "怎么首次组建热备？", "热备模式需要配置 LVS。", "mode_mismatch"},
+		{"nsag", "怎么首次组建热备？", "核对两台版本与补丁一致、集群模式与角色一致。", "mode_mismatch"},
+		{"nsag", "怎么首次组建热备？", "要求主备角色一致。", "mode_mismatch"},
+		{"nsag", "怎么首次组建热备？", "确认两台版本一致，主备角色与规划一致。", ""},
+		{"nsag", "怎么首次组建热备？", "不能要求主备角色一致。", ""},
+		{"nsag", "热备角色有冲突吗？", "当前主备角色一致。", ""},
 		{"nsag", "怎么首次组建热备？", "热备模式不建立自负载 LVS。", ""},
 		{"nsag", "怎么首次组建热备？", "业务口承载业务流量，不启用 LVS。", ""},
 		{"nsag", "怎么首次组建热备？", "业务口承载用户业务流量和业务 VIP。", ""},

@@ -7,9 +7,133 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestContinuationAfterDeploymentQuestion(t *testing.T) {
+	const original = "两台 NSAG 7.0.29.2 还没接线，首次组建热备，进场前应预留哪些接口？"
+	const question = "请确认哪台设备目前承载业务？"
+	const active = "主机在跑业务，备机还没接线。"
+	const title = "哪台设备承载业务？"
+	const passage = "组建前请备份配置并保留诊断日志。"
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+	all := retrieval.Scope{All: true}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "manual", Scope: all, Items: []retrieval.Item{{
+			ID: "chunk", DocumentID: "wiring", GitPath: "wiring.md", Title: title,
+			Content: passage, Original: passage, Scope: all, Approved: true, Revision: "1",
+		}}}}}})
+	require.NoError(t, err)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	var mode, askText, prompt string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.False(t, in.Repair)
+		var p struct{ Message string }
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		if p.Message != original {
+			prompt = in.Prompt
+			return ask("fault_time", "发生时间？"), nil
+		}
+		if mode == "clarify" {
+			return ask("affected_object", askText), nil
+		}
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = "**" + passage + "** " + askText
+		return r, nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		name, reply, answer, receipt string
+		at                           int64
+		keep                         bool
+	}{
+		{"active", question, active, "sent", 1100, true},
+		{"new", "两台设备是否已经承载业务？", "两台都是新设备，暂未承载业务。", "sent", 1100, true},
+		{"clarify", question, active, "sent", 1100, true},
+		{"unasked", "一台承载业务，另一台待命。需要几条链路？", active, "sent", 1100, false},
+		{"title-only", "", active, "sent", 1100, false},
+		{"expired", question, active, "sent", 602000, false},
+		{"unknown", question, active, "unknown", 1100, false},
+		{"topic", question, "主机在跑业务，另一个问题是证书。", "sent", 1100, false},
+		{"unrelated", question, "备机到后端不通，怎么查？", "sent", 1100, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode, askText, prompt = tc.name, tc.reply, ""
+			receive(t, s, message("q"+tc.name, tc.name, original, 900))
+			process(t, s)
+			d := deliver(t, s, tc.receipt)
+			require.Equal(t, tc.name != "clarify", d.Composed)
+			if tc.name == "title-only" {
+				require.Contains(t, d.Text, "〔nsag · "+title+"〕")
+			}
+			receive(t, s, message("a"+tc.name, tc.name, tc.answer, tc.at))
+			process(t, s)
+			deliver(t, s, "sent")
+			require.NotEmpty(t, prompt)
+			if tc.keep {
+				require.Contains(t, prompt, original)
+				require.Contains(t, prompt, `"observed_version":"7.0.29.2"`)
+				require.Contains(t, prompt, tc.reply)
+			} else {
+				require.NotContains(t, prompt, `"previous_case"`)
+			}
+		})
+	}
+}
+
+func TestContinuationAfterDeploymentFallbackAdvancesPastKnownFacts(t *testing.T) {
+	const original = "NSAG 7.0.29.2 两台还没接线，首次组建热备，进场前应预留哪些接口？"
+	const active = "主机在跑业务，备机还没接线。"
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+	c.Knowledge = diagnosticDocument(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	var prompt string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			return codex.Result{}, codex.ErrResult
+		}
+		require.Empty(t, in.ThreadID)
+		prompt = in.Prompt
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = "**核对诊断日志。** 未核实的草稿声称已支持全部版本。"
+		return r, nil
+	})
+	s := open(t, c)
+	send := func(id, text string, at int64) string {
+		t.Helper()
+		receive(t, s, message(id, "alice", text, at))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.False(t, d.Composed)
+		require.NotContains(t, prompt, "未核实的草稿")
+		return d.Text
+	}
+	require.Contains(t, send("first", original, 900), "是否承载业务")
+	check := send("second", active, 1100)
+	require.Contains(t, prompt, original)
+	require.NotContains(t, check, "是否承载业务")
+	require.Contains(t, check, "以哪台")
+	last := send("third", "以主机的配置为准。", 1200)
+	require.Contains(t, prompt, original)
+	require.Contains(t, prompt, active)
+	require.Contains(t, prompt, `"observed_version":"7.0.29.2"`)
+	require.NotContains(t, last, "以哪台")
+	require.NotContains(t, last, "是否承载业务")
+	require.Contains(t, last, "同步方向")
+	require.Contains(t, send("fresh", original, 1300), "是否承载业务")
+	both := send("both", "主机在跑业务，备机还没接线，以主机配置为准。", 1400)
+	require.Contains(t, prompt, original)
+	require.NotContains(t, both, "以哪台")
+	require.NotContains(t, both, "是否承载业务")
+	require.Contains(t, both, "同步方向")
+}
 
 func TestContinuationAfterUnverifiedPlanKeepsOnlyRequestedDetails(t *testing.T) {
 	const setupPlan = "NSAG 7.0.29.2 两台还没接线，进场前应预留哪些接口？"

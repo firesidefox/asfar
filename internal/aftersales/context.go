@@ -146,30 +146,46 @@ var (
 	ambiguousMenu      = regexp.MustCompile(`工单|附件|截图|样例|示例|计划|目标版本|主备|双机|[两多几]台|#\d+|\d+\.\d+`)
 	menuVersionField   = regexp.MustCompile(`(?i)((?:当前|本机|现场)?(?:后台|设备)(?:输出|返回)(?:里|中)?[：:\s]*)?["\x60]?upgradeVersion["\x60]?\s*(?:是|为|[=:：])\s*["\x60]?v?(\d+(?:\.\d+){1,6})["\x60]?`)
 	menuVersionRequest = regexp.MustCompile(`(?i)(?:补充|提供|回传|发来|贴出|告知)[^，,。；;！？\n]{0,32}\bupgradeVersion\b`)
-	menuFeedback       = regexp.MustCompile(`^(?:我?(?:确认)?登录的?(?:是|为)\s*[\w.-]+[，,。；;\s]+)?(?:展开[“「"]?[\p{Han}\w ]{1,24}[”」"]?后[，,\s]*)?` +
+	menuFeedback       = regexp.MustCompile(`^(?:我?(?:确认)?登录的?(?:是|为)\s*([\w.-]+)[，,。；;\s]+)?(?:展开[“「"]?[\p{Han}\w ]{1,24}[”」"]?后[，,\s]*)?` +
 		`(?:还是|仍然?|依旧|依然)(?:没(?:有)?看到|看不到|找不到)[“「"]?([\p{Han}\w]{2,24})[”」"]?$`)
 )
 
 // Only a single product backed by approved, current documents can anchor
 // a later report. The product itself is not an observed device or release.
 func (tools *turnTools) menuProduct() string {
-	if !menuQuestion.MatchString(tools.question) || tools.otherCall || len(tools.site) > 1 || len(tools.sources)+len(tools.history)+len(tools.issueNotices) != 0 {
+	id, scope := tools.menuScope()
+	if scope != "all" {
 		return ""
+	}
+	return id
+}
+
+// A confirmed device may use its own version's menu rows, but cannot
+// establish an unversioned menu anchor for a later device.
+func (tools *turnTools) menuScope() (string, string) {
+	if !menuQuestion.MatchString(tools.question) || tools.otherCall || len(tools.site) > 1 || len(tools.sources)+len(tools.history)+len(tools.issueNotices) != 0 {
+		return "", ""
 	}
 	var id string
 	for _, c := range tools.evidence {
 		if c.product == "" || id != "" && id != c.product || c.role != "current" ||
 			c.item.SourceType != "document" || c.item.ReviewStatus != "approved" {
-			return ""
+			return "", ""
 		}
 		id = c.product
 	}
 	for _, o := range tools.site {
-		if o.ProductID != id || catalog.Role(o.Role) != "current" || o.Version != "" || o.VersionStatus == "conflict" || o.ObjectRef != id+"-1" {
-			return ""
+		if o.ProductID != id || catalog.Role(o.Role) != "current" || o.VersionStatus == "conflict" || o.ObjectRef != id+"-1" {
+			return "", ""
+		}
+		if o.Version != "" {
+			if o.VersionStatus != "confirmed" {
+				return "", ""
+			}
+			return id, o.Version
 		}
 	}
-	return id
+	return id, "all"
 }
 
 func (p *modelInput) observeMenuVersion(m ingress.Message, prev conversation, field []string) bool {
@@ -189,7 +205,7 @@ func (p *modelInput) observeMenuVersion(m ingress.Message, prev conversation, fi
 	}
 	if rest != "" {
 		match := menuFeedback.FindStringSubmatch(rest)
-		if match == nil || !strings.Contains(prev.Original, match[1]) {
+		if match == nil || !strings.Contains(prev.Original, match[2]) {
 			return false
 		}
 	}
@@ -248,12 +264,17 @@ const (
 		"2. 确认心跳走哪条链路，是否需要独立接口和浮动地址。核对拟用地址是否冲突。\n" +
 		"3. 确认配置备份、同步方向、变更窗口和回退条件。条件未确认前先不操作。\n\n" +
 		"拟接入的设备目前是否承载业务？"
-	accessCheck = "目前还无法核实具体接入方案。请保留原有管理通道，暂不扩大管理入口的访问范围。请补充访问来源、目标是本机还是另一台管理台，以及管理员用 UKey 还是用口令？"
-	keyCheck    = "请先保留原有管理通道，暂不扩大管理入口的访问范围。为核对 UKey 的认证环节，请确认是打开页面前就要选证书，还是到了登录页才用 UKey 签名？"
+	wiringBasisCheck = "请继续保留现有管理和业务通路。为核对同步方向，组建时以哪台设备的配置为准？"
+	wiringReview     = "接线方案仍需核实。请保留原有管理和业务通路，核对两端备份、同步方向和回退条件。条件未确认前先不操作。"
+	accessCheck      = "目前还无法核实具体接入方案。请保留原有管理通道，暂不扩大管理入口的访问范围。请补充访问来源、目标是本机还是另一台管理台，以及管理员用 UKey 还是用口令？"
+	keyCheck         = "请先保留原有管理通道，暂不扩大管理入口的访问范围。为核对 UKey 的认证环节，请确认是打开页面前就要选证书，还是到了登录页才用 UKey 签名？"
 )
 
 var (
 	siteLoad          = regexp.MustCompile(`^(?:目前|现在|现场)?(?:这)?(?:两台|一台|主机|备机|主节点|备节点|两边|设备)[^。？！?！\n]{0,24}(?:在用|在线|承载业务|跑业务|有业务|新设备|没接线)[^。？！?！\n]{0,32}[。.]?$`)
+	loadQuestion      = regexp.MustCompile(`(?:哪一?[台端]|是否|有没有|有无)[^，,。；;！？?\n]{0,12}(?:在用|承载(?:现有|现网)?业务|跑业务|有业务)[^。；;！？?\n]{0,30}[？?]`)
+	siteBasis         = regexp.MustCompile(`^(?:以|沿用|保留)?(?:主机|备机|主节点|备节点)(?:的?配置)?(?:为准)?[。.]?$`)
+	explicitBasis     = regexp.MustCompile(`[，,；;]\s*以(?:主机|备机|主节点|备节点)(?:的?配置)?为准[。.]?$`)
 	accessOrigin      = regexp.MustCompile(`外地|远程|异地|公网|内网|本地`)
 	accessDestination = regexp.MustCompile(`(?:本机|本台|这台|另一台|对端)(?:的)?` + managementPage)
 	keyStage          = regexp.MustCompile(`(?i)^(?:是|在|到了|进入)?(?:登录页(?:面)?|打开页面前|建连时|握手时)[^。？！?！\n]{0,16}(?:签名|选(?:择)?证书|用\s*UKey)[。.]?$`)
@@ -262,11 +283,41 @@ var (
 // Only these specific host questions can accept a short site description.
 // They are never eligible for replay as approved steps or for SDK resume.
 var siteChecks = map[string]func(string) bool{
-	wiringCheck: siteLoad.MatchString,
+	wiringCheck:      siteLoad.MatchString,
+	wiringBasisCheck: siteBasis.MatchString,
 	accessCheck: func(s string) bool {
 		return accessMethod.MatchString(s) || accessOrigin.MatchString(s) && accessDestination.MatchString(s)
 	},
 	keyCheck: keyStage.MatchString,
+}
+
+func deploymentLoad(original, answer string) bool {
+	return wiringPlan.MatchString(original) && !ambiguousDeployment.MatchString(original) && siteLoad.MatchString(answer)
+}
+
+// Keep the load report separate from permission to use either device as
+// the configuration source. Ask only for the detail still missing.
+func wiringRequest(original, message, lastReply string) string {
+	text := strings.TrimSpace(message)
+	switch {
+	case lastReply == wiringBasisCheck && siteBasis.MatchString(text):
+		return wiringReview
+	case original != message && deploymentLoad(original, text):
+		if explicitBasis.MatchString(text) {
+			return wiringReview
+		}
+		return wiringBasisCheck
+	case wiringPlan.MatchString(text):
+		return wiringCheck
+	}
+	return ""
+}
+
+// A question in a citation title cannot invite a follow-up.
+func siteFeedback(original, reply, answer string) bool {
+	body, _, _ := strings.Cut(reply, "〔")
+	return deploymentLoad(original, answer) && loadQuestion.MatchString(inlineText(body)) ||
+		accessFeedback(original, reply, answer)
 }
 
 // Reuse only the authenticated, delivered reply in this user's session.
@@ -315,7 +366,7 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 	if probeResult(currentProbe(prev.Original, prev.Facts), text) || patchFeedback(prev.Original, text) {
 		return out
 	}
-	if prev.LastComposed && len(m.QuotedImages) == 0 && accessFeedback(prev.Original, prev.LastGuidance, text) {
+	if prev.LastComposed && len(m.QuotedImages) == 0 && siteFeedback(prev.Original, prev.LastGuidance, text) {
 		return out
 	}
 	// A short UI label can clarify a menu question without establishing
@@ -402,7 +453,7 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 	}
 	if (prev.Question.Field == "purpose" || prev.Question.Field == "affected_object") &&
 		prev.recentReply(m) && len(m.QuotedImages) == 0 && len(prev.Site) <= 1 && len(p.Site) == 0 &&
-		!releaseUpdate.MatchString(text) && !requestsHandoff(m) && accessFeedback(prev.Original, prev.Question.Question, text) {
+		!releaseUpdate.MatchString(text) && !requestsHandoff(m) && siteFeedback(prev.Original, prev.Question.Question, text) {
 		return out
 	}
 	switch prev.Question.Field {

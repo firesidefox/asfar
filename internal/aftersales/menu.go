@@ -3,6 +3,9 @@ package aftersales
 import (
 	"regexp"
 	"strings"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
 
 var (
@@ -10,7 +13,79 @@ var (
 	menuLead      = regexp.MustCompile(`^(?:(系统管理员|sys)的?)?(?:进入|(?:标准)?(?:入口|菜单路径|路径)(?:是|为|[:：])?)?$`)
 	menuTail      = regexp.MustCompile(`^(?:（/[A-Za-z0-9_./-]+）)?(?:(?:核对|查看)[\p{Han}A-Za-z0-9]{1,24}|及[\p{Han}]{1,24}入口)?$`)
 	menuQualifier = regexp.MustCompile(`不|未|没|无|非|否|禁|勿|错误|仅|若|如果|条件|关闭|隐藏|停用|移除|取消|废弃`)
+	menuSuffix    = regexp.MustCompile(`^(?:→[\p{Han}A-Za-z0-9_-]+)+$`)
+	menuChild     = regexp.MustCompile(`[「“]([^「」“”\n]+→[^「」“”\n]+)[」”](?:下的?|中的?|里的?|的)[「“]([^「」“”\n]+)[」”](?:页|选项卡|菜单|子项)`)
+	missingMenu   = regexp.MustCompile(`^(?:我)?(?:用|以)?(?:系统管理员|sys)(?:登录后?)?(?:没(?:有)?看到|看不到|找不到)[「“]?([\p{Han}]{2,24})[」”]?(?:[，,]它?在(?:什么位置|哪里|哪儿))?[。？?]?$`)
+	visibilityRow = regexp.MustCompile(`^\| *[0-9]+ *\| *([a-z][A-Za-z0-9]{1,40}) *\| *(启用[\p{Han}]{2,24}) *\| *(?:true|false) *\| *sys「([\p{Han}]+ *→ *([\p{Han}]+))」（/[A-Za-z0-9_/.-]+）(?:及[\p{Han}]{1,24}入口)? *\| *共有 *\|$`)
 )
+
+// Retain one unambiguous visibility row from the cited NSAG console
+// matrix. A default is not an observation of this device. Never use the
+// rejected draft, a role from a different row, or an inferred submenu.
+func (tools *turnTools) menuCheck(ids []string) string {
+	target := missingMenu.FindStringSubmatch(strings.ReplaceAll(tools.question, " ", ""))
+	if target == nil {
+		return ""
+	}
+	product, scope := tools.menuScope()
+	if product != "nsag" {
+		return ""
+	}
+	if tools.message != tools.question {
+		rest := strings.Trim(menuVersionField.ReplaceAllString(tools.message, ""), " ，,。；;！!\t\r\n")
+		feedback := menuFeedback.FindStringSubmatch(rest)
+		if feedback == nil || feedback[1] != "sys" || feedback[2] != target[1] {
+			return ""
+		}
+	}
+	var check codex.AnswerItem
+	var path string
+	var passages []string
+	for _, id := range ids {
+		c := tools.evidence[id]
+		if !c.item.Readable || c.item.ApplicableTo != scope {
+			return ""
+		}
+		passages = append(passages, c.item.Excerpt)
+		for _, line := range strings.Split(inlineText(c.item.Excerpt), "\n") {
+			row := visibilityRow.FindStringSubmatch(strings.TrimSpace(line))
+			if row == nil || row[4] != target[1] || !strings.Contains(row[2], target[1]) {
+				continue
+			}
+			if check.Text != "" || menuQualifier.MatchString(line) {
+				return ""
+			}
+			path = menuSpacing.Replace(row[3])
+			opening := "系统管理员（sys）的标准入口是「" + row[3] + "」。"
+			if tools.message != tools.question {
+				opening = "已确认用 sys 登录，下一步先查入口的显示条件。"
+			}
+			check = codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{id},
+				Text: "**" + opening + "**\n\n请先只读核对“" + row[2] + "”（" + row[1] +
+					"）的实际状态。关闭时入口会隐藏。若已开启，请核对当前会话的登录身份和菜单权限。读取失败时请保留提示，不能据此判断开关状态。"}
+		}
+	}
+	if check.Text == "" || !verifiedMenuPath(path, true, passages) {
+		return ""
+	}
+	body, _ := tools.publishedGuidance(check)
+	if body != "" {
+		tools.citations("menu_check", "accepted", time.Time{}, check.EvidenceIDs)
+	}
+	return body
+}
+
+// “A → B”的“C”页 asserts a hierarchy just as “A → B → C” does.
+// Finding both names in unrelated sections cannot establish that relation.
+func verifiedMenuChildren(answer, source string) bool {
+	for _, m := range menuChild.FindAllStringSubmatch(answer, -1) {
+		if !strings.Contains(source, m[1]+"→"+m[2]) &&
+			!strings.Contains(menuLabelFormat.Replace(source), menuLabelFormat.Replace(m[0])) {
+			return false
+		}
+	}
+	return true
+}
 
 // Only the introductory words may differ. Require one complete quoted
 // path in a single affirmative sentence or table cell. Never splice levels
@@ -20,7 +95,10 @@ func verifiedMenuSentence(part string, passages []string) bool {
 	if match == nil {
 		return false
 	}
-	path := match[2]
+	return verifiedMenuPath(match[2], match[1] != "", passages)
+}
+
+func verifiedMenuPath(path string, requireRole bool, passages []string) bool {
 	quoted := []string{"「" + path + "」", "“" + path + "”"}
 	found := false
 	for _, passage := range passages {
@@ -29,7 +107,15 @@ func verifiedMenuSentence(part string, passages []string) bool {
 			if !strings.Contains(line, path) {
 				continue
 			}
-			if menuQualifier.MatchString(line) || strings.Count(line, "→") != strings.Count(path, "→") {
+			if menuQualifier.MatchString(line) {
+				return false
+			}
+			// A bare breadcrumb leading further down the same path is
+			// neither a contradiction nor evidence for the parent itself.
+			if suffix, ok := strings.CutPrefix(line, path); ok && menuSuffix.MatchString(suffix) {
+				continue
+			}
+			if strings.Count(line, "→") != strings.Count(path, "→") {
 				return false
 			}
 			for _, cell := range strings.Split(line, "|") {
@@ -39,7 +125,7 @@ func verifiedMenuSentence(part string, passages []string) bool {
 						continue
 					}
 					lead := menuLead.FindStringSubmatch(before)
-					if lead == nil || match[1] != "" && lead[1] == "" || !menuTail.MatchString(after) {
+					if lead == nil || requireRole && lead[1] == "" || !menuTail.MatchString(after) {
 						return false
 					}
 					found = true

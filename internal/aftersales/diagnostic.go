@@ -65,6 +65,24 @@ func operationCategory(op string) string {
 	}
 }
 
+var versionOperator = regexp.MustCompile(`[<>]=?[ \t]*[vV]?\d+(?:\.\d+){2,}\b`)
+var usagePhrase = regexp.MustCompile(`^[^，。；！？,;!?\n]{1,32}(?:核对|查看|检查|确认|查询)`)
+
+// Classify the first prohibited delimiter without retaining the draft.
+func markupCategory(text string) string {
+	i := strings.IndexAny(text, "[]<>")
+	if i < 0 {
+		return ""
+	}
+	if text[i] == '[' || text[i] == ']' {
+		return "square_bracket"
+	}
+	if loc := versionOperator.FindStringIndex(text[i:]); loc != nil && loc[0] == 0 {
+		return "version_comparison"
+	}
+	return "angle_bracket"
+}
+
 // The matched value can contain a full login phrase or a version. Log
 // only the rule family, never the value, the surrounding draft or its ID.
 func claimCategory(match, claims string) string {
@@ -78,6 +96,12 @@ func claimCategory(match, claims string) string {
 		}
 		if strings.HasPrefix(after, "于") {
 			return "intended_use"
+		}
+		if strings.HasSuffix(before, "是否") {
+			return "availability_question"
+		}
+		if usagePhrase.MatchString(after) {
+			return "usage_phrase"
 		}
 		return "availability"
 	case "支持", "support", "supported", "supports":
