@@ -36,6 +36,7 @@ type options struct {
 	path, root, kb, template string
 	tenant                   uint64
 	publishFull              bool
+	bindIssues               bool
 }
 
 func main() {
@@ -47,6 +48,7 @@ func main() {
 	flag.StringVar(&o.kb, "kb", "", "Dedicated Git document knowledge base UUID")
 	flag.StringVar(&o.template, "create-from", "", "First run only: bound NSAG document KB to copy storage and model settings from")
 	flag.BoolVar(&o.publishFull, "publish-full", false, "Publish all tracked NSAG Git documents for answers, including previously excerpt-only documents")
+	flag.BoolVar(&o.bindIssues, "bind-issue-index", false, "Bind the local nsag-redmine scope and patch index once")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
@@ -118,6 +120,17 @@ func run(ctx context.Context, o options) error {
 		}
 		if err := o.bind(tx, &p); err != nil {
 			return err
+		}
+		if o.bindIssues {
+			bound := false
+			for _, r := range p.Resources {
+				if r.Kind == "issue" && r.Ref == "nsag-redmine" {
+					bound = true // Preserve any existing narrower scope.
+				}
+			}
+			if !bound {
+				p.Resources = append(p.Resources, catalog.Resource{Kind: "issue", Ref: "nsag-redmine", Purpose: "answer", Scope: catalog.Scope{All: true}})
+			}
 		}
 		after, err := json.Marshal(p)
 		if err != nil {

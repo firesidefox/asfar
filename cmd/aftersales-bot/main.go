@@ -27,7 +27,8 @@ import (
 
 type options struct {
 	mode, path, bot, corp, agent, channel, chat, sdk, home, secret string
-	sourceRoot                                                     string
+	sourceRoot, gatewayRoot                                        string
+	clientKB, clientSourceRoot, issueIndex, kws                    string
 	pg, images, configuredGroupsOnly                               bool
 	key                                                            []byte
 	tenant                                                         uint64
@@ -48,6 +49,11 @@ func (o *options) parse(args []string) error {
 	flags.StringVar(&o.sdk, "sdk", "", "Absolute Codex SDK entry path")
 	flags.StringVar(&o.home, "home", "", "Absolute private runtime directory for this channel")
 	flags.StringVar(&o.sourceRoot, "source-root", "", "Optional absolute directory of approved local bare <repository_ref>.git mirrors")
+	flags.StringVar(&o.clientKB, "nsag-client-kb", "", "Private client guidance SQLite snapshot")
+	flags.StringVar(&o.clientSourceRoot, "nsag-client-sources", "", "Pinned client repository directory")
+	flags.StringVar(&o.gatewayRoot, "nsag-module-sources", "", "Auxiliary module snapshots outside the gateway release index")
+	flags.StringVar(&o.issueIndex, "nsag-issue-index", "", "Private Redmine scope and patch index")
+	flags.StringVar(&o.kws, "nsag-kws", "", "Optional KWS executable for explicitly named, indexed ticket status")
 	flags.IntVar(&o.maxBytes, "max-bytes", 0, "Verified encoded Session Webhook body limit")
 	flags.IntVar(&o.maxMentions, "max-mentions", 0, "Verified per-message @ limit")
 	flags.BoolVar(&o.images, "trusted-redacted-images", false, "Only for groups restricted to pre-redacted screenshots")
@@ -85,6 +91,14 @@ func (o *options) parse(args []string) error {
 	}
 	if o.sourceRoot != "" && !filepath.IsAbs(o.sourceRoot) {
 		return errors.New("-source-root 需指定本地只读仓库根目录的绝对路径")
+	}
+	for _, path := range []string{o.clientKB, o.clientSourceRoot, o.gatewayRoot, o.issueIndex, o.kws} {
+		if path != "" && !filepath.IsAbs(path) {
+			return errors.New("NSAG 关联资料必须提供绝对路径")
+		}
+	}
+	if o.kws != "" && o.issueIndex == "" || o.clientSourceRoot != "" && o.clientKB == "" {
+		return errors.New("KWS 需配套工单索引，客户端源码需配套客户端知识库")
 	}
 	return nil
 }
@@ -126,6 +140,13 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	if o.mode == "serve" {
 		return o.serve(ctx, db, b, o.connect, dingtalk.SendSupportReply)
+	}
+	if o.mode == "check" {
+		_, closeSources, err := o.supplements()
+		if err != nil {
+			return err
+		}
+		closeSources()
 	}
 	return json.NewEncoder(stdout).Encode(map[string]any{"channel_id": b.ChannelID, "binding_revision": b.Revision, "connection_epoch": b.Connection, "enabled": enabled})
 }

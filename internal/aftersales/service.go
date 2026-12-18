@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/clientsource"
 	"github.com/Tencent/WeKnora/internal/aftersales/duty"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/publication"
@@ -68,12 +69,15 @@ type Config struct {
 	ComposeGuidance bool
 	// ProductDB uses live tenant publications. Products + Knowledge provide
 	// the self-contained alternative for isolated, reproducible replays.
-	ProductDB   *gorm.DB
-	ReadSource  func(context.Context, catalog.Module, string) ([]source.Location, error)
-	ReadIssues  func(context.Context, IssueQuery) ([]Issue, error)
-	TrialGroup  string
-	Products    []catalog.Product
-	ReplyImages []PublishedImage
+	ProductDB       *gorm.DB
+	ReadSource      func(context.Context, catalog.Module, string) ([]source.Location, error)
+	ReadIssues      func(context.Context, IssueQuery) ([]Issue, error)
+	ClientKnowledge ClientKnowledge
+	ClientSource    func(context.Context, string, string) ([]clientsource.Hit, error)
+	ModuleSource    func(context.Context, string, string) ([]clientsource.Hit, error)
+	TrialGroup      string
+	Products        []catalog.Product
+	ReplyImages     []PublishedImage
 	// Snapshot identifies the complete immutable catalog, model and policy.
 	// Changing it prevents reuse of queued results and previous SDK threads.
 	Snapshot string

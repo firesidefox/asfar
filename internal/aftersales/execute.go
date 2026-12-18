@@ -216,7 +216,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if request.ComposeGuidance {
 		tools.attachGuide(&p)
 	}
-	p.IssueLookup = request.Handbook && s.cfg.ReadIssues != nil
+	p.IssueLookup = (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil
 	prompt, err := json.Marshal(p)
 	if err != nil {
 		return output{}, err
@@ -266,7 +266,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	used := make(map[string]bool)
 	reported := make(map[string]bool)
 	usages := make(map[string]bool)
-	var suppressed, located, withheld bool
+	var suppressed, located, withheld, ticketStatus bool
 	checkClaims := len(s.cfg.Products) > 0
 	compatibility := len(tools.facts) > 0 || strings.Contains(diagnosticContent(next.Original), "兼容")
 	// A general search hit is not a safe instruction while the model is
@@ -316,6 +316,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			// A reviewed excerpt may explain an independent operation, but
 			// cannot override a version or compatibility decision.
 			for _, id := range item.EvidenceIDs {
+				if note, ok := tools.issueNotices[id]; ok {
+					if !used[id] && !awaitingScope {
+						lines = append(lines, note)
+						used[id], ticketStatus = true, true
+					}
+					continue
+				}
 				if hit, ok := tools.sources[id]; ok {
 					if !used[id] {
 						lines = append(lines, hit.label())
@@ -406,7 +413,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if s.cfg.CorpID != "" && unsupportedNotice.MatchString(out.Body) {
 		return output{}, ErrUnverified
 	}
-	if next.Question == nil && len(p.Missing) == 0 && len(res.Images) == 0 && len(used) > 0 && !located && !suppressed && len(tools.facts) == 0 && (!withheld || out.Composed) {
+	if next.Question == nil && len(p.Missing) == 0 && len(res.Images) == 0 && len(used) > 0 && !located && !ticketStatus && !suppressed && len(tools.facts) == 0 && (!withheld || out.Composed) {
 		next.LastGuidance = out.Body
 		next.LastComposed = out.Composed
 		next.AcceptedSeq = t.Seq

@@ -90,6 +90,17 @@ func TestSyncExistingTenant(t *testing.T) {
 	again, err := product(ctx, db, o.tenant)
 	require.NoError(t, err)
 	require.Equal(t, current, again)
+	t.Run("explicit issue binding persists once", func(t *testing.T) {
+		opt := o
+		opt.bindIssues = true
+		require.NoError(t, run(ctx, opt))
+		require.NoError(t, run(ctx, opt))
+		require.NoError(t, run(ctx, o))
+		got, err := product(ctx, db, o.tenant)
+		require.NoError(t, err)
+		require.Equal(t, current.Revision+1, got.Revision)
+		require.Contains(t, got.Resources, catalog.Resource{Kind: "issue", Purpose: "answer", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}})
+	})
 	t.Run("explicit full publication follows only tracked documents", func(t *testing.T) {
 		opt := o
 		search := func(text, version string) []retrieval.Evidence {

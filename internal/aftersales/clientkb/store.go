@@ -1,0 +1,227 @@
+// Package clientkb reads the local, redacted client-only knowledge snapshot.
+// The application decides how to cite scoped support and product guidance.
+package clientkb
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	_ "github.com/mattn/go-sqlite3"
+)
+
+type Hit struct {
+	ID         string `json:"id"`
+	Product    string `json:"product"`
+	Kind       string `json:"kind"`
+	Title      string `json:"title"`
+	Excerpt    string `json:"excerpt,omitempty"`
+	Answerable bool   `json:"answerable"`
+}
+
+type Page struct {
+	Hit
+	Text string `json:"text"`
+	Next int    `json:"next,omitempty"`
+}
+
+type Store struct {
+	db       *sql.DB
+	revision string
+}
+
+var (
+	unavailable  = errors.New("客户端知识不可用或超出范围")
+	idPattern    = regexp.MustCompile("^[a-f0-9]{24}$")
+	tokenPattern = regexp.MustCompile(`\p{Han}+|[a-z0-9][a-z0-9_.-]*`)
+)
+
+func validProduct(p string) bool {
+	switch p {
+	case "oneconnect", "sslclient", "sslproxy", "scp", "tbsg":
+		return true
+	}
+	return false
+}
+
+// Open pins one SQLite connection so atomic snapshot replacements never mix
+// results from different revisions. Reload explicitly to pick up a new file.
+func Open(path string) (*Store, error) {
+	info, err := os.Lstat(path)
+	if err != nil || !filepath.IsAbs(path) || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 128<<20 {
+		return nil, unavailable
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, unavailable
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err = io.Copy(h, f); err != nil {
+		return nil, unavailable
+	}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&immutable=1&_query_only=1"}
+	db, err := sql.Open("sqlite3", u.String())
+	if err != nil {
+		return nil, unavailable
+	}
+	db.SetMaxOpenConns(1)
+	var id string
+	err = db.QueryRow("SELECT id FROM entries WHERE kind IN ('catalog','support') LIMIT 1").Scan(&id)
+	now, statErr := os.Lstat(path)
+	if err != nil || !idPattern.MatchString(id) || statErr != nil || !os.SameFile(info, now) {
+		_ = db.Close()
+		return nil, unavailable
+	}
+	return &Store{db: db, revision: fmt.Sprintf("%x", h.Sum(nil))}, nil
+}
+
+func (s *Store) Close() error     { return s.db.Close() }
+func (s *Store) Revision() string { return s.revision }
+
+func (h *Hit) valid() bool {
+	// No database-provided flag can promote code observations or history.
+	switch h.Kind {
+	case "catalog", "support":
+		h.Answerable = true
+	case "implementation", "history", "card":
+		h.Answerable = false
+	default:
+		return false
+	}
+	return validProduct(h.Product) && idPattern.MatchString(h.ID) && len(h.Title) > 0 && len(h.Title) <= 512
+}
+
+func queryTerms(q string) []string {
+	var terms []string
+	for _, part := range tokenPattern.FindAllString(q, -1) {
+		r := []rune(part)
+		if len(r) < 2 {
+			continue
+		}
+		if !unicode.Is(unicode.Han, r[0]) || len(r) == 2 {
+			terms = append(terms, part)
+		} else {
+			for i := 1; i < len(r); i++ {
+				terms = append(terms, string(r[i-1:i+1]))
+			}
+		}
+	}
+	return terms[:min(24, len(terms))]
+}
+
+// Search allows a blank product for disambiguation. Only Read grants the
+// caller a full page, always with the exact product returned by Search.
+func (s *Store) Search(ctx context.Context, product, query string, limit int) ([]Hit, error) {
+	if product != "" && !validProduct(product) || limit < 1 || limit > 20 || len(query) > 1024 || !utf8.ValidString(query) {
+		return nil, unavailable
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	terms := queryTerms(q)
+	if len(terms) == 0 {
+		return nil, unavailable
+	}
+	const projection = "SELECT id,product,kind,title,body FROM entries"
+	var rows *sql.Rows
+	var err error
+	if product == "" {
+		rows, err = s.db.QueryContext(ctx, projection)
+	} else {
+		rows, err = s.db.QueryContext(ctx, projection+" WHERE product=?", product)
+	}
+	if err != nil {
+		return nil, unavailable
+	}
+	defer rows.Close()
+	type candidate struct {
+		Hit
+		score  int
+		body   string
+		offset int
+	}
+	var best []candidate
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.ID, &c.Product, &c.Kind, &c.Title, &c.body); err != nil || !c.valid() || c.body == "" || len(c.body) > 256<<10 {
+			return nil, unavailable
+		}
+		title, body := strings.ToLower(c.Title), strings.ToLower(c.body)
+		c.offset = -1
+		for _, term := range terms {
+			if strings.Contains(title, term) {
+				c.score += 3
+			}
+			if i := strings.Index(body, term); i >= 0 {
+				c.score++
+				if c.offset < 0 {
+					c.offset = utf8.RuneCountInString(body[:i])
+				}
+			}
+		}
+		if c.score == 0 {
+			continue
+		}
+		if strings.Contains(body, q) || strings.Contains(title, q) {
+			c.score += len(terms) * 4
+		}
+		if c.Answerable {
+			c.score *= 2
+		}
+		if c.Kind == "history" {
+			c.score = 1
+		}
+		best = append(best, c)
+	}
+	if rows.Err() != nil {
+		return nil, unavailable
+	}
+	slices.SortFunc(best, func(a, b candidate) int { return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.ID, b.ID)) })
+	best = best[:min(len(best), limit)]
+	hits := make([]Hit, 0, len(best))
+	for _, c := range best {
+		runes := []rune(privacy.RepositoryText(c.body))
+		start := min(len(runes), max(0, c.offset-70))
+		c.Title = privacy.RepositoryText(c.Title)
+		c.Excerpt = string(runes[start:min(start+320, len(runes))])
+		hits = append(hits, c.Hit)
+	}
+	return hits, nil
+}
+
+func (s *Store) Read(ctx context.Context, product, id string, start int) (Page, error) {
+	const pageSize = 1600
+	if !validProduct(product) || !idPattern.MatchString(id) || start < 1 || start > 1+(256<<10)/pageSize {
+		return Page{}, unavailable
+	}
+	var p Page
+	err := s.db.QueryRowContext(ctx, "SELECT id,product,kind,title,body FROM entries WHERE product=? AND id=?", product, id).
+		Scan(&p.ID, &p.Product, &p.Kind, &p.Title, &p.Text)
+	if err != nil || !p.valid() || len(p.Text) > 256<<10 {
+		return Page{}, unavailable
+	}
+	p.Title = privacy.RepositoryText(p.Title)
+	body := []rune(privacy.RepositoryText(p.Text))
+	offset := (start - 1) * pageSize
+	if offset >= len(body) {
+		return Page{}, unavailable
+	}
+	end := min(offset+pageSize, len(body))
+	p.Text = string(body[offset:end])
+	if end < len(body) {
+		p.Next = start + 1
+	}
+	return p, nil
+}

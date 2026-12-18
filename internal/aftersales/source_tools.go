@@ -46,36 +46,82 @@ func (tools *turnTools) querySource(ctx context.Context, req mcp.CallToolRequest
 	if read == nil || !tools.sourceRequested() || err != nil || q.Version == "" || module == "" {
 		return mcp.NewToolResultError("没有可读取的唯一现场源码快照"), nil
 	}
-	query := strings.TrimSpace(req.GetString("query", ""))
-	// A compromised tool result must not turn a support chat into a general
-	// source search. Limit the literal to the question or its clarifications.
-	if query == "" || privacy.Text(query) != query ||
-		!strings.Contains(tools.question+"\n"+strings.Join(tools.answers, "\n"), query) {
-		return mcp.NewToolResultError("请使用提问中的函数名、错误码或日志原文"), nil
-	}
-	tools.mu.Lock()
-	tools.sourceCalls++
-	allowed := tools.sourceCalls <= 4
-	tools.mu.Unlock()
-	if !allowed {
-		return mcp.NewToolResultError("本轮源码查询次数已达上限"), nil
+	query, failure := tools.sourceTerm(req)
+	if failure != nil {
+		return failure, nil
 	}
 	locations, err := read(ctx, m, query)
 	if err != nil || tools.service.current(ctx, tools.turn) != nil {
 		return mcp.NewToolResultError("源码不可用"), nil
 	}
+	var hits []sourceEvidence
+	for _, loc := range locations {
+		hits = append(hits, sourceEvidence{Product: product.ID, Version: q.Version, Module: m.ModuleID, Commit: m.CommitSHA[:12], Location: loc})
+	}
+	return tools.sourceLocations(hits)
+}
+
+func (tools *turnTools) sourceTerm(req mcp.CallToolRequest) (string, *mcp.CallToolResult) {
+	query := strings.TrimSpace(req.GetString("query", ""))
+	// Restrict both readers to literal terms supplied by the user.
+	if query == "" || privacy.Text(query) != query || !strings.Contains(tools.question+"\n"+strings.Join(tools.answers, "\n"), query) {
+		return "", mcp.NewToolResultError("请使用提问中的函数名、错误码或日志原文")
+	}
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	tools.sourceCalls++
+	if tools.sourceCalls > 4 {
+		return "", mcp.NewToolResultError("本轮源码查询次数已达上限")
+	}
+	return query, nil
+}
+
+func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	cfg := tools.service.cfg
+	o, err := tools.site.Resolve(selection(req, ""))
+	if err != nil || !cfg.ComposeGuidance || cfg.Knowledge == nil || !tools.sourceRequested() {
+		return mcp.NewToolResultError("请明确要定位源码的产品范围"), nil
+	}
+	if _, err := cfg.Knowledge.GitReferences(tools.knowledgeQuery(o, "answer", "")); err != nil {
+		return mcp.NewToolResultError("没有可用的关联快照"), nil
+	}
+	read, name := cfg.ClientSource, req.GetString("client", "")
+	if req.Params.Name == "query_module_source" {
+		read, name = cfg.ModuleSource, req.GetString("module", "")
+		if o.Version != "" && !strings.Contains(tools.question, "快照") {
+			return mcp.NewToolResultError("指定版本请查该发布版登记的模块"), nil
+		}
+	}
+	if read == nil || name == "" || !strings.Contains(strings.ToLower(tools.question+" "+strings.Join(tools.answers, " ")), name) {
+		return mcp.NewToolResultError("请明确要定位源码的模块或客户端名称"), nil
+	}
+	term, failure := tools.sourceTerm(req)
+	if failure != nil {
+		return failure, nil
+	}
+	hits, err := read(ctx, name, term)
+	if err != nil {
+		return mcp.NewToolResultError("未取得该源码快照"), nil
+	}
+	var entries []sourceEvidence
+	for _, h := range hits {
+		entries = append(entries, sourceEvidence{Product: name, Version: "源码快照（未关联发布版）", Module: h.Repo, Commit: h.Commit, Location: source.Location{File: h.File, Line: h.Line}})
+	}
+	return tools.sourceLocations(entries)
+}
+
+func (tools *turnTools) sourceLocations(hits []sourceEvidence) (*mcp.CallToolResult, error) {
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
 	if tools.sources == nil {
 		tools.sources = make(map[string]sourceEvidence)
 	}
-	evidence := make([]sourceEvidence, 0, len(locations))
-	for _, loc := range locations {
-		if !loc.Valid() {
+	evidence := make([]sourceEvidence, 0, len(hits))
+	for _, e := range hits {
+		if !e.Location.Valid() {
 			continue
 		}
-		e := sourceEvidence{ID: uuid.NewString(), Product: product.ID, Version: q.Version,
-			Module: m.ModuleID, Commit: m.CommitSHA[:12], Location: loc}
+		e.ID = uuid.NewString()
 		tools.sources[e.ID] = e
 		evidence = append(evidence, e)
 	}

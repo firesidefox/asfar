@@ -61,9 +61,43 @@ python3 cmd/aftersales-sync/fetch_nsag.py "$DATA/git" &&
 
 为 `aftersales-bot -mode serve` 增加 `-source-root "$DATA/git/sources"`。机器人使用产品中心的现场版本和已登记模块定位只读提交。用户需明确提出源码定位并提供产品、完整现场版本、模块和原文关键词。文件名、行号和短提交号可作为定位结果，源码正文不会发送到模型或群里。仅查到关键词不足以确认功能、兼容性或故障根因。
 
+## 独立的 NSAG 资料
+
+以下导入按需运行。虚拟机只用于读取客户端资料与工单范围。先核对 SSH 已有的主机指纹、路径和读取身份。客户端导入需要源端 Python 3.11 和 PyYAML，生成于工作区的 `.weknora-service/state/client/knowledge.sqlite`。工单投影仅含编号、项目号、分类和补丁映射。不要将服务私有目录、镜像或登录信息提交到 Git。
+
+```sh
+umask 077
+DATA="$(cd ../.weknora-service && pwd)"
+python3 -B cmd/aftersales-sync/fetch_client.py "${NSAG_VM:?请设置只读 SSH 目标 user@host}"
+python3 -B cmd/aftersales-sync/fetch_scope.py "$NSAG_VM" "$DATA/issueindex"
+"$DATA/bin/aftersales-sync" -db "$DB" -tenant "$TENANT" -root "$DATA/git" \
+  -kb "$(cat "$DATA/config/git-kb")" -publish-full -bind-issue-index
+```
+
+`-bind-issue-index` 仅在需要首次绑定 nsag-redmine 时使用，已有绑定范围不会扩大。后续由产品中心维护，常规每小时 Git 同步无需这个参数。单独的知识卷和源码快照不跟随主库更新。
+
+客户端、辅助网关仓库按私有 JSON 清单映射仓库名到 40 位提交号。获取时使用 `--pins` 指定清单，必要时使用 `--only` 选择一批仓库。脚本只接受登记项目并校验提交，整批验证成功才切换清单。未提供 `--pins` 时只检查已安装的镜像。
+
+```sh
+python3 -B cmd/aftersales-sync/fetch_client_sources.py "$DATA/git/client-sources"
+python3 -B cmd/aftersales-sync/fetch_client_sources.py "$DATA/git/gateway-sources" --gateway
+```
+
+机器人 `check` 和 `serve` 使用相同的资料路径，按需传入以下参数。原子替换本地快照后，先用 `check` 检查，再重启对应的机器人进程使其重新绑定资料指纹。
+
+| 参数 | 用途 |
+| --- | --- |
+| `-nsag-client-kb "$DATA/state/client/knowledge.sqlite"` | 客户端产品范围和现场方法须先查再读。实现卡和历史统计仅作线索 |
+| `-nsag-client-sources "$DATA/git/client-sources"` | 绑定客户端库后，可定位用户要求查询的命名客户端源码快照 |
+| `-nsag-module-sources "$DATA/git/gateway-sources"` | APISIX、PPS、VPN、SPA 补充仓库，不能替代发布版本 |
+| `-nsag-issue-index "$DATA/issueindex/nsag-redmine.json"` | 按工单号或完整补丁名查范围，结果不能证明正文和附件 |
+| `-nsag-kws <KWS 可执行文件绝对路径>` | 可选。使用本机身份，限原问题明确指定且在范围内的项目和工单，逐单核实实时状态。失败后保留离线索引 |
+
 ## 验证
 
 ```sh
 python3 -B -m unittest discover -s cmd/aftersales-sync
+python3 -B internal/aftersales/clientkb/test_fetch_client.py
+python3 -B internal/aftersales/issueindex/test_fetch_scope.py
 go test -tags sqlite_fts5 -race ./cmd/aftersales-sync ./cmd/aftersales-bot ./internal/aftersales/...
 ```

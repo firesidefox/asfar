@@ -50,13 +50,24 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 	}
 	add("read_document", readDesc, readOpts...)
 	if tools.service.cfg.ComposeGuidance && tools.service.cfg.Knowledge != nil {
+		if tools.service.cfg.ModuleSource != nil && tools.sourceRequested() {
+			add("query_module_source", "仅用户明确查网关辅助模块快照源码时定位其原文关键词。与发行版本无关联，严禁代替 query_source 查询现场版。", version, mcp.WithString("module", mcp.Required(), mcp.Enum("apisix", "pps", "vpn", "spa")), mcp.WithString("query", mcp.Required()))
+		}
+		if tools.service.cfg.ClientKnowledge != nil {
+			if tools.service.cfg.ClientSource != nil && tools.sourceRequested() {
+				add("query_client_source", "明确要求客户端源码时，在关联客户端已镜像的提交中定位原文关键词。仅可说明位置，不能证明发行版本、安装状态或原因。", version, mcp.WithString("client", mcp.Required(), mcp.Enum("sslclient", "oneconnect", "sslproxy", "scp")), mcp.WithString("query", mcp.Required()))
+			}
+			client := mcp.Enum("sslclient", "oneconnect", "sslproxy", "scp", "tbsg")
+			add("search_client_knowledge", "在 NSAG 关联客户端库按故障、错误码或字段检索。可省略 client 消歧，结果只是线索。", version, mcp.WithString("client", client), mcp.WithString("query", mcp.Required()))
+			add("read_client_document", "按本轮检索返回的 client（命中记录的 product）和 id 读客户端资料。start 是页号，从 1 开始，next 为后页。仅返回 evidence_id 时可用于一般操作指导。", version, mcp.WithString("client", mcp.Required(), client), mcp.WithString("id", mcp.Required()), mcp.WithNumber("start"))
+		}
 		add("search_product_references", "仅查产品技能、模块事实表和原始素材。query 支持 | 分隔的字面词，path 可选。结果只作线索，不能引用。", version, mcp.WithString("query", mcp.Required()), mcp.WithString("path"))
 		add("read_product_reference", "读取产品查证参考。技能路径 .agents/skills/技能名/SKILL.md，亦可读参考库相对路径。start 为起始行，默认 1。正文另用 read_document。", version, mcp.WithString("path", mcp.Required()), mcp.WithNumber("start"))
 	}
 	add("get_version", "查询发布记录。发布版本不能证明设备已安装此版。", mcp.WithString("version", mcp.Required()))
 	if tools.service.cfg.ReadIssues != nil {
-		add("search_issues", "检索所选对象适用的已脱敏工单摘要。", version, mcp.WithString("query", mcp.Required()))
-		add("get_issue", "按返回的 issue_id 读取项目内工单详情。", version, mcp.WithString("issue_id", mcp.Required()))
+		add("search_issues", "按单号或完整补丁号查询。NSAG 离线索引仅收录范围和部分补丁目录，不含工单正文。start 从 1 开始，每次最多 20 条，NSAG 补丁目录最多 50 条。", version, mcp.WithString("query", mcp.Required()), mcp.WithNumber("start"))
+		add("get_issue", "使用检索返回的 issue_id 查项目内记录。verified=false 不能证明正文或附件。若返回 evidence_id，查询状态时单独用 guidance 引用该 ID，服务会回显实际查到的范围和状态。", version, mcp.WithString("issue_id", mcp.Required()))
 	}
 	if tools.service.cfg.ReadSource != nil && tools.sourceRequested() {
 		add("query_source", "仅按唯一现场版本与已登记模块定位用户原文中的关键词。仅返回文件和行号，用 guidance 引用 evidence_id。", mcp.WithString("version", mcp.Required()), mcp.WithString("module_id", mcp.Required()), mcp.WithString("query", mcp.Required()))
@@ -80,6 +91,10 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 		return mcp.NewToolResultError("产品未启用"), nil
 	}
 	switch req.Params.Name {
+	case "query_module_source", "query_client_source":
+		return tools.snapshotSource(ctx, req)
+	case "search_client_knowledge", "read_client_document":
+		return tools.clientTool(ctx, req)
 	case "search_product_references", "read_product_reference":
 		return tools.productReference(req)
 	case "wiki_index", "wiki_search", "wiki_read_page", "read_document":

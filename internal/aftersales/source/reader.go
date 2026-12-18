@@ -20,6 +20,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 type Location struct {
@@ -34,11 +35,12 @@ func (l Location) Valid() bool {
 type Reader struct{ root, git string }
 
 var (
-	unavailable = errors.New("只读源码快照不可用")
-	repository  = regexp.MustCompile(`^(nsag|console|trp|vpn|rms|pps|kms|netman|dms|tunnel-proxy|ipsecvpn)$`)
-	commit      = regexp.MustCompile(`^([a-f0-9]{40}|[a-f0-9]{64})$`)
-	leaf        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,79}\.[a-z0-9]+$`)
-	sensitive   = regexp.MustCompile(`(?i)password|passwd|secret|credential|private[_-]?key|api[_-]?key|access[_-]?token|[a-f0-9]{24,}|[0-9]{10,}`)
+	unavailable  = errors.New("只读源码快照不可用")
+	repository   = regexp.MustCompile(`^(nsag|console|trp|vpn|rms|pps|kms|netman|dms|tunnel-proxy|ipsecvpn)$`)
+	snapshotRepo = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$`)
+	commit       = regexp.MustCompile(`^([a-f0-9]{40}|[a-f0-9]{64})$`)
+	leaf         = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,79}\.[a-z0-9]+$`)
+	sensitive    = regexp.MustCompile(`(?i)password|passwd|secret|credential|private[_-]?key|api[_-]?key|access[_-]?token|[a-f0-9]{24,}|[0-9]{10,}`)
 )
 
 func New(root string) (*Reader, error) {
@@ -57,13 +59,29 @@ func directory(p string) bool {
 // Keep git away from the mirror's config, hooks, refs, replacement objects,
 // filters and remote helpers. Only objects from the approved mirror are read.
 func (r *Reader) Read(ctx context.Context, module catalog.Module, query string) ([]Location, error) {
-	sha := strings.ToLower(module.CommitSHA)
+	if !repository.MatchString(module.RepositoryRef) {
+		return nil, unavailable
+	}
+	return r.read(ctx, module.RepositoryRef, strings.ToLower(module.CommitSHA), query, false)
+}
+
+// ReadPinnedSnapshot uses the separate content-addressed mirror layout.
+// A snapshot pin cannot select a release mirror or a branch.
+func (r *Reader) ReadPinnedSnapshot(ctx context.Context, name, sha, query string) ([]Location, error) {
+	if !snapshotRepo.MatchString(name) {
+		return nil, unavailable
+	}
+	legacy := name == "sslclient" || name == "PMEngine" || name == "PM_USBkey" || name == "net_blocker"
+	return r.read(ctx, name+"-"+sha, sha, query, legacy)
+}
+
+func (r *Reader) read(ctx context.Context, repoName, sha, query string, legacy bool) ([]Location, error) {
 	n := utf8.RuneCountInString(query)
-	if !repository.MatchString(module.RepositoryRef) || !commit.MatchString(sha) ||
+	if !commit.MatchString(sha) ||
 		n < 2 || n > 128 || strings.TrimSpace(query) != query || strings.IndexFunc(query, unicode.IsControl) >= 0 || privacy.Text(query) != query {
 		return nil, unavailable
 	}
-	repo := filepath.Join(r.root, module.RepositoryRef+".git")
+	repo := filepath.Join(r.root, repoName+".git")
 	objects := filepath.Join(repo, "objects")
 	config := filepath.Join(repo, "config")
 	info, err := os.Lstat(config)
@@ -108,7 +126,16 @@ func (r *Reader) Read(ctx context.Context, module catalog.Module, query string) 
 		return nil, unavailable
 	}
 	// -o emits only the caller's literal, never surrounding code or comments.
-	args := []string{"grep", "--threads=1", "-F", "-I", "-n", "-H", "-o", "-z", "--no-color", "--no-textconv", "-e", query, sha, "--"}
+	args := []string{"grep", "--threads=1", "-F", "-I", "-n", "-H", "-o", "-z", "--no-color", "--no-textconv", "-e", query}
+	// Some older SSLClient C++ sources store Chinese log literals in GBK.
+	alternate := query
+	if legacy {
+		if gbk, err := simplifiedchinese.GBK.NewEncoder().String(query); err == nil && gbk != query {
+			alternate = gbk
+			args = append(args, "-e", gbk)
+		}
+	}
+	args = append(args, sha, "--")
 	for _, ext := range strings.Fields("c h cc cpp cxx hpp go java kt scala js mjs jsx ts tsx vue php py sh bash lua rs rb cs swift") {
 		args = append(args, "*."+ext)
 	}
@@ -138,7 +165,7 @@ func (r *Reader) Read(ctx context.Context, module catalog.Module, query string) 
 		data = tail
 		name := path.Base(string(file))
 		line, err := strconv.Atoi(string(number))
-		if !bytes.HasPrefix(file, []byte(sha+":")) || string(match) != query || err != nil || line <= 0 {
+		if !bytes.HasPrefix(file, []byte(sha+":")) || (string(match) != query && string(match) != alternate) || err != nil || line <= 0 {
 			return nil, unavailable
 		}
 		name = strings.TrimPrefix(name, sha+":")

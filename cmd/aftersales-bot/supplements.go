@@ -1,0 +1,59 @@
+package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+
+	"github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/clientkb"
+	"github.com/Tencent/WeKnora/internal/aftersales/clientsource"
+	"github.com/Tencent/WeKnora/internal/aftersales/issueindex"
+)
+
+// Pin these private snapshots for the lifetime of the channel. A refresh
+// changes the revision, so queued turns cannot reuse another set of sources.
+func (o options) supplements() (aftersales.Config, func(), error) {
+	c := aftersales.Config{Snapshot: "p2"}
+	closeSources := func() {}
+	if o.issueIndex != "" {
+		index, err := issueindex.Open(o.issueIndex)
+		if err != nil {
+			return c, nil, err
+		}
+		c.ReadIssues = index.Read
+		c.Snapshot += "/issues/" + index.Revision()
+		if o.kws != "" {
+			c.ReadIssues, err = index.WithKWS(o.kws)
+			if err != nil {
+				return c, nil, err
+			}
+			c.Snapshot += fmt.Sprintf("/kws/%x", sha256.Sum256([]byte(o.kws)))
+		}
+	}
+	if o.gatewayRoot != "" {
+		reader, err := clientsource.NewGateway(o.gatewayRoot)
+		if err != nil {
+			return c, nil, err
+		}
+		c.ModuleSource = reader.Lookup
+		c.Snapshot += "/module-source/" + reader.Revision()
+	}
+	if o.clientSourceRoot != "" {
+		reader, err := clientsource.New(o.clientSourceRoot)
+		if err != nil {
+			return c, nil, err
+		}
+		c.ClientSource = reader.Lookup
+		c.Snapshot += "/client-source/" + reader.Revision()
+	}
+	if o.clientKB != "" {
+		kb, err := clientkb.Open(o.clientKB)
+		if err != nil {
+			return c, nil, err
+		}
+		c.ClientKnowledge = kb
+		closeSources = func() { _ = kb.Close() }
+		c.Snapshot += "/client/" + kb.Revision()
+	}
+	return c, closeSources, nil
+}

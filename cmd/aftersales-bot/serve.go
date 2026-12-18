@@ -66,11 +66,15 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 	// Fence callbacks from an old process. Previously persisted work keeps
 	// its binding revision, so draining it is independent of Stream rotation.
 	b.Connection++
-	cfg := aftersales.Config{
-		DB: db, ProductDB: db, Binding: b, CorpID: o.corp, Key: o.key, TrialGroup: "D",
-		ResolveRuntime: resolve, ValidateDelivery: o.validateDelivery, Image: o.imageResolver(), ConfiguredGroupsOnly: o.configuredGroupsOnly || o.chat != "", OnlyChatID: o.chat,
-		Snapshot: "p2", ComposeGuidance: true,
+	cfg, closeSources, err := o.supplements()
+	if err != nil {
+		return err
 	}
+	defer closeSources()
+	cfg.DB, cfg.ProductDB, cfg.Binding, cfg.CorpID, cfg.Key, cfg.TrialGroup = db, db, b, o.corp, o.key, "D"
+	cfg.ResolveRuntime, cfg.ValidateDelivery, cfg.Image = resolve, o.validateDelivery, o.imageResolver()
+	cfg.ConfiguredGroupsOnly, cfg.OnlyChatID = o.configuredGroupsOnly || o.chat != "", o.chat
+	cfg.ComposeGuidance = true
 	if o.sourceRoot != "" {
 		reader, err := source.New(o.sourceRoot)
 		if err != nil {

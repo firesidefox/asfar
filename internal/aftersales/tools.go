@@ -39,6 +39,7 @@ type turnTools struct {
 	otherCall     bool
 	libraryReady  bool
 	history       []Issue
+	issueNotices  map[string]string
 	evidence      map[string]citation
 	evidenceRefs  map[string]string
 	manualRefs    map[string]manualSection

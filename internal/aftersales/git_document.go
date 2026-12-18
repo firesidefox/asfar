@@ -62,7 +62,7 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 	e.ID = tools.evidenceRefs[key]
 	e.Excerpt = privacy.Text(e.Excerpt)
 	e.Title = privacy.Text(e.Title)
-	if e.Readable {
+	if e.Readable && e.DocumentID != "" {
 		tools.allowDocument(q, e.DocumentID)
 	}
 	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef}
