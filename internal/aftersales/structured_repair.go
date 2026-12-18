@@ -48,7 +48,7 @@ func (tools *turnTools) recoveryCitations() []string {
 
 // Return a candidate to the normal validation pipeline, not a deliverable.
 // No tool can be invoked during the correction, including escalation.
-func (tools *turnTools) recoverStructure(ctx context.Context, p modelInput, req codex.Input) (codex.Result, bool) {
+func (tools *turnTools) recoverStructure(ctx context.Context, p modelInput, req codex.Input) (codex.Result, string) {
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
 	start := time.Now()
@@ -60,12 +60,12 @@ func (tools *turnTools) recoverStructure(ctx context.Context, p modelInput, req 
 	if len(p.Matters) > 0 || len(p.Missing) > 0 || tools.renew || tools.handoffSummary != "" ||
 		strings.Contains(text, "研发") || strings.Contains(text, "转研") || strings.Contains(diagnosticContent(text), "兼容") ||
 		certificateIssuer.MatchString(text) && claimText.MatchString(text) {
-		return codex.Result{}, false
+		return codex.Result{}, outcome
 	}
 	ids := tools.recoveryCitations()
 	if len(ids) == 0 {
 		outcome = "no_eligible_passages"
-		return codex.Result{}, false
+		return codex.Result{}, outcome
 	}
 	p.RepairHint = "上次应答结构无效。仅根据本轮所附段落回答当前问题，返回一个 guidance。产品步骤以原文为准，现场部署只采用用户确认的情况。不要把资料里的设备数量、主备角色、版本或示例当成现场事实。"
 	res, failure := tools.repairPublished(ctx, p, req, ids)
@@ -73,5 +73,5 @@ func (tools *turnTools) recoverStructure(ctx context.Context, p modelInput, req 
 	if outcome == "" {
 		outcome = "valid_structure"
 	}
-	return res, failure == ""
+	return res, failure
 }

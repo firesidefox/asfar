@@ -244,14 +244,14 @@ func patchFeedback(question, text string) bool {
 
 const (
 	wiringCheck = "目前还无法核实具体接线方案。请先保留现网连接，盘点空闲接口和可分配的地址范围，确认配置已备份并预留回退窗口。拟接入的设备目前是否承载业务？"
-	accessCheck = "目前还无法核实具体接入方案。请保留原有管理通道，暂不扩大管理入口的访问范围。请补充访问来源、目标管理台是本机还是其他设备，以及登录方式。"
+	accessCheck = "目前还无法核实具体接入方案。请保留原有管理通道，暂不扩大管理入口的访问范围。请补充访问来源、目标是本机还是另一台管理台，以及管理员用 UKey 还是用口令？"
 	keyCheck    = "请先保留原有管理通道，暂不扩大管理入口的访问范围。为核对 UKey 的认证环节，请确认是打开页面前就要选证书，还是到了登录页才用 UKey 签名？"
 )
 
 var (
 	siteLoad          = regexp.MustCompile(`^(?:目前|现在|现场)?(?:这)?(?:两台|一台|主机|备机|主节点|备节点|两边|设备)[^。？！?！\n]{0,24}(?:在用|在线|承载业务|跑业务|有业务|新设备|没接线)[^。？！?！\n]{0,32}[。.]?$`)
 	accessOrigin      = regexp.MustCompile(`外地|远程|异地|公网|内网|本地`)
-	accessDestination = regexp.MustCompile(`(?:本机|本台|这台|另一台|对端)(?:的)?管理(?:台|端|页面|后台|面|入口|控制台)`)
+	accessDestination = regexp.MustCompile(`(?:本机|本台|这台|另一台|对端)(?:的)?` + managementPage)
 	keyStage          = regexp.MustCompile(`(?i)^(?:是|在|到了|进入)?(?:登录页(?:面)?|打开页面前|建连时|握手时)[^。？！?！\n]{0,16}(?:签名|选(?:择)?证书|用\s*UKey)[。.]?$`)
 )
 
@@ -259,8 +259,10 @@ var (
 // They are never eligible for replay as approved steps or for SDK resume.
 var siteChecks = map[string]func(string) bool{
 	wiringCheck: siteLoad.MatchString,
-	accessCheck: func(s string) bool { return accessOrigin.MatchString(s) && accessDestination.MatchString(s) },
-	keyCheck:    keyStage.MatchString,
+	accessCheck: func(s string) bool {
+		return accessMethod.MatchString(s) || accessOrigin.MatchString(s) && accessDestination.MatchString(s)
+	},
+	keyCheck: keyStage.MatchString,
 }
 
 // Reuse only the authenticated, delivered reply in this user's session.
@@ -307,6 +309,9 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		return nil
 	}
 	if probeResult(prev.Original, text) || patchFeedback(prev.Original, text) {
+		return out
+	}
+	if prev.LastComposed && len(m.QuotedImages) == 0 && accessFeedback(prev.Original, prev.LastGuidance, text) {
 		return out
 	}
 	// A short UI label can clarify a menu question without establishing
@@ -389,6 +394,11 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 		if out.Selected == nil {
 			return nil
 		}
+		return out
+	}
+	if (prev.Question.Field == "purpose" || prev.Question.Field == "affected_object") &&
+		prev.recentReply(m) && len(m.QuotedImages) == 0 && len(prev.Site) <= 1 && len(p.Site) == 0 &&
+		!releaseUpdate.MatchString(text) && !requestsHandoff(m) && accessFeedback(prev.Original, prev.Question.Question, text) {
 		return out
 	}
 	switch prev.Question.Field {

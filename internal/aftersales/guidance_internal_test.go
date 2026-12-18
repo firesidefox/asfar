@@ -9,6 +9,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestHandshakeEvidenceCannotProveClientOfferFromSelectedCertificate(t *testing.T) {
+	tools := turnTools{question: "站点配了 SM2，浏览器访问怎么只看到 RSA？", evidence: map[string]citation{
+		"x": {product: "nsag", item: retrieval.Evidence{Excerpt: "使用国密浏览器，保留 RSA 默认证书。"}},
+	}}
+	for _, tc := range []struct{ text, reason string }{
+		{"仅抓到 RSA 属于客户端未发起国密握手。", "handshake_inference"},
+		{"因此只看到 RSA 证书就证明浏览器没有发起国密握手。", "handshake_inference"},
+		{"只看到 RSA 证书不能证明客户端没有发起国密握手。", ""},
+		{"仅抓到 RSA，可能是客户端未发起国密握手。", ""},
+		{"客户端握手记录显示未发起国密握手。", ""},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Text: "**保留 RSA 默认证书。** " + tc.text, EvidenceIDs: []string{"x"}})
+		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
 func TestMenuSentenceOnlyVerifiesTheOpeningAndKeepsOtherChecks(t *testing.T) {
 	tools := turnTools{evidence: map[string]citation{"x": {item: retrieval.Evidence{Excerpt: "系统管理员进入「网络配置 → 网络诊断」。"}}}}
 	const menu = "系统管理员的标准入口是网络配置 → 网络诊断"

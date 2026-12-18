@@ -37,6 +37,8 @@ var (
 	// A separate observation from a preview or body capture is valid.
 	bodyFromHeaders = regexp.MustCompile(`(?i)(?:Content-Type|响应头|状态码)\s*(?:只能|只|能|足以|直接|已经|已)?(?:说明|证明|表明|确认|断定)` +
 		`(?:[^，,。；;？?！!不未无\n]{0,36}、)?(?:实际|响应)?(?:(?:正文|响应体)(?:就是|为|是[^否])|返回的?是\s*(?:HTML|JSON|图片|验证码|登录页|错误页)\s*(?:正文|内容))`)
+	// A selected certificate alone does not tell us what the client offered.
+	offerFromCert   = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n]|因此)\s*(?:只|仅)(?:抓到|看到|见到|见)\s*RSA\s*(?:证书)?(?:就)?(?:证明|说明|属于|意味着|是因为)(?:客户端|浏览器)(?:未|没有)发起国密握手`)
 	hypothesis      = regexp.MustCompile(`支持(\s*(?:该|这个|这一|上述|[A-Za-z0-9_-]+\s*(?:方向)?的)假设)`)
 	commandTemplate = regexp.MustCompile(`\x60([\w./-]+(?:[ \t]+[\w./-]+)*)[ \t]+<[^<>\x60\n]+>`)
 	runCommand      = regexp.MustCompile(`(?:执行|运行)[ \t:：]*(?:\x60[^\x60\n]+\x60[ \t、，,和]+)*$`)
@@ -203,6 +205,8 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return "", 0
 	}
 	switch reason {
+	case "management_access":
+		p.RepairHint = "先说明访问范围与受控运维路径，不先承诺能发布。已有条件沿用，不要求公开管理面。管理员认证仍须独立验证。UKey 先确认登录页签名还是握手选证书，不能据此限定唯一代理方案。"
 	case "mode_mismatch":
 		p.RepairHint = "只回答用户指定的热备模式。剔除通用接口表中属于自负载的职责。逐项说明管理、业务和心跳接口的准备与验收，不添加其他模式的配置。"
 	case "port_inference":
@@ -225,6 +229,8 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint = "探测结果不同不能证明路径不同或回程异常。只说现场已观察到的现象。" + p.ProbeTarget
 	case "response_body_inference":
 		p.RepairHint = "只列可见的请求路径、状态码和响应头声明的类型。无法据此确定实际正文，请说明怎样查看正文并核对来源。"
+	case "handshake_inference":
+		p.RepairHint = "区分客户端提出的协议和实际协商结果。不要凭返回的证书认定客户端未发起某种握手。按原文说明浏览器默认行为、同一入口对照方法及保留现有配置的条件。"
 	case "unsafe_operation", "probe_change":
 		p.RepairHint = "只写本次现象需要的只读核对，保留运行状态，不列变更类动作。不要扩展到其他故障或版本。"
 		if tools.probe == unspecified {
@@ -395,6 +401,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	if bodyFromHeaders.MatchString(plain) {
 		return "", "response_body_inference"
 	}
+	if offerFromCert.MatchString(plain) {
+		return "", "handshake_inference"
+	}
 	claims := diagnosticContent(claimContent(plain))
 	claims = tools.maskCitedLabels(claims, item.EvidenceIDs)
 	claims = fieldCheck.ReplaceAllString(claims, "")
@@ -411,6 +420,10 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 
 	first := tools.evidence[item.EvidenceIDs[0]]
+	if first.product == "nsag" && managementAccess.MatchString(inputs) &&
+		(accessPromise.MatchString(plain) || accessMandate.MatchString(plain)) {
+		return "", "management_access"
+	}
 	if first.product == "nsag" && strings.Contains(tools.question, "热备") &&
 		!strings.Contains(tools.question, "自负载") && standbyLVS.MatchString(plain) {
 		return "", "mode_mismatch"

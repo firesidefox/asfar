@@ -170,7 +170,12 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		default:
 			failure = "execution_failed"
 		}
+		next := out.Next
 		out = output{Body: "本轮未能完成排查，请稍后重试。"}
+		if failure == "invalid_model_result" && next != nil && (next.ProbeRequest == keyCheck || next.ProbeRequest == accessCheck) &&
+			s.accepts(run, next.Snapshot) {
+			out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
+		}
 	}
 	err = s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.check(tx, false); err != nil {

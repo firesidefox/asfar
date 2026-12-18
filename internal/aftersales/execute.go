@@ -310,8 +310,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if request.ComposeGuidance && !request.Handbook && len(res.Escalations) == 0 && len(res.Images) == 0 &&
 		errors.Is(err, codex.ErrResult) {
-		if fixed, ok := tools.recoverStructure(ctx, p, request); ok {
+		if fixed, failure := tools.recoverStructure(ctx, p, request); failure == "" {
 			res, err, request.Repair = fixed, nil, true
+		} else if failure == "invalid_result" && len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
+			// A second malformed answer is still a failed turn. Only a fixed
+			// request for site details may survive, never a model decision.
+			if check := accessRequest(observations); check != "" {
+				next.ProbeRequest, next.AcceptedSeq = check, t.Seq
+				return output{Next: &next, Snapshot: s.cfg.Snapshot}, err
+			}
 		}
 	}
 	if request.Handbook && ctx.Err() == nil && tools.needsManualRepair(&p, res, err) {
@@ -547,16 +554,14 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			next.ProbeRequest, next.AcceptedSeq = out.Body, t.Seq
 		}
 		if out.Body == "" {
+			access := accessRequest(observations)
 			switch {
 			case commandFailure.MatchString(m.Text):
 				out.Body = "仅凭命令报错还不能判断服务是否异常。请保留当前运行状态，先核对命令适用的版本和实际部署的组件。若业务也受影响，请补充业务侧的现象和发生时间。"
 			case wiringPlan.MatchString(m.Text):
 				out.Body = wiringCheck
-			case managementAccess.MatchString(m.Text):
-				out.Body = accessCheck
-				if strings.Contains(strings.ToLower(m.Text), "ukey") && !strings.Contains(m.Text, "签名") && !strings.Contains(m.Text, "选证书") {
-					out.Body = keyCheck
-				}
+			case access != "":
+				out.Body = access
 			case p.LastReply != "":
 				out.Body = "目前还无法核实下一步。请先保留现场，补充本次操作对应的时间和脱敏记录。"
 			default:
@@ -597,8 +602,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 const symptom = `(?:无法登录|服务不可用)`
 
 var (
-	managementAccess = regexp.MustCompile(`管理(?:台|端|页面|后台|面|入口|控制台).{0,60}(?:反向代理|反代|接入方式|远程访问)`)
-	wiringPlan       = regexp.MustCompile(`(?:进场前|还没(?:有)?(?:接线|开始配置)|尚未(?:接线|配置)|首次组建)[^\n]{0,100}(?:连线|接线|接口|地址|网段)|(?:还没|尚未)接线`)
+	wiringPlan = regexp.MustCompile(`(?:进场前|还没(?:有)?(?:接线|开始配置)|尚未(?:接线|配置)|首次组建)[^\n]{0,100}(?:连线|接线|接口|地址|网段)|(?:还没|尚未)接线`)
 	// Match the command and its error together. A later observation such
 	// as a missing menu option may concern a different operation.
 	commandFailure = regexp.MustCompile(`(?i)(?:命令|\b(?:docker|podman|kubectl|systemctl)[ \t]+[\w-]+)[^。！？；;，,\n]{0,80}[，,：:\s]*` +
