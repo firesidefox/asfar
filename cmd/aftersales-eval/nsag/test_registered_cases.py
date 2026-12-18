@@ -19,7 +19,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("合计 258 题，338 轮，28 张图片", self.command())
+        self.assertIn("5 题，12 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 260 题，342 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -46,12 +47,37 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3, 2, 2])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
         self.assertEqual(next(registry.eval_cases.iter_turns([original]))["input_fingerprint"],
                          "ef8543c734949b6e8fec43ebd526d3898d69077f9cb9e76e214c8cc3f2bb11ac")
+
+    def test_reconstructed_followups_keep_baseline_questions_and_separate_judging(self):
+        pairs = {
+            "SYN-20261218-HA-SETUP-001": (
+                "LINK-CASE-038",
+                "两台 NSAG 7.0.29.2 还没接线，目标是首次组热备。进场前要留哪些接口和地址？怎样避免组建时影响原有业务？"),
+            "SYN-20261218-MGMT-UKEY-001": (
+                "NEW-MGMT-PROXY-CLARIFY-001",
+                "接着问 NSAG 管理页面反代。假如是外地实施人员临时维护本机管理台，用 UKey 登录，还没发布资源。应该优先用什么接入方式？与给内网访问另一台管理台有何区别？"),
+        }
+        originals = {c["id"]: c["turns"] for _, c in registry.select(["baseline"], [v[0] for v in pairs.values()])}
+        for suite, case in registry.select(["synthetic-regression"], list(pairs)):
+            original_id, followup = pairs[case["id"]]
+            self.assertEqual(len(originals[original_id]), 1)
+            payload, images = registry.inputs([(suite, case)])
+            self.assertFalse(images)
+            rows = list(map(json.loads, payload.splitlines()))
+            self.assertEqual([r["turn_index"] for r in rows], [1, 2])
+            self.assertEqual([r["user"] for r in rows], [originals[original_id][0]["user"], followup])
+            self.assertTrue(all(r["case_id"] == case["id"] and r["suite"] == "synthetic-regression" for r in rows))
+            self.assertIn(original_id, case["turns"][0]["judge_context"])
+            self.assertNotIn(original_id, payload.decode())
+            for turn in case["turns"]:
+                self.assertNotIn(turn["expected"], payload.decode())
+                self.assertEqual({check["layer"] for check in turn["checks"]}, {"gate", "rubric"})
 
     def test_gateway_probe_adds_only_the_current_observation_each_turn(self):
         selected = registry.select(["synthetic-regression"], ["SYN-20261218-HA-PATH-001"])

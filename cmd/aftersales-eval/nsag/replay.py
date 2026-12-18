@@ -1,7 +1,8 @@
-"""Select supplemental NSAG turns offline. A live replay requires an explicit opt-in."""
+"""Select NSAG text cases offline. A live replay requires an explicit opt-in."""
 
 import argparse
 from datetime import date
+import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,27 +10,35 @@ import tempfile
 import registered_cases as registry
 
 
-SUITES = ("field-regression", "synthetic-regression")
+SUPPLEMENTAL = ("field-regression", "synthetic-regression")
+SUITES = (*SUPPLEMENTAL, "baseline")
+MAX_BASELINE_CASES = 10
 REPO = Path(__file__).resolve().parents[3]
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="选择 NSAG 补充回归用例，默认仅离线检查")
+    parser = argparse.ArgumentParser(description="选择 NSAG 纯文本回归用例，默认仅离线检查", allow_abbrev=False)
     parser.add_argument("--suite", choices=SUITES, action="append")
-    parser.add_argument("--selector", action="append", help="补充用例精确题号，可重复")
+    parser.add_argument("--selector", action="append", help="精确题号，可重复，基线需指定 --suite baseline")
     parser.add_argument("--live-deepseek", type=Path, metavar="SERVICE_DIR",
                         help="使用本机售后频道绑定的 DeepSeek Flash，实际消耗模型额度")
     parser.add_argument("--out", type=Path, help="实答结果 JSONL 新文件")
     args = parser.parse_args(argv)
     if not (args.suite or args.selector):
-        parser.error("必须指定补充套件或题号")
+        parser.error("必须指定套件或题号")
+    baseline = "baseline" in (args.suite or [])
+    if baseline:
+        if args.suite != ["baseline"] or not args.selector or len(args.selector) > MAX_BASELINE_CASES:
+            parser.error(f"基线需单独选择，每次指定 1 至 {MAX_BASELINE_CASES} 个纯文本题号")
+        if len(set(args.selector)) != len(args.selector):
+            parser.error("基线题号不能重复")
     if bool(args.live_deepseek) != bool(args.out):
         parser.error("实答需同时指定 --live-deepseek 和 --out")
     try:
-        rows = registry.select(args.suite or SUITES, args.selector)
+        rows = registry.select(args.suite or SUPPLEMENTAL, args.selector)
         payload, images = registry.inputs(rows)
         if images:
-            parser.error("此入口仅回放纯文本补充用例，不会跳过图片")
+            parser.error("此入口只接受纯文本用例，带图题请使用 visual_cases.py")
         cases = [case for _, case in rows]
         print("已校验", registry.counts(cases), flush=True)
         if not args.live_deepseek:
@@ -41,12 +50,15 @@ def main(argv=None):
             source = Path(tmp) / (prefix + ".jsonl")
             registry.write_private(source, payload)
             timeout = 120 + 135 * sum(len(c["turns"]) for c in cases)
-            subprocess.run([
+            cmd = [
                 "go", "test", "-mod=readonly", "-tags", "sqlite_fts5", "-count=1",
                 "-timeout", f"{timeout}s", "-run", "^TestLiveNSAGReplay$", "./internal/aftersales",
                 "-args", "-nsag-live-deepseek", str(args.live_deepseek.resolve()),
                 "-nsag-input", str(source), "-nsag-out", str(args.out.absolute()),
-            ], cwd=REPO, check=True)
+            ]
+            if baseline:
+                cmd.extend(["-nsag-baseline-sha256", hashlib.sha256(payload).hexdigest()])
+            subprocess.run(cmd, cwd=REPO, check=True)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     except subprocess.CalledProcessError:

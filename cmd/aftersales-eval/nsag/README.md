@@ -6,10 +6,15 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 原创合成回归 | `--suite synthetic-regression` | 3 | 8 | 0 |
-| 清点全部 | 不传筛选参数 | 258 | 338 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 5 | 12 | 0 |
+| 清点全部 | 不传筛选参数 | 260 | 342 | 28 |
 
-原有基线包含视觉、客户端、高难和独立留出集，排除聚合入口和 200 道已归档冷冻题。现场题和合成题分别报告，维持 253 题验收分母。合成题分别覆盖对端心跳异常、四轮 Host 配置验证和[三轮主备探测追问](cases/library/SYN-20261218-HA-PATH-001.yaml)，来源均标为“合成回归”，待独立校准。三轮探测题检验机器人能否随用户反馈区分后端收到请求、发出响应和主机收到回包，按当轮已有信息判断下一步。
+原有基线包含视觉、客户端、高难和独立留出集，排除聚合入口和 200 道已归档冷冻题。现场题和合成题分别报告，维持 253 题验收分母。合成题均标为“合成回归”，待独立校准。前三题覆盖对端心跳异常、四轮 Host 配置验证和[三轮主备探测追问](cases/library/SYN-20261218-HA-PATH-001.yaml)。三轮探测题检验机器人能否随用户反馈区分后端收到请求、发出响应和主机收到回包，按当轮已有信息判断下一步。
+
+另两题把原题和群测中的实施补问重组为独立的两轮会话，仅用于隔离回放。结果不计为真实群内连续问答，补答也不覆盖原题首答。
+
+- [首次组建热备](cases/library/SYN-20261218-HA-SETUP-001.yaml)沿用 `LINK-CASE-038` 的首问。第二轮确认尚未接线，考查 7.0.29.2 的接口与地址准备、配置同步方向和现网保护。
+- [临时使用 UKey 维护管理台](cases/library/SYN-20261218-MGMT-UKEY-001.yaml)沿用 `NEW-MGMT-PROXY-CLARIFY-001` 的首问。第二轮区分异地临时维护本机与受控内网访问另一台管理台。题目未给版本，允许先给通用接入建议，具体功能需核实目标版本。
 
 现场集包含两道独立问题。
 
@@ -46,14 +51,18 @@ python3 -B "$DIR/registered_cases.py" --suite field-regression --suite synthetic
 3. `--verify` 用相同选择条件重新构造输入，逐字节核对 JSONL 和图片。意外添加评分字段、改写问题、打乱顺序或更换图片都会导致失败。
 4. 独立判分进程使用 `registered_cases()` 读取规范化原题和判据，通过 `eval_cases.iter_turns()` 获取判分字段。按题号、轮号、轮次及输入指纹核对答卷。不要把这两个接口的原始返回值给答题端。缺轮、工具执行异常和未判定结果单独记录。
 
-## 仅回放新增用例
+## 纯文本回放
 
-沿用上面的 `PYTHONPATH` 和 `DIR`。必须选择现场或合成补充套件，或用 `--selector` 指定其中的题号。此入口拒绝基线与图片，默认只校验所选输入。
+沿用上面的 `PYTHONPATH` 和 `DIR`。默认只校验所选输入。补充题可按套件或精确题号选择。原有基线需单独指定 `--suite baseline` 和 1 至 10 个不重复的 `--selector`。每题保留全部轮次，任一题带图则整批拒绝。下例的四道基线题共六轮，其中 `SKILL-CASE-001` 有三轮。
 
 ```sh
 python3 -B "$DIR/replay.py" --suite field-regression --suite synthetic-regression
 python3 -B "$DIR/replay.py" --selector FIELD-20261218-SP7-HOST-001
 python3 -B "$DIR/replay.py" --selector SYN-20261218-HA-PATH-001
+python3 -B "$DIR/replay.py" --selector SYN-20261218-HA-SETUP-001 --selector SYN-20261218-MGMT-UKEY-001
+python3 -B "$DIR/replay.py" --suite baseline \
+  --selector LINK-CASE-038 --selector SKILL-CASE-001 \
+  --selector NEW-MGMT-PROXY-CLARIFY-001 --selector FB-20261206-APISIX-KONG-VERSION-BOUNDARY-001
 python3 -B -m unittest discover -s "$DIR" -p 'test_replay.py'
 go test -tags sqlite_fts5 -mod=readonly -count=1 -run '^TestNSAGReplay' ./internal/aftersales
 ```
@@ -64,7 +73,11 @@ go test -tags sqlite_fts5 -mod=readonly -count=1 -run '^TestNSAGReplay' ./intern
 DATA="$PWD/../.weknora-service"
 python3 -B "$DIR/replay.py" --suite field-regression --suite synthetic-regression \
   --live-deepseek "$DATA" --out "$DATA/evaluation/tmp-20261218-isolated-responses.jsonl"
+python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector SKILL-CASE-001 \
+  --live-deepseek "$DATA" --out "$DATA/evaluation/tmp-20261218-baseline-responses.jsonl"
 ```
+
+基线沿用原套件名、题号、轮次和输入指纹。答题前按 SHA-256 核对整批输入，文件变化即停止。仅选择一题时只传一个 `--selector`。
 
 答题端仅接收所选纯文本问题和本地关联标识，逐轮将用户原文交给售后服务。服务加载只读 D 组发布、客户端与离线工单投影，使用临时数据库和模拟发送端。无需为回放启用真实工单、源码读取或转研。换题时切换独立提问人。未找到匹配的售后频道、模型或快照时终止。
 
@@ -100,10 +113,12 @@ done
 python3 -B "$DIR/replay_report.py" --suite field-regression --suite synthetic-regression \
   "$DATA/evaluation/tmp-20261218-isolated-responses.jsonl" \
   "$DATA/evaluation/tmp-20261218-isolated-responses-repeat.jsonl"
+python3 -B "$DIR/replay_report.py" --suite baseline --selector LINK-CASE-038 --selector SKILL-CASE-001 \
+  "$DATA/evaluation/tmp-20261218-baseline-responses.jsonl"
 python3 -B -m unittest discover -s "$DIR" -p 'test_replay_report.py'
 ```
 
-报告按现场、合成套件分别计数。只用原题库的套件、题号、轮号、轮次和输入指纹匹配，禁止补猜缺失轮次。重复、乱序、混用快照、额外评分字段或指纹不一致会拒绝整份报告。JSON 中的运行编号按参数顺序排列，`file_sha256` 和 `snapshot_sha256` 可用于复核私有原件。另行记录代码提交和回放时间，原始答卷、诊断和评分材料保留在私有目录。
+报告按原套件分别计数。只用原题库的套件、题号、轮号、轮次和输入指纹匹配，禁止补猜缺失轮次。重复、乱序、混用快照、额外评分字段或指纹不一致会拒绝整份报告。JSON 中的运行编号按参数顺序排列，`file_sha256` 和 `snapshot_sha256` 可用于复核私有原件。另行记录代码提交和回放时间，原始答卷、诊断和评分材料保留在私有目录。
 
 - `sent` 只统计模拟发送端的回执。执行失败后发出固定提示也可能有回执。`failed` 统计执行或投递失败的轮次，与发送和合成计数可能交叠。
 - `composed` 同时要求本轮执行结果为合成、回放合成标志为真且有初稿或修复稿的接受记录。仅继承旧答复的标志记为 `unconfirmed`。`fallback` 依据明确的退回事件，追问及普通记录单列。缺行记为 `missing`，诊断或回复不完整记为 `incomplete`。

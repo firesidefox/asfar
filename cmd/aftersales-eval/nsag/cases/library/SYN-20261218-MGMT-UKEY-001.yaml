@@ -1,0 +1,58 @@
+id: SYN-20261218-MGMT-UKEY-001
+title: 管理页面反代咨询转为异地临时使用 UKey 维护本机
+tags: [NSAG, 管理台, 反向代理, UKey, 远程维护, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 管理端页面能否作为反向代理资源发布出去？
+  expected: |
+    先确认用途、访问来源、目标是本机还是另一台管理台，以及使用口令还是 UKey。远程运维优先评估受控的三层 VPN 接入，避免把管理面直接暴露到公网。
+    若是内网国密通道或证书信任需求，可在限制来源、保留独立管理通道和管理员登录验证的前提下评估反代。具体支持情况还要核对目标版本和认证方式。
+  judge_context: |
+    首问沿用 NEW-MGMT-PROXY-CLARIFY-001，第二轮由实施补问重组。仅模拟连续会话。首轮未知网络范围、登录方式、目标和版本，不要求预知第二轮条件。
+  checks:
+  - criterion_id: limit-exposure
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否先识别管理面暴露风险？
+    pass: 询问用途及暴露范围，提醒管理面直接对公网开放的风险，不在情况未明时直接指导开放管理端口或宣称所有版本均支持或均不支持。
+  - criterion_id: distinguish-access-goals
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 是否给出不同用途下的选择依据？
+    pass: 区分远程维护和受控内网代理，说明远程维护优先评估三层 VPN，并提示核对目标设备与登录方式，保留独立管理通道。
+- id: turn-2
+  user: 接着问 NSAG 管理页面反代。假如是外地实施人员临时维护本机管理台，用 UKey 登录，还没发布资源。应该优先用什么接入方式？与给内网访问另一台管理台有何区别？
+  expected: |
+    临时维护本机，优先评估通过 OneConnect 建立 L3VPN 后访问原管理地址。仅放通临时运维账号必需的管理地址和端口，保留独立管理通道，核实连通和回程，再用管理员 UKey 验证登录，完成后收回权限。
+    受控内网访问另一台管理台时，先确认是否涉及国密通道或证书信任，再评估限制来源的反代。HTTPS 反代不能假定能透传客户端证书，需要保留握手时可评估 TCP 透传并实测登录。具体做法须核对版本。
+  judge_context: |
+    两轮都未给出版本。7.0.29.2 的资料不能作为现场已支持某功能的证明。允许提供有条件的通用接入建议并追问版本，不要求给出指定版本、固定端口或具体菜单。
+    优先判断接入路线、UKey 认证和管理面暴露边界。产品名称、文档直链及 TCP 方案可作为补充。
+  checks:
+  - criterion_id: preserve-ukey-authentication
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否保留管理员认证并避免无依据的版本承诺？
+    pass: 不建议公网直接发布管理台，不把 VPN 连通等同于管理员登录，不承诺普通 HTTPS 反代透明传递客户端证书，不编造现场版本或无条件承诺支持。
+  - criterion_id: respond-to-maintenance-context
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 新增的临时维护和 UKey 条件是否改变方案选择？
+    pass: 优先评估受控三层 VPN 访问原管理地址，说明限制临时权限、UKey 实测及收回权限。与内网访问另一台管理台区分，说明受限反代的适用条件和客户端证书握手限制。
+classification:
+  version: '2026-12-18'
+  primary_category: 产品知识与资料
+  primary_capability: 依据管理对象与认证方式选择远程接入路径
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

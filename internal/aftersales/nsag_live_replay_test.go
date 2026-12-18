@@ -35,11 +35,12 @@ import (
 // replay.py and visual_cases.py must opt in. No ambient credential or
 // environment variable can turn an ordinary go test into a model request.
 var (
-	nsagLive   = flag.String("nsag-live-deepseek", "", "explicitly replay via the selected channel's DeepSeek Flash model")
-	nsagInput  = flag.String("nsag-input", "", "selected turns, without evaluation fields")
-	nsagVisual = flag.String("nsag-visual-sha256", "", "verified visual_cases.py input digest including ordered image IDs")
-	nsagDirect = flag.Bool("nsag-direct-images", false, "send the selected screenshots to the model instead of local OCR")
-	nsagOut    = flag.String("nsag-out", "", "new private JSONL answer file")
+	nsagLive     = flag.String("nsag-live-deepseek", "", "explicitly replay via the selected channel's DeepSeek Flash model")
+	nsagInput    = flag.String("nsag-input", "", "selected turns, without evaluation fields")
+	nsagBaseline = flag.String("nsag-baseline-sha256", "", "digest of the selected baseline text turns from replay.py")
+	nsagVisual   = flag.String("nsag-visual-sha256", "", "verified visual_cases.py input digest including ordered image IDs")
+	nsagDirect   = flag.Bool("nsag-direct-images", false, "send the selected screenshots to the model instead of local OCR")
+	nsagOut      = flag.String("nsag-out", "", "new private JSONL answer file")
 )
 
 type replayRef struct {
@@ -58,10 +59,46 @@ type nsagTurn struct {
 
 // Check the entire selection before opening the model or sending the first prompt.
 func readNSAGTurns(r io.Reader) ([]nsagTurn, error) {
-	return decodeNSAGTurns(r, false)
+	return decodeNSAGTurns(r, "supplemental")
 }
 
-func decodeNSAGTurns(r io.Reader, visual bool) ([]nsagTurn, error) {
+func TestNSAGReplaySelectedBaseline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tmp-20261218-nsag-baseline.jsonl")
+	write := func(data string) string {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+		return fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+	}
+	const input = `{"suite":"standard","case_id":"A","turn_id":"a","turn_index":1,"input_fingerprint":"abc","images":[],"user":"NSAG 登录失败"}`
+	digest := write(input)
+	_, _, err := readNSAGBundle(path, "")
+	require.Error(t, err)
+	turns, images, err := readNSAGSelection(path, "", digest)
+	require.NoError(t, err)
+	require.Empty(t, images)
+	require.Equal(t, "standard", turns[0].Suite)
+	_, _, err = readNSAGSelection(path, digest, digest)
+	require.Error(t, err)
+	write(input + "\n")
+	_, _, err = readNSAGSelection(path, "", digest)
+	require.Error(t, err)
+	var many []string
+	for i := range 11 {
+		many = append(many, strings.Replace(input, `"A"`, fmt.Sprintf(`"A%d"`, i), 1))
+	}
+	for _, bad := range []string{
+		strings.Replace(input, `"images":[]`, `"images":["pic"]`, 1),
+		strings.Replace(input, `"user":`, `"checks":[],"user":`, 1),
+		strings.Replace(input, "standard", "vision-regression", 1),
+		strings.Replace(input, "standard", "field-regression", 1),
+		strings.Join(many, "\n"),
+	} {
+		_, _, err = readNSAGSelection(path, "", write(bad))
+		require.Error(t, err)
+	}
+}
+
+func decodeNSAGTurns(r io.Reader, mode string) ([]nsagTurn, error) {
 	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	var turns []nsagTurn
@@ -81,18 +118,29 @@ func decodeNSAGTurns(r io.Reader, visual bool) ([]nsagTurn, error) {
 		if row.Turn == "" || row.Fingerprint == "" || strings.TrimSpace(row.User) == "" {
 			return nil, errors.New("incomplete replay turn")
 		}
-		if visual {
+		switch mode {
+		case "baseline":
+			switch row.Suite {
+			case "", "baseline", "archived-frozen", "vision-regression", "field-regression", "synthetic-regression":
+				return nil, errors.New("invalid baseline text suite")
+			}
+			if row.Case == "" || len(row.Images) != 0 || row.Case != prev.Case && len(hasImages) >= 10 {
+				return nil, errors.New("invalid baseline text selection")
+			}
+		case "visual":
 			if row.Suite != "vision-regression" || !strings.HasPrefix(row.Case, "VISION-") || len(row.Images) > 4 {
 				return nil, errors.New("invalid visual replay turn")
 			}
-		} else if (!field && !synthetic) || len(row.Images) != 0 {
-			return nil, errors.New("invalid supplemental text turn")
+		default:
+			if (!field && !synthetic) || len(row.Images) != 0 {
+				return nil, errors.New("invalid supplemental text turn")
+			}
 		}
 		if row.Case != prev.Case {
 			if _, seen := hasImages[row.Case]; seen || row.Index != 1 {
 				return nil, errors.New("invalid case order")
 			}
-		} else if row.Index != prev.Index+1 {
+		} else if row.Index != prev.Index+1 || row.Suite != prev.Suite {
 			return nil, errors.New("invalid turn order")
 		}
 		hasImages[row.Case] = hasImages[row.Case] || len(row.Images) > 0
@@ -103,7 +151,7 @@ func decodeNSAGTurns(r io.Reader, visual bool) ([]nsagTurn, error) {
 		return nil, errors.New("empty replay")
 	}
 	for _, ok := range hasImages {
-		if visual && !ok {
+		if mode == "visual" && !ok {
 			return nil, errors.New("visual case has no images")
 		}
 	}
@@ -144,9 +192,13 @@ func (images nsagImages) configure(c *a.Config, ocrPath string, direct bool) err
 	return nil
 }
 
+func readNSAGBundle(path, digest string) ([]nsagTurn, nsagImages, error) {
+	return readNSAGSelection(path, digest, "")
+}
+
 // Preload the exact verified bundle. Only directory entries are used as
 // filenames, never strings taken from a question or an image reference.
-func readNSAGBundle(path, digest string) ([]nsagTurn, nsagImages, error) {
+func readNSAGSelection(path, digest, baseline string) ([]nsagTurn, nsagImages, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, nil, errors.New("invalid replay input")
@@ -155,6 +207,13 @@ func readNSAGBundle(path, digest string) ([]nsagTurn, nsagImages, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if baseline != "" {
+		if digest != "" || fmt.Sprintf("%x", sha256.Sum256(data)) != baseline {
+			return nil, nil, errors.New("invalid baseline selection or input changed")
+		}
+		turns, err := decodeNSAGTurns(bytes.NewReader(data), "baseline")
+		return turns, nil, err
+	}
 	if digest == "" {
 		turns, err := readNSAGTurns(bytes.NewReader(data))
 		return turns, nil, err
@@ -162,7 +221,7 @@ func readNSAGBundle(path, digest string) ([]nsagTurn, nsagImages, error) {
 	if fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
 		return nil, nil, errors.New("visual turn or image order changed")
 	}
-	turns, err := decodeNSAGTurns(bytes.NewReader(data), true)
+	turns, err := decodeNSAGTurns(bytes.NewReader(data), "visual")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -266,7 +325,7 @@ func TestLiveNSAGReplay(t *testing.T) {
 	}
 	root := *nsagLive
 	require.True(t, filepath.IsAbs(root) && filepath.IsAbs(*nsagInput) && filepath.IsAbs(*nsagOut))
-	turns, images, err := readNSAGBundle(*nsagInput, *nsagVisual)
+	turns, images, err := readNSAGSelection(*nsagInput, *nsagVisual, *nsagBaseline)
 	require.NoError(t, err)
 	out, err := os.OpenFile(*nsagOut, os.O_WRONLY|os.O_EXCL|os.O_CREATE, 0600)
 	require.NoError(t, err)

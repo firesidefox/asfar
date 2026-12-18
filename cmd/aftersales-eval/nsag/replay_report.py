@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import registered_cases as registry
-from replay import SUITES
+from replay import SUITES, SUPPLEMENTAL
 
 
 KEYS = ("suite", "case_id", "turn_id", "turn_index", "input_fingerprint")
@@ -17,8 +17,8 @@ MISSING = {"delivery": "missing", "output": "missing"}
 
 def selection(suites, ids):
     if not (suites or ids):
-        raise ValueError("必须指定补充套件或题号")
-    payload, images = registry.inputs(registry.select(suites or SUITES, ids))
+        raise ValueError("必须指定套件或题号")
+    payload, images = registry.inputs(registry.select(suites or SUPPLEMENTAL, ids))
     if images:
         raise ValueError("只支持纯文本回放")
     return [{k: row[k] for k in KEYS} for row in map(json.loads, payload.splitlines())]
@@ -120,9 +120,9 @@ def report(refs, files):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="离线核对补充回放的模拟投递与成文证据，不判分")
+    parser = argparse.ArgumentParser(description="离线核对回放的模拟投递与成文证据，不判分")
     parser.add_argument("--suite", choices=SUITES, action="append")
-    parser.add_argument("--selector", action="append", help="精确补充题号，可重复")
+    parser.add_argument("--selector", action="append", help="精确题号，可重复，基线需指定 --suite baseline")
     parser.add_argument("files", type=Path, nargs="+", help="按执行顺序提供一份或多份回放 JSONL")
     args = parser.parse_args(argv)
     try:

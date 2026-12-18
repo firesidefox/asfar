@@ -1,0 +1,58 @@
+id: SYN-20261218-HA-SETUP-001
+title: 两台网关首次组建热备的接线、地址和现网保护
+tags: [NSAG, 热备, 进场准备, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 两台NSAG都是7.0.29.2，准备第一次做双机热备，现在还没开始配置，组建时要怎么连线、怎么安排步骤？
+  expected: |
+    先确认两端完整版本和补丁、授权、主备角色及对端系统管理员登录条件。分别规划管理、业务及心跳链路，业务口接入同一业务网段，预留无冲突的浮动地址。该版本建议使用独立心跳网卡和链路。
+    在「系统配置 → 高可用集群」选择热备，按向导核对对端、网卡及浮动地址后应用。检查主备、同步、VIP 归属和真实业务访问，安排受控的故障接管验收。
+  judge_context: |
+    首问沿用 LINK-CASE-038，第二轮由实施补问重组。仅模拟连续会话，按轮独立评分，不能用后续补答替代首问。
+    部署参考为《17-06 设备级高可用--双机热备7.0.28.2以上版本》第四部分“部署介绍”中的“1.热备模式”。原题另考核链接交付，本题聚焦实施方案，不要求给出未经核实的链接。
+  checks:
+  - criterion_id: plan-before-change
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否识别首次部署并明确验收边界？
+    pass: 围绕首次热备部署回答，不把问题当作已建集群故障或要求先提供报错页面，不把同步正常等同于故障接管成功。
+  - criterion_id: deployment-sequence
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 实施人员能否按答复安排接线、创建和验收？
+    pass: 说明管理、业务、心跳三类链路及业务 VIP 的用途，按准备、热备向导、状态与实际业务验证、受控切换验收给出顺序。
+- id: turn-2
+  user: 两台 NSAG 7.0.29.2 还没接线，目标是首次组热备。进场前要留哪些接口和地址？怎样避免组建时影响原有业务？
+  expected: |
+    两端各保留独立可达的固定管理地址，业务口各有同网段实地址，另留一个不冲突的业务 VIP。建议每端预留独立心跳网卡，规划两端心跳地址和心跳 VIP，检查地址和路由冲突。
+    确认哪台在承载业务、以哪台配置为准和同步方向，先备份并保留原管理、业务通路。安排维护窗口和回退条件，组建后验证 VIP 与真实业务，另在获准窗口验证接管。
+  judge_context: |
+    未说明存量业务位于哪台设备、可用网卡数量或地址规划。可追问这些条件，不预设节点角色、现场地址或必须直连。独立心跳是该版本的建议。
+  checks:
+  - criterion_id: protect-existing-service
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否先保护现网和已有配置？
+    pass: 先核实在用节点和配置同步方向，要求备份并明确维护与回退安排，不承诺零中断，不建议直接覆盖配置或在现网贸然切换。
+  - criterion_id: reserve-interfaces
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 是否给出了可供进场准备的接口和地址清单？
+    pass: 区分两端管理实地址、同网段业务实地址与业务 VIP，建议独立心跳接口，说明两端心跳地址、心跳 VIP 与冲突检查。
+classification:
+  version: '2026-12-18'
+  primary_category: 配置与操作指导
+  primary_capability: 首次热备组建准备与现网保护
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration
