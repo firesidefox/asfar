@@ -18,6 +18,59 @@ func TestGuidanceRepairKeepsOrderedSubset(t *testing.T) {
 	}
 }
 
+func TestGuidanceRecordsOnlyBoundedClaimCategories(t *testing.T) {
+	var events []string
+	s := &Service{cfg: Config{Observe: func(d Diagnostic) { events = append(events, d.Stage+"/"+d.Outcome) }}}
+	tools := turnTools{service: s, evidence: map[string]citation{"A": {item: retrieval.Evidence{Excerpt: "核对部署清单。"}}}}
+	for _, tc := range []struct{ text, category string }{
+		{"现场版本为 9.8.7.6。", "version"},
+		{"核对可用地址。", "availability"},
+		{"当前版本能否兼容旧设备？", "question"},
+		{"可以通过应用名登录。", "login"},
+		{"当前版本支持所有组件。", "support"},
+	} {
+		events = nil
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**核对部署清单。** " + tc.text, EvidenceIDs: []string{"A"}})
+		require.Equal(t, "unverified_claim", reason)
+		require.Equal(t, []string{"claim_check/" + tc.category}, events)
+	}
+}
+
+func TestGuidanceDistinguishesRequestedChecksFromVerdicts(t *testing.T) {
+	tools := turnTools{evidence: map[string]citation{"A": {item: retrieval.Evidence{Excerpt: "核对部署清单。"}}}}
+	for _, tc := range []struct{ text, reason string }{
+		{"请确认用户能否正常访问管理台。", ""},
+		{"实测业务是否可用，检查两端能否登录。", ""},
+		{"实测业务是否可用。该版本可用。", "unverified_claim"},
+		{"检查两端能否登录，这一版支持。", "unverified_claim"},
+		{"当前版本能否直接登录？可以。", "unverified_claim"},
+		{"请确认此产品能否使用证书。", "unverified_claim"},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**核对部署清单。** " + tc.text, EvidenceIDs: []string{"A"}})
+		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
+func TestGuidanceDoesNotInferPortScopeFromComponentChanges(t *testing.T) {
+	const excerpt = "旧版使用组件甲。新版使用组件乙，管理端口 55443。旧版不适用 45678 端口。"
+	tools := turnTools{question: "3.1.27 旧版执行 docker exec demo 提示没有容器，55443 端口也不对吗？",
+		evidence: map[string]citation{"A": {item: retrieval.Evidence{Excerpt: excerpt}}}}
+	for _, tc := range []struct{ text, reason string }{
+		{"55443 是新版管理端口，不适用于本版本。", "port_inference"},
+		{"55443 的管理接口在此版本上同样没有对应依据。", "port_inference"},
+		{"不要检查 55443 端口。", "port_inference"},
+		{"旧版不适用 45678 端口。", ""},
+		{"请只读核对 55443 的实际监听进程。", ""},
+		{"不能据此断定 55443 不适用。", ""},
+		{"新版的命令不适用，请分开核对 55443 端口。", ""},
+		{"3.1.27 的部署形态不同，新版命令不适用。", ""},
+		{"55443 端口需单独核对。3.1.27 的部署形态不同，新版命令不适用。", ""},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**旧版使用组件甲。** " + tc.text, EvidenceIDs: []string{"A"}})
+		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
 func TestPublishedGuidanceChecksRequiredCommandArguments(t *testing.T) {
 	const excerpt = "核对当前配置。执行 `net show table <TableId>` 或 `device inspect <名称>`。" +
 		"可执行 `device status [name]`。另有 `device list` 和 `device list <name>`。字段 `set Host <value>`。"
@@ -42,6 +95,44 @@ func TestPublishedGuidanceChecksRequiredCommandArguments(t *testing.T) {
 			Kind: "guidance", Text: "**核对当前配置。** " + tc.text, EvidenceIDs: []string{"A"},
 		})
 		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
+func TestGuidanceDistinguishesCitedLabelsFromCapabilityClaims(t *testing.T) {
+	const common = "核对部署清单。"
+	const title = "《设备级高可用与双机热备》"
+	tools := turnTools{evidence: map[string]citation{
+		"A": {item: retrieval.Evidence{Title: "配置", Excerpt: common + title +
+			" 入口「网络配置 → 高可用性」。高可用页面、节点状态、高可用配置。允许登录方式、登录名字段。"}},
+		"B": {item: retrieval.Evidence{Title: "部署", Excerpt: common}},
+	}}
+	for _, tc := range []struct{ id, text, reason string }{
+		{"A", "参阅" + title + "。", ""},
+		{"A", "进入「网络配置 → 高可用性」。", ""},
+		{"A", "查看高可用页面的节点状态，核对高可用配置。", ""},
+		{"A", "检查“允许登录方式”是否开启。", ""},
+		{"A", "核对登录开关是否开启。", ""},
+		{"B", "检查“允许登录方式”是否开启。", "unverified_claim"},
+		{"B", "查看高可用页面的节点状态。", "unverified_claim"},
+		{"A", "参阅《设备级高可用与升级》。", "unverified_claim"},
+		{"A", "当前版本支持" + title + "中的全部功能。", "unverified_claim"},
+		{"A", "查看高可用页面即可确认此版本可用。", "unverified_claim"},
+		{"A", "检查允许登录方式后可以直接登录。", "unverified_claim"},
+		{"A", "该版本允许登录。", "unverified_claim"},
+		{"A", "当前版本允许登录方式变更。", "unverified_claim"},
+		{"A", "核对高可用配置并确认当前版本兼容。", "unverified_claim"},
+	} {
+		t.Run(tc.id+"/"+tc.text, func(t *testing.T) {
+			body, reason := tools.publishedGuidance(codex.AnswerItem{
+				Kind: "guidance", Text: "**" + common + "** " + tc.text, EvidenceIDs: []string{tc.id},
+			})
+			require.Equal(t, tc.reason, reason)
+			if tc.reason == "" {
+				require.Contains(t, body, tc.text)
+			} else {
+				require.Empty(t, body)
+			}
+		})
 	}
 }
 

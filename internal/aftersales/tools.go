@@ -127,12 +127,21 @@ func (tools *turnTools) call(ctx context.Context, req mcp.CallToolRequest) (*mcp
 func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	tools.mu.Lock()
 	tools.called = true
+	published := tools.service.cfg.ComposeGuidance && tools.service.cfg.Handbook == nil
 	switch req.Params.Name {
-	case "search_issues", "get_issue", "search_product_knowledge", "read_document", "list_files", "read_file", "search_files":
+	case "search_product_knowledge", "read_document", "list_files", "read_file", "search_files":
+	case "search_issues", "get_issue":
+		if published {
+			tools.otherCall = true
+		}
+	case "read_product_reference", "search_product_references":
+		if !published {
+			tools.otherCall = true
+		}
 	case "list_products", "get_product", "get_version", "wiki_index", "wiki_search", "wiki_read_page":
 		// A library lookup often starts with the catalog. The one-shot
-		// repair can use only the subsequent manual evidence and no tools.
-		if !tools.libraryReady {
+		// repair can use only subsequent approved passages and no tools.
+		if !tools.libraryReady && !published {
 			tools.otherCall = true
 		}
 	default:

@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -155,7 +156,7 @@ func TestPublishedGuidanceRepairKeepsVerifiedMenuOrder(t *testing.T) {
 			Content: excerpt, Approved: true, Revision: "1", Scope: all,
 		}}}}}})
 	require.NoError(t, err)
-	var id, path, outcome string
+	var id, path, outcome, draft string
 	c.Observe = func(d a.Diagnostic) {
 		if d.Stage == "repair" {
 			outcome = d.Outcome
@@ -165,7 +166,7 @@ func TestPublishedGuidanceRepairKeepsVerifiedMenuOrder(t *testing.T) {
 		if !in.Repair {
 			id = lookup(t, in).ID
 			r := guide(id)
-			r.AnswerItems[0].Text = "**系统管理员的标准入口是网络配置 → 网络诊断。**"
+			r.AnswerItems[0].Text = draft
 			return r, nil
 		}
 		require.Nil(t, in.MCP)
@@ -178,12 +179,15 @@ func TestPublishedGuidanceRepairKeepsVerifiedMenuOrder(t *testing.T) {
 		return r, nil
 	})
 	s := open(t, c)
-	for _, tc := range []struct{ path, outcome string }{
-		{"网络配置 → 网络诊断", "accepted"},
-		{"网络诊断 → 网络配置", "menu_order"},
+	const menuDraft = "**系统管理员的标准入口是网络配置 → 网络诊断。**"
+	for i, tc := range []struct{ path, outcome, draft string }{
+		{"网络配置 → 网络诊断", "accepted", menuDraft},
+		{"网络诊断 → 网络配置", "menu_order", menuDraft},
+		{"网络配置 → 网络诊断", "accepted", "**核对网络诊断。**\n```text\n菜单：网络配置 → 网络诊断\n```"},
 	} {
-		path, outcome = tc.path, ""
-		receive(t, s, message(tc.outcome, tc.outcome, "系统管理员在哪里看网络诊断？", 100))
+		path, outcome, draft = tc.path, "", tc.draft
+		key := strconv.Itoa(i)
+		receive(t, s, message(key, key, "系统管理员在哪里看网络诊断？", int64(100+i)))
 		process(t, s)
 		d := deliver(t, s, "sent")
 		require.Equal(t, tc.outcome, outcome)
@@ -233,7 +237,7 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 		switch mode {
 		case "runtime":
 			return codex.Result{}, codex.ErrTurn
-		case "decode":
+		case "decode", "plan", "wiring", "configured", "exposure", "access", "publish":
 			return codex.Result{}, codex.ErrResult
 		case "shape":
 			return ask("purpose", "请说明目的。"), nil
@@ -253,6 +257,12 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 		{"runtime", "two", question, "runtime_error", "业务"},
 		{"decode", "three", "看过命令行，管理页面没有选项", "invalid_result", "当前所在页面"},
 		{"shape", "four", "管理页面保存时提示没有权限", "invalid_result", "当前所在页面"},
+		{"plan", "five", "准备第一次做双机热备，现在还没开始配置，组建时要怎么连线？", "invalid_result", "回退"},
+		{"wiring", "six", "两台设备还没接线。进场前要留哪些接口和地址？", "invalid_result", "接口"},
+		{"configured", "seven", "部署完成后，管理页面保存时报错", "invalid_result", "当前所在页面"},
+		{"exposure", "eight", "网关管理端页面能否作为反向代理资源发布出去？", "invalid_result", "访问来源"},
+		{"access", "nine", "临时维护本机管理台，用 UKey 登录，应该用什么接入方式？", "invalid_result", "管理通道"},
+		{"publish", "ten", "管理台上发布资源时保存失败", "invalid_result", "当前所在页面"},
 	} {
 		mode, hint, outcome = tc.mode, "", ""
 		receive(t, s, message(mode, tc.user, tc.question, int64(100+i)))
@@ -264,7 +274,7 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 		require.Contains(t, d.Text, tc.want)
 		require.NotContains(t, d.Text, "草稿标记")
 		require.NotContains(t, d.Text, "<=")
-		if mode == "runtime" || mode == "citation" {
+		if mode == "runtime" || mode == "citation" || mode == "plan" || mode == "wiring" {
 			require.NotContains(t, d.Text, "页面")
 			require.NotContains(t, d.Text, "旧管理组件")
 		}

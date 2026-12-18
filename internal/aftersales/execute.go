@@ -3,6 +3,7 @@ package aftersales
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"regexp"
 	"slices"
@@ -296,8 +297,17 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	start := time.Now()
 	res, err := s.cfg.Runtime.Run(ctx, request)
 	closeTools() // A correction must not reopen retrieval or register another matter.
+	if err == nil {
+		err = res.Validate()
+	}
 	if s.cfg.ProductDB != nil {
 		s.observePhase(t, "runtime", start, err)
+	}
+	if request.ComposeGuidance && !request.Handbook && len(res.Escalations) == 0 && len(res.Images) == 0 &&
+		errors.Is(err, codex.ErrResult) {
+		if fixed, ok := tools.recoverStructure(ctx, p, request); ok {
+			res, err, request.Repair = fixed, nil, true
+		}
 	}
 	if request.Handbook && ctx.Err() == nil && tools.needsManualRepair(&p, res, err) {
 		if e := s.current(ctx, t); e != nil {
@@ -310,11 +320,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		request.Prompt = string(retry)
 		request.ThreadID, request.MCP, request.Repair = "", nil, true
 		res, err = s.cfg.Runtime.Run(ctx, request)
+		if err == nil {
+			err = res.Validate()
+		}
 	}
 	if err != nil {
-		return output{}, err
-	}
-	if err := res.Validate(); err != nil {
 		return output{}, err
 	}
 	if len(res.Escalations) > 0 && s.cfg.CorpID == "" {
@@ -528,6 +538,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			switch {
 			case commandFailure.MatchString(m.Text):
 				out.Body = "仅凭命令报错还不能判断服务是否异常。请保留当前运行状态，先核对命令适用的版本和实际部署的组件。若业务也受影响，请补充业务侧的现象和发生时间。"
+			case wiringPlan.MatchString(m.Text):
+				out.Body = "目前还无法核实具体接线方案。请先保留现网连接，盘点空闲接口和可分配的地址范围，确认配置已备份并预留回退窗口。拟接入的设备目前是否承载业务？"
+			case managementAccess.MatchString(m.Text):
+				out.Body = "目前还无法核实具体接入方案。请保留原有管理通道，暂不扩大管理入口的访问范围。请说明允许的访问来源和目标管理台所在的网络范围。"
 			case p.LastReply != "":
 				out.Body = "目前还无法核实下一步。请先保留现场，补充本次操作对应的时间和脱敏记录。"
 			default:
@@ -559,6 +573,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 const symptom = `(?:无法登录|服务不可用)`
 
 var (
+	managementAccess = regexp.MustCompile(`管理(?:台|端|页面|后台|面|入口|控制台).{0,60}(?:反向代理|反代|接入方式|远程访问)`)
+	wiringPlan       = regexp.MustCompile(`(?:进场前|还没(?:有)?(?:接线|开始配置)|尚未(?:接线|配置)|首次组建)[^\n]{0,100}(?:连线|接线|接口|地址|网段)|(?:还没|尚未)接线`)
 	// Match the command and its error together. A later observation such
 	// as a missing menu option may concern a different operation.
 	commandFailure = regexp.MustCompile(`(?i)(?:命令|\b(?:docker|podman|kubectl|systemctl)[ \t]+[\w-]+)[^。！？；;，,\n]{0,80}[，,：:\s]*` +
@@ -578,6 +594,10 @@ var (
 // Only reviewed steps may describe a symptom. Remove just its label from
 // the check so a second claim in the same sentence still requires proof.
 func reviewedClaim(title, excerpt string) bool {
+	return reviewedClaimMatch(title, excerpt) != ""
+}
+
+func reviewedClaimMatch(title, excerpt string) string {
 	if diagnosticIssue.MatchString(excerpt) && strings.Contains(excerpt, "先确认") {
 		title = strings.ReplaceAll(title, "内容兼容与", "内容与")
 		excerpt = diagnosticContent(excerpt)
@@ -592,7 +612,10 @@ func reviewedClaim(title, excerpt string) bool {
 			excerpt = faultContext.ReplaceAllString(excerpt, "")
 		}
 	}
-	return claimText.MatchString(title) || claimText.MatchString(excerpt)
+	if match := claimText.FindString(title); match != "" {
+		return match
+	}
+	return claimText.FindString(excerpt)
 }
 
 // A device label in a later clause ("NSAG 登录失败，想看其中一台的日志")

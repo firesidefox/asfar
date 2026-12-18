@@ -23,6 +23,12 @@ var (
 	quotedMenu       = regexp.MustCompile(`[“「][^”」\n\x60]{1,180}[”」]`)
 	riskyOperation   = regexp.MustCompile(`(?i)重启|停机|停服|删除|清空|禁用|绕过|重置|卸载|格式化|强制|降级|恢复出厂|\b(?:sudo|curl|wget|powershell|systemctl|chmod|shutdown|reboot)\b`)
 	diagnosticIssue  = regexp.MustCompile(`(?:页面|内容|其他)兼容性?问题`)
+	fieldCheck       = regexp.MustCompile(`(?:核对|确认|检查|验证|实测)(?:(?:用户|两端|对端|本机|业务|客户端)?能否(?:正常)?(?:访问|登录|打开|连通)|(?:业务|服务|链路)是否可用)`)
+	portExclusion    = regexp.MustCompile(`(?:\b[0-9]{2,5}\b|端口)[^。；;！？\n]{0,40}(?:不适用|没有对应依据|不能用于|不再使用)|` +
+		`(?:不适用|不要检查|不用检查|无需检查)[^，,。；;！？\n]{0,18}\b[0-9]{2,5}\b\s*端口`)
+	uncertainPort = regexp.MustCompile(`(?:不能|无法|不足以)(?:仅凭此|据此)?(?:断定|判定|推断|说明|证明|确认)\s*[0-9]{2,5}\s*(?:端口)?不适用`)
+	citedLabel    = regexp.MustCompile(`《[^《》\n]*高可用[^《》\n]*》|[“「][^“「”」\n]*→[ \t]*高可用性[”」]|` +
+		`(?:核对|检查|查看)(?:当前)?[“「]?(高可用(?:页面|配置|菜单)|允许登录方式)`)
 	// Limit the check to explicit deductions from headers or status alone.
 	// A separate observation from a preview or body capture is valid.
 	bodyFromHeaders = regexp.MustCompile(`(?i)(?:Content-Type|响应头|状态码)\s*(?:只能|只|能|足以|直接|已经|已)?(?:说明|证明|表明|确认|断定)` +
@@ -36,6 +42,27 @@ var (
 // Remove only these noun phrases. Keep any other claim in the same sentence.
 func diagnosticContent(text string) string {
 	return hypothesis.ReplaceAllString(diagnosticIssue.ReplaceAllString(text, "问题"), "$1")
+}
+
+// Only mask the noun that looks like a claim, never the whole sentence.
+// Titles and menu paths must be cited verbatim. Field names also need a
+// read-only action. The original reply still goes through all other checks.
+func (tools *turnTools) maskCitedLabels(text string, ids []string) string {
+	return citedLabel.ReplaceAllStringFunc(text, func(part string) string {
+		label := citedLabel.FindStringSubmatch(part)[1]
+		if label == "" {
+			label = part
+		}
+		for _, id := range ids {
+			if strings.Contains(inlineText(tools.evidence[id].item.Excerpt), label) {
+				if label == "允许登录方式" {
+					return strings.TrimSuffix(part, label) + "登录方式字段"
+				}
+				return strings.Replace(part, "高可用", "HA", 1)
+			}
+		}
+		return part
+	})
 }
 
 // A match is a relevance check, not proof of a capability or a release.
@@ -148,7 +175,12 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return body
 	}
 	tools.activity("guidance", reason)
+	if req.Repair {
+		return ""
+	}
 	switch reason {
+	case "port_inference":
+		p.RepairHint = "保留原文明确的组件和版本分界。去掉未核实的端口排除结论，说明应独立核对现场监听进程。"
 	case "restricted_markup":
 		p.RepairHint = "去掉半角尖括号、方括号和命令占位符。用中文准确表达原文的版本边界，区分“早于”和“该版本及以前”、“晚于”和“从该版本起”。先核对现场版本与检查对象是否对应，不推测安装状态。"
 	case "private_or_invalid":
@@ -170,56 +202,68 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		}
 	case "missing_argument":
 		p.RepairHint = "命令缺少原文要求的参数。省略命令，说明应核对的实际参数、结果和判断依据，不猜参数值。"
-	case "menu_order":
-		p.RepairHint = "所引原文有明确完整的菜单路径时，用一对中文引号逐字引用整条路径，角色和操作说明写在引号外。不得拼接、增删或重排层级。缺少完整依据时才省略路径，改用已核实的字段说明位置和下一步。"
+	case "menu_order", "unsupported_block":
+		p.RepairHint = "省略未经核对的代码块。所引原文有明确完整的菜单路径时，用一对中文引号逐字引用整条路径，角色和操作说明写在引号外。不得拼接、增删或重排层级。缺少完整依据时才省略路径，改用已核实的字段说明位置和下一步。"
 	case "unverified_claim":
-		p.RepairHint = "删去没有原文依据的版本、兼容性和能力结论。只描述本次可核实的现象及只读核对方法，区分截图中的报错和待确认的原因。"
+		p.RepairHint = "仅写有原文依据的操作和核查，不作能力承诺。避开“支持、能否、可用”等能力措辞。部署前保留准备清单、实施顺序和验收方法。用“空闲、未占用”描述资源，用“核对登录结果、实测业务访问”描述验收。排障时区分报错和待确认的原因。"
 	}
-	if len(item.EvidenceIDs) > 6 || ctx.Err() != nil {
+	if commandFailure.MatchString(tools.message) && strings.Contains(tools.message, "端口") {
+		p.RepairHint += "将组件、命令与端口分开说明。仅确认新旧组件时，省略端口号和对它的判断，建议只读核对实际监听进程。"
+	}
+	start := time.Now()
+	res, failure := tools.repairPublished(ctx, p, req, item.EvidenceIDs)
+	if failure != "" {
+		if failure != "skipped" {
+			tools.activity("guidance", "repair_failed")
+			tools.service.observe(tools.turn, start, Diagnostic{Stage: "repair", Outcome: failure})
+		}
 		return ""
+	}
+	body, reason = tools.publishedGuidance(res.AnswerItems[0])
+	if body != "" {
+		reason = "accepted"
+	}
+	tools.service.observe(tools.turn, start, Diagnostic{Stage: "repair", Outcome: reason})
+	return body
+}
+
+// The caller holds tools.mu. The correction receives only reviewed excerpts
+// from this turn, never the rejected draft, SDK session or a live tool server.
+func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req codex.Input, ids []string) (codex.Result, string) {
+	if req.Repair || len(ids) == 0 || len(ids) > 6 || ctx.Err() != nil {
+		return codex.Result{}, "skipped"
 	}
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 20*time.Second {
-		return ""
+		return codex.Result{}, "skipped"
 	}
-	if tools.service.current(ctx, tools.turn) != nil {
-		return ""
+	if tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
+		return codex.Result{}, "skipped"
 	}
-	for _, id := range item.EvidenceIDs {
+	p.Manual = nil
+	for _, id := range ids {
 		e := tools.evidence[id].item
 		p.Manual = append(p.Manual, manualSection{ID: id, Title: e.Title, Text: e.Excerpt})
 	}
 	p.Guide, p.Skills = "", nil
 	prompt, err := json.Marshal(p)
 	if err != nil {
-		return ""
+		return codex.Result{}, "skipped"
 	}
 	req.Prompt, req.ThreadID, req.MCP, req.Repair = string(prompt), "", nil, true
-	start := time.Now()
 	retry, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	res, err := tools.service.cfg.Runtime.Run(retry, req)
-	failed := func(outcome string) string {
-		tools.activity("guidance", "repair_failed")
-		tools.service.observe(tools.turn, start, Diagnostic{Stage: "repair", Outcome: outcome})
-		return ""
-	}
 	if err != nil && !errors.Is(err, codex.ErrResult) {
-		return failed("runtime_error")
+		return codex.Result{}, "runtime_error"
 	}
 	if err != nil || res.Validate() != nil || len(res.AnswerItems) != 1 || len(res.Escalations) != 0 ||
 		len(res.Images) != 0 || res.AnswerItems[0].Kind != "guidance" {
-		return failed("invalid_result")
+		return codex.Result{}, "invalid_result"
 	}
-	corrected := res.AnswerItems[0]
-	if !keptCitations(corrected.EvidenceIDs, item.EvidenceIDs) {
-		return failed("invalid_citations")
+	if !keptCitations(res.AnswerItems[0].EvidenceIDs, ids) {
+		return codex.Result{}, "invalid_citations"
 	}
-	body, reason = tools.publishedGuidance(corrected)
-	if body != "" {
-		reason = "accepted"
-	}
-	tools.service.observe(tools.turn, start, Diagnostic{Stage: "repair", Outcome: reason})
-	return body
+	return res, ""
 }
 
 func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string) {
@@ -257,12 +301,17 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		return "", "response_body_inference"
 	}
 	claims := diagnosticContent(claimContent(plain))
+	claims = tools.maskCitedLabels(claims, item.EvidenceIDs)
+	claims = fieldCheck.ReplaceAllString(claims, "")
 	if tools.probe != unspecified {
 		// A request to check availability is not a product verdict. Keep
 		// any separate version or capability assertion in the same reply.
 		claims = probeCheck.ReplaceAllString(claims, "")
 	}
-	if reviewedClaim("", claims) || releaseClaim.MatchString(claims) {
+	if match := reviewedClaimMatch("", claims); match != "" || releaseClaim.MatchString(claims) {
+		if tools.service != nil {
+			tools.activity("claim_check", claimCategory(match))
+		}
 		return "", "unverified_claim"
 	}
 
@@ -288,6 +337,17 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		return "", "missing_argument"
 	}
 	reviewed := inlineText(markdown)
+	// A version boundary for a component does not rule out a shared port.
+	// Require a cited exclusion even if the number was in the question.
+	if strings.Contains(inputs, "端口") && commandFailure.MatchString(inputs) {
+		// A dotted version ending in two digits is not a port.
+		portText := concreteValue.ReplaceAllString(plain, "…")
+		for _, exclusion := range portExclusion.FindAllString(uncertainPort.ReplaceAllString(portText, ""), -1) {
+			if !strings.Contains(reviewed, exclusion) {
+				return "", "port_inference"
+			}
+		}
+	}
 	if !checkedBlocks(text, inputs, reviewed) {
 		return "", "unsupported_block"
 	}

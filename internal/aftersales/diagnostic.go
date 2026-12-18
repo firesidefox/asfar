@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
@@ -45,6 +46,28 @@ func (s *Service) observePhase(t turn, stage string, start time.Time, err error)
 
 func (tools *turnTools) activity(stage, status string) {
 	tools.service.observe(tools.turn, time.Time{}, Diagnostic{Stage: stage, Outcome: status})
+}
+
+// The matched value can contain a full login phrase or a version. Log
+// only the rule family, never the value, the surrounding draft or its ID.
+func claimCategory(match string) string {
+	switch strings.ToLower(match) {
+	case "可用":
+		return "availability"
+	case "支持", "support", "supported", "supports":
+		return "support"
+	case "能否":
+		return "question"
+	case "兼容", "适配", "compatib":
+		return "compatibility"
+	}
+	if strings.HasSuffix(match, "登录") {
+		return "login"
+	}
+	if strings.HasPrefix(match, "版本") {
+		return "version"
+	}
+	return "release"
 }
 
 // Emit only a fixed reason, never the rejected input or error text. Preserve
