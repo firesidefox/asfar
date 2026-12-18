@@ -125,15 +125,25 @@ func missingCommandArgument(text, markdown string) bool {
 
 // A repair can drop unused citations. Keep the order and reject new or
 // repeated IDs, even if the original draft listed a passage twice.
-func keptCitations(ids, original []string) bool {
-	for i, id := range ids {
-		at := slices.Index(original, id)
-		if at < 0 || slices.Contains(ids[:i], id) {
-			return false
-		}
-		original = original[at+1:]
+func repairCitationError(ids, original []string) string {
+	if len(ids) == 0 {
+		return "missing"
 	}
-	return len(ids) > 0
+	remaining := original
+	for i, id := range ids {
+		if slices.Contains(ids[:i], id) {
+			return "duplicate"
+		}
+		at := slices.Index(remaining, id)
+		if at < 0 {
+			if slices.Contains(original, id) {
+				return "out_of_order"
+			}
+			return "outside_selection"
+		}
+		remaining = remaining[at+1:]
+	}
+	return ""
 }
 
 // No tool server is running here. Give one fresh turn the same scoped,
@@ -260,7 +270,8 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 		len(res.Images) != 0 || res.AnswerItems[0].Kind != "guidance" {
 		return codex.Result{}, "invalid_result"
 	}
-	if !keptCitations(res.AnswerItems[0].EvidenceIDs, ids) {
+	if reason := repairCitationError(res.AnswerItems[0].EvidenceIDs, ids); reason != "" {
+		tools.activity("repair_citations", reason)
 		return codex.Result{}, "invalid_citations"
 	}
 	return res, ""

@@ -11,10 +11,15 @@ import (
 
 func TestGuidanceRepairKeepsOrderedSubset(t *testing.T) {
 	original := []string{"A", "B", "B", "C"}
-	require.True(t, keptCitations([]string{"A", "C"}, original))
-	require.True(t, keptCitations([]string{"B"}, original))
-	for _, ids := range [][]string{nil, {"A", "D"}, {"B", "A"}, {"B", "B"}} {
-		require.False(t, keptCitations(ids, original), ids)
+	for _, tc := range []struct {
+		ids    []string
+		reason string
+	}{
+		{[]string{"A", "C"}, ""}, {[]string{"B"}, ""},
+		{nil, "missing"}, {[]string{"A", "D"}, "outside_selection"},
+		{[]string{"B", "A"}, "out_of_order"}, {[]string{"B", "B"}, "duplicate"},
+	} {
+		require.Equal(t, tc.reason, repairCitationError(tc.ids, original), tc.ids)
 	}
 }
 

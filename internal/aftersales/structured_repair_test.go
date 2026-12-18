@@ -29,7 +29,7 @@ func TestRecoverMalformedPublishedAnswer(t *testing.T) {
 	var calls int
 	var phases []string
 	c.Observe = func(d a.Diagnostic) {
-		if d.Stage == "structure_repair" {
+		if d.Stage == "structure_repair" || d.Stage == "repair_citations" {
 			phases = append(phases, d.Outcome)
 		}
 	}
@@ -118,6 +118,9 @@ func TestRecoverMalformedPublishedAnswer(t *testing.T) {
 			require.NotContains(t, d.Text, excerpt)
 			if mode == "transfer" || mode == "issuer" {
 				require.Equal(t, []string{"skipped"}, phases)
+			}
+			if mode == "forged" {
+				require.Equal(t, []string{"outside_selection", "invalid_citations"}, phases)
 			}
 		}
 	}
