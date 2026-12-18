@@ -74,6 +74,15 @@ func readGit(ctx context.Context, repo string, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
+func resolveMain(ctx context.Context, repo string) (string, error) {
+	raw, err := readGit(ctx, repo, "rev-parse", "--verify", "refs/heads/main^{commit}")
+	sha := strings.TrimSpace(string(raw))
+	if err != nil || !regexp.MustCompile("^[0-9a-f]{40}$").MatchString(sha) {
+		return "", errors.New("未找到知识库 main 快照")
+	}
+	return sha, nil
+}
+
 func listSourceModules(ctx context.Context, o options, out io.Writer) error {
 	if o.path == "" || o.tenant == 0 {
 		return errors.New("请指定 -db 和 -tenant")
@@ -104,11 +113,14 @@ func run(ctx context.Context, o options) error {
 		return errors.New("请指定 -db、-root 绝对路径、-tenant 和独立的 -kb UUID")
 	}
 	repo := filepath.Join(o.root, "knowledge.git")
-	raw, err := readGit(ctx, repo, "rev-parse", "--verify", "refs/heads/main^{commit}")
-	sha := strings.TrimSpace(string(raw))
-	if err != nil || !regexp.MustCompile("^[0-9a-f]{40}$").MatchString(sha) {
-		return errors.New("未找到知识库 main 快照")
+	sha, err := resolveMain(ctx, repo)
+	if err != nil {
+		return err
 	}
+	return syncSnapshot(ctx, o, repo, sha)
+}
+
+func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 	index, err := readGit(ctx, repo, "show", sha+":"+indexPath)
 	if err != nil {
 		return fmt.Errorf("读取版本清单失败: %w", err)
@@ -142,6 +154,18 @@ func run(ctx context.Context, o options) error {
 	var referenceCount int
 	checkOnly := o.template == ""
 	syncOnce := func(tx *gorm.DB) error {
+		// A document-only publication leaves the product revision unchanged.
+		// Recheck main after acquiring the writer slot so a delayed job
+		// cannot undo a newer publication or withdrawal.
+		if !checkOnly {
+			head, err := resolveMain(ctx, repo)
+			if err != nil {
+				return err
+			}
+			if head != sha {
+				return errors.New("知识库 main 已更新，请重试")
+			}
+		}
 		current, err := product(ctx, tx, o.tenant)
 		if err != nil {
 			return err

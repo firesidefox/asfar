@@ -223,9 +223,13 @@ func TestSyncExistingTenant(t *testing.T) {
 		require.Len(t, search("addedtext", ""), 1)
 		require.Empty(t, search("excludedtext", ""))
 
+		// An older job has resolved main, but a second job publishes a
+		// withdrawal before the first acquires the SQLite writer slot.
+		stale := git("knowledge", "", "rev-parse", "refs/heads/main")
 		git("knowledge", "0 "+strings.Repeat("0", 40)+"\t"+extra+"\n", "update-index", "--index-info")
 		change()
 		publish(true, 1)
+		require.ErrorContains(t, syncSnapshot(ctx, opt, filepath.Join(root, "knowledge.git"), stale), "知识库 main 已更新，请重试")
 		require.Empty(t, search("addedtext", ""))
 		require.Len(t, search("reviewedalpha", ""), 1)
 		// A failed publication must roll back the document update too.

@@ -85,6 +85,22 @@ func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, 
 	if err := db.Where("tenant_id=? AND kb_id=?", tenant, kbID).Find(&old).Error; err != nil {
 		return Report{}, err
 	}
+	// A partial restore can lose just one tracking row. Without it a Git
+	// withdrawal would silently leave the old document and approval behind.
+	// Never claim or delete an untracked document automatically.
+	var orphan string
+	if err := db.Model(&types.Knowledge{}).Select("id").
+		Where("tenant_id=? AND knowledge_base_id=? AND type=?", tenant, kbID, types.KnowledgeTypeManual).
+		Where("NOT EXISTS (SELECT 1 FROM support_git_documents g WHERE g.tenant_id=? AND g.kb_id=? AND g.knowledge_id=knowledges.id)", tenant, kbID).
+		Where(`CASE WHEN json_valid(custom_metadata) THEN
+			json_extract(custom_metadata, '$.git_path') <> '' AND json_extract(custom_metadata, '$.git_blob') <> ''
+			AND json_extract(custom_metadata, '$.git_commit') <> '' END`).
+		Limit(1).Scan(&orphan).Error; err != nil {
+		return Report{}, err
+	}
+	if orphan != "" {
+		return Report{}, fmt.Errorf("%w (%s)", ErrConflict, orphan)
+	}
 	prior := make(map[string]source, len(old))
 	for _, s := range old {
 		hash, err := s.fingerprint(db)
@@ -183,6 +199,11 @@ func (s source) fingerprint(db *gorm.DB) (string, error) {
 	}
 	if err != nil {
 		return "", err
+	}
+	var origin map[string]string
+	if json.Unmarshal(doc.CustomMetadata, &origin) != nil || origin["git_path"] != s.Path ||
+		origin["git_blob"] != s.Blob || origin["git_commit"] != s.GitCommit {
+		return "", fmt.Errorf("%w (%s)", ErrConflict, s.KnowledgeID)
 	}
 	var parts []types.Chunk
 	if err := db.Where("tenant_id=? AND knowledge_base_id=? AND knowledge_id=?", s.TenantID, s.KBID, doc.ID).

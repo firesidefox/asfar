@@ -293,6 +293,38 @@ func TestEditConflictsAndInvalidInputs(t *testing.T) {
 	require.Equal(t, "保留人工修改", chunk.Content)
 }
 
+func TestSyncRejectsTrackingDrift(t *testing.T) {
+	f := setup(t)
+	f.write(manual, "旧版资料")
+	f.write("10_现场支持/另一篇.md", "保留资料")
+	before, err := f.sync(f.commit())
+	require.NoError(t, err)
+	id := before.Paths[manual]
+	f.write(manual, "新版资料")
+	updated := f.commit()
+	require.NoError(t, os.Remove(filepath.Join(f.work, manual)))
+	withdrawn := f.commit()
+	for _, tc := range []struct {
+		name, commit, edit string
+		args               []any
+	}{
+		{"wrong_blob", updated, "UPDATE support_git_documents SET blob=? WHERE knowledge_id=?", []any{f.git("rev-parse", updated+":"+manual), id}},
+		{"missing_row", withdrawn, "DELETE FROM support_git_documents WHERE knowledge_id=?", []any{id}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := f.db.Begin()
+			defer tx.Rollback()
+			result := tx.Exec(tc.edit, tc.args...)
+			require.NoError(t, result.Error)
+			require.EqualValues(t, 1, result.RowsAffected)
+			_, err := Check(f.ctx, tx, "kb", f.repo, tc.commit)
+			require.ErrorIs(t, err, ErrConflict)
+			_, err = Sync(f.ctx, tx, "kb", f.repo, tc.commit)
+			require.ErrorIs(t, err, ErrConflict)
+		})
+	}
+}
+
 func TestRollbackAndWithdrawalPreserveOtherDocuments(t *testing.T) {
 	f := setup(t)
 	local := types.Knowledge{TenantID: 42, KnowledgeBaseID: "kb", Type: types.KnowledgeTypeManual, Title: "手工补充"}

@@ -3,7 +3,6 @@ package gitknowledge
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -95,7 +94,7 @@ func ReplayFiles(ctx context.Context, db *gorm.DB, tenant uint64, kbID, repo, co
 
 func (s source) matchesReplay(db *gorm.DB, raw []byte) (bool, error) {
 	var doc types.Knowledge
-	err := db.Select("custom_metadata", "file_hash").
+	err := db.Select("file_hash").
 		Where("tenant_id=? AND knowledge_base_id=? AND id=?", s.TenantID, s.KBID, s.KnowledgeID).
 		Where("type=? AND enable_status=? AND parse_status=?", types.KnowledgeTypeManual, "enabled", types.ParseStatusCompleted).
 		Take(&doc).Error
@@ -105,9 +104,7 @@ func (s source) matchesReplay(db *gorm.DB, raw []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var origin map[string]string
-	if json.Unmarshal(doc.CustomMetadata, &origin) != nil || origin["git_path"] != s.Path ||
-		origin["git_blob"] != s.Blob || origin["git_commit"] != s.GitCommit || doc.FileHash != fmt.Sprintf("%x", sha256.Sum256(raw)) {
+	if doc.FileHash != fmt.Sprintf("%x", sha256.Sum256(raw)) {
 		return false, nil
 	}
 	hash, err := s.fingerprint(db)
