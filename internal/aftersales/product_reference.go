@@ -45,7 +45,7 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 	path := req.GetString("path", "")
 	var body string
 	if req.Params.Name == "search_product_references" {
-		body, err = lib.SearchFiles(path, privacy.LoginText(strings.TrimSpace(req.GetString("query", ""))), 20)
+		body, err = lib.SearchFiles(path, privacy.PublishedText(strings.TrimSpace(req.GetString("query", ""))), 20)
 	} else {
 		body, err = lib.ReadCompleteLines(path, req.GetInt("start", 1), 120)
 	}

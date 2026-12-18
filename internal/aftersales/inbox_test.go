@@ -38,6 +38,10 @@ func TestInboxPasswordLoginMethodWithoutValues(t *testing.T) {
 		{"PASSWORD=口令登录。", ""},
 		{"口令登录失败。", ""},
 		{"请问用口令登录？", ""},
+		{"浏览器报 ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS，怎么办？", "浏览器报 ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS，怎么办？"},
+		{"导入证书后提示密码机异常，怎么排查？", "导入证书后提示密码机异常，怎么排查？"},
+		{"token=ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS", ""},
+		{"密码机-Demo123", ""},
 	} {
 		id := strconv.Itoa(i)
 		got = ""

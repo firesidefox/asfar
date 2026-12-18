@@ -56,9 +56,20 @@ func ScreenText(s string) string {
 }
 
 const loginNoun = `(?:密码|口令)登录|口令认证|口令 vs UKey|密码/(?:UKey|证书)/(?:外部 )?SSO|(?:密码|口令)与证书|密码且已绑证书`
-const noun = loginNoun + `|密码(?:机(?:[ \t]*(?:SSL|TLS))?|策略|设备|安全|算法|代填|找回|重置|审计|卡|认证|错误)|口令(?:错误|策略)|密钥(?:交换|协商|管理|长度|对|用法|不落地|文件)`
+const deviceNoun = `(?:密码机|密钥不落地)(?:[ \t]*(?:SSL|TLS)|[ \t]+(?:PFX|CSR|SM[12]|Index|SDK))?`
+const noun = loginNoun + "|" + deviceNoun + `|密码(?:策略|设备|安全|算法|代填|找回|重置|审计|卡|认证|错误)|口令(?:错误|策略)|密钥(?:交换|协商|管理|长度|对|用法|文件)`
+
+// ClientAuthError is the complete public identifier in the NSAG browser guide.
+const ClientAuthError = "ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS"
 
 var loginTerm = regexp.MustCompile(loginNoun)
+var deviceTerm = regexp.MustCompile(deviceNoun)
+var publishedTerm = regexp.MustCompile(loginNoun + "|" + deviceNoun)
+
+const deviceSuffix = `异常|连接|配置|运行|测试|连通|证书|设备|模式|类型|厂商|选项|集成|加密|字段|流程|处理|结构|功能|导入|操作|材料|双证|方案|无法|是否|信封|链路|调用|的|与|和`
+const deviceEnd = `[，。、；！？（）「」“”【】|)\].,;?!]`
+
+var deviceBoundary = regexp.MustCompile(`^[ \t]*(?:$|[\r\n]|` + deviceEnd + `|异常[:：]|(?:` + deviceSuffix + `)(?:$|[\p{Han}\s]|` + deviceEnd + `))`)
 
 // The memory filter accepts a value on a later line. Only a standalone
 // local Markdown image can follow this UI label without being a value.
@@ -66,8 +77,18 @@ var forgotPasswordImage = regexp.MustCompile(`(?m)忘记密码([ \t]*\r?\n[\t \r
 var loginValue = regexp.MustCompile(`(?:` + loginNoun + `)[ \t]*[a-zA-Z0-9_][^\s,;，。、；]*`)
 var loginBoundary = regexp.MustCompile(`^[ \t]*(?:$|[\r\n，。、；！？（）「」“”【】|)\].,;?!]|\*\*(?:$|[\p{Han}\s。，）])|[\p{Han}])`)
 var technicalTerm = regexp.MustCompile(noun)
-var diagnosticName = regexp.MustCompile(`\b(?:ERR_(?:SSL|CERT|HTTP2|CONNECTION)|SSL_ERROR|SEC_ERROR|NS_ERROR)(?:_[A-Z0-9]{1,16}){2,10}\b`)
-var technicalAssignment = regexp.MustCompile(`(?i)(?:` + noun + `)[*_\s]*(?:的?(?:值|内容|pin|密码|口令|密钥|秘钥))?[*_\s]*[:=：＝是为]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;，。、；]+)`)
+var longToken = regexp.MustCompile(`[a-zA-Z0-9_-]{40,}`)
+
+const assignedValue = `\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;，。、；！？]+)`
+
+var technicalAssignment = regexp.MustCompile(`(?i)(?:` + noun + `)[*_\x60\s]*(?:的?\s*(?:值|内容|pin|密码|口令|密钥|秘钥))?[*_\x60\s]*[:=：＝是为]` + assignedValue)
+
+// Labels can include a role or field name before the credential, as in
+// 密码机的管理员 PIN. A question like 配置是否正确 is not an assignment.
+var deviceAssignment = regexp.MustCompile(`(?i)(?:密码机|密钥不落地)[\p{Han}\w*\x60 \t()（）【】「」-]*` +
+	`(?:[=＝]|(?:值|内容|pin码?|密码|口令|密钥|秘钥|token|配置|账号|用户名|key)[*\x60\s)）】」]*[:：是为])` + assignedValue)
+var deviceQuestion = regexp.MustCompile(`^(?:密码机|密钥不落地)(?:配置)?是否[\p{Han}]*[？?”」]*$`)
+var deviceValue = regexp.MustCompile(`(?:密码机|密钥不落地)[ \t]+[a-zA-Z0-9_-][^\s,;，。、；！？]*`)
 
 // ManualText preserves technical nouns in product manuals. The general
 // memory filter also treats unlabelled Chinese password values as secrets.
@@ -86,23 +107,57 @@ func LoginText(s string) string {
 	return filterTerms(s, loginTerm)
 }
 
+// ProblemText preserves public diagnostics without allowing the additional
+// handbook terms in a user's message or changing the follow-up validator.
+func ProblemText(s string) string {
+	return filterTerms(s, deviceTerm)
+}
+
+// PublishedText is restricted to searches and fully approved NSAG Git text.
+func PublishedText(s string) string {
+	return filterTerms(s, publishedTerm)
+}
+
 func filterTerms(s string, terms *regexp.Regexp) string {
+	if terms != technicalTerm && !terms.MatchString(s) && !strings.Contains(s, ClientAuthError) {
+		return Text(s)
+	}
 	// A technical assignment can start with a PEM header or Bearer.
 	// Strip the complete value before consuming its first word.
-	s = technicalAssignment.ReplaceAllString(stripValues(s), types.RedactedMemoryPlaceholder)
+	redact := func(v string) string {
+		if deviceQuestion.MatchString(v) {
+			return v
+		}
+		return types.RedactedMemoryPlaceholder
+	}
+	s = deviceAssignment.ReplaceAllStringFunc(stripValues(s), redact)
+	s = technicalAssignment.ReplaceAllStringFunc(s, redact)
 	s = loginValue.ReplaceAllString(s, types.RedactedMemoryPlaceholder)
+	s = deviceValue.ReplaceAllStringFunc(s, func(v string) string {
+		if term := deviceTerm.FindString(v); strings.ContainsAny(term, " \t") && deviceBoundary.MatchString(v[len(term):]) {
+			return v
+		}
+		return types.RedactedMemoryPlaceholder
+	})
 	const marker = "\uE000"
 	if strings.Contains(s, marker) {
 		return Text(s)
 	}
 	if terms == technicalTerm {
 		s = forgotPasswordImage.ReplaceAllString(s, "忘记密"+marker+"码${1}")
+	} else if terms == publishedTerm {
+		// The approved label compares two devices. Keep the second noun
+		// available for the same independent boundary check as elsewhere.
+		s = strings.ReplaceAll(s, "密码卡与外接密码机", "密"+marker+"码卡与外接密码机")
 	}
 	// Uppercase diagnostic names may exceed the generic opaque token limit.
 	// Always remove labelled credentials before treating a name as public.
-	if terms == technicalTerm {
-		s = diagnosticName.ReplaceAllStringFunc(s, func(name string) string {
-			return strings.ReplaceAll(name, "_", "_"+marker)
+	if terms != loginTerm && strings.Contains(s, "ERR_SSL_") {
+		s = longToken.ReplaceAllStringFunc(s, func(name string) string {
+			if name == ClientAuthError || terms == technicalTerm && name == "ERR_SSL_HANDSHAKE_NO_MATCHING_CERTIFICATE_FOUND" {
+				return strings.ReplaceAll(name, "_", "_"+marker)
+			}
+			return name
 		})
 	}
 	var b strings.Builder
@@ -114,6 +169,10 @@ func filterTerms(s string, terms *regexp.Regexp) string {
 			// A Markdown table cell can end with a vertical bar. Neither
 			// a token suffix nor most ASCII punctuation ends a label.
 			if strings.ContainsRune("是为", r) || !loginBoundary.MatchString(s[m[1]:]) {
+				continue
+			}
+		} else if deviceTerm.MatchString(s[m[0]:m[1]]) {
+			if !deviceBoundary.MatchString(s[m[1]:]) {
 				continue
 			}
 		} else if tail != "" && (strings.ContainsRune(":=：＝是为", r) || !unicode.Is(unicode.Han, r) && !unicode.IsPunct(r)) {

@@ -44,10 +44,10 @@ func (s sheet) attachOriginals(tx *gorm.DB, tenant uint64) error {
 		item.GitPath = seg.Path
 		parts[item.DocumentID]++
 		item.GitPart = parts[item.DocumentID]
-		// Only a fully approved Git document may use the login-term
+		// Only a fully approved Git document may use the publication
 		// filter. The search chunk keeps its overlapping table headers.
-		item.Content = privacy.LoginText(seg.Content)
-		item.Original = privacy.LoginText(string(raw[len(raw)-(seg.EndAt-end):]))
+		item.Content = privacy.PublishedText(seg.Content)
+		item.Original = privacy.PublishedText(string(raw[len(raw)-(seg.EndAt-end):]))
 		ends[item.DocumentID] = seg.EndAt
 	}
 	return nil

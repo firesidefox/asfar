@@ -61,6 +61,28 @@ func TestGitCitationUsesOnlyVisibleReviewedHeading(t *testing.T) {
 	}
 }
 
+func TestGitCitationUsesConfirmedDiagnosticTitle(t *testing.T) {
+	const label = "ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS排查"
+	const file = "guide/" + label + ".md"
+	const header = "---\ntitle: \"" + label + "\"\n---\n"
+	q := r.Query{ProductID: "nsag", Purpose: "answer", VersionRole: "current", Query: "签名算法"}
+	for _, tc := range []struct{ path, intro, want string }{
+		{file, header, label},
+		{"guide/other.md", header, privacy.Text(label + ".md")},
+		{file, "无标题", privacy.Text(label + ".md")},
+		{file, strings.Replace(header, label, label+"-private-value", 1), privacy.Text(label + ".md")},
+	} {
+		a := gitPart("first", "tls", tc.path, tc.intro)
+		b := gitPart("second", "tls", tc.path, "核对客户端证书签名算法。")
+		a.GitPart, b.GitPart = 1, 2
+		a.Title, b.Title = privacy.Text(label+".md"), privacy.Text(label+".md")
+		page, err := catalog(t, []r.Item{a, b}).ReadGitDocument(t.Context(), q, "tls", 2)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, page.Title)
+		require.Equal(t, tc.want, page.Passages[0].Title)
+	}
+}
+
 func TestRelatedDocumentStartsAtFirstHeadingAcrossChunks(t *testing.T) {
 	const heading = "### 自定义 Host 与 X-Forwarded-Proto 生效验证"
 	const anchor = "自定义-host-与-x-forwarded-proto-生效验证"

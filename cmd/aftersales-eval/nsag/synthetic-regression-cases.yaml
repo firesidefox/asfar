@@ -1,4 +1,4 @@
-version: synthetic-20261218
+version: synthetic-20261219
 metadata:
   name: synthetic-regression
   purpose: 验证相似话术下的排查对象，以及补充实施条件或现场反馈后如何调整方案。
@@ -14,3 +14,4 @@ case_files:
 - cases/library/SYN-20261218-SELFLOAD-STATUS-001.yaml
 - cases/library/SYN-20261218-MGMT-STAGE-001.yaml
 - cases/library/SYN-20261218-HA-MIXED-001.yaml
+- cases/library/SYN-20261219-TLS-CLIENT-AUTH-001.yaml

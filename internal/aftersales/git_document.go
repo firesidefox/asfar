@@ -110,14 +110,23 @@ func (tools *turnTools) allowDocument(q retrieval.Query, id string) {
 	tools.documents[documentGrant(q, id)] = true
 }
 
+func gitTitle(q retrieval.Query, title string) string {
+	if q.ProductID == "nsag" && strings.HasPrefix(title, privacy.ClientAuthError) {
+		return privacy.PublishedText(title)
+	}
+	return privacy.Text(title)
+}
+
 // A navigation lead grants access to the document, never a citation.
 // Hide the index fingerprint in both composed and extractive answers.
 func (tools *turnTools) retainLead(q retrieval.Query, e *retrieval.Evidence) {
 	if e.Readable && e.DocumentID != "" {
 		tools.allowDocument(q, e.DocumentID)
+		e.Title = gitTitle(q, e.Title)
+	} else {
+		e.Title = privacy.Text(e.Title)
 	}
 	e.ID, e.Excerpt = "", ""
-	e.Title = privacy.Text(e.Title)
 }
 
 func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence) {
@@ -140,11 +149,12 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 	ref := sourceHash(*e)
 	e.ID = tools.evidenceRefs[key]
 	if q.ProductID == "nsag" && e.Readable && e.SourceType == "document" && e.ReviewStatus == "approved" {
-		e.Excerpt = privacy.LoginText(e.Excerpt)
+		e.Excerpt = privacy.PublishedText(e.Excerpt)
+		e.Title = gitTitle(q, e.Title)
 	} else {
 		e.Excerpt = privacy.Text(e.Excerpt)
+		e.Title = privacy.Text(e.Title)
 	}
-	e.Title = privacy.Text(e.Title)
 	if e.Readable && e.DocumentID != "" {
 		tools.allowDocument(q, e.DocumentID)
 	}
@@ -184,7 +194,7 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 		Passages         []passage                   `json:"passages"`
 		Next             int                         `json:"next_start,omitempty"`
 		Related          []retrieval.RelatedDocument `json:"related_documents,omitempty"`
-	}{Title: privacy.Text(page.Title), ID: id, Next: page.Next, Related: page.Related}
+	}{Title: gitTitle(q, page.Title), ID: id, Next: page.Next, Related: page.Related}
 	var mode string
 	if q.ProductID == "nsag" && q.VersionRole == "current" && len(tools.site) <= 1 {
 		mode = deploymentMode(tools.question)
@@ -228,7 +238,7 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 	}
 	for i := range res.Related {
 		link := &res.Related[i]
-		link.Title, link.Anchor = privacy.Text(link.Title), privacy.Text(link.Anchor)
+		link.Title, link.Anchor = gitTitle(q, link.Title), privacy.Text(link.Anchor)
 		tools.allowDocument(q, link.DocumentID)
 	}
 	return toolJSON(res)

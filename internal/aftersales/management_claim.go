@@ -8,20 +8,33 @@ import (
 )
 
 var citedLoginMethod = regexp.MustCompile(`(?:使用|采用|核对|确认|管理员|账号)(密码登录|口令登录|口令认证)[，。；、！？]`)
+var citedDiagnostic = regexp.MustCompile(privacy.ClientAuthError + `|密码卡与外接密码机|密码机(?:配置|连接|证书|测试|异常|连通性|设备|模式)?|密钥不落地`)
 
-// Permit a cited method name at the end of a clause. Do not use the
-// broader manual filter for a draft. Check the rest of the draft intact.
-func (tools *turnTools) loginPrivacyText(s string, ids []string) string {
-	if !citedLoginMethod.MatchString(s) || privacy.LoginText(s) != s {
+// Mask only the validation copy. Browser and device terms must have been
+// read in the cited passage, not inferred from a hit or a document title.
+func (tools *turnTools) citedPrivacyText(s string, ids []string) string {
+	if (!citedLoginMethod.MatchString(s) && !citedDiagnostic.MatchString(s)) || privacy.PublishedText(s) != s {
 		return s
 	}
-	return citedLoginMethod.ReplaceAllStringFunc(s, func(part string) string {
-		term := citedLoginMethod.FindStringSubmatch(part)[1]
+	cited := func(term string, original bool) bool {
 		for _, id := range ids {
 			c := tools.evidence[id]
-			if c.product == "nsag" && c.item.Readable && c.item.SourceType == "document" && c.item.ReviewStatus == "approved" && strings.Contains(c.item.Excerpt, term) {
-				return strings.Replace(part, term, "认证方式", 1)
+			if (!original || c.original) && c.product == "nsag" && c.item.Readable && c.item.SourceType == "document" && c.item.ReviewStatus == "approved" && strings.Contains(c.item.Excerpt, term) {
+				return true
 			}
+		}
+		return false
+	}
+	s = citedDiagnostic.ReplaceAllStringFunc(s, func(term string) string {
+		if cited(term, true) {
+			return "已引用术语"
+		}
+		return term
+	})
+	return citedLoginMethod.ReplaceAllStringFunc(s, func(part string) string {
+		term := citedLoginMethod.FindStringSubmatch(part)[1]
+		if cited(term, false) {
+			return strings.Replace(part, term, "认证方式", 1)
 		}
 		return part
 	})

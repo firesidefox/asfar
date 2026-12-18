@@ -194,7 +194,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		if h := s.cfg.Handbook; h != nil && h.ProductID == product {
 			sanitize = privacy.ManualText
 		} else if s.cfg.ComposeGuidance && product == "nsag" {
-			sanitize = privacy.LoginText
+			sanitize = privacy.PublishedText
 		}
 		query := sanitize(strings.TrimSpace(req.GetString("query", "")))
 		if ref := req.GetString("image_ref", ""); ref != "" {

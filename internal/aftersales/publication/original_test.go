@@ -16,7 +16,7 @@ func TestGitDocumentOnlyReassemblesFullApprovedText(t *testing.T) {
 	require.NoError(t, db.Exec("INSERT INTO support_git_documents(tenant_id,kb_id,path,knowledge_id) VALUES (1,'git','console/menu.md','doc')").Error)
 	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "git", TenantID: 1, Name: "Git", Type: "document"}).Error)
 	require.NoError(t, db.Create(&types.Knowledge{ID: "doc", FileName: "菜单.md", TenantID: 1, KnowledgeBaseID: "git", ParseStatus: "completed", EnableStatus: "enabled"}).Error)
-	const login = "账号密码登录走 HTTPS 反代，管理员登录方式（口令 vs UKey 证书）。"
+	const login = "账号密码登录走 HTTPS 反代，管理员登录方式（口令 vs UKey 证书）。核对密码机配置、密钥不落地。ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS。"
 	const protected = "密码=VerySecret"
 	for i, c := range []types.Chunk{
 		{ID: "a", Content: "自定义字段，保存。", StartAt: 0, EndAt: 9},

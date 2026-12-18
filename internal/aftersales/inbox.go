@@ -50,7 +50,11 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 	if s.cfg.ComposeGuidance {
 		m.Text = passwordLoginMethod.ReplaceAllString(m.Text, "${1}用口令。")
 	}
-	m.Text = s.sanitizeMessage(m.Text)
+	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil {
+		m.Text = privacy.ProblemText(m.Text)
+	} else {
+		m.Text = s.sanitizeMessage(m.Text)
+	}
 	m.QuotedText, m.QuotedImages = "", nil
 	in := input{Message: m, Webhook: m.Webhook, Expiry: m.WebhookExpiry}
 	for _, im := range m.Images {

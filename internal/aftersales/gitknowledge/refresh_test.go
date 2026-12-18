@@ -13,7 +13,7 @@ func TestSyncRefreshExactBlobsOnly(t *testing.T) {
 	f := setup(t)
 	const ref = "00_产品事实/产品模块/RMS/_素材/认证.md"
 	const other = "00_产品事实/其他手册.md"
-	const body = "管理员登录方式（口令 vs UKey 证书）。账号密码登录走 HTTPS 反代。\n密码=VerySecret"
+	const body = "管理员登录方式（口令 vs UKey 证书）。账号密码登录走 HTTPS 反代。\n密码机配置与密钥不落地。ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS。\n密码=VerySecret"
 	f.write(manual, body)
 	f.write(other, "未选择。"+body)
 	f.write(ref, "参考资料。"+body)
@@ -69,6 +69,7 @@ func TestSyncRefreshExactBlobsOnly(t *testing.T) {
 	for _, s := range []string{string(f.document(first.Paths[manual]).Metadata), refs[ref]} {
 		require.Contains(t, s, "口令 vs UKey")
 		require.Contains(t, s, "账号密码登录")
+		require.Contains(t, s, "密码机配置与密钥不落地。ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS。")
 		require.NotContains(t, s, "VerySecret")
 	}
 	require.NotContains(t, string(f.document(first.Paths[other]).Metadata), "账号密码登录")

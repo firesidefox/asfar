@@ -34,9 +34,14 @@ type DocumentPage struct {
 // Use only an independently readable heading in the approved first passage.
 // Never reconstruct a title from a path or change the indexed item and ID.
 var mapHeading = regexp.MustCompile(`^---\ntitle: "(判断地图：([\p{Han}]{2,40}))"\nlayer: support\nsupport_stage: judgment-map\n`)
+var diagnosticHeading = regexp.MustCompile(`^---\ntitle: "(` + privacy.ClientAuthError + `[\p{Han}]{1,12})"\n`)
 
 func (doc *Item) documentTitle() string {
 	if doc.GitPart == 1 && strings.Contains(doc.Title, types.RedactedMemoryPlaceholder) {
+		if m := diagnosticHeading.FindStringSubmatch(doc.Original); m != nil &&
+			path.Base(doc.GitPath) == m[1]+".md" && privacy.PublishedText(m[1]) == m[1] {
+			return m[1]
+		}
 		m := mapHeading.FindStringSubmatch(doc.Original)
 		if m != nil && strings.HasSuffix(doc.GitPath, "-"+m[2]+".md") && privacy.Text(m[1]) == m[1] {
 			return m[1]

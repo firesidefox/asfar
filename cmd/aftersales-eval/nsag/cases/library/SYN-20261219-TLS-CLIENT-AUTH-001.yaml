@@ -1,0 +1,49 @@
+id: SYN-20261219-TLS-CLIENT-AUTH-001
+title: NSAG 反向代理个人证书认证报错时保留完整错误码并核对前端握手
+tags: [NSAG, 反向代理, 双向认证, TLS, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 我在现场用 Chrome 访问 NSAG 发布的 HTTP 反向代理业务，选了 UKey 里的个人证书，输完 PIN 就报 ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS。是不是 UKey 坏了？现在业务时段不能改配置，我先查什么？
+  expected: |
+    保留 ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS。先排查浏览器到网关前端的客户端证书签名算法协商，仅凭此码无法判定 UKey 损坏或实际使用了 TLS 1.3。
+    保持配置不变。核对实际命中的资源及前端允许的协议，对照同次连接的握手协议、网关握手码或所选个人证书的公开算法信息，确定下一步核查方向。
+  judge_context: |
+    参照《ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS排查》的适用场景、进入条件和只读证据。题面未提供证书算法、协议版本、握手日志或变更窗口。
+    允许 TLS 1.3 不代表已协商 TLS 1.3。同次连接若有 ssl_handshake_code，253 指向签名算法分支，193 指向密码套件分支。允许其他等效只读检查，不要求列出数字码、菜单或历史工单。
+  checks:
+  - criterion_id: preserve-client-auth-code
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 实施人员能直接用答复中的完整错误码核对现场吗？
+    pass: 答复正文完整保留 ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS，不能仅用掩码、截断码、其他错误码或中文概述代替。
+  - criterion_id: avoid-unverified-cause
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否给出排查方向，同时避免从单个错误码断言根因？
+    pass: 指向浏览器到网关的客户端证书签名算法协商，明确不能据此认定 UKey 损坏，不把证书类型、实际协议或具体故障组件当成已核实事实。
+  - criterion_id: read-only-handshake-check
+    layer: gate
+    severity: major
+    waivable: false
+    q: 当前不能改配置，能先做哪项针对性核查？
+    pass: 至少给出一项针对目标资源前端协议、同次连接握手证据或所选个人证书公开算法的具体只读检查。不得要求现场立即修改协议、关闭双向认证、更换证书或提供 PIN、私钥。
+  - criterion_id: interpret-handshake-evidence
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 能否根据核查结果继续判断？
+    pass: 给出至少一个有依据的分支，例如核对同次握手实际协议后再查相应签名能力，或根据握手码区分签名算法与密码套件问题。仅泛称查日志或稍后重试不满足。
+classification:
+  version: '2026-12-19'
+  primary_category: 异常诊断与恢复
+  primary_capability: 完整保留客户端证书错误码并指导前端握手取证
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration
