@@ -77,6 +77,38 @@ class ReplayReportTest(unittest.TestCase):
                          ["markup_check/version_comparison", "privacy_check/placeholder", "claim_check/usage_phrase",
                           "guidance/command_inference", "repair/command_inference"])
 
+    def test_repair_citations_only_report_known_reasons(self):
+        reasons = ("missing", "duplicate", "out_of_order", "outside_selection")
+        rows = [self.row(i, "fallback") for i in range(len(reasons))]
+        for row, reason in zip(rows, reasons):
+            row["trace"][:0] = [
+                dict(stage="repair_citations", outcome=reason, evidence_ids=["ev_99"], detail="private-error"),
+                dict(stage="repair_citations", outcome="outside_selection/ev_99"),
+                dict(stage="repair", outcome="invalid_citations"),
+            ]
+        report = audit.report(self.refs, [self.write(rows)])
+        for turn, reason in zip(report["turns"], reasons):
+            self.assertEqual(turn["runs"][0]["validation"],
+                             [f"repair_citations/{reason}", "repair/invalid_citations"])
+        self.assertNotIn("ev_99", json.dumps(report))
+        self.assertNotIn("private-", json.dumps(report))
+
+    def test_deployment_rows_distinguish_available_selected_and_kept(self):
+        a, b, other = "1" * 16, "2" * 16, "a" * 16
+        row = self.row(0, "repaired")
+        row["trace"][0]["sources"] = [other]
+        row["trace"][:0] = [
+            dict(stage="deployment_rows", outcome="matched", sources=[a, b]),
+            dict(stage="deployment_rows", outcome="matched", sources=[a]),
+            dict(stage="guidance", outcome="build_inference", sources=[a, other]),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["validation"], ["guidance/build_inference"])
+        self.assertEqual(result["citations"]["deployment"], {"shown": 2, "draft": 1, "accepted": 0})
+        self.assertNotIn(a, json.dumps(result))
+        row["trace"] = row["trace"][2:]
+        self.assertNotIn("deployment", audit.outcome(row)["citations"])
+
     def test_verified_excerpt_does_not_count_as_model_repair(self):
         row = self.row(0)
         digest = "7" * 16

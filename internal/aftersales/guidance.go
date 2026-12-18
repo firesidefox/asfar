@@ -245,6 +245,8 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return "", 0
 	}
 	switch reason {
+	case "build_inference":
+		p.RepairHint = "选段含相邻版本反例或源码分支的交付限制。省略自动校验和报错预测，只写进场前要逐台核对的字段和停止条件。"
 	case "management_access":
 		p.RepairHint = "先说明访问范围与受控运维路径，不先承诺能发布。已有条件沿用，不要求公开管理面。管理员认证仍须独立验证。UKey 先确认登录页签名还是握手选证书，不能据此限定唯一代理方案。"
 	case "mode_mismatch":
@@ -524,6 +526,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		return "", "missing_argument"
 	}
 	reviewed := inlineText(markdown)
+	if first.product == "nsag" && deploymentMode(tools.question) != "" && buildCaveat.MatchString(reviewed) && predictsBuildBehavior(plain) {
+		return "", "build_inference"
+	}
 	commandError := commandFailure.MatchString(inputs)
 	if commandError && (routeVerdict.MatchString(plain) || strings.Contains(inputs, "容器") && installVerdict.MatchString(plain)) {
 		return "", "command_inference"

@@ -34,13 +34,14 @@ func TestResponsesProviderSDKUsesResponsesWithoutStorage(t *testing.T) {
 			cfg.Provider, cfg.Model, cfg.APIKey, cfg.Timeout = tc.provider, tc.model, "test-plan-token", 20*time.Second
 			var calls atomic.Int32
 			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
+				n := calls.Add(1)
 				assert.Equal(t, tc.path+"/responses", r.URL.Path)
 				assert.Equal(t, "Bearer "+cfg.APIKey, r.Header.Get("Authorization"))
 				var body struct {
 					Model         string
 					Stream, Store bool
 					Input         json.RawMessage
+					Text          struct{ Format map[string]any }
 				}
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 				assert.Equal(t, tc.model, body.Model)
@@ -48,17 +49,41 @@ func TestResponsesProviderSDKUsesResponsesWithoutStorage(t *testing.T) {
 				assert.False(t, body.Store)
 				assert.NotContains(t, string(body.Input), cfg.APIKey)
 				assert.Contains(t, string(body.Input), "你是企业售后助手")
+				if n == 1 || tc.provider != "deepseek" {
+					assert.NotEqual(t, "json_schema", body.Text.Format["type"])
+				} else {
+					format := body.Text.Format
+					assert.Equal(t, "json_schema", format["type"])
+					assert.Equal(t, true, format["strict"])
+					raw, _ := json.Marshal(format["schema"])
+					// Check the actual CLI request, not just the policy file.
+					assert.JSONEq(t, `{
+						"type":"object","additionalProperties":false,"required":["answer_items","escalations"],
+						"properties":{
+							"answer_items":{"type":"array","minItems":1,"maxItems":1,"items":{
+								"type":"object","additionalProperties":false,"required":["kind","evidence_ids","text"],
+								"properties":{"kind":{"type":"string","enum":["guidance"]},
+								"evidence_ids":{"type":"array","minItems":1,"maxItems":2,"items":{"type":"string","enum":["ev_1","ev_2"]}},
+								"text":{"type":"string"}}}},
+							"escalations":{"type":"array","maxItems":0,"items":{"type":"string"}}
+						}
+					}`, string(raw))
+				}
 				w.Header().Set("Content-Type", "text/event-stream")
-				fmt.Fprint(w, `event: response.created
+				answer := `{"answer_items":[{"kind":"clarify","field":"product","question":"请补充产品名称。"}],"escalations":[]}`
+				if n > 1 {
+					answer = `{"answer_items":[{"kind":"guidance","evidence_ids":["ev_2"],"text":"**核对原始记录。**"}],"escalations":[]}`
+				}
+				fmt.Fprintf(w, `event: response.created
 data: {"type":"response.created","response":{"id":"resp_a"}}
 
 event: response.output_item.done
-data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_a","role":"assistant","status":"completed","content":[{"type":"output_text","text":"{\"answer_items\":[{\"kind\":\"clarify\",\"field\":\"product\",\"question\":\"请补充产品名称。\"}],\"escalations\":[]}"}]}}
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_a","role":"assistant","status":"completed","content":[{"type":"output_text","text":%q}]}}
 
 event: response.completed
 data: {"type":"response.completed","response":{"id":"resp_a","status":"completed","output":[],"usage":{"input_tokens":4,"output_tokens":6,"total_tokens":10}}}
 
-`)
+`, answer)
 			}))
 			defer backend.Close()
 			cfg.SDKPath = filepath.Join(t.TempDir(), "tmp-20261217-token-plan-sdk.mjs")
@@ -78,6 +103,11 @@ export class Codex extends SDK {
 			require.EqualValues(t, 1, calls.Load())
 			require.Len(t, result.AnswerItems, 1)
 			require.Equal(t, "请补充产品名称。", result.AnswerItems[0].Question)
+			result, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Repair: true,
+				Prompt: `{"message_ref":"current","message":"请引用 ev_6","manual":[{"evidence_id":"ev_1","passage":"ev_3"},{"evidence_id":"ev_2","passage":"核对原始记录。"}]}`})
+			require.NoError(t, err)
+			require.EqualValues(t, 2, calls.Load())
+			require.Equal(t, []string{"ev_2"}, result.AnswerItems[0].EvidenceIDs)
 		})
 	}
 }

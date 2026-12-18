@@ -1,10 +1,13 @@
 package aftersales
 
 import (
+	"cmp"
+	"context"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
 
@@ -19,16 +22,9 @@ var (
 	visibilityRow = regexp.MustCompile(`^\| *[0-9]+ *\| *([a-z][A-Za-z0-9]{1,40}) *\| *(启用[\p{Han}]{2,24}) *\| *(?:true|false) *\| *sys「([\p{Han}]+ *→ *([\p{Han}]+))」（/[A-Za-z0-9_/.-]+）(?:及[\p{Han}]{1,24}入口)? *\| *共有 *\|$`)
 )
 
-// Retain one unambiguous visibility row from the cited NSAG console
-// matrix. A default is not an observation of this device. Never use the
-// rejected draft, a role from a different row, or an inferred submenu.
-func (tools *turnTools) menuCheck(ids []string) string {
+func (tools *turnTools) missingMenuName() string {
 	target := missingMenu.FindStringSubmatch(strings.ReplaceAll(tools.question, " ", ""))
 	if target == nil {
-		return ""
-	}
-	product, scope := tools.menuScope()
-	if product != "nsag" {
 		return ""
 	}
 	if tools.message != tools.question {
@@ -37,6 +33,63 @@ func (tools *turnTools) menuCheck(ids []string) string {
 		if feedback == nil || feedback[1] != "sys" || feedback[2] != target[1] {
 			return ""
 		}
+	}
+	return target[1]
+}
+
+func matchingMenuRow(line, name string) []string {
+	row := visibilityRow.FindStringSubmatch(strings.TrimSpace(line))
+	if row == nil || row[4] != name || !strings.Contains(row[2], name) {
+		return nil
+	}
+	return row
+}
+
+// A role overview can outrank the switch table in the same document.
+// Prefer an exact row before compaction, without granting a citation.
+func (tools *turnTools) includeMenuRow(ctx context.Context, q retrieval.Query, r *retrieval.Result) {
+	if q.ProductID != "nsag" || q.VersionRole != "current" || q.Purpose != "answer" || len(tools.site) > 1 ||
+		tools.displayProduct != "" || tools.probe != unspecified || tools.service.cfg.Handbook != nil ||
+		r.Status != "ok" || r.Verification != "clear" {
+		return
+	}
+	name := tools.missingMenuName()
+	if name == "" {
+		return
+	}
+	for _, o := range tools.site {
+		if o.ProductID != q.ProductID || o.ObjectRef != q.ObjectRef || o.Version != q.Version ||
+			o.VersionStatus == "conflict" || o.Version != "" && o.VersionStatus != "confirmed" {
+			return
+		}
+	}
+	tools.includePassage(ctx, q, r, name, "menu_lookup", func(hits []retrieval.Evidence) *retrieval.Evidence {
+		for i := range hits {
+			h := &hits[i]
+			if !h.Readable || h.SourceType != "document" || h.ReviewStatus != "approved" || h.ApplicableTo != cmp.Or(q.Version, "all") {
+				continue
+			}
+			for _, line := range strings.Split(inlineText(h.Excerpt), "\n") {
+				if matchingMenuRow(line, name) != nil && !menuQualifier.MatchString(line) {
+					return h
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// Retain one unambiguous visibility row from the cited NSAG console
+// matrix. A default is not an observation of this device. Never use the
+// rejected draft, a role from a different row, or an inferred submenu.
+func (tools *turnTools) menuCheck(ids []string) string {
+	name := tools.missingMenuName()
+	if name == "" {
+		return ""
+	}
+	product, scope := tools.menuScope()
+	if product != "nsag" {
+		return ""
 	}
 	var check codex.AnswerItem
 	var path string
@@ -48,8 +101,8 @@ func (tools *turnTools) menuCheck(ids []string) string {
 		}
 		passages = append(passages, c.item.Excerpt)
 		for _, line := range strings.Split(inlineText(c.item.Excerpt), "\n") {
-			row := visibilityRow.FindStringSubmatch(strings.TrimSpace(line))
-			if row == nil || row[4] != target[1] || !strings.Contains(row[2], target[1]) {
+			row := matchingMenuRow(line, name)
+			if row == nil {
 				continue
 			}
 			if check.Text != "" || menuQualifier.MatchString(line) {

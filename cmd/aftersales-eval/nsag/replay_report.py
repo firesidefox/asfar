@@ -17,13 +17,14 @@ MISSING = {"delivery": "missing", "output": "missing"}
 # Never copy an unrecognized event or free-form model error into the report.
 REJECTIONS = frozenset("""
     format private_or_invalid restricted_markup reserved unverified_claim unsupported_value
-    management_access mode_mismatch passage_not_used missing_argument unsupported_block
+    management_access mode_mismatch build_inference passage_not_used missing_argument unsupported_block
     command_inference listener_inference port_inference menu_order unsafe_operation target_mismatch probe_change
     probe_neighbor probe_protocol probe_inference response_body_inference handshake_inference
 """.split())
 VALIDATION = {
     "guidance": REJECTIONS,
     "repair": REJECTIONS | {"invalid_result", "invalid_citations", "runtime_error", "timeout", "canceled"},
+    "repair_citations": {"missing", "duplicate", "out_of_order", "outside_selection"},
     "markup_check": {"version_comparison", "square_bracket", "angle_bracket"},
     "privacy_check": {"placeholder", "address", "url", "redaction", "citation", "receipt"},
     "claim_check": {"ha_term", "intended_use", "availability", "availability_question", "usage_phrase", "support", "question",
@@ -54,7 +55,7 @@ ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check")
 def citation_counts(events, accepted_by):
     # A digest can occur in both a search excerpt and the original page.
     # Count only observed matches. Older traces lack the selection entirely.
-    groups = {stage: set() for stage in ("retrieval", "read_document", *ACCEPTANCE_STAGES)}
+    groups = {stage: set() for stage in ("retrieval", "read_document", "deployment_rows", *ACCEPTANCE_STAGES)}
     for event in events:
         stage = event["stage"]
         if stage not in groups or "sources" not in event:
@@ -67,6 +68,11 @@ def citation_counts(events, accepted_by):
     draft = groups["guidance"]
     counts = {"draft": len(draft)} if draft else {}
     final = groups.get(accepted_by)
+    highlighted = groups["deployment_rows"]
+    if highlighted:
+        counts["deployment"] = {"shown": len(highlighted), "draft": len(highlighted & draft)}
+        if final:
+            counts["deployment"]["accepted"] = len(highlighted & final)
     if final:
         counts.update(accepted=len(final), in_search=len(final & groups["retrieval"]),
                       in_read=len(final & groups["read_document"]))

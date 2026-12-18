@@ -222,6 +222,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		if s.cfg.ComposeGuidance {
 			tools.includeCommandPort(ctx, q, &result)
 			tools.includeVersionMethod(ctx, q, &result)
+			tools.includeMenuRow(ctx, q, &result)
 			omitted = compactGitHits(&result, tools.probe)
 		}
 		tools.documentsRead("retrieval", retrievalOutcome(result, omitted), start, result.Evidence, len(result.Leads), omitted)

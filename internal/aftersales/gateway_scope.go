@@ -31,6 +31,23 @@ var (
 )
 
 var haModes = map[string]string{"热备": "HOTSPARE", "自负载": "ADAPTIVELOAD", "外部负载": "EXTERNALLOAD"}
+var buildCaveat = regexp.MustCompile(`相邻版本反例|正式交付(?:状)?态未知`)
+var uiPrediction = regexp.MustCompile(`(?:会(?:自动|直接)?|自动|必然|一定)(?:弹出|提示|拦截|校验|阻止保存|报错)`)
+var qualifiedPrediction = regexp.MustCompile(`不(?:会|一定|能|保证)|无法|是否|可能|部分(?:版本|构建|补丁)|某些(?:版本|构建|补丁)`)
+
+// A source branch can implement validation that a shipped release lacks.
+// In a setup plan report the check to perform, not a guaranteed UI result.
+func predictsBuildBehavior(text string) bool {
+	for _, clause := range strings.FieldsFunc(text, func(r rune) bool {
+		return strings.ContainsRune("，,。！？；;\n", r)
+	}) {
+		if uiPrediction.MatchString(clause) && !qualifiedPrediction.MatchString(clause) {
+			return true
+		}
+	}
+	return false
+}
+
 var ambiguousDeployment = regexp.MustCompile(`已建|故障|不漂移|(?:不|无需|取消)(?:再|打算|是|做|用|建|组|选|采用|部署|配置|需要){0,3}(?:双机)?(?:热备|自负载|外部负载)`)
 
 // Use only the user's stated mode. Generic interface tables can cover

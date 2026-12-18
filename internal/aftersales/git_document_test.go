@@ -21,6 +21,12 @@ func TestGitDocumentHighlightsOnlyRequestedModeInCurrentPage(t *testing.T) {
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: all}}
 	const roles = "| 热备 `HOTSPARE` | 一台承载业务，另一台待命 | VRRP |"
 	const vip = "| 热备 | 心跳 Redis VIP 和业务 VIP 由 VRRP 接管，不建立自负载 LVS |"
+	var focused []a.Diagnostic
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "deployment_rows" {
+			focused = append(focused, d)
+		}
+	}
 	var docs []retrieval.Item
 	for i, s := range []string{
 		"双机部署\n| 热备准备 | 不应命中 |\n" + roles + "\n| 自负载 | 主备同时承载业务 |",
@@ -53,6 +59,7 @@ func TestGitDocumentHighlightsOnlyRequestedModeInCurrentPage(t *testing.T) {
 			require.Len(t, doc.Passages, 3-start)
 			require.NotContains(t, raw, "未批准")
 			if strings.Contains(in.Prompt, "准备首次组热备") {
+				require.Less(t, strings.Index(raw, `"matching_rows"`), strings.Index(raw, `"passages"`))
 				require.Len(t, doc.Rows, 3-start)
 				for j, row := range doc.Rows {
 					require.Equal(t, doc.Passages[j].ID, row.ID)
@@ -76,6 +83,12 @@ func TestGitDocumentHighlightsOnlyRequestedModeInCurrentPage(t *testing.T) {
 		receive(t, s, message("q"+user, user, q, 100))
 		process(t, s)
 		deliver(t, s, "sent")
+	}
+	require.Len(t, focused, 2)
+	require.Len(t, focused[0].Sources, 2)
+	require.Equal(t, focused[0].Sources[1:], focused[1].Sources)
+	for _, digest := range focused[0].Sources {
+		require.Regexp(t, "^[a-f0-9]{16}$", digest)
 	}
 }
 

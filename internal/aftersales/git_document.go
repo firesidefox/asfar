@@ -163,8 +163,8 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 	res := struct {
 		Title        string                      `json:"title"`
 		ID           string                      `json:"document_id"`
-		Passages     []passage                   `json:"passages"`
 		MatchingRows []passage                   `json:"matching_rows,omitempty"`
+		Passages     []passage                   `json:"passages"`
 		Next         int                         `json:"next_start,omitempty"`
 		Related      []retrieval.RelatedDocument `json:"related_documents,omitempty"`
 	}{Title: privacy.Text(page.Title), ID: id, Next: page.Next, Related: page.Related}
@@ -193,6 +193,15 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 				res.MatchingRows = append(res.MatchingRows, passage{ID: e.ID, Text: row})
 			}
 		}
+	}
+	if len(res.MatchingRows) > 0 {
+		// A highlighted passage can occur beyond the first twelve digests
+		// in the ordinary read trace. Count its selection independently.
+		var ids []string
+		for _, row := range res.MatchingRows {
+			ids = append(ids, row.ID)
+		}
+		tools.citations("deployment_rows", "matched", time.Time{}, ids)
 	}
 	for i := range res.Related {
 		link := &res.Related[i]

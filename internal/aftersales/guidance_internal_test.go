@@ -251,6 +251,27 @@ func TestGuidanceDistinguishesRequestedChecksFromVerdicts(t *testing.T) {
 	}
 }
 
+func TestGuidanceDoesNotPromiseBuildDependentValidation(t *testing.T) {
+	const check = "高可用集群创建向导的 IPv4 浮动地址与两端掩码不一致时，前端提示网段不正确。"
+	const boundary = check + "\n- **不适用边界与相邻版本反例**："
+	for _, tc := range []struct{ excerpt, answer, reason string }{
+		{boundary, "掩码不一致会提示“网段不正确”。", "build_inference"},
+		{boundary, "保存时向导会自动拦截。", "build_inference"},
+		{"已核源码分支，正式交付态未知。" + check, "该版本自动校验网段。", "build_inference"},
+		{boundary, "请逐台核对浮动地址和掩码，若提示网段不正确请保留实际提示。", ""},
+		{boundary, "不能保证本机一定会提示网段不正确。", ""},
+		{boundary, "部分构建会提示网段不正确，请先核对实际构建。", ""},
+		{boundary, "核对实际页面是否会拦截保存。", ""},
+		{check, "掩码不一致会提示网段不正确。", ""},
+	} {
+		tools := turnTools{question: "两台 NSAG 还没接线，准备首次组热备，业务口该怎么安排？",
+			evidence: map[string]citation{"x": {product: "nsag", item: retrieval.Evidence{Excerpt: tc.excerpt}}}}
+		_, reason := tools.publishedGuidance(codex.AnswerItem{
+			Kind: "guidance", Text: "**请先核对浮动地址。** " + tc.answer, EvidenceIDs: []string{"x"}})
+		require.Equal(t, tc.reason, reason, tc.answer)
+	}
+}
+
 func TestGuidanceKeepsStandbySeparateFromSelfBalancing(t *testing.T) {
 	const excerpt = "热备单节点承载。通用说明，业务口承载用户业务流量、LVS 负载均衡和业务 VIP。"
 	for _, tc := range []struct{ product, question, answer, reason string }{

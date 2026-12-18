@@ -1,0 +1,104 @@
+package aftersales
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/stretchr/testify/require"
+)
+
+const lookupQuestion = "我用系统管理员登录后没看到“链路检测”，它在什么位置？"
+const lookupRow = "| 3 | `linkTest` | 启用链路检测 | `false` | `sys`「维护 → 链路检测」（`/check/link`） | 共有 |"
+
+func TestMenuLookupRecoversExactRowBeforeCompactionOnce(t *testing.T) {
+	all := retrieval.Scope{All: true}
+	engine, err := retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{{
+		KBID: "docs", Scope: all, Items: []retrieval.Item{{
+			ID: "row", DocumentID: "matrix", Title: "控制台开关", GitPath: "matrix.md", Content: lookupRow,
+			Original: lookupRow, Approved: true, Scope: all, Revision: "1",
+		}},
+	}}}})
+	require.NoError(t, err)
+	q := retrieval.Query{ProductID: "nsag", Purpose: "answer", VersionRole: "current", OriginalQuestion: lookupQuestion,
+		Query: "系统管理员登录", AllowedKBs: []string{"docs"}}
+	overview := retrieval.Evidence{Readable: true, DocumentID: "matrix", Excerpt: "控制台菜单概述"}
+	fresh := func() retrieval.Result {
+		return retrieval.Result{Status: "ok", Verification: "clear", Evidence: []retrieval.Evidence{overview}}
+	}
+	tools := turnTools{question: lookupQuestion, message: lookupQuestion, service: &Service{cfg: Config{Knowledge: engine}}}
+	result := fresh()
+	tools.includeMenuRow(t.Context(), q, &result)
+	compactGitHits(&result, unspecified)
+	require.Len(t, result.Evidence, 1)
+	require.Equal(t, lookupRow, result.Evidence[0].Excerpt)
+	require.Empty(t, tools.evidence, "candidate selection must not grant a citation")
+	result = fresh()
+	tools.includeMenuRow(t.Context(), q, &result)
+	require.Equal(t, fresh(), result)
+	q.AllowedKBs = []string{}
+	other := turnTools{question: lookupQuestion, message: lookupQuestion, service: tools.service}
+	other.includeMenuRow(t.Context(), q, &result)
+	require.Equal(t, fresh(), result, "the optional lookup must keep the original KB scope")
+}
+
+func TestMenuLookupLimitsProductRoleVersionAndMessage(t *testing.T) {
+	overview := retrieval.Evidence{Readable: true, DocumentID: "matrix", Excerpt: "控制台菜单概述"}
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"first", true}, {"confirmed", true}, {"conflict", false}, {"display", false}, {"other-feature", false},
+		{"role", false}, {"other-product", false}, {"target", false}, {"partial", false},
+		{"unreadable", false}, {"unapproved", false}, {"mismatch", false}, {"wrong-label", false},
+		{"wrong-role", false}, {"patch-only", false}, {"multiple-devices", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tools := turnTools{question: lookupQuestion, message: lookupQuestion, service: &Service{}}
+			q := retrieval.Query{ProductID: "nsag", Purpose: "answer", VersionRole: "current", Query: "链路检测"}
+			row := retrieval.Evidence{Readable: true, DocumentID: "matrix", SourceType: "document", ReviewStatus: "approved", ApplicableTo: "all", Excerpt: lookupRow}
+			r := retrieval.Result{Status: "ok", Verification: "clear"}
+			switch tc.name {
+			case "confirmed":
+				tools.message = "后台输出里 upgradeVersion 是 7.0.29.2。我确认登录的是 sys，还是没看到链路检测。"
+				q.Version, row.ApplicableTo = "7.0.29.2", "7.0.29.2"
+				tools.site = catalog.Observations{{ProductID: "nsag", Version: q.Version, Role: "current", VersionStatus: "confirmed"}}
+			case "conflict":
+				tools.site = catalog.Observations{{ProductID: "nsag", Role: "current", VersionStatus: "conflict"}}
+			case "display":
+				tools.message = "右上角显示的是 7.0。"
+			case "other-feature":
+				tools.message = "我确认登录的是 sys，还是没看到其他工具。"
+			case "role":
+				tools.question = "安全管理员登录后找不到链路检测"
+				tools.message = tools.question
+			case "other-product":
+				q.ProductID = "other"
+			case "target":
+				q.VersionRole = "target"
+			case "partial":
+				r.Status = "partial"
+			case "unreadable":
+				row.Readable = false
+			case "unapproved":
+				row.ReviewStatus = "pending"
+			case "mismatch":
+				row.ApplicableTo = "7.0.29.2"
+			case "wrong-label":
+				row.Excerpt = strings.Replace(lookupRow, "启用链路检测", "启用诊断", 1)
+			case "wrong-role":
+				row.Excerpt = strings.Replace(lookupRow, "sys", "admin", 1)
+			case "patch-only":
+				row.Excerpt = strings.Replace(lookupRow, "共有", "补丁专用", 1)
+			case "multiple-devices":
+				tools.site = catalog.Observations{{}, {}}
+			}
+			r.Evidence = []retrieval.Evidence{overview, row}
+			tools.includeMenuRow(t.Context(), q, &r)
+			compactGitHits(&r, unspecified)
+			require.NotEmpty(t, r.Evidence)
+			require.Equal(t, tc.want, r.Evidence[0].Excerpt == row.Excerpt)
+		})
+	}
+}

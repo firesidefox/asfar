@@ -46,6 +46,8 @@ export class Codex {
           assert.match(policy, /现网.*备份.*同步方向.*回退/)
           assert.match(policy, /承载业务.*实地址.*浮动地址.*心跳/)
           assert.match(policy, /主备角色.*规划.*一致.*其他版本/)
+          assert.match(policy, /相邻版本反例.*自动拦截/)
+          assert.match(policy, /浮动地址.*字段.*重复/)
           assert.match(policy, /请核对.*可用.*检查/)
           assert.match(policy, /部署.*编号.*接线.*验收.*可选/)
           assert.match(policy, /网络探测.*缺少实参.*省略命令.*参数名/)
@@ -61,6 +63,7 @@ export class Codex {
           assert.match(policy, /HA.*可用.*实测/)
         }
         if (prompt === "published-guidance") {
+          assert.match(readFileSync(this.options.config.model_instructions_file, "utf8"), /matching_rows.*优先.*承载.*浮动地址.*next_start/)
           assert.match(readFileSync(this.options.config.model_instructions_file, "utf8"), /仅用端口号.*检索/)
           assert.ok(this.options.config.tool_output_token_limit >= 12000)
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
