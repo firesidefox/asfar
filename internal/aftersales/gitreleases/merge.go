@@ -84,8 +84,9 @@ func Merge(ctx context.Context, p *catalog.Product, index []byte, sourceRoot str
 		if v.Series == "" {
 			v.Series = "7.0.x"
 		}
+		indexRef := "git:release-component-index:" + number
 		if v.EvidenceRef == "" {
-			v.EvidenceRef = "git:release-component-index:" + number
+			v.EvidenceRef = indexRef
 		}
 		// Legacy status and Git tags alone do not establish delivery.
 		switch r.Distribution {
@@ -97,7 +98,12 @@ func Merge(ctx context.Context, p *catalog.Product, index []byte, sourceRoot str
 				v.Status = "active"
 			}
 			report.Released++
-		case "unknown", "unreleased", "development":
+		case "unknown", "unreleased", "development", "project_branch", "undelivered":
+			// A published identity cannot silently return to draft. Stop
+			// on contradictory index evidence before changing the catalog.
+			if v.EvidenceRef == indexRef && v.Status == "active" {
+				return Report{}, fmt.Errorf("%s 的交付状态与既有发布记录冲突，请核实发布依据", number)
+			}
 			report.Drafts++
 		default:
 			return Report{}, fmt.Errorf("%s 的发布状态无效", number)

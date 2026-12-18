@@ -21,8 +21,10 @@ func git(t *testing.T, root, repo string, args ...string) string {
 	cmd := exec.Command("git", append([]string{"--git-dir=" + filepath.Join(root, repo+".git")}, args...)...)
 	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=",
 		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.org", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.org"}
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", out)
+	var diagnostics strings.Builder
+	cmd.Stderr = &diagnostics
+	out, err := cmd.Output()
+	require.NoError(t, err, "%s", diagnostics.String())
 	return strings.TrimSpace(string(out))
 }
 
@@ -91,6 +93,38 @@ func TestMergePreservesManualRecordsAndDoesNotInventRelease(t *testing.T) {
 	require.Equal(t, before, after)
 }
 
+func TestNonStandardDistributionNeverPublishesATag(t *testing.T) {
+	root, index, _ := setup(t)
+	for _, status := range []string{"project_branch", "undelivered"} {
+		t.Run(status, func(t *testing.T) {
+			p := catalog.Product{Code: "NSAG"}
+			_, err := gitreleases.Merge(t.Context(), &p, []byte(index), root)
+			require.NoError(t, err)
+			require.Equal(t, "active", p.Versions[0].Status)
+			current := strings.NewReplacer(`"released"`, `"`+status+`"`, `"unknown"`, `"`+status+`"`).Replace(index)
+			_, err = gitreleases.Merge(t.Context(), &p, []byte(current), root)
+			require.ErrorContains(t, err, "冲突")
+			require.Equal(t, "active", p.Versions[0].Status)
+			p = catalog.Product{Code: "NSAG"}
+			for range 2 {
+				report, err := gitreleases.Merge(t.Context(), &p, []byte(current), root)
+				require.NoError(t, err)
+				require.Equal(t, 2, report.Drafts)
+				require.Zero(t, report.Released)
+				require.Equal(t, 3, report.Mappings)
+				for _, v := range p.Versions {
+					require.Equal(t, "draft", v.Status)
+					require.NotEmpty(t, v.Modules)
+				}
+			}
+			p.Versions[0].Status, p.Versions[0].EvidenceRef = "active", "manual-release"
+			_, err = gitreleases.Merge(t.Context(), &p, []byte(current), root)
+			require.NoError(t, err)
+			require.Equal(t, "active", p.Versions[0].Status)
+		})
+	}
+}
+
 func TestMergeRequiresReadableTreesAndRespectsScopeExclusions(t *testing.T) {
 	root, index, sha := setup(t)
 	p := catalog.Product{Code: "NSAG", Resources: []catalog.Resource{{Kind: "repository", Ref: "nsag",
@@ -134,7 +168,7 @@ func TestMergeRejectsInvalidOrUnreadableIndex(t *testing.T) {
 	p := catalog.Product{Code: "NSAG"}
 	for from, to := range map[string]string{
 		"baseline": "", "refs/tags/7.0.21.2": "refs/tags/7.0.21.1", "refs/tags/NSAG-7.0.21": "HEAD",
-		"console": "../console", sha: sha[:10], "resolved": "bad", "NSAG-7.0.21": "missing-tag",
+		"console": "../console", sha: sha[:10], "resolved": "bad", "NSAG-7.0.21": "missing-tag", "unknown": "unknown_new_state",
 	} {
 		_, err := gitreleases.Merge(t.Context(), &p, []byte(strings.Replace(index, from, to, 1)), root)
 		require.Error(t, err, from)
