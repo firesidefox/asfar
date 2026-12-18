@@ -184,6 +184,27 @@ func TestGuidanceLocalListenerDoesNotProveExposureOrHealth(t *testing.T) {
 	}
 }
 
+func TestGuidanceCommandFailureRequiresSeparateHealthChecks(t *testing.T) {
+	for _, tt := range []struct{ body, reason string }{
+		{"没有新版容器属预期，不是容器挂了或安装异常。", "command_inference"},
+		{"并非安装异常。请对照实际部署的组件。", "command_inference"},
+		{"若管理页面登录和访问正常，管理面路由即在正常工作。", "command_inference"},
+		{"管理台登录成功，就说明全部管理路由正常。", "command_inference"},
+		{"登录成功只验证当前请求，不能断定所有管理路由正常。", ""},
+		{"若管理页面访问正常，继续核对异常请求对应的管理路由。", ""},
+		{"管理台登录成功，本次登录请求经过的路由正常。", ""},
+		{"仅凭缺少该容器不能判定是不是安装异常。", ""},
+		{"此现象不等于安装异常，请核对实际组件。", ""},
+	} {
+		for _, port := range []string{"", "，还需要查端口吗"} {
+			tools := turnTools{question: "执行 docker exec demo 提示没有容器" + port + "？",
+				evidence: map[string]citation{"A": {item: retrieval.Evidence{Excerpt: "旧版使用组件甲。"}}}}
+			_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**旧版使用组件甲。** " + tt.body, EvidenceIDs: []string{"A"}})
+			require.Equal(t, tt.reason, reason, tt.body)
+		}
+	}
+}
+
 func TestGuidanceDoesNotInferPortScopeFromComponentChanges(t *testing.T) {
 	const excerpt = "旧版使用组件甲。新版使用组件乙，管理端口 55443。旧版不适用 45678 端口。"
 	tools := turnTools{question: "3.1.27 旧版执行 docker exec demo 提示没有容器，55443 端口也不对吗？",

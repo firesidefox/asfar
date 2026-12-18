@@ -46,7 +46,7 @@ type Binding struct {
 
 // GuidanceRevision identifies the host's routing and conversation rules.
 // Replays and live service snapshots must invalidate old guidance together.
-const GuidanceRevision = "guidance-v19"
+const GuidanceRevision = "guidance-v20"
 
 type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)
@@ -352,14 +352,24 @@ func (s *Service) executionView(ctx context.Context) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	c, err := s.runtimeConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.Products, c.Knowledge = bundle.Products, bundle.Engine
+	c.Snapshot += "/" + bundle.ID
+	return &Service{cfg: c, instance: s.instance, publicationID: bundle.ID, publications: s.publications}, nil
+}
+
+func (s *Service) runtimeConfig(ctx context.Context) (Config, error) {
 	c := s.cfg
 	if c.ResolveRuntime != nil {
 		binding, err := c.ResolveRuntime(ctx)
 		if err != nil {
-			return nil, err
+			return Config{}, err
 		}
 		if binding.Runtime == nil || binding.Revision == "" {
-			return nil, ErrRuntime
+			return Config{}, ErrRuntime
 		}
 		c.Runtime = binding.Runtime
 		c.Snapshot += fmt.Sprintf("/%s/direct_images=%t", binding.Revision, binding.DirectImages)
@@ -369,17 +379,16 @@ func (s *Service) executionView(ctx context.Context) (*Service, error) {
 			c.Image = nil
 		}
 	}
-	c.Products, c.Knowledge = bundle.Products, bundle.Engine
-	c.Snapshot += "/" + bundle.ID
-	return &Service{cfg: c, instance: s.instance, publicationID: bundle.ID, publications: s.publications}, nil
+	return c, nil
 }
 
 func (s *Service) publicationCurrent(ctx context.Context) bool {
-	if s.cfg.ProductDB == nil {
-		return true
-	}
-	bundle, err := s.publications.Load(ctx, s.cfg.ProductDB, s.cfg.Binding.TenantID, s.cfg.TrialGroup)
-	return err == nil && s.publicationID != "" && bundle.ID == s.publicationID
+	return s.cfg.ProductDB == nil || s.publicationMatches(ctx, s.cfg.ProductDB, s.publicationID)
+}
+
+func (s *Service) publicationMatches(ctx context.Context, db *gorm.DB, id string) bool {
+	bundle, err := s.publications.Load(ctx, db, s.cfg.Binding.TenantID, s.cfg.TrialGroup)
+	return err == nil && id != "" && bundle.ID == id
 }
 
 func (s *Service) accepts(ctx context.Context, snapshot string) bool {

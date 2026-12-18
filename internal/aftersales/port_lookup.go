@@ -12,6 +12,11 @@ import (
 var explicitPort = regexp.MustCompile(`\b([1-9][0-9]{0,4})[ \t]*端口|端口[ \t]*[：:]?[ \t]*([1-9][0-9]{0,4})\b`)
 var standaloneNumber = regexp.MustCompile(`\b[0-9]+\b`)
 
+// A missing container can be expected on another release. Neither that
+// observation nor one successful login establishes overall service health.
+var installVerdict = regexp.MustCompile(`(?:^|[，,。；;！\n])\s*(?:并非|不是|可以排除|可排除)(?:容器(?:挂了|异常|故障)[或和])?安装(?:异常|故障|问题)(?:$|[，,。；;！\n])`)
+var routeVerdict = regexp.MustCompile(`(?:登录|访问)(?:成功|正常)[，, ]+\s*(?:就说明|则说明|说明|即可证明|就能确认)?(?:全部|所有)?管理面?路由(?:即在|均在|都在|都|均)?正常(?:工作)?(?:$|[，,。；;！\n])`)
+
 // A documented local listener is not evidence of public reachability or a
 // successful management request. Keep explicit cautions and checks intact.
 var listenerVerdict = regexp.MustCompile(`(?:监听|运行正常)[^；;。！？\n]{0,24}(?:则说明|即可证明|就能确认)(?:管理)?(?:网关|服务|接口)(?:并未异常|没有异常|运行正常|正常)`)

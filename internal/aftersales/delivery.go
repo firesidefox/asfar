@@ -270,8 +270,28 @@ func (s *Service) compose(tx *gorm.DB, d *dispatch, short bool) (Delivery, error
 	return msg, nil
 }
 
-func (s *Service) validOutput(ctx context.Context, d *dispatch) bool {
-	if d.out.Snapshot != "" && s.checkAgent(ctx) != nil || !s.accepts(ctx, d.out.Snapshot) {
+// Resolve the model outside the handoff transaction. For a shared SQLite
+// database return the publication ID to check atomically with handed_ms.
+func (s *Service) deliveryPublication(ctx context.Context, snapshot string) (string, bool) {
+	if snapshot == "" {
+		return "", true
+	}
+	if s.checkAgent(ctx) != nil {
+		return "", false
+	}
+	if s.cfg.ProductDB != s.cfg.DB || s.cfg.DB.Dialector.Name() != "sqlite" {
+		return "", s.accepts(ctx, snapshot)
+	}
+	c, err := s.runtimeConfig(ctx)
+	if err != nil {
+		return "", false
+	}
+	id, ok := strings.CutPrefix(snapshot, c.Snapshot+"/")
+	return id, ok && id != ""
+}
+
+func (s *Service) validOutput(ctx context.Context, tx *gorm.DB, d *dispatch, publicationID string) bool {
+	if publicationID != "" && !s.publicationMatches(ctx, tx, publicationID) {
 		return false
 	}
 	if d.WithReply {
@@ -315,11 +335,12 @@ func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, C
 			}
 			return msg, Confirmation{}, err
 		}
-		if !s.validOutput(ctx, d) {
+		publicationID, ok := s.deliveryPublication(ctx, d.out.Snapshot)
+		if !ok {
 			return msg, blocked("publication_changed"), nil
 		}
 		changedRoster := false
-		alreadyAccepted := false
+		var blockedReason string
 		err = db.Transaction(func(tx *gorm.DB) error {
 			if err := s.check(tx, false); err != nil {
 				return err
@@ -347,7 +368,7 @@ func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, C
 					return err
 				}
 				if accepted > 0 {
-					alreadyAccepted = true
+					blockedReason = "conflicting_receipt"
 					return nil
 				}
 			}
@@ -361,6 +382,10 @@ func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, C
 			}
 			if latest.Text != msg.Text || latest.Footer != msg.Footer || !slices.Equal(latest.AtUserIDs, msg.AtUserIDs) {
 				changedRoster = true
+				return nil
+			}
+			if !s.validOutput(ctx, tx, d, publicationID) {
+				blockedReason = "publication_changed"
 				return nil
 			}
 			if len(msg.AtUserIDs) > 0 {
@@ -378,8 +403,8 @@ func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, C
 		if err != nil {
 			return msg, Confirmation{}, err
 		}
-		if alreadyAccepted {
-			return msg, blocked("conflicting_receipt"), nil
+		if blockedReason != "" {
+			return msg, blocked(blockedReason), nil
 		}
 		if !changedRoster {
 			return msg, Confirmation{}, nil

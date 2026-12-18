@@ -250,6 +250,8 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint = "保留原文明确的组件和版本分界。去掉未核实的端口排除结论，说明应独立核对现场监听进程。"
 	case "listener_inference":
 		p.RepairHint = "本机监听不证明端口对外开放，也不能判定服务健康。只解释版本、端口用途和只读核对方法，另核对管理请求结果。"
+	case "command_inference":
+		p.RepairHint = "保留有依据的版本分界和命令适用范围。找不到指定容器不足以判断安装状态。登录成功只验证本次请求，不能推断全部管理路由正常。请核对实际组件和受影响的请求。"
 	case "unsupported_value":
 		p.RepairHint = "删去无依据的具体数值、版本号和示例。保留用户已确认的条件和有依据的查法，不补猜参数。"
 	case "restricted_markup":
@@ -489,9 +491,13 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		return "", "missing_argument"
 	}
 	reviewed := inlineText(markdown)
+	commandError := commandFailure.MatchString(inputs)
+	if commandError && (routeVerdict.MatchString(plain) || strings.Contains(inputs, "容器") && installVerdict.MatchString(plain)) {
+		return "", "command_inference"
+	}
 	// A version boundary for a component does not rule out a shared port.
 	// Require a cited exclusion even if the number was in the question.
-	if strings.Contains(inputs, "端口") && commandFailure.MatchString(inputs) {
+	if commandError && strings.Contains(inputs, "端口") {
 		// A dotted version ending in two digits is not a port.
 		portText := concreteValue.ReplaceAllString(plain, "…")
 		if listenerInference(portText, reviewed) {

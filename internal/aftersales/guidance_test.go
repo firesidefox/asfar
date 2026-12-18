@@ -291,6 +291,9 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 	require.NoError(t, err)
 	var mode, outcome, id, hint string
 	c.Observe = func(d a.Diagnostic) {
+		if mode == "health" && d.Stage == "guidance" {
+			require.Equal(t, "command_inference", d.Outcome)
+		}
 		if d.Stage == "repair" {
 			outcome = d.Outcome
 		}
@@ -305,6 +308,9 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 			id = hits.Evidence[0].ID
 			r := guide(id)
 			r.AnswerItems[0].Text = "**版本 <= 3.2.1 使用旧管理组件。** 草稿标记"
+			if mode == "health" {
+				r.AnswerItems[0].Text = "**3.2.1 及以前使用旧管理组件。** 若管理页登录成功，管理面路由即在正常工作。草稿标记"
+			}
 			return r, nil
 		}
 		require.Nil(t, in.MCP)
@@ -338,6 +344,7 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 	for i, tc := range []struct{ mode, user, question, outcome, want string }{
 		{"ok", "one", question, "accepted", "3.2.1 及以前使用旧管理组件"},
 		{"port", "port", "执行 docker exec demo 查 54123 端口，提示没有容器。", "accepted", "旧管理组件"},
+		{"health", "health", question, "accepted", "核对部署清单"},
 		{"citation", "one", "刚才用命令行检查路由报错，找不到服务", "invalid_citations", "业务"},
 		{"runtime", "two", question, "runtime_error", "业务"},
 		{"timeout", "timeout", question, "timeout", "业务"},
@@ -355,9 +362,14 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 		receive(t, s, message(mode, tc.user, tc.question, int64(100+i)))
 		process(t, s)
 		d := deliver(t, s, "sent")
-		require.Contains(t, hint, "及以前")
+		if mode == "health" {
+			require.Contains(t, hint, "登录成功")
+			require.NotContains(t, d.Text, "路由即在正常工作")
+		} else {
+			require.Contains(t, hint, "及以前")
+		}
 		require.Equal(t, tc.outcome, outcome)
-		require.Equal(t, mode == "ok" || mode == "port", d.Composed)
+		require.Equal(t, mode == "ok" || mode == "port" || mode == "health", d.Composed)
 		if mode == "port" {
 			require.Contains(t, hint, "端口用途")
 			require.NotContains(t, hint, "省略端口号")

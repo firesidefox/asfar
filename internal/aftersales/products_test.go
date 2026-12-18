@@ -121,6 +121,39 @@ func TestAgentModelSwitchFencesQueuedAnswerAndUsesNewRuntime(t *testing.T) {
 	require.Contains(t, deliver(t, s, "sent").Text, "second")
 }
 
+func TestProductCenterWithdrawalDuringDeliveryResolution(t *testing.T) {
+	c := setup(t)
+	c.ProductDB = c.DB
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, c.Binding.TenantID)
+	product := catalog.Product{Code: "NSAG", Name: "网关", Enabled: true}
+	require.NoError(t, center.Create(ctx, c.DB, &product))
+	withdraw := false
+	c.ResolveRuntime = func(context.Context) (a.RuntimeBinding, error) {
+		if withdraw {
+			withdraw = false
+			product.Enabled = false
+			require.NoError(t, center.Update(ctx, c.DB, &product))
+		}
+		return a.RuntimeBinding{Revision: "same", Runtime: runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+			return ask("fault_time", "请确认发生时间。"), nil
+		})}, nil
+	}
+	s := open(t, c)
+	receive(t, s, message("q", "alice", "NSAG 导出失败", 100))
+	process(t, s)
+	withdraw = true
+	require.Empty(t, deliver(t, s, "sent"), "sender must not receive an answer from the withdrawn publication")
+	require.False(t, withdraw)
+	var attempt struct {
+		HandedMS       int64
+		Status, Reason string
+	}
+	require.NoError(t, c.DB.Table("support_delivery_attempts").Take(&attempt).Error)
+	require.Zero(t, attempt.HandedMS)
+	require.Equal(t, "blocked", attempt.Status)
+	require.Equal(t, "publication_changed", attempt.Reason)
+}
+
 func TestProductCenterWithdrawalStopsQueuedAnswer(t *testing.T) {
 	c := setup(t)
 	rejections := verificationLog(&c)
