@@ -268,6 +268,7 @@ func (e *Engine) reference(q Query, h hit, full bool) Evidence {
 		out.DocumentID = cmp.Or(i.DocumentID, i.ID)
 		out.Readable = i.GitPath != "" && e.group != "B" && q.Purpose == "answer"
 		if out.Readable {
+			out.Title = h.binding.citationTitle(i, q.Version)
 			out.MatchStart = i.GitPart
 		}
 	case "faq":

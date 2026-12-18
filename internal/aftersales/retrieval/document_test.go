@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	r "github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/stretchr/testify/require"
 )
@@ -14,6 +15,50 @@ func gitPart(id, doc, path, original string) r.Item {
 	item.DocumentID, item.Title, item.GitPath = doc, doc+".md", path
 	item.Content, item.Original = original, original
 	return item
+}
+
+func TestGitCitationUsesOnlyVisibleReviewedHeading(t *testing.T) {
+	const file = "证书与密码-站点证书与发布异常.md"
+	const dir = "10_现场支持/判断地图/trees/"
+	const heading = "判断地图：站点证书与发布异常"
+	const intro = "---\ntitle: \"" + heading + "\"\nlayer: support\nsupport_stage: judgment-map\n---\n"
+	first := gitPart("first", "cert", dir+file, intro)
+	part := gitPart("later", "cert", dir+file, privacy.Text("核对握手协议。密码=private-test-value"))
+	first.Title, part.Title = privacy.Text(file), privacy.Text(file)
+	first.GitPart, part.GitPart = 1, 2
+	require.Equal(t, "证书与【已隐藏】", first.Title)
+	q := r.Query{ProductID: "nsag", Purpose: "answer", VersionRole: "current", Query: "核对握手协议"}
+	e := catalog(t, []r.Item{first, part})
+	result, err := e.Search(t.Context(), q)
+	require.NoError(t, err)
+	require.NotEmpty(t, result.Evidence)
+	got := result.Evidence[0]
+	require.Equal(t, heading, got.Title)
+	require.Equal(t, "核对握手协议。【已隐藏】", got.Excerpt)
+	page, err := e.ReadGitDocument(t.Context(), q, "cert", 2)
+	require.NoError(t, err)
+	require.Equal(t, heading, page.Title)
+	require.Equal(t, heading, page.Passages[0].Title)
+	require.Equal(t, got.ID, page.Passages[0].ID)
+
+	for name, change := range map[string]func(*r.Item){
+		"unapproved":       func(i *r.Item) { i.Approved = false },
+		"another version":  func(i *r.Item) { i.Scope = r.Scope{Include: []string{"7.0.29.2"}} },
+		"another document": func(i *r.Item) { i.DocumentID = "other" },
+		"another path":     func(i *r.Item) { i.GitPath = "other/" + file },
+		"arbitrary title":  func(i *r.Item) { i.Original = strings.Replace(intro, heading, "判断地图：其他异常", 1) },
+		"key": func(i *r.Item) {
+			i.Original = strings.Replace(intro, heading, "判断地图：密钥=private-test-value", 1)
+		},
+		"path": func(i *r.Item) { i.Original = strings.Replace(intro, heading, "判断地图：../private/test", 1) },
+	} {
+		h := first
+		change(&h)
+		got, err := catalog(t, []r.Item{h, part}).Search(t.Context(), q)
+		require.NoError(t, err)
+		require.NotEmpty(t, got.Evidence, name)
+		require.Equal(t, part.Title, got.Evidence[0].Title, name)
+	}
 }
 
 func TestRelatedDocumentStartsAtFirstHeadingAcrossChunks(t *testing.T) {

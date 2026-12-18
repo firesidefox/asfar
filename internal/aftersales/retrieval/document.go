@@ -6,9 +6,12 @@ import (
 	"errors"
 	"net/url"
 	"path"
+	"regexp"
 	"strings"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
@@ -25,6 +28,34 @@ type DocumentPage struct {
 	Passages []Evidence
 	Related  []RelatedDocument
 	Next     int
+}
+
+// The generic credential filter can consume an entire technical filename.
+// Use only an independently readable heading in the approved first passage.
+// Never reconstruct a title from a path or change the indexed item and ID.
+var mapHeading = regexp.MustCompile(`^---\ntitle: "(判断地图：([\p{Han}]{2,40}))"\nlayer: support\nsupport_stage: judgment-map\n`)
+
+func (doc *Item) documentTitle() string {
+	if doc.GitPart == 1 && strings.Contains(doc.Title, types.RedactedMemoryPlaceholder) {
+		m := mapHeading.FindStringSubmatch(doc.Original)
+		if m != nil && strings.HasSuffix(doc.GitPath, "-"+m[2]+".md") && privacy.Text(m[1]) == m[1] {
+			return m[1]
+		}
+	}
+	return doc.Title
+}
+
+func (b *Binding) citationTitle(doc *Item, version string) string {
+	if doc.GitPart > 1 && strings.Contains(doc.Title, types.RedactedMemoryPlaceholder) {
+		for i := range b.Items {
+			first := &b.Items[i]
+			if first.GitPart == 1 && first.Kind == "document" && first.DocumentID == doc.DocumentID &&
+				first.GitPath == doc.GitPath && first.Title == doc.Title && published(first) && first.Scope.Covers(version) {
+				return first.documentTitle()
+			}
+		}
+	}
+	return doc.documentTitle()
 }
 
 // ReadGitDocument resolves only full publications in the original binding.
@@ -62,7 +93,7 @@ func (e *Engine) ReadGitDocument(ctx context.Context, q Query, id string, start 
 		if len(parts) < start {
 			continue
 		}
-		page := DocumentPage{Title: parts[0].Title}
+		page := DocumentPage{Title: parts[0].documentTitle()}
 		var body strings.Builder
 		size := 0
 		for j, doc := range parts {
@@ -103,7 +134,7 @@ func linkedDocuments(source *Item, body []byte, byPath map[string][]*Item) []Rel
 		if len(target) > 0 && !seen[target[0].DocumentID] && !strings.HasPrefix(dest, "../") {
 			doc := target[0]
 			related = append(related, RelatedDocument{
-				DocumentID: doc.DocumentID, Title: doc.Title, Anchor: u.Fragment, Start: anchorStart(target, u.Fragment),
+				DocumentID: doc.DocumentID, Title: doc.documentTitle(), Anchor: u.Fragment, Start: anchorStart(target, u.Fragment),
 			})
 			seen[doc.DocumentID] = true
 		}
