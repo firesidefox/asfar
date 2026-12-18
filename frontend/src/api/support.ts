@@ -1,4 +1,4 @@
-import { get, post, put } from '@/utils/request'
+import { get, getDown, post, put } from '@/utils/request'
 
 export interface Channel { id: string; name: string; bot_identity: string; agent_id?: string; enabled: boolean }
 export interface Staff { staff_id: string; name: string; enabled: boolean }
@@ -102,4 +102,82 @@ export async function listDeliveries(channel: string) {
 
 export async function deliveryAction(id: string, body: Decision) {
   read(await post<Response<unknown>>(`${api}/deliveries/${encodeURIComponent(id)}/action`, body))
+}
+
+export interface SupportTicket {
+  id: string
+  user_id: string
+  chat_id: string
+  sender_name: string
+  group_name: string
+  question: string
+  available: boolean
+  created_ms: number
+  updated_ms: number
+  turn_count: number
+  transfer_count: number
+  transfer_status: 'none' | 'pending' | 'sent' | 'resolved' | 'attention'
+  resolved_ms: number
+  resolved_by: string
+}
+
+export interface TicketReply {
+  task_id: string
+  kind: string
+  attempt_no: number
+  status: string
+  late_status: string
+  handed_ms: number
+  finished_ms: number
+  text: string
+  available: boolean
+}
+
+export interface TicketTurn {
+  id: string
+  created_ms: number
+  status: string
+  failure_code: string
+  sender_name: string
+  group_name: string
+  text: string
+  image_count: number
+  available: boolean
+  images: number[]
+  replies: TicketReply[]
+}
+
+export interface TicketTransfer {
+  id: string
+  turn_id: string
+  product_id: string
+  status: string
+  reason: string
+  resolved_ms: number
+  staff_ids: string[] | null
+  created_ms: number
+  attempt_no: number
+}
+
+export interface TicketDetail extends SupportTicket {
+  turns: TicketTurn[]
+  transfers: TicketTransfer[]
+}
+
+export interface TicketPage { items: SupportTicket[]; total: number; page_size: number }
+
+export async function listTickets(channel: string, page: number) {
+  return read(await get<Response<TicketPage>>(`${api}/tickets`, { params: { channel_id: channel, page } }))
+}
+
+export async function getTicket(channel: string, id: string) {
+  return read(await get<Response<TicketDetail>>(`${api}/tickets/${encodeURIComponent(id)}`, { params: { channel_id: channel } }))
+}
+
+export async function setTicketResolution(channel: string, id: string, resolved: boolean) {
+  return read(await post<Response<unknown>>(`${api}/tickets/${encodeURIComponent(id)}/resolution?channel_id=${encodeURIComponent(channel)}`, { resolved }))
+}
+
+export function getTicketImage(channel: string, id: string, turn: string, number: number) {
+  return getDown(`${api}/tickets/${encodeURIComponent(id)}/turns/${encodeURIComponent(turn)}/images/${number}?channel_id=${encodeURIComponent(channel)}`)
 }

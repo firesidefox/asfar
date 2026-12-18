@@ -206,6 +206,7 @@ func ParseSupportMessage(raw []byte, corpID string) (ingress.Message, error) {
 	digest := sha256.Sum256(identity)
 	m := ingress.Message{
 		ID: in.MsgId, ChatID: in.ConversationId, UserID: hex.EncodeToString(digest[:]),
+		SenderName: in.SenderNick, GroupName: in.ConversationTitle,
 		CreatedAt: in.CreateAt, RobotCode: in.RobotCode, Mentioned: in.IsInAtList,
 		Webhook: in.SessionWebhook, WebhookExpiry: in.SessionWebhookExpiredTime,
 	}

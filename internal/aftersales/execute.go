@@ -14,15 +14,19 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
-	"github.com/google/uuid"
 )
 
-func (s *Service) execute(ctx context.Context, t turn, in input, prior conversation) (output, error) {
+func (s *Service) execute(ctx context.Context, t turn, in input, prior conversation) (result output, runErr error) {
 	if err := s.checkAgent(ctx); err != nil {
 		return output{}, err
 	}
 	m := in.Message
-	next := conversation{CaseID: uuid.NewString(), Original: m.Text, Snapshot: s.cfg.Snapshot, Revision: t.BindingRevision, Instance: s.instance}
+	next := conversation{CaseID: t.ID, Original: m.Text, Snapshot: s.cfg.Snapshot, Revision: t.BindingRevision, Instance: s.instance}
+	defer func() {
+		if result.TicketCaseID == "" {
+			result.TicketCaseID = next.CaseID
+		}
+	}()
 	p := modelInput{Message: m.Text, MessageRef: t.ID, Site: catalog.Observe(s.cfg.Products, m.Text, t.ID, m.CreatedAt)}
 	defaults := s.cfg.Groups[t.ChatID]
 	renew, linked := false, false
@@ -51,7 +55,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 					}
 				}
 				if query != nil || len(regs) > 0 && (text == prior.Original || related) && !renew {
-					return output{Body: progress(regs), Snapshot: s.cfg.Snapshot}, nil
+					return output{Body: progress(regs), Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
 				}
 				if renew && len(regs) > 0 && prior.Snapshot == s.cfg.Snapshot {
 					p.Matters = regs
@@ -101,7 +105,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				if unknown > 0 {
 					body = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。\n" + body
 				}
-				return output{Body: body, Composed: prior.LastComposed, LinkIndex: prior.LastLinkIndex, Snapshot: s.cfg.Snapshot}, nil
+				return output{Body: body, Composed: prior.LastComposed, LinkIndex: prior.LastLinkIndex, Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
 			}
 		}
 		// A failed delivery may leave an older extract available for repeat.
@@ -145,7 +149,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				if prior.Question == nil {
 					continue
 				}
-				return output{Body: "原图已失效，请补发对应设备的脱敏截图。", Snapshot: s.cfg.Snapshot}, nil
+				return output{Body: "原图已失效，请补发对应设备的脱敏截图。", Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
 			}
 			next.Pictures = append(next.Pictures, pic)
 		}

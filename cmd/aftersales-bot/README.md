@@ -82,6 +82,10 @@ npm --prefix cmd/aftersales ci --ignore-scripts --no-audit --no-fund
 | `WEKNORA_CODEX_API_KEY` | 只用于默认 OpenAI 服务。其他服务商的密钥请在模型管理中按服务地址配置。 |
 | `WEKNORA_SUPPORT_OLLAMA_URL` | 使用本机 Ollama 时提供，必须与上面的 API Key 二选一。仅接受 `http://127.0.0.1:<端口>/v1`。 |
 
+### 售后工单
+
+空间管理员可在「售后管理 → 售后工单」查看新收件的提问人、来源群、问题、已归档的多轮对话和已下载的脱敏截图，以及转研和解决状态。归档使用后台与机器人共享的 `SYSTEM_AES_KEY` 加密。如未设置该变量，两端均需配置相同的 `WEKNORA_SUPPORT_KEY`。`/clear` 与 `/new` 清除机器人执行上下文，已登记的工单历史仍保留。升级前已清理的历史正文会显示为未归档。
+
 ### 使用本机模型
 
 用独立的 `-home` 运行，不要复用个人 Codex 登录目录。选择能调用工具并按要求输出 JSON 的模型，先确认本机 Ollama 已安装该模型，且支持 `/v1/responses` 流式工具调用。示例配置如下。

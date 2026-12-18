@@ -72,8 +72,9 @@ func (s *Service) pictures(ctx context.Context, t turn, in input, p *modelInput)
 			if err := s.current(ctx, t); err != nil {
 				return nil, err
 			}
-			raw, err := s.cfg.Image(ctx, in.Codes[i])
-			if err == nil {
+			if in.archiveImages != nil {
+				data = in.archiveImages[im.Number]
+			} else if raw, err := s.cfg.Image(ctx, in.Codes[i]); err == nil {
 				data = cleanImage(raw)
 			}
 		}

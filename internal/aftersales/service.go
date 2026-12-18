@@ -69,8 +69,12 @@ type Config struct {
 	ValidateDelivery     func(Delivery) error
 	DB                   *gorm.DB
 	Key                  []byte
-	Binding              Binding
-	Runtime              Runtime
+	// ArchiveKey protects business records accessible to the tenant administrator.
+	// Isolated replays may omit it to avoid retaining customer transcripts.
+	ArchiveKey   []byte
+	ArchiveReply func(Delivery) string
+	Binding      Binding
+	Runtime      Runtime
 	// ResolveRuntime reads the agent's current model for live publications.
 	// Include its revision in the same snapshot checked before delivery.
 	ResolveRuntime func(context.Context) (RuntimeBinding, error)
@@ -127,6 +131,10 @@ func New(c Config) (*Service, error) {
 		return nil, errors.New("incomplete support binding, snapshot or encryption key")
 	}
 	c.Key = append([]byte(nil), c.Key...)
+	if len(c.ArchiveKey) != 0 && len(c.ArchiveKey) != 32 {
+		return nil, ErrInput
+	}
+	c.ArchiveKey = append([]byte(nil), c.ArchiveKey...)
 	if c.ProductDB != nil && (c.Knowledge != nil || len(c.Products) != 0) {
 		return nil, ErrInput
 	}
@@ -229,6 +237,7 @@ type turn struct {
 	Kind, TargetTurnID, Status                   string
 	ExecutionEpoch, LeaseUntil                   int64
 	InputCipher, ResultCipher                    string
+	TicketID, ArchiveInputCipher                 string
 	CreatedMS                                    int64
 }
 
@@ -246,10 +255,11 @@ type task struct {
 func (task) TableName() string { return "support_delivery_tasks" }
 
 type input struct {
-	Message ingress.Message
-	Codes   []string
-	Webhook string
-	Expiry  int64
+	Message       ingress.Message
+	Codes         []string
+	Webhook       string
+	Expiry        int64
+	archiveImages map[int][]byte
 }
 type output struct {
 	proofs         map[string]fact
@@ -262,7 +272,8 @@ type output struct {
 	Next           *conversation
 	Snapshot       string
 	Images         []PublishedImage
-	LinkIndex      int `json:",omitempty"`
+	LinkIndex      int    `json:",omitempty"`
+	TicketCaseID   string `json:"-"`
 }
 
 func (s *Service) seal(value any) (string, error) {

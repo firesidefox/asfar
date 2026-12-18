@@ -275,6 +275,7 @@ func NewRouter(params RouterParams) *gin.Engine {
 			roster.Register(support, params.DB)
 			roster.RegisterPublication(support, params.DB)
 			aftersales.RegisterDeliveries(support, params.DB)
+			aftersales.RegisterTickets(support, params.DB, aftersales.TicketArchiveKey())
 			products := support.Group("/products")
 			center.Register(products, params.DB)
 			publication.Register(products, params.DB)

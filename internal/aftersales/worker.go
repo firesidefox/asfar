@@ -136,6 +136,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		return true, errors.Join(ErrInput, r.Error)
 	}
 	var out output
+	if err := s.archiveScreenshots(run, t, &in); err != nil && run.Err() == nil {
+		return true, err
+	}
 	started := time.Now()
 	view, runErr := s.executionView(run)
 	if s.cfg.ProductDB != nil {
@@ -171,7 +174,11 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			failure = "execution_failed"
 		}
 		next := out.Next
-		out = output{Body: "本轮未能完成排查，请稍后重试。"}
+		caseID := out.TicketCaseID
+		if next != nil {
+			caseID = next.CaseID
+		}
+		out = output{Body: "本轮未能完成排查，请稍后重试。", TicketCaseID: caseID}
 		if failure == "invalid_model_result" && next != nil && accessPrompt(next.ProbeRequest) &&
 			s.accepts(run, next.Snapshot) {
 			out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
@@ -194,6 +201,26 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 				return ErrStale
 			}
 			return err
+		}
+		caseID := out.TicketCaseID
+		if out.Next != nil {
+			caseID = out.Next.CaseID
+		}
+		if caseID != "" && caseID != head.TicketID {
+			if err := tx.Model(&head).Update("ticket_id", caseID).Error; err != nil {
+				return err
+			}
+		}
+		// A question queued before the archive migration may still carry its
+		// transient input. Capture it before a successful delivery clears it.
+		if head.ArchiveInputCipher == "" && len(s.cfg.ArchiveKey) > 0 {
+			archive, err := s.archiveInput(in.Message)
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&head).Update("archive_input_cipher", archive).Error; err != nil {
+				return err
+			}
 		}
 		planned, err := s.plan(tx, t, &out, runErr != nil)
 		if errors.Is(err, duty.ErrDecision) {

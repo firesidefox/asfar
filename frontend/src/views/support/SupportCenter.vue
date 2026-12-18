@@ -28,7 +28,7 @@
       </div>
       <nav>
         <button v-for="key in sections" :key="key" :class="{ selected: tab === key }" @click="tab = key">
-          {{ key === 'publication' ? (locale.startsWith('zh') ? '发布与来源' : 'Publications and sources') : t(`support.${key}`) }}
+          {{ key === 'publication' ? (locale.startsWith('zh') ? '发布与来源' : 'Publications and sources') : key === 'tickets' ? (locale.startsWith('zh') ? '售后工单' : 'Support tickets') : t(`support.${key}`) }}
           <small v-if="key === 'staff' || key === 'groups'">{{ data[key].length }}</small>
         </button>
       </nav>
@@ -87,6 +87,7 @@
         </template>
         <DirectoryEditor v-else-if="tab === 'groups' || tab === 'staff'" :key="tab" :roster="data"
           :section="tab" :products="products" :saving="saving" @change="data = $event" />
+        <TicketList v-else-if="tab === 'tickets'" :key="data.channel_id" :roster="data" />
         <PublicationStatus v-else-if="tab === 'publication'" :channel-id="data.channel_id" />
         <DeliveryLog v-else :roster="data" :dirty="dirty" />
       </section>
@@ -105,12 +106,13 @@ import { getRoster, saveRoster, type Roster } from '@/api/support'
 import EmptyState from '@/components/EmptyState.vue'
 import DirectoryEditor from './DirectoryEditor.vue'
 import DeliveryLog from './DeliveryLog.vue'
+import TicketList from './TicketList.vue'
 import AgentModel from './AgentModel.vue'
 import PublicationStatus from './PublicationStatus.vue'
 
 const { t, locale } = useI18n()
 const auth = useAuthStore()
-const sections = ['schedule', 'staff', 'groups', 'deliveries', 'publication'] as const
+const sections = ['schedule', 'staff', 'groups', 'tickets', 'deliveries', 'publication'] as const
 const tab = ref<typeof sections[number]>('schedule')
 const loading = ref(false)
 const saving = ref(false)

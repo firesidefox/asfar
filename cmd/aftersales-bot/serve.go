@@ -74,6 +74,11 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 	}
 	defer closeSources()
 	cfg.DB, cfg.ProductDB, cfg.Binding, cfg.CorpID, cfg.Key, cfg.TrialGroup = db, db, b, o.corp, o.key, "D"
+	cfg.ArchiveKey = aftersales.TicketArchiveKey()
+	if len(cfg.ArchiveKey) == 0 {
+		cfg.ArchiveKey = o.key
+	}
+	cfg.ArchiveReply = func(d aftersales.Delivery) string { return o.request(d).Text }
 	cfg.ResolveRuntime, cfg.ValidateDelivery, cfg.Image = resolve, o.validateDelivery, o.imageResolver()
 	cfg.ConfiguredGroupsOnly, cfg.OnlyChatID = o.configuredGroupsOnly || o.chat != "", o.chat
 	cfg.ComposeGuidance = true

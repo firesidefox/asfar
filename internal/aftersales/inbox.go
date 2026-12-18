@@ -156,6 +156,13 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 				return err
 			}
 		}
+		if t.Kind == "question" && t.Status != "ignored" {
+			t.TicketID = t.ID
+			t.ArchiveInputCipher, err = s.archiveInput(m)
+			if err != nil {
+				return err
+			}
+		}
 		if err := tx.Create(&t).Error; err != nil {
 			return err
 		}

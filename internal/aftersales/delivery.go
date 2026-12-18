@@ -395,6 +395,9 @@ func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, C
 					return err
 				}
 			}
+			if err := s.archiveDelivery(tx, d, msg); err != nil {
+				return err
+			}
 			return changed(d.attempt(tx).Where("status='sending' AND handed_ms=0").Updates(map[string]any{"handed_ms": s.now(), "staff_json": d.StaffJSON}))
 		})
 		if errors.Is(err, ErrStale) || errors.Is(err, ErrBinding) || errors.Is(err, gorm.ErrRecordNotFound) {

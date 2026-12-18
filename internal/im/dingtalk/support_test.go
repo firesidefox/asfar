@@ -67,10 +67,12 @@ func TestSupportStreamAckRequiresDurableReceipt(t *testing.T) {
 }
 
 func TestParseSupportMessageEnterpriseIdentity(t *testing.T) {
-	raw := supportRaw(`"isInAtList":true,"msgtype":"text","text":{"content":" /new "}`)
+	raw := supportRaw(`"senderNick":"张三","conversationTitle":"售后群","isInAtList":true,"msgtype":"text","text":{"content":" /new "}`)
 	got, err := ParseSupportMessage(raw, "org")
 	require.NoError(t, err)
 	require.Equal(t, "group", got.ChatID)
+	require.Equal(t, "张三", got.SenderName)
+	require.Equal(t, "售后群", got.GroupName)
 	require.Equal(t, "m1", got.ID)
 	require.EqualValues(t, 1700000000001, got.CreatedAt)
 	require.Len(t, got.UserID, 64)
