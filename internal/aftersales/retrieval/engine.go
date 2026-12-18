@@ -30,6 +30,7 @@ type Engine struct {
 	lead, accept float64
 	timeout      time.Duration
 	spaces       map[string]vectorIndex
+	lexical      map[*Item]termVector
 	ranker       Reranker
 }
 
@@ -81,6 +82,7 @@ func New(products []Product, opts ...Option) (*Engine, error) {
 	}
 	ids := map[string]bool{}
 	faqKB := map[string]bool{}
+	e.lexical = make(map[*Item]termVector)
 	for i := range e.products {
 		p := &e.products[i]
 		if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.Name) == "" || ids[p.ID] {
@@ -124,6 +126,11 @@ func New(products []Product, opts ...Option) (*Engine, error) {
 					return nil, errors.New("FAQ requires an independent knowledge base")
 				}
 				faqKB[b.KBID] = faq
+				// Both local recall routes share this immutable snapshot. Chunk
+				// IDs alone are not unique across bindings or publications.
+				if item.GitPath != "" && published(item) {
+					e.lexical[item] = newTermVector(indexText(item))
+				}
 			}
 		}
 	}

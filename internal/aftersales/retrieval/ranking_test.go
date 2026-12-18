@@ -2,10 +2,36 @@ package retrieval
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestGitRecallReusesTermsPerBinding(t *testing.T) {
+	all := Scope{All: true}
+	binding := func(kb, content string) Binding {
+		return Binding{KBID: kb, Scope: all, Items: []Item{{
+			ID: "same", Title: "manual", DocumentID: "doc", GitPath: "guide.md", Content: strings.Repeat(content, 300),
+			Approved: true, Scope: all, Revision: "v1",
+		}}}
+	}
+	e, err := New([]Product{{ID: "p", Name: "P", Enabled: true, Bindings: []Binding{
+		binding("console", "配置发布 "), binding("trp", "实际请求 "),
+	}}})
+	require.NoError(t, err)
+	rows := e.candidates(&e.products[0], Query{Purpose: "answer"})
+	for _, route := range []string{"keyword", "vector"} {
+		lookup := func() {
+			hits, err := e.recall(t.Context(), route, rows[route], "配置发布", nil)
+			require.NoError(t, err)
+			require.Len(t, hits, 1)
+			require.Equal(t, "console", hits[0].binding.KBID)
+		}
+		// Re-tokenizing a single document would allocate over 900 bigrams.
+		require.Less(t, testing.AllocsPerRun(3, lookup), 100.0, route)
+	}
+}
 
 // Same vectors as service/knowledgebase_search_fusion_test.go, extended
 // with V1.7 T38's vector rank 2 + keyword rank 3 example.

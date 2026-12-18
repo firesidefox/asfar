@@ -59,19 +59,29 @@ func coverage(q, d counts) float64 {
 	return float64(shared) / float64(len(q))
 }
 
-func sparseCosine(q, d counts) float64 {
-	var qq, dd, qd int
+type termVector struct {
+	terms       counts
+	normSquared int
+}
+
+func newTermVector(text string) termVector {
+	v := termVector{terms: terms(text)}
+	for _, n := range v.terms {
+		v.normSquared += n * n
+	}
+	return v
+}
+
+func sparseCosine(q counts, d termVector) float64 {
+	var qq, qd int
 	for t, n := range q {
 		qq += n * n
-		qd += n * d[t]
-	}
-	for _, n := range d {
-		dd += n * n
+		qd += n * d.terms[t]
 	}
 	if qd == 0 {
 		return 0
 	}
-	return float64(qd) / math.Sqrt(float64(qq)*float64(dd))
+	return float64(qd) / math.Sqrt(float64(qq)*float64(d.normSquared))
 }
 
 func cosine(q, d []float32) (float64, error) {
@@ -121,10 +131,16 @@ func (e *Engine) recall(ctx context.Context, route string, rows []row, text stri
 				partial = err
 				continue
 			}
-		case vector:
-			score = sparseCosine(query, terms(indexText(r.item)))
 		default:
-			score = coverage(query, terms(indexText(r.item)))
+			v, ok := e.lexical[r.item]
+			if !ok {
+				v = newTermVector(indexText(r.item))
+			}
+			if vector {
+				score = sparseCosine(query, v)
+			} else {
+				score = coverage(query, v.terms)
+			}
 		}
 		if score > 0 {
 			results = append(results, hit{row: r, score: score})
