@@ -263,7 +263,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	used := make(map[string]bool)
 	reported := make(map[string]bool)
 	usages := make(map[string]bool)
-	var suppressed, located bool
+	var suppressed, located, withheld bool
 	checkClaims := len(s.cfg.Products) > 0
 	compatibility := len(tools.facts) > 0 || strings.Contains(diagnosticContent(next.Original), "兼容")
 	// A general search hit is not a safe instruction while the model is
@@ -327,6 +327,16 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				if awaitingScope {
 					continue
 				}
+				// Full Git passages can contain unrelated sections, internal
+				// links and examples. Only render the checked answer for them.
+				if request.ComposeGuidance && c.item.Readable {
+					if compatibility {
+						suppressed = true
+					} else {
+						used[id], withheld = true, true
+					}
+					continue
+				}
 				if checkClaims && (reviewedClaim(c.item.Title, c.item.Excerpt) ||
 					compatibility && !operationText.MatchString(c.item.Excerpt)) {
 					suppressed = true
@@ -380,17 +390,20 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	out := output{Body: strings.Join(lines, "\n\n"), Next: &next, Snapshot: s.cfg.Snapshot, Decisions: res.Escalations, proofs: maps.Clone(tools.facts), Joint: len(reported) > 0}
 	// Consider a draft only after every ID has passed the normal publication
-	// checks. Keep the reviewed excerpts intact as a fallback.
+	// checks. Keep only individually reviewed excerpts as a fallback.
 	if request.ComposeGuidance && len(res.AnswerItems) == 1 && len(res.Escalations) == 0 && len(res.Images) == 0 &&
 		len(p.Missing) == 0 && !compatibility && !suppressed && !located && len(used) > 0 {
 		if body := tools.composePublished(ctx, p, request, res.AnswerItems[0]); body != "" {
 			out.Body, out.Composed = body, true
 		}
 	}
+	if withheld && !out.Composed && out.Body == "" {
+		out.Body = "已找到相关文档，但还无法核实具体操作步骤。请说明当前所在页面或卡住的步骤。"
+	}
 	if s.cfg.CorpID != "" && unsupportedNotice.MatchString(out.Body) {
 		return output{}, ErrUnverified
 	}
-	if next.Question == nil && len(p.Missing) == 0 && len(res.Images) == 0 && len(used) > 0 && !located && !suppressed && len(tools.facts) == 0 {
+	if next.Question == nil && len(p.Missing) == 0 && len(res.Images) == 0 && len(used) > 0 && !located && !suppressed && len(tools.facts) == 0 && (!withheld || out.Composed) {
 		next.LastGuidance = out.Body
 		next.LastComposed = out.Composed
 		next.AcceptedSeq = t.Seq

@@ -80,7 +80,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	for _, id := range item.EvidenceIDs {
 		c, ok := tools.evidence[id]
 		if !ok || c.product != first.product || c.role != first.role || c.object != first.object ||
-			c.item.ApplicableTo != first.item.ApplicableTo || c.item.ReviewStatus != "approved" || reviewedClaim(c.item.Title, c.item.Excerpt) {
+			c.item.ApplicableTo != first.item.ApplicableTo || c.item.ReviewStatus != "approved" || !c.item.Readable && reviewedClaim(c.item.Title, c.item.Excerpt) {
 			return ""
 		}
 	}

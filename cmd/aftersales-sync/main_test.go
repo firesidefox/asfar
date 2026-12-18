@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,8 +13,11 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/center"
+	"github.com/Tencent/WeKnora/internal/aftersales/publication"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/database"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -21,7 +27,7 @@ import (
 func TestSyncExistingTenant(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(root, "sources"), 0700))
-	o := options{path: filepath.Join(root, "tmp-20261217-nsag.db"), root: root, tenant: 42, kb: uuid.NewString(), template: "manual"}
+	o := options{path: filepath.Join(root, "tmp-20261217-nsag.db"), root: root, tenant: 42, kb: uuid.NewString(), template: uuid.NewString()}
 	require.NoError(t, database.RunMigrationsWithOptions("sqlite3://unused", database.MigrationOptions{SQLiteDBPath: o.path}))
 	db, err := database.OpenSQLite(o.path, &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
@@ -38,8 +44,10 @@ func TestSyncExistingTenant(t *testing.T) {
 		cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir=" + filepath.Join(root, repo+".git")}, args...)...)
 		cmd.Env = []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=", "GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.test", "GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.test"}
 		cmd.Stdin = strings.NewReader(stdin)
-		b, err := cmd.CombinedOutput()
-		require.NoError(t, err, "%s", b)
+		var diagnostics strings.Builder
+		cmd.Stderr = &diagnostics
+		b, err := cmd.Output()
+		require.NoError(t, err, "%s", diagnostics.String())
 		return strings.TrimSpace(string(b))
 	}
 	for _, repo := range []string{"knowledge", "sources/nsag"} {
@@ -62,7 +70,7 @@ func TestSyncExistingTenant(t *testing.T) {
 	current, err := product(ctx, db, o.tenant)
 	require.NoError(t, err)
 	require.Equal(t, p.Revision, current.Revision, "failed import must roll back version and KB creation together")
-	put("00_产品事实/guide.md", "查看管理页面的运行状态。")
+	put("00_产品事实/guide.md", "查看管理页面的运行状态。\n\n"+strings.Repeat("比对修改前后的代理请求头。\n\n", 220)+"最后检查回退结果。")
 	change()
 	require.NoError(t, run(ctx, o))
 	current, err = product(ctx, db, o.tenant)
@@ -80,6 +88,129 @@ func TestSyncExistingTenant(t *testing.T) {
 	again, err := product(ctx, db, o.tenant)
 	require.NoError(t, err)
 	require.Equal(t, current, again)
+	t.Run("explicit full publication follows only tracked documents", func(t *testing.T) {
+		opt := o
+		search := func(text, version string) []retrieval.Evidence {
+			t.Helper()
+			snap, err := publication.Load(ctx, db, opt.tenant, "D")
+			require.NoError(t, err)
+			hits, err := snap.Engine.Search(ctx, retrieval.Query{ProductID: p.ID, Query: text, Version: version})
+			require.NoError(t, err)
+			return hits.Evidence
+		}
+		require.Empty(t, search("运行状态", ""))
+		seedReviews(t, ctx, db, opt)
+		require.Empty(t, search("运行状态", "7.0.21.1"))
+		require.Empty(t, search("回退结果", "7.0.21.1"))
+		opt.publishFull = true
+		publish := func(changed bool, count int) {
+			t.Helper()
+			r, w, err := os.Pipe()
+			require.NoError(t, err)
+			defer r.Close()
+			original := os.Stdout
+			os.Stdout = w
+			err = run(ctx, opt)
+			os.Stdout = original
+			require.NoError(t, w.Close())
+			require.NoError(t, err)
+			var report map[string]any
+			require.NoError(t, json.NewDecoder(r).Decode(&report))
+			require.Equal(t, changed, report["publication_changed"])
+			require.EqualValues(t, count, report["published_git_documents"])
+		}
+		publish(true, 1)
+		hits := search("运行状态", "7.0.21.1")
+		require.Len(t, hits, 1)
+		require.Contains(t, hits[0].Excerpt, "查看管理页面的运行状态。")
+		require.NotEmpty(t, search("回退结果", "7.0.21.1"), "later chunks must be available too")
+		require.Empty(t, search("运行状态", ""), "expanding the Git excerpt must retain its version restriction")
+		manual := search("reviewedalpha", "")
+		require.Len(t, manual, 1)
+		require.Equal(t, "reviewedalpha", manual[0].Excerpt)
+		require.Empty(t, search("hiddenbeta", ""))
+		require.Empty(t, search("unreviewedgamma", ""))
+		publish(false, 1)
+
+		const extra = "10_现场支持/second.md"
+		put(extra, "addedtext")
+		put("20_研发工作/private.md", "excludedtext")
+		put("00_产品事实/guide.md", "revisedtext")
+		change()
+		publish(true, 2)
+		require.Empty(t, search("运行状态", "7.0.21.1"))
+		require.Len(t, search("revisedtext", "7.0.21.1"), 1)
+		require.Empty(t, search("revisedtext", ""))
+		require.Len(t, search("addedtext", ""), 1)
+		require.Empty(t, search("excludedtext", ""))
+
+		git("knowledge", "0 "+strings.Repeat("0", 40)+"\t"+extra+"\n", "update-index", "--index-info")
+		change()
+		publish(true, 1)
+		require.Empty(t, search("addedtext", ""))
+		require.Len(t, search("reviewedalpha", ""), 1)
+		// A failed publication must roll back the document update too.
+		require.NoError(t, db.Exec(`CREATE TRIGGER interrupt_publish BEFORE UPDATE ON support_publication_sets
+			BEGIN SELECT RAISE(ABORT,'forced publication failure'); END`).Error)
+		publish(false, 1)
+		put("00_产品事实/guide.md", "replacementtext")
+		change()
+		require.ErrorContains(t, run(ctx, opt), "forced publication failure")
+		require.Len(t, search("revisedtext", "7.0.21.1"), 1)
+		require.Empty(t, search("replacementtext", "7.0.21.1"))
+		require.NoError(t, db.Exec("DROP TRIGGER interrupt_publish").Error)
+		require.NoError(t, run(ctx, o), "without the flag the updated text must wait for review")
+		require.Empty(t, search("replacementtext", "7.0.21.1"))
+		publish(true, 1)
+		require.Len(t, search("replacementtext", "7.0.21.1"), 1)
+		require.Empty(t, search("replacementtext", ""))
+	})
 	o.kb = p.Resources[0].Ref
-	require.ErrorContains(t, o.bind(db, &p), "非 Git")
+	o.publishFull = true
+	require.ErrorContains(t, run(ctx, o), "非 Git")
+}
+
+// Seed an existing Git excerpt, a manual excerpt and a pending manual document
+// in the same binding through the normal review workflow.
+func seedReviews(t *testing.T, ctx context.Context, db *gorm.DB, o options) {
+	t.Helper()
+	for id, text := range map[string]string{"manual": "reviewedalpha hiddenbeta", "pending": "unreviewedgamma"} {
+		require.NoError(t, db.Create(&types.Knowledge{ID: id, TenantID: o.tenant, KnowledgeBaseID: o.kb, FileName: id, ParseStatus: "completed", EnableStatus: "enabled"}).Error)
+		require.NoError(t, db.Create(&types.Chunk{ID: id, TenantID: o.tenant, KnowledgeBaseID: o.kb, KnowledgeID: id, Content: text, ChunkType: "text", IndexStatus: "ready"}).Error)
+	}
+	r := gin.New()
+	publication.Register(r.Group("/products"), db)
+	req := map[string]any{"kb_id": o.kb, "purpose": "answer"}
+	call := func(method string) []byte {
+		t.Helper()
+		b, err := json.Marshal(req)
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		request := httptest.NewRequestWithContext(ctx, method, "/products/nsag/review", bytes.NewReader(b))
+		request.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, request)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		return w.Body.Bytes()
+	}
+	var result struct {
+		Data struct {
+			Revision    int64
+			Fingerprint string
+			Items       []struct{ ID, Content string }
+		}
+	}
+	require.NoError(t, json.Unmarshal(call("POST"), &result))
+	var guide string
+	for _, item := range result.Data.Items {
+		if strings.Contains(item.Content, "查看管理页面") {
+			guide = item.ID
+		}
+	}
+	require.NotEmpty(t, guide)
+	req["revision"], req["fingerprint"] = result.Data.Revision, result.Data.Fingerprint
+	req["items"] = []map[string]any{
+		{"id": guide, "scope": map[string]any{"series": []string{"7.x"}}, "excerpt": "查看管理页面"},
+		{"id": "document:manual", "scope": map[string]bool{"all": true}, "excerpt": "reviewedalpha"},
+	}
+	call("PUT")
 }

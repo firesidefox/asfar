@@ -45,6 +45,14 @@ func (tools *turnTools) browse(ctx context.Context, req mcp.CallToolRequest) (*m
 		if id == "" {
 			return mcp.NewToolResultError("缺少文档引用"), nil
 		}
+		if engine.Group() != "B" {
+			tools.mu.Lock()
+			ok := tools.documents[documentGrant(q, id)]
+			tools.mu.Unlock()
+			if ok {
+				return tools.readGitDocument(ctx, q, id, req.GetInt("start", 1))
+			}
+		}
 		grant.Page, grant.Doc = req.GetString("source_ref", ""), id
 		if tools.service.cfg.Handbook != nil && engine.Group() != "B" && grant.Page == "" && strings.HasPrefix(id, "manual:") {
 			sections, ok := tools.readManual(q, id, req.GetString("direction", "next"))

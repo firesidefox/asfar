@@ -52,6 +52,23 @@ func TestSDKPublishedGuidanceExamplePreservesCopyableBlocks(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestSDKPublishedGuidanceAllowsOmittedEmptyDecisionsOnly(t *testing.T) {
+	rt, err := codex.New(fixture(t))
+	require.NoError(t, err)
+	result, err := rt.Run(t.Context(), codex.Input{Prompt: "guidance-only", ComposeGuidance: true})
+	require.NoError(t, err)
+	require.NotNil(t, result.Escalations)
+	require.Empty(t, result.Escalations)
+	for _, in := range []codex.Input{
+		{Prompt: "guidance-only"},
+		{Prompt: "null-decisions", ComposeGuidance: true},
+		{Prompt: "bad-escalation", ComposeGuidance: true},
+	} {
+		_, err = rt.Run(t.Context(), in)
+		require.ErrorIs(t, err, codex.ErrResult)
+	}
+}
+
 func TestSDKCommitsOnlyFinalClarification(t *testing.T) {
 	rt, err := codex.New(fixture(t))
 	require.NoError(t, err)

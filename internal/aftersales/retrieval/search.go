@@ -264,6 +264,10 @@ func (e *Engine) reference(q Query, h hit, full bool) Evidence {
 	switch i.Kind {
 	case "document":
 		out.DocumentID = cmp.Or(i.DocumentID, i.ID)
+		out.Readable = i.GitPath != "" && e.group != "B" && q.Purpose == "answer"
+		if out.Readable {
+			out.MatchStart = i.GitPart
+		}
 	case "faq":
 		out.PublicationRef = fingerprint
 		out.ContentHash = fingerprint

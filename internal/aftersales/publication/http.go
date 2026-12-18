@@ -51,6 +51,11 @@ func Load(ctx context.Context, db *gorm.DB, tenant uint64, group string) (Snapsh
 				if err != nil {
 					return err
 				}
+				if p.ID == "nsag" && r.Kind == "document" && r.Purpose == "answer" {
+					if err := s.attachOriginals(tx, tenant); err != nil {
+						return err
+					}
+				}
 				product.Bindings = append(product.Bindings, s.binding)
 			}
 			index = append(index, product)

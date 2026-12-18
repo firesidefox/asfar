@@ -1,0 +1,44 @@
+package publication_test
+
+import (
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/publication"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+func TestGitDocumentOnlyReassemblesFullApprovedText(t *testing.T) {
+	db, call := reviewAPI(t)
+	require.NoError(t, db.Exec("CREATE TABLE IF NOT EXISTS support_git_documents(tenant_id integer,kb_id text,path text,knowledge_id text)").Error)
+	require.NoError(t, db.Exec("INSERT INTO support_git_documents(tenant_id,kb_id,path,knowledge_id) VALUES (1,'git','console/menu.md','doc')").Error)
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "git", TenantID: 1, Name: "Git", Type: "document"}).Error)
+	require.NoError(t, db.Create(&types.Knowledge{ID: "doc", FileName: "菜单.md", TenantID: 1, KnowledgeBaseID: "git", ParseStatus: "completed", EnableStatus: "enabled"}).Error)
+	for i, c := range []types.Chunk{
+		{ID: "a", Content: "自定义字段，保存。", StartAt: 0, EndAt: 9},
+		{ID: "b", Content: "附加表头\n保存。发布节点。", StartAt: 6, EndAt: 14},
+	} {
+		c.TenantID, c.KnowledgeID, c.KnowledgeBaseID, c.IndexStatus, c.ChunkType, c.ChunkIndex = 1, "doc", "git", "ready", "text", i
+		require.NoError(t, db.Create(&c).Error)
+	}
+	scope := map[string]bool{"all": true}
+	call("POST", "", map[string]any{"code": "NSAG", "name": "网关", "enabled": true, "resources": []map[string]any{{"kind": "document", "ref": "git", "scope": scope}}}, 200)
+	for _, excerpt := range []string{"自定义字段", ""} {
+		req := map[string]any{"kb_id": "git", "purpose": "answer"}
+		r := call("POST", "/nsag/review", req, 200)
+		req["revision"], req["fingerprint"], req["items"] = r["revision"], r["fingerprint"], []any{map[string]any{"id": "document:doc", "excerpt": excerpt, "scope": scope}}
+		call("PUT", "/nsag/review", req, 200)
+		snap, err := publication.Load(t.Context(), db, 1, "D")
+		require.NoError(t, err)
+		page, err := snap.Engine.ReadGitDocument(t.Context(), retrieval.Query{ProductID: "nsag", Purpose: "answer"}, "doc", 1)
+		if excerpt != "" {
+			require.Error(t, err)
+			continue
+		}
+		require.NoError(t, err)
+		require.Len(t, page.Passages, 2)
+		require.Equal(t, 2, page.Passages[1].MatchStart)
+		require.Equal(t, "自定义字段，保存。发布节点。", page.Passages[0].Excerpt+page.Passages[1].Excerpt)
+	}
+}

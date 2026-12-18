@@ -152,12 +152,51 @@ func (s source) fingerprint(db *gorm.DB) (string, error) {
 		Order("chunk_index, id").Find(&parts).Error; err != nil {
 		return "", err
 	}
+	if s.Fingerprint != "" && hasGeneratedSummary(doc, parts) {
+		// write imports without a summary and stamps both times from the same
+		// clock read. Reconstruct only that state in memory. The complete hash
+		// (including ProcessedAt, metadata and every text chunk) must still
+		// match the original import, even for pre-existing fingerprints.
+		doc.Description, doc.Profile, doc.SummaryStatus = "", nil, types.SummaryStatusNone
+		doc.UpdatedAt = *doc.ProcessedAt
+		parts = parts[:len(parts)-1]
+	}
+	// SourceContent is excluded from the JSON hash. Git imports always
+	// store exactly the indexed text in this immutable parser field.
+	for i := range parts {
+		if parts[i].ChunkType != types.ChunkTypeText || parts[i].SourceContent != parts[i].Content {
+			return "", fmt.Errorf("%w (%s)", ErrConflict, s.KnowledgeID)
+		}
+	}
 	// A native chunk edit can leave the manual document metadata unchanged.
 	h := sha256.New()
 	if err := json.NewEncoder(h).Encode([]any{doc, parts}); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// Only the completed, unedited sidecar produced by the native summary
+// generator can be separated from the imported document. Fail closed if
+// its structure or buildSummaryChunkContent format changes.
+func hasGeneratedSummary(doc types.Knowledge, parts []types.Chunk) bool {
+	body := strings.TrimSpace(doc.Description)
+	if len(parts) < 2 || doc.ProcessedAt == nil || doc.SummaryStatus != types.SummaryStatusCompleted || body == "" {
+		return false
+	}
+	last := parts[len(parts)-1]
+	if last.ChunkType != types.ChunkTypeSummary || last.ParentChunkID != parts[0].ID ||
+		last.ChunkIndex != parts[len(parts)-2].ChunkIndex+1 || last.CreatedAt.Before(doc.UpdatedAt) ||
+		!last.IsEnabled || last.ContentRevision != 0 || last.LastEditorID != "" || last.SourceContent != "" ||
+		last.StartAt != 0 || last.EndAt != 0 || last.PreChunkID != "" || last.NextChunkID != "" || len(last.Metadata) != 0 {
+		return false
+	}
+	if doc.Profile != nil {
+		if gist := strings.TrimSpace(doc.Profile.Gist); gist != "" && !strings.EqualFold(gist, body) {
+			body = gist + "\n\n" + body
+		}
+	}
+	return last.Content == "# Summary\n"+body
 }
 
 func (s source) clear(ctx context.Context, db *gorm.DB, index interfaces.RetrieveEngineRepository) error {
@@ -184,13 +223,17 @@ func (s source) write(ctx context.Context, db *gorm.DB, index interfaces.Retriev
 		FileType: strings.TrimPrefix(path.Ext(s.Path), "."), FileSize: int64(len(raw)), FileHash: fmt.Sprintf("%x", sha256.Sum256(raw)),
 		Source: types.KnowledgeTypeManual, Channel: types.ChannelAPI, Metadata: meta, CustomMetadata: origin,
 		ParseStatus: types.ParseStatusCompleted, EnableStatus: "enabled", ProcessedAt: &now, UpdatedAt: now,
+		SummaryStatus: types.SummaryStatusNone,
 	}
 	if s.Version == 1 {
 		if err := db.Create(&doc).Error; err != nil {
 			return err
 		}
 	} else if err := db.Model(&types.Knowledge{}).Where("tenant_id=? AND knowledge_base_id=? AND id=?", s.TenantID, s.KBID, s.KnowledgeID).
-		Select("file_size", "file_hash", "metadata", "custom_metadata", "processed_at", "updated_at").Updates(&doc).Error; err != nil {
+		// Clear the superseded summary and preserve the same timestamp for
+		// both columns instead of letting GORM assign a new updated_at.
+		Select("file_size", "file_hash", "metadata", "custom_metadata", "processed_at", "updated_at",
+			"description", "profile", "summary_status").UpdateColumns(&doc).Error; err != nil {
 		return err
 	}
 	cfg := chunker.DefaultConfig()

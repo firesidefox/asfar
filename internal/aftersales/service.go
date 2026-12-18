@@ -92,6 +92,7 @@ type Service struct {
 	cfg           Config
 	instance      string
 	publicationID string
+	publications  *publication.Cache
 	active        sync.Map
 }
 
@@ -163,7 +164,7 @@ func New(c Config) (*Service, error) {
 	if c.Timeout <= 0 {
 		c.Timeout = 2 * time.Minute
 	}
-	return &Service{cfg: c, instance: uuid.NewString()}, nil
+	return &Service{cfg: c, instance: uuid.NewString(), publications: &publication.Cache{}}, nil
 }
 
 type session struct {
@@ -270,7 +271,7 @@ func (s *Service) executionView(ctx context.Context) (*Service, error) {
 	if s.cfg.ProductDB == nil {
 		return s, nil
 	}
-	bundle, err := publication.Load(ctx, s.cfg.ProductDB, s.cfg.Binding.TenantID, s.cfg.TrialGroup)
+	bundle, err := s.publications.Load(ctx, s.cfg.ProductDB, s.cfg.Binding.TenantID, s.cfg.TrialGroup)
 	if err != nil {
 		return nil, err
 	}
@@ -288,14 +289,14 @@ func (s *Service) executionView(ctx context.Context) (*Service, error) {
 	}
 	c.Products, c.Knowledge = bundle.Products, bundle.Engine
 	c.Snapshot += "/" + bundle.ID
-	return &Service{cfg: c, instance: s.instance, publicationID: bundle.ID}, nil
+	return &Service{cfg: c, instance: s.instance, publicationID: bundle.ID, publications: s.publications}, nil
 }
 
 func (s *Service) publicationCurrent(ctx context.Context) bool {
 	if s.cfg.ProductDB == nil {
 		return true
 	}
-	bundle, err := publication.Load(ctx, s.cfg.ProductDB, s.cfg.Binding.TenantID, s.cfg.TrialGroup)
+	bundle, err := s.publications.Load(ctx, s.cfg.ProductDB, s.cfg.Binding.TenantID, s.cfg.TrialGroup)
 	return err == nil && s.publicationID != "" && bundle.ID == s.publicationID
 }
 

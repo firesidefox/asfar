@@ -41,9 +41,9 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 	add("wiki_read_page", "展开已审核专题和原文引用。", version, mcp.WithString("page_ref", mcp.Required()))
 	readDesc := "读取范围内的原文。B 组请传本轮已读专题的 source_ref。"
 	if tools.service.cfg.ComposeGuidance {
-		readDesc = "按已展开的 Wiki 专题核对原文。检索结果的 excerpt 已是本轮可引用的完整摘录，不能用此工具续读或扩展。"
+		readDesc = "读本轮 evidence 或 leads 中 readable=true 的 Git 文档或 related_documents 关联原文。传 product_id 和 document_id。start 默认 1，长文可用 match_start 定位，关联章节传其 start，续读传 next_start 为 start。引用 passages 中实际支撑答复的 evidence_id。Wiki 原文另传已读专题 source_ref。"
 	}
-	readOpts := []mcp.ToolOption{version, mcp.WithString("document_id", mcp.Required()), mcp.WithString("source_ref")}
+	readOpts := []mcp.ToolOption{version, mcp.WithString("document_id", mcp.Required()), mcp.WithString("source_ref"), mcp.WithNumber("start")}
 	if tools.service.cfg.Handbook != nil {
 		readDesc += "手册需续读时用本轮返回的 manual: 开头的 document_id，direction 选 previous 查上文或 next 查下文，不传 source_ref。只引用返回的 evidence_id。"
 		readOpts = append(readOpts, mcp.WithString("direction", mcp.Enum("previous", "next")))

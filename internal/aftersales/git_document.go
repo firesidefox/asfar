@@ -1,0 +1,99 @@
+package aftersales
+
+import (
+	"context"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/google/uuid"
+	"github.com/mark3labs/mcp-go/mcp"
+)
+
+// Keep the best hit for each readable document. Titles beyond the excerpt
+// budget are still navigable, but do not authorize citations until read.
+func compactGitHits(result *retrieval.Result) {
+	seen := map[string]bool{}
+	remaining := 8 << 10
+	evidence := result.Evidence[:0]
+	links := make([]retrieval.Evidence, 0, len(result.Leads))
+	for i, hits := range [][]retrieval.Evidence{result.Evidence, result.Leads} {
+		for _, e := range hits {
+			if e.Readable {
+				if seen[e.DocumentID] {
+					continue
+				}
+				seen[e.DocumentID] = true
+				remaining -= len(e.Excerpt)
+			}
+			if i == 1 || e.Readable && remaining < 0 {
+				e.Excerpt = ""
+				links = append(links, e)
+			} else {
+				evidence = append(evidence, e)
+			}
+		}
+	}
+	result.Evidence, result.Leads = evidence, links
+}
+
+func documentGrant(q retrieval.Query, id string) wikiGrant {
+	return wikiGrant{Product: q.ProductID, Role: q.VersionRole, Version: q.Version, Object: q.ObjectRef, Doc: id}
+}
+
+// Caller holds tools.mu. Document handles are navigation only; a page read
+// still checks the binding and returns fresh, turn-local citation IDs.
+func (tools *turnTools) allowDocument(q retrieval.Query, id string) {
+	if tools.documents == nil {
+		tools.documents = make(map[wikiGrant]bool)
+	}
+	tools.documents[documentGrant(q, id)] = true
+}
+
+func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence) {
+	if tools.evidenceRefs == nil {
+		tools.evidenceRefs = make(map[string]string)
+	}
+	// The original passage may exclude overlapping lines from the search excerpt.
+	// Keep the two grants independent even if they came from the same chunk.
+	key := e.ID + "\x00" + e.Excerpt
+	if tools.evidenceRefs[key] == "" {
+		tools.evidenceRefs[key] = uuid.NewString()
+	}
+	e.ID = tools.evidenceRefs[key]
+	e.Excerpt = privacy.Text(e.Excerpt)
+	e.Title = privacy.Text(e.Title)
+	if e.Readable {
+		tools.allowDocument(q, e.DocumentID)
+	}
+	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef}
+}
+
+func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, id string, start int) (*mcp.CallToolResult, error) {
+	page, err := tools.service.cfg.Knowledge.ReadGitDocument(ctx, q, id, start)
+	if err != nil {
+		return mcp.NewToolResultError("当前版本或分页没有可读原文"), nil
+	}
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	type passage struct {
+		ID   string `json:"evidence_id"`
+		Text string `json:"text"`
+	}
+	res := struct {
+		Title    string                      `json:"title"`
+		ID       string                      `json:"document_id"`
+		Passages []passage                   `json:"passages"`
+		Next     int                         `json:"next_start,omitempty"`
+		Related  []retrieval.RelatedDocument `json:"related_documents,omitempty"`
+	}{Title: privacy.Text(page.Title), ID: id, Next: page.Next, Related: page.Related}
+	for _, e := range page.Passages {
+		tools.retainEvidence(q, &e)
+		res.Passages = append(res.Passages, passage{ID: e.ID, Text: e.Excerpt})
+	}
+	for i := range res.Related {
+		link := &res.Related[i]
+		link.Title, link.Anchor = privacy.Text(link.Title), privacy.Text(link.Anchor)
+		tools.allowDocument(q, link.DocumentID)
+	}
+	return toolJSON(res)
+}

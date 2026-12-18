@@ -1,0 +1,117 @@
+package publication_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/publication"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+func TestCacheRevalidatesLivePublicationInputs(t *testing.T) {
+	db, call := reviewAPI(t)
+	ctx := t.Context()
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "manual", TenantID: 1, Name: "Manual", Type: "document"}).Error)
+	require.NoError(t, db.Create(&types.Knowledge{ID: "doc", FileName: "手册", TenantID: 1, KnowledgeBaseID: "manual", ParseStatus: "completed", EnableStatus: "enabled"}).Error)
+	chunk := types.Chunk{ID: "c", TenantID: 1, KnowledgeBaseID: "manual", KnowledgeID: "doc", Content: "打开诊断日志", ChunkType: "text", IndexStatus: "ready"}
+	require.NoError(t, db.Create(&chunk).Error)
+	scope := map[string]bool{"all": true}
+	product := call("POST", "", map[string]any{"code": "EDGE", "name": "网关", "enabled": true,
+		"resources": []map[string]any{{"kind": "document", "ref": "manual", "scope": scope}}}, 200)
+	approve := func(yes bool) {
+		in := map[string]any{"kb_id": "manual", "purpose": "answer"}
+		review := call("POST", "/edge/review", in, 200)
+		in["revision"], in["fingerprint"], in["items"] = review["revision"], review["fingerprint"], []any{}
+		if yes {
+			in["items"] = []any{map[string]any{"id": "document:doc", "scope": scope}}
+		}
+		call("PUT", "/edge/review", in, 200)
+	}
+	var cache publication.Cache
+	check := func(want int) publication.Snapshot {
+		s, err := cache.Load(ctx, db, 1, "D")
+		require.NoError(t, err)
+		fresh, err := publication.Load(ctx, db, 1, "D")
+		require.NoError(t, err)
+		require.Equal(t, fresh.ID, s.ID)
+		got, err := s.Engine.Search(ctx, retrieval.Query{ProductID: "edge", Query: "诊断日志"})
+		require.NoError(t, err)
+		require.Len(t, got.Evidence, want)
+		return s
+	}
+	check(0)
+	approve(true)
+	first := check(1)
+	first.Products[0].Name = "局部修改"
+	second := check(1)
+	require.Same(t, first.Engine, second.Engine)
+	require.Equal(t, "网关", second.Products[0].Name)
+	// Edits may leave content_revision and timestamps unchanged.
+	require.NoError(t, db.Model(&chunk).UpdateColumn("content", "新的诊断日志").Error)
+	check(0)
+	approve(true)
+	check(1)
+	require.NoError(t, db.Model(&chunk).UpdateColumn("index_status", "pending").Error)
+	check(0)
+	require.NoError(t, db.Model(&chunk).UpdateColumn("index_status", "ready").Error)
+	before := check(1)
+	approve(false)
+	check(0)
+	product["name"] = "修改后"
+	call("PUT", "/edge", product, 200)
+	after := check(0)
+	require.NotEqual(t, before.Products[0].Revision, after.Products[0].Revision)
+	require.Equal(t, "修改后", after.Products[0].Name)
+
+	other, err := cache.Load(ctx, db, 2, "D")
+	require.NoError(t, err)
+	require.Empty(t, other.Products)
+	require.NotSame(t, after.Engine, other.Engine)
+	_, err = cache.Load(context.WithValue(ctx, types.TenantIDContextKey, uint64(2)), db, 1, "D")
+	require.Error(t, err)
+	alternate, err := cache.Load(ctx, db, 1, "B")
+	require.NoError(t, err)
+	require.Equal(t, "B", alternate.Engine.Group())
+	require.NotSame(t, after.Engine, alternate.Engine)
+
+	// A failed rebuild must not return a previous successful publication.
+	require.NoError(t, db.Exec("UPDATE support_publication_sets SET body='{' WHERE tenant_id=1").Error)
+	invalid, err := cache.Load(ctx, db, 1, "B")
+	require.Error(t, err)
+	require.Nil(t, invalid.Engine)
+}
+
+func TestCacheRechecksGitPathAndChunkLayout(t *testing.T) {
+	db, call := reviewAPI(t)
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "git", TenantID: 1, Name: "Git", Type: "document"}).Error)
+	require.NoError(t, db.Create(&types.Knowledge{ID: "doc", FileName: "说明.md", TenantID: 1, KnowledgeBaseID: "git", ParseStatus: "completed", EnableStatus: "enabled"}).Error)
+	require.NoError(t, db.Create(&types.Chunk{ID: "part", TenantID: 1, KnowledgeBaseID: "git", KnowledgeID: "doc",
+		Content: "说明", EndAt: 2, ChunkType: "text", IndexStatus: "ready"}).Error)
+	call("POST", "", map[string]any{"code": "EDGE", "name": "网关", "enabled": true, "resources": []map[string]any{
+		{"kind": "document", "ref": "git", "scope": map[string]bool{"all": true}},
+	}}, 200)
+	var cache publication.Cache
+	load := func() *retrieval.Engine {
+		s, err := cache.Load(t.Context(), db, 1, "D")
+		require.NoError(t, err)
+		return s.Engine
+	}
+	prior := load()
+	for _, sql := range []string{
+		"CREATE TABLE support_git_documents(tenant_id integer,kb_id text,path text,knowledge_id text)",
+		"INSERT INTO support_git_documents VALUES (1,'git','docs/one.md','doc')",
+		"UPDATE support_git_documents SET path='docs/two.md'",
+		"UPDATE chunks SET start_at=1 WHERE id='part'",
+		"UPDATE chunks SET end_at=3 WHERE id='part'",
+		"UPDATE chunks SET chunk_index=1 WHERE id='part'",
+		"UPDATE chunks SET metadata=CAST('{}' AS BLOB) WHERE id='part'",
+	} {
+		require.NoError(t, db.Exec(sql).Error)
+		next := load()
+		require.NotSame(t, prior, next, sql)
+		require.Same(t, next, load())
+		prior = next
+	}
+}

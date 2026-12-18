@@ -1,0 +1,159 @@
+package retrieval
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/url"
+	"path"
+	"strings"
+	"unicode"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
+)
+
+type RelatedDocument struct {
+	DocumentID string `json:"document_id"`
+	Title      string `json:"title"`
+	Anchor     string `json:"anchor,omitempty"`
+	Start      int    `json:"start,omitempty"`
+}
+type DocumentPage struct {
+	Title    string
+	Passages []Evidence
+	Related  []RelatedDocument
+	Next     int
+}
+
+// ReadGitDocument resolves only full publications in the original binding.
+// A link never grants a version, another knowledge base, or filesystem access.
+func (e *Engine) ReadGitDocument(ctx context.Context, q Query, id string, start int) (DocumentPage, error) {
+	unavailable := errors.New("document not available")
+	if id == "" || start < 1 || e.group == "B" || q.Purpose != "answer" {
+		return DocumentPage{}, unavailable
+	}
+	p, err := e.product(q.ProductID)
+	if err != nil {
+		return DocumentPage{}, err
+	}
+	for i := range p.Bindings {
+		if err := ctx.Err(); err != nil {
+			return DocumentPage{}, err
+		}
+		b := &p.Bindings[i]
+		allowed := b.allowedItems(q)
+		if len(allowed) == 0 {
+			continue
+		}
+		var parts []*Item
+		byPath := map[string][]*Item{}
+		for j := range b.Items {
+			doc := allowed[b.Items[j].ID]
+			if doc == nil || doc.GitPath == "" || doc.Kind != "document" {
+				continue
+			}
+			byPath[doc.GitPath] = append(byPath[doc.GitPath], doc)
+			if doc.DocumentID == id {
+				parts = append(parts, doc)
+			}
+		}
+		if len(parts) < start {
+			continue
+		}
+		page := DocumentPage{Title: parts[0].Title}
+		var body strings.Builder
+		size := 0
+		for j, doc := range parts {
+			body.WriteString(doc.Original)
+			if j < start-1 || page.Next != 0 {
+				continue
+			}
+			if size > 0 && size+len(doc.Original) > 15000 {
+				page.Next = j + 1
+				continue
+			}
+			ev := e.reference(q, hit{row: row{binding: b, item: doc, source: doc}}, true)
+			ev.Excerpt = doc.Original
+			page.Passages = append(page.Passages, ev)
+			size += len(doc.Original)
+		}
+		page.Related = linkedDocuments(parts[0], []byte(body.String()), byPath)
+		return page, nil
+	}
+	return DocumentPage{}, unavailable
+}
+
+func linkedDocuments(source *Item, body []byte, byPath map[string][]*Item) []RelatedDocument {
+	var related []RelatedDocument
+	root := goldmark.DefaultParser().Parse(text.NewReader(body))
+	seen := map[string]bool{source.DocumentID: true}
+	_ = ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		link, ok := n.(*ast.Link)
+		if !ok || !entering {
+			return ast.WalkContinue, nil
+		}
+		u, err := url.Parse(string(link.Destination))
+		if err != nil || u.IsAbs() || u.Host != "" || u.User != nil || u.Path == "" || path.IsAbs(u.Path) || strings.Contains(u.Path, "\\") || u.RawQuery != "" {
+			return ast.WalkContinue, nil
+		}
+		dest := path.Join(path.Dir(source.GitPath), u.Path)
+		target := byPath[dest]
+		if len(target) > 0 && !seen[target[0].DocumentID] && !strings.HasPrefix(dest, "../") {
+			doc := target[0]
+			related = append(related, RelatedDocument{
+				DocumentID: doc.DocumentID, Title: doc.Title, Anchor: u.Fragment, Start: anchorStart(target, u.Fragment),
+			})
+			seen[doc.DocumentID] = true
+		}
+		return ast.WalkContinue, nil
+	})
+	return related
+}
+
+// Match headings in the reconstructed Markdown, not in overlapping search
+// excerpts. Goldmark offsets and len(Original) both count bytes.
+func anchorStart(parts []*Item, fragment string) int {
+	if fragment == "" {
+		return 0
+	}
+	var body bytes.Buffer
+	for _, part := range parts {
+		body.WriteString(part.Original)
+	}
+	src := body.Bytes()
+	root := goldmark.DefaultParser().Parse(text.NewReader(src))
+	start := 0
+	_ = ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		h, ok := n.(*ast.Heading)
+		if !ok || !entering || h.Lines().Len() == 0 || !strings.EqualFold(headingSlug(h.Lines().Value(src)), fragment) {
+			return ast.WalkContinue, nil
+		}
+		// Lines starts after the heading marker. Include it even if a chunk
+		// boundary falls between the marker and the first word.
+		offset := bytes.LastIndexByte(src[:h.Lines().At(0).Start], '\n') + 1
+		for i, part := range parts {
+			if offset < len(part.Original) {
+				start = i + 1
+				break
+			}
+			offset -= len(part.Original)
+		}
+		return ast.WalkStop, nil
+	})
+	return start
+}
+
+func headingSlug(title []byte) string {
+	clean := strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsLetter(r), unicode.IsNumber(r), r == '_':
+			return unicode.ToLower(r)
+		case unicode.IsSpace(r), r == '-':
+			return ' '
+		}
+		return -1
+	}, string(title))
+	return strings.Join(strings.Fields(clean), "-")
+}

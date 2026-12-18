@@ -34,6 +34,7 @@ export class Codex {
           : {kind: "clarify", field: "product", question: "请补充产品名称。"}
         const prompt = input[0].text
         if (prompt === "published-guidance") {
+          assert.ok(this.options.config.tool_output_token_limit >= 12000)
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
           const example = policy.split("\n").find(line => line.startsWith("格式示意 "))
           const item = JSON.parse(example.slice(example.indexOf("{"), example.lastIndexOf("}") + 1)).answer_items[0]
@@ -41,6 +42,10 @@ export class Codex {
           assert.match(item.text, /^\*\*.*\*\*/)
           assert.match(item.text, /\n\n```\n[^\n]+\n```\n\n/)
           assert.doesNotMatch(policy, /text":"核查操作步骤/)
+          assert.doesNotMatch(policy, /不要用 read_document 重读/)
+          for (const field of ["readable", "read_document", "related_documents", "next_start", "passages"]) {
+            assert.ok(policy.includes(field), field)
+          }
         }
         const providers = {
           "check-tencent": ["Tencent_Cloud_Token_Plan", "hy4", "Token_Plan_API_KEY", "https://tokenhub.tencentmaas.com/plan/v3"],
@@ -111,6 +116,8 @@ export class Codex {
           ])
         }
         const canned = {
+          "guidance-only": {answer_items: [{kind:"guidance", text:"核对节点接收。", evidence_ids:["p"]}]},
+          "null-decisions": {answer_items: [{kind:"guidance", text:"核对节点接收。", evidence_ids:["p"]}], escalations:null},
           "rogue-fact": {answer_items: [answer], escalations: [], facts: [{result: "verified"}]},
           "incomplete-option": {answer_items: [{...answer, options: [{label:"第二台", image_no:2}]}], escalations: []},
           "empty": {answer_items: [], escalations: []},

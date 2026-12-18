@@ -26,6 +26,7 @@ type turnTools struct {
 	renew         bool
 	imageText     map[string]string
 	wiki          map[wikiGrant]bool
+	documents     map[wikiGrant]bool
 	site          business.Observations
 	answers       []string
 	previousUsage string
@@ -198,23 +199,17 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		if err != nil || s.current(ctx, tools.turn) != nil {
 			return mcp.NewToolResultError("产品或资料不可用"), nil
 		}
+		if s.cfg.ComposeGuidance {
+			compactGitHits(&result)
+		}
 		tools.mu.Lock()
 		defer tools.mu.Unlock()
 		images := map[string][]string{}
 		// The retrieval ID includes product, object, version, scope and
 		// passage revision. Give repeated hits one opaque ID within this turn.
-		if tools.evidenceRefs == nil {
-			tools.evidenceRefs = make(map[string]string)
-		}
 		for i := range result.Evidence {
 			e := &result.Evidence[i]
-			if tools.evidenceRefs[e.ID] == "" {
-				tools.evidenceRefs[e.ID] = uuid.NewString()
-			}
-			e.ID = tools.evidenceRefs[e.ID]
-			e.Excerpt = privacy.Text(e.Excerpt)
-			e.Title = privacy.Text(e.Title)
-			tools.evidence[e.ID] = citation{product: product, item: *e, role: q.VersionRole, object: q.ObjectRef}
+			tools.retainEvidence(q, e)
 			for _, im := range s.cfg.ReplyImages {
 				if im.matches(tools.evidence[e.ID], s.cfg.Clock()) {
 					images[e.ID] = append(images[e.ID], im.ID)
@@ -222,6 +217,9 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			}
 		}
 		for i := range result.Leads {
+			if result.Leads[i].Readable {
+				tools.allowDocument(q, result.Leads[i].DocumentID)
+			}
 			result.Leads[i].Title = privacy.Text(result.Leads[i].Title)
 		}
 		return toolJSON(struct {

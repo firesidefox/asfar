@@ -64,9 +64,14 @@ type WikiPassage struct {
 // Title is the standard question, Content the approved answer, and an empty
 // negative list must be explicit. A nil list means the metadata was not read.
 type Item struct {
-	ID         string        `json:"id"`
-	Kind       string        `json:"kind,omitempty"` // document (default), wiki, faq
-	DocumentID string        `json:"document_id,omitempty"`
+	ID         string `json:"id"`
+	Kind       string `json:"kind,omitempty"` // document (default), wiki, faq
+	DocumentID string `json:"document_id,omitempty"`
+	// Only a full Git publication provides these. Original omits overlapping
+	// context and table headers inserted by the chunker.
+	GitPath    string        `json:"git_path,omitempty"`
+	GitPart    int           `json:"git_part,omitempty"`
+	Original   string        `json:"original,omitempty"`
 	Title      string        `json:"title"`
 	Content    string        `json:"content"`
 	Revision   string        `json:"revision"`
@@ -101,6 +106,8 @@ type Evidence struct {
 	Title          string   `json:"title"`
 	Excerpt        string   `json:"excerpt,omitempty"`
 	DocumentID     string   `json:"document_id,omitempty"`
+	Readable       bool     `json:"readable,omitempty"`
+	MatchStart     int      `json:"match_start,omitempty"`
 	SourceRef      string   `json:"source_ref"`
 	SourceRevision string   `json:"source_revision"`
 	ApplicableTo   string   `json:"applicable_to"`

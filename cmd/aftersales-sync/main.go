@@ -35,6 +35,7 @@ const indexPath = ".agents/skills/nsag-version-capability-verification/reference
 type options struct {
 	path, root, kb, template string
 	tenant                   uint64
+	publishFull              bool
 }
 
 func main() {
@@ -45,6 +46,7 @@ func main() {
 	flag.Uint64Var(&o.tenant, "tenant", 0, "NSAG tenant ID")
 	flag.StringVar(&o.kb, "kb", "", "Dedicated Git document knowledge base UUID")
 	flag.StringVar(&o.template, "create-from", "", "First run only: bound NSAG document KB to copy storage and model settings from")
+	flag.BoolVar(&o.publishFull, "publish-full", false, "Publish all tracked NSAG Git documents for answers, including previously excerpt-only documents")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
@@ -104,6 +106,7 @@ func run(ctx context.Context, o options) error {
 		return err
 	}
 	var docs gitknowledge.Report
+	var publicationChanged bool
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		current, err := product(ctx, tx, o.tenant)
 		if err != nil {
@@ -124,6 +127,15 @@ func run(ctx context.Context, o options) error {
 				return fmt.Errorf("保存产品版本: %w", err)
 			}
 		}
+		// Sync removes tracking rows for deleted paths. Remember their IDs
+		// first so withdrawals never affect unrelated manual approvals.
+		var priorIDs []string
+		if o.publishFull && o.template == "" {
+			if err := tx.Table("support_git_documents").Where("tenant_id=? AND kb_id=?", o.tenant, o.kb).
+				Pluck("knowledge_id", &priorIDs).Error; err != nil {
+				return err
+			}
+		}
 		docs, err = gitknowledge.Sync(ctx, tx, o.kb, repo, sha)
 		if err != nil {
 			return fmt.Errorf("写入知识库: %w", err)
@@ -131,16 +143,27 @@ func run(ctx context.Context, o options) error {
 		if len(docs.Paths) == 0 {
 			return errors.New("Git 目录没有可导入的文档，拒绝清空知识库")
 		}
+		if o.publishFull {
+			publicationChanged, err = publication.PublishGitDocuments(ctx, tx, p.ID, o.kb, priorIDs, docs.Paths)
+			if err != nil {
+				return fmt.Errorf("发布 Git 文档: %w", err)
+			}
+		}
 		_, err = publication.Load(ctx, tx, o.tenant, "D")
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{
+	report := map[string]any{
 		"time": time.Now().Format(time.RFC3339), "commit": sha, "kb_id": o.kb, "revision": p.Revision,
 		"releases": releases, "added": docs.Added, "updated": docs.Updated, "removed": docs.Removed, "unchanged": docs.Unchanged,
-	})
+	}
+	if o.publishFull {
+		report["publication_changed"] = publicationChanged
+		report["published_git_documents"] = len(docs.Paths)
+	}
+	return json.NewEncoder(os.Stdout).Encode(report)
 }
 
 func product(ctx context.Context, db *gorm.DB, tenant uint64) (catalog.Product, error) {

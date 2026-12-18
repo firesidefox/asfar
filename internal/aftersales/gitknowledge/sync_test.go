@@ -164,6 +164,98 @@ func TestIncrementalSync(t *testing.T) {
 	require.Len(t, load().Items, 1)
 }
 
+// Match the separate derived chunk written by WeKnora's document summarizer.
+func (f *fixture) summarize(id string) {
+	f.t.Helper()
+	var chunks []types.Chunk
+	require.NoError(f.t, f.db.Where("knowledge_id=? AND chunk_type=?", id, types.ChunkTypeText).
+		Order("chunk_index").Find(&chunks).Error)
+	require.NotEmpty(f.t, chunks)
+	require.NoError(f.t, f.db.Model(&types.Knowledge{}).Where("id=?", id).Updates(map[string]any{
+		"description": "派生的文档摘要", "profile": &types.KnowledgeProfile{Gist: "自动概述"},
+		"summary_status": types.SummaryStatusCompleted,
+	}).Error)
+	require.NoError(f.t, f.db.Create(&types.Chunk{
+		ID: "summary-" + chunks[0].ID, TenantID: 42, KnowledgeBaseID: "kb", KnowledgeID: id,
+		ChunkType: types.ChunkTypeSummary, ChunkIndex: chunks[len(chunks)-1].ChunkIndex + 1,
+		ParentChunkID: chunks[0].ID, IsEnabled: true, Content: "# Summary\n自动概述\n\n派生的文档摘要",
+	}).Error)
+}
+
+func TestSyncPreservesGeneratedSummaryWithoutImportingIt(t *testing.T) {
+	f := setup(t)
+	f.write(manual, "操作指南")
+	sha := f.commit()
+	initial, err := f.sync(sha)
+	require.NoError(t, err)
+	id := initial.Paths[manual]
+	before, err := retrieval.ReadDraft(f.ctx, f.db, 42, "kb")
+	require.NoError(t, err)
+	f.summarize(id)
+	again, err := f.sync(sha)
+	require.NoError(t, err)
+	require.Equal(t, 1, again.Unchanged)
+	require.Equal(t, initial.Paths, again.Paths)
+	require.Equal(t, "派生的文档摘要", f.document(id).Description)
+	after, err := retrieval.ReadDraft(f.ctx, f.db, 42, "kb")
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+func TestSyncInvalidatesSummaryOnlyWhenSourceChanges(t *testing.T) {
+	f := setup(t)
+	f.write(manual, "初版操作")
+	initial, err := f.sync(f.commit())
+	require.NoError(t, err)
+	id := initial.Paths[manual]
+	f.summarize(id)
+
+	f.write(manual, "修订后的操作")
+	sha := f.commit()
+	updated, err := f.sync(sha)
+	require.NoError(t, err)
+	require.Equal(t, 1, updated.Updated)
+	doc := f.document(id)
+	require.Contains(t, string(doc.Metadata), "修订后的操作")
+	require.Empty(t, doc.Description)
+	require.Nil(t, doc.Profile)
+	require.Equal(t, types.SummaryStatusNone, doc.SummaryStatus)
+
+	f.summarize(id)
+	again, err := f.sync(sha)
+	require.NoError(t, err)
+	require.Equal(t, 1, again.Unchanged)
+}
+
+func TestGeneratedSummaryDoesNotMaskManualChanges(t *testing.T) {
+	f := setup(t)
+	f.write(manual, "原始正文")
+	initial, err := f.sync(f.commit())
+	require.NoError(t, err)
+	id := initial.Paths[manual]
+	f.summarize(id)
+	f.write(manual, "上游修订")
+	sha := f.commit()
+	for name, edit := range map[string]string{
+		"title":       "UPDATE knowledges SET title='人工标题' WHERE id=?",
+		"description": "UPDATE knowledges SET description='人工说明' WHERE id=?",
+		"summary":     "UPDATE chunks SET content='人工摘要' WHERE knowledge_id=? AND chunk_type='summary'",
+		"revision":    "UPDATE chunks SET content_revision=1 WHERE knowledge_id=? AND chunk_type='summary'",
+		"body":        "UPDATE chunks SET content='人工正文' WHERE knowledge_id=? AND chunk_type='text'",
+		"source":      "UPDATE chunks SET source_content='变更原文' WHERE knowledge_id=? AND chunk_type='text'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tx := f.db.Begin()
+			defer tx.Rollback()
+			result := tx.Exec(edit, id)
+			require.NoError(t, result.Error)
+			require.EqualValues(t, 1, result.RowsAffected)
+			_, err := Sync(f.ctx, tx, "kb", f.repo, sha)
+			require.ErrorIs(t, err, ErrConflict)
+		})
+	}
+}
+
 func TestEditConflictsAndInvalidInputs(t *testing.T) {
 	f := setup(t)
 	f.write(manual, "初始版本说明")

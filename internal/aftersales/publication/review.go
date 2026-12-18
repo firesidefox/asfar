@@ -75,6 +75,11 @@ func digest(x any) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
+
+func approvalHash(binding catalog.Resource, revisions []string) string {
+	return digest([]any{binding, revisions})
+}
+
 func key(item retrieval.Item) string {
 	if item.Kind == "document" {
 		return "document:" + item.DocumentID
@@ -107,20 +112,28 @@ func redact(ctx context.Context, items []retrieval.Item, prior map[string]stamp,
 	return ctx.Err()
 }
 
-func load(ctx context.Context, db *gorm.DB, tenant uint64, p catalog.Product, r catalog.Resource, publishedOnly bool) (sheet, error) {
+func readStamps(ctx context.Context, db *gorm.DB, tenant uint64, productID string, r catalog.Resource) (map[string]stamp, int64, error) {
 	var row struct {
 		Revision int64
 		Body     string
 	}
-	err := db.WithContext(ctx).Table("support_publication_sets").Where("tenant_id=? AND product_id=? AND kb_id=? AND purpose=?", tenant, p.ID, r.Ref, r.Purpose).Take(&row).Error
+	err := db.WithContext(ctx).Table("support_publication_sets").Where("tenant_id=? AND product_id=? AND kb_id=? AND purpose=?", tenant, productID, r.Ref, r.Purpose).Take(&row).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return sheet{}, err
+		return nil, 0, err
 	}
 	prior := map[string]stamp{}
 	if row.Body != "" {
 		if err = json.Unmarshal([]byte(row.Body), &prior); err != nil {
-			return sheet{}, err
+			return nil, 0, err
 		}
+	}
+	return prior, row.Revision, nil
+}
+
+func load(ctx context.Context, db *gorm.DB, tenant uint64, p catalog.Product, r catalog.Resource, publishedOnly bool) (sheet, error) {
+	prior, revision, err := readStamps(ctx, db, tenant, p.ID, r)
+	if err != nil {
+		return sheet{}, err
 	}
 	var docsToRead []string
 	if publishedOnly {
@@ -139,7 +152,7 @@ func load(ctx context.Context, db *gorm.DB, tenant uint64, p catalog.Product, r 
 	if err := redact(ctx, draft.Items, prior, publishedOnly); err != nil {
 		return sheet{}, err
 	}
-	s := sheet{review: review{Revision: row.Revision, Items: []*entry{}}, entries: map[string]*entry{}, binding: draft, hashes: map[string]string{}}
+	s := sheet{review: review{Revision: revision, Items: []*entry{}}, entries: map[string]*entry{}, binding: draft, hashes: map[string]string{}}
 	revisions := map[string][]string{}
 	for i := range draft.Items {
 		item := &draft.Items[i]
@@ -175,7 +188,7 @@ func load(ctx context.Context, db *gorm.DB, tenant uint64, p catalog.Product, r 
 				e.SourceDocuments = append(e.SourceDocuments, k)
 			}
 		}
-		hash := digest([]any{r, revisions[id]})
+		hash := approvalHash(r, revisions[id])
 		s.hashes[id] = hash
 		if old, ok := prior[id]; ok {
 			e.Changed = hash != old.Hash
@@ -275,6 +288,25 @@ func PublishReviewedDocuments(ctx context.Context, db *gorm.DB, productID string
 	return err
 }
 
+func saveStamps(ctx context.Context, tx *gorm.DB, tenant uint64, id string, r catalog.Resource, revision int64, stamps map[string]stamp) error {
+	body, err := json.Marshal(stamps)
+	if err != nil {
+		return err
+	}
+	actor, _ := types.UserIDFromContext(ctx)
+	w := tx.Exec(`INSERT INTO support_publication_sets(tenant_id,product_id,kb_id,purpose,revision,body,reviewed_by,reviewed_ms)
+ VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,product_id,kb_id,purpose)
+ DO UPDATE SET revision=excluded.revision,body=excluded.body,reviewed_by=excluded.reviewed_by,reviewed_ms=excluded.reviewed_ms
+ WHERE support_publication_sets.revision=?`, tenant, id, r.Ref, r.Purpose, revision+1, string(body), actor, time.Now().UnixMilli(), revision)
+	if w.Error != nil {
+		return w.Error
+	}
+	if w.RowsAffected != 1 {
+		return errChanged
+	}
+	return nil
+}
+
 func edit(ctx context.Context, db *gorm.DB, tenant uint64, id string, in request, write bool) (review, error) {
 	var result review
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -311,20 +343,8 @@ func edit(ctx context.Context, db *gorm.DB, tenant uint64, id string, in request
 				if err != nil {
 					return err
 				}
-				body, err := json.Marshal(stamps)
-				if err != nil {
+				if err := saveStamps(ctx, tx, tenant, id, r, in.Revision, stamps); err != nil {
 					return err
-				}
-				actor, _ := types.UserIDFromContext(ctx)
-				w := tx.Exec(`INSERT INTO support_publication_sets(tenant_id,product_id,kb_id,purpose,revision,body,reviewed_by,reviewed_ms)
- VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,product_id,kb_id,purpose)
- DO UPDATE SET revision=excluded.revision,body=excluded.body,reviewed_by=excluded.reviewed_by,reviewed_ms=excluded.reviewed_ms
- WHERE support_publication_sets.revision=?`, tenant, id, r.Ref, r.Purpose, in.Revision+1, string(body), actor, time.Now().UnixMilli(), in.Revision)
-				if w.Error != nil {
-					return w.Error
-				}
-				if w.RowsAffected != 1 {
-					return errChanged
 				}
 				result.Revision++
 				for _, e := range result.Items {
