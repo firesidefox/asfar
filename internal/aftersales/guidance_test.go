@@ -254,9 +254,11 @@ func TestPublishedGuidanceRepairKeepsVerifiedMenuOrder(t *testing.T) {
 	})
 	s := open(t, c)
 	const menuDraft = "**系统管理员的标准入口是网络配置 → 网络诊断。**"
+	const incomplete = "**系统管理员的标准入口是网络配置 → 其他工具 → 网络诊断。**"
 	for i, tc := range []struct{ path, outcome, draft string }{
-		{"网络配置 → 网络诊断", "accepted", menuDraft},
-		{"网络诊断 → 网络配置", "menu_order", menuDraft},
+		{"网络配置 → 网络诊断", "", menuDraft},
+		{"网络配置 → 网络诊断", "accepted", incomplete},
+		{"网络诊断 → 网络配置", "menu_order", incomplete},
 		{"网络配置 → 网络诊断", "accepted", "**核对网络诊断。**\n```text\n菜单：网络配置 → 网络诊断\n```"},
 	} {
 		path, outcome, draft = tc.path, "", tc.draft
@@ -265,8 +267,12 @@ func TestPublishedGuidanceRepairKeepsVerifiedMenuOrder(t *testing.T) {
 		process(t, s)
 		d := deliver(t, s, "sent")
 		require.Equal(t, tc.outcome, outcome)
-		require.Equal(t, tc.outcome == "accepted", d.Composed)
-		require.Equal(t, d.Composed, strings.Contains(d.Text, "「"+path+"」"))
+		require.Equal(t, tc.outcome == "" || tc.outcome == "accepted", d.Composed)
+		if tc.outcome == "" {
+			require.Equal(t, menuDraft+"〔nsag · 诊断日志〕", d.Text, "no second model call for a verified path")
+		} else {
+			require.Equal(t, d.Composed, strings.Contains(d.Text, "「"+path+"」"))
+		}
 	}
 }
 
@@ -327,6 +333,7 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 	const question = "3.2.0 上执行 docker exec demo 查看路由，提示没有这个容器，安装异常吗？"
 	for i, tc := range []struct{ mode, user, question, outcome, want string }{
 		{"ok", "one", question, "accepted", "3.2.1 及以前使用旧管理组件"},
+		{"port", "port", "执行 docker exec demo 查 54123 端口，提示没有容器。", "accepted", "旧管理组件"},
 		{"citation", "one", "刚才用命令行检查路由报错，找不到服务", "invalid_citations", "业务"},
 		{"runtime", "two", question, "runtime_error", "业务"},
 		{"decode", "three", "看过命令行，管理页面没有选项", "invalid_result", "当前所在页面"},
@@ -344,7 +351,11 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 		d := deliver(t, s, "sent")
 		require.Contains(t, hint, "及以前")
 		require.Equal(t, tc.outcome, outcome)
-		require.Equal(t, mode == "ok", d.Composed)
+		require.Equal(t, mode == "ok" || mode == "port", d.Composed)
+		if mode == "port" {
+			require.Contains(t, hint, "端口用途")
+			require.NotContains(t, hint, "省略端口号")
+		}
 		require.Contains(t, d.Text, tc.want)
 		require.NotContains(t, d.Text, "草稿标记")
 		require.NotContains(t, d.Text, "<=")

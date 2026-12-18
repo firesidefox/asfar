@@ -9,6 +9,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMenuSentenceOnlyVerifiesTheOpeningAndKeepsOtherChecks(t *testing.T) {
+	tools := turnTools{evidence: map[string]citation{"x": {item: retrieval.Evidence{Excerpt: "系统管理员进入「网络配置 → 网络诊断」。"}}}}
+	const menu = "系统管理员的标准入口是网络配置 → 网络诊断"
+	for _, tc := range []struct{ text, reason string }{
+		{"**" + menu + "。**\n\n请核对当前页面。", ""},
+		{"**下面的说法不对。" + menu + "。**", "menu_order"},
+		{"**注意，" + menu + "。**", "menu_order"},
+		{"**" + menu + "。**\n\n进入「其他 → 网络诊断」。", "menu_order"},
+		{"**" + menu + "。**\n\n该版本支持此功能。", "unverified_claim"},
+		{"**" + menu + "。**\n\n点击重启服务。", "unsafe_operation"},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Text: tc.text, EvidenceIDs: []string{"x"}})
+		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
 func TestGuidanceRepairKeepsOrderedSubset(t *testing.T) {
 	original := []string{"A", "B", "B", "C"}
 	for _, tc := range []struct {

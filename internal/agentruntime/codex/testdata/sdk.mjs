@@ -35,7 +35,15 @@ export class Codex {
             }
           : {kind: "clarify", field: "product", question: "请补充产品名称。"}
         const prompt = input[0].text
+        if (prompt === "published-guidance" || prompt.startsWith('{"manual":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          assert.match(policy, /版本分界.*端口用途.*分别引用/)
+          assert.match(policy, /应用层签名.*TLS.*客户端证书/)
+          assert.match(policy, /现网.*备份.*同步方向.*回退/)
+          assert.match(policy, /开关.*关闭.*开启.*读取失败/)
+        }
         if (prompt === "published-guidance") {
+          assert.match(readFileSync(this.options.config.model_instructions_file, "utf8"), /仅用端口号.*检索/)
           assert.ok(this.options.config.tool_output_token_limit >= 12000)
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
           const example = policy.split("\n").find(line => line.startsWith("格式示意 "))
