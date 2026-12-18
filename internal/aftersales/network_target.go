@@ -21,27 +21,52 @@ var (
 	clusterLink       = regexp.MustCompile(`(?i)心跳|同步(?:口|网卡|端口|链路|网络|接口)|keepalived|vrrp`)
 	ambiguousStatus   = regexp.MustCompile(`不|未|非|无|否|时而|偶尔|有时|异常|之前|原来|以前|如果|假设|？|\?`)
 	checkAction       = regexp.MustCompile(`检查|核对|确认|查看|验证|排查|建议|请|执行|尝试|先查|对比|是否|需|应当`)
-	operationalChange = regexp.MustCompile(`(?:逐台|串行|批量)安装|安装(?:对应|该|最新|此|指定)?补丁(?:$|[。！,，；;\s]|后|再)|` + routeChange + `|` + nodeChange + `|切换主备|主备切换后|重启(?:系统|服务|设备|网关|主机|备机)|回退到`)
+	operationalChange = regexp.MustCompile(`(?:逐台|串行|批量)安装|安装(?:对应|该|最新|此|指定)?补丁(?:$|[。！,，；;\s]|后|再)|` + routeChange + `|` + nodeChange + `|` + disconnectHeartbeat + `|切换主备|主备切换后|重启(?:系统|服务|设备|网关|主机|备机)|回退到`)
 	probeClause       = regexp.MustCompile(`[^，,。；;！？：:\n]+`)
-	probeCaution      = regexp.MustCompile(`^(?:请)?(?:暂时|先|暂)?(?:不要|不得|不应|无需|避免|禁止|不建议|勿|不)(?:先|直接|主动|随意|盲目)?` + cautionAction + `(?:[、或和]` + cautionAction + `)*$`)
+	probeCaution      = regexp.MustCompile(`^(?:请)?(?:暂时|先|暂)?(?:不要|不得|不应|无需|不用|不需要|避免|禁止|不建议|勿|不)(?:先|直接|主动|随意|盲目)?` + cautionAction + `(?:[、或和]` + cautionAction + `)*$`)
 	probeCheck        = regexp.MustCompile(`(?:核对|确认|检查|查看)(?:实际|当前)?(?:(?:业务|服务|链路)是否可用|用户能否(?:正常)?访问|高可用(?:状态|告警|事件))`)
 	afterUpgrade      = regexp.MustCompile(`(?:升(?:级)?(?:到|至)\s*[Vv]?\d+(?:\.\d+)+\s*(?:版本)?|升级|安装补丁|打补丁)\s*(?:完成|成功|之)?后|已经?升级`)
 	uncertainUpgrade  = regexp.MustCompile(`如果|假如|假设|计划|准备|打算|预计|尚未|未升级|没有升级|是否`)
-	pathVerdict       = regexp.MustCompile(`(?:说明|表明|证明|判定|断定|意味着|可见|根因是|原因是).{0,20}?(?:路径|选路|路由|出口|回程).{0,8}?(?:不同|不一致|差异|异常|有误|错误|故障|有问题|不通|丢包)`)
-	uncertainVerdict  = regexp.MustCompile(`(?:不能|无法|不足以|不代表|并非|并不|未能|尚未|可能|能否|是否|不)(?:据此|直接|仅凭.{1,6}|就|完全|足以)?$`)
+	pathVerdict       = regexp.MustCompile(`(?:说明|表明|证明|判定|断定|意味着|可见|根因是|原因是).{0,20}?(?:路径|选路|路由|出口|回程).{0,8}?(?:不同|不一致|差异|异常|有误|错误|故障|有问题|不通|丢包)|(?:方向在|问题在|故障在|原因在|根因在|锁定|就是)(?:后端|目标端|服务器)?(?:回程|回包路径|返回路径)`)
+	uncertainVerdict  = regexp.MustCompile(`(?:不能|无法|不足以|不代表|并非|并不|未能|尚未|可能|能否|是否|不)(?:据此|直接|仅凭.{1,6}|就|完全|足以)?(?:判定|断定|确定|说明|证明)?$`)
 	pathHypothesis    = regexp.MustCompile(`可能|或许|也许|是否|有无|疑似|不一定|未必`)
 	businessResult    = regexp.MustCompile(`(?i)(?:(?:用户|客户端|VPN).{0,16}(?:访问|使用|连接).{0,10}|业务(?:访问|使用|运行|连接)?(?:也|仍然|仍|已|未)?)(?:正常|失败|超时|异常|受影响|不受影响|可用|不可用|中断|不通)|用户(?:无法|不能)访问`)
 	impactUnknown     = regexp.MustCompile(`(?:不能|无法|不足以|尚未)(?:据此|直接)?(?:判断|证明|推断|确定|确认|说明|判定)|不代表|不确定|不清楚`)
 	businessRequest   = regexp.MustCompile(`(?i)(?:用户|业务|客户端|VPN).{0,24}(?:是否|能否|有无|有没有)|(?:确认|反馈|记录|回传|核对).{0,12}(?:用户|业务|客户端|VPN).{0,24}(?:结果|情况|影响|状态)`)
-	pairedProbe       = regexp.MustCompile(`主、?备|主机.{0,36}备机|备机.{0,36}主机|两台|两个节点|双机|各节点`)
-	probeWindow       = regexp.MustCompile(`同一(?:个)?时(?:间|段|刻)|相近(?:的)?时(?:间|段|刻)|同时(?:探测|检测|测试)`)
+	pairedProbe       = regexp.MustCompile(`主、?备|主机.{0,36}备机|备机.{0,36}主机|两台|两个?节点|双机|各节点`)
+	probeWindow       = regexp.MustCompile(`同一(?:个)?时(?:间|段|刻|点)|相近(?:的)?时(?:间|段|刻)|同时(?:间窗|探测|检测|测试)`)
+	probeMissing      = regexp.MustCompile(`还没|尚未|没有拿到|没拿到|未(?:在|确认|提供|检查|核对|查看|拿到|获取)|不确定|不清楚`)
+	neighborCheck     = regexp.MustCompile(`(?i)邻居|\b(?:arp|ndp)\b|ip\s+neigh|ARP表|NDP表`)
+	endpointReceived  = regexp.MustCompile(endpointPrefix + `(?:收到了?|接收到|看到)(?:来自)?(?:主机的?|网关的?)?(?:ICMP\s*)?(?:请求包?|探测包)` + endpointEnd)
+	endpointReplied   = regexp.MustCompile(endpointPrefix + `(?:(?:发出了?|发送了?|返回了?)(?:对应的?)?(?:响应包?|应答|回包)|已回包|回包了)` + endpointEnd)
+	checkReceipt      = regexp.MustCompile(`(?:目标|后端|服务器).{0,12}(?:是否|有没有|有无|能否).{0,6}(?:收到|接收|看到)`)
+	checkReply        = regexp.MustCompile(`(?:是否|有没有|有无|能否).{0,6}(?:发出|发送|返回|回包|响应|应答)`)
+	echoProbe         = regexp.MustCompile(`(?i)\b(?:ping|icmp|icmpv6)\b`)
+	connectionProbe   = regexp.MustCompile(`(?i)\b(?:tcp|udp|https?|tls)\b|端口|握手`)
+	connectionRequest = regexp.MustCompile(`(?i)端口|握手|\bport\b`)
+	linkPort          = regexp.MustCompile(`(?:交换机|物理|心跳|网卡|链路)(?:的)?端口|端口(?:状态|统计|计数|丢包)`)
+	otherTest         = regexp.MustCompile(`(?:另(?:行)?(?:测|查|检查)|单独(?:测试|验证)|业务连接|业务请求)`)
+	notRequired       = regexp.MustCompile(`无需|不需要|不要|不涉及|不使用|不适用|不用|没有端口|无端口`)
+	wrongNeighbor     = regexp.MustCompile(`(?:^|[，,。；;：:\n]|若|如果)(?:目标|后端)?直连(?:时)?(?:[，,]核对[^，,。；;\n]{1,24})?[，,]?(?:并|请|先|需)?(?:查|确认|核对|检查)下一跳(?:的)?(?:邻居|解析|ARP)`)
 	probeOutput       = regexp.MustCompile(`完整(?:的)?(?:检测|探测|测试|命令|ping)?(?:结果|输出|截图)|(?:结果|输出)原文`)
 	packageCheck      = regexp.MustCompile(`(?:实际|核对|记录|完整|确认).{0,18}(?:安装包|升级包|补丁号|补丁版本)|(?:安装包|升级包).{0,12}补丁`)
 )
 
 const routeChange = `(?:修改|改|更换|调整|添加|删除)(?:默认|静态)?路由`
 const nodeChange = `(?:在(?:[主备从]节点|主机|备机|两端|各节点)上?(?:单独|手动|分别|逐台)?|单独|手动|分别|逐台)(?:修改|更改|调整|同步配置)(?:网络配置|配置|参数|路由)?`
-const cautionAction = `(?:切换主备|主备切换|` + routeChange + `|` + nodeChange + `|重启(?:设备|服务|网关|系统|主机|备机)?|回退|安装补丁)`
+const disconnectHeartbeat = `(?:断开|拔掉|拔出|关闭|禁用)(?:主机|备机|两端)?(?:的)?心跳(?:网线|线|网口|口|接口|链路)?`
+const cautionAction = `(?:切换主备|主备切换|` + routeChange + `|` + nodeChange + `|` + disconnectHeartbeat + `|重启(?:设备|服务|网关|系统|主机|备机)?|回退|安装补丁)`
+
+// Only explicit observations at the target count. Questions, hypotheses
+// and traffic from the working standby must not advance the diagnosis.
+const endpointPrefix = `(?i)(?:^|[，,。；;\n])\s*(?:后端(?:服务器)?|目标端|目标主机)(?:确认|抓包确认)?(?:已经?|确实)?`
+const endpointEnd = `(?:[，,。；;\n]|$)`
+
+const echoHint = "本次 ping 用 ICMP 标识符、序号、地址和时间关联请求与响应，不要求端口、握手或应用层日志。"
+
+func echoOnly(question string) bool {
+	return echoProbe.MatchString(question) && !connectionProbe.MatchString(question)
+}
 
 func diagnosticTarget(question string) probeTarget {
 	if !connectivity.MatchString(question) {
@@ -76,14 +101,15 @@ func diagnosticTarget(question string) probeTarget {
 // Accept a direct answer to the requested checks even when the user
 // replies with the result alone, without a phrase such as “查到了”.
 func probeResult(original, text string) bool {
-	if strings.ContainsAny(text, "？?") || checkAction.MatchString(text) {
+	if strings.ContainsAny(text, "？?") {
 		return false
 	}
 	switch diagnosticTarget(original) {
 	case applicationEndpoint:
-		return !clusterLink.MatchString(text) && businessResult.MatchString(text) && !impactUnknown.MatchString(text)
+		return !clusterLink.MatchString(text) && (endpointReceived.MatchString(text) || endpointReplied.MatchString(text) ||
+			!checkAction.MatchString(text) && businessResult.MatchString(text) && !impactUnknown.MatchString(text))
 	case peerLink:
-		return clusterLink.MatchString(text) && pairedProbe.MatchString(text) && !backendEndpoint.MatchString(text)
+		return !checkAction.MatchString(text) && clusterLink.MatchString(text) && pairedProbe.MatchString(text) && !backendEndpoint.MatchString(text)
 	}
 	return false
 }
@@ -139,7 +165,7 @@ func (target probeTarget) proposesChange(text string) bool {
 
 // A probe outcome cannot establish the route or return path. Reject direct
 // deductions, not a question, hypothesis or warning about that same inference.
-func (target probeTarget) rejection(text string) string {
+func (target probeTarget) rejection(text, question string) string {
 	if target == unspecified {
 		return ""
 	}
@@ -148,6 +174,25 @@ func (target probeTarget) rejection(text string) string {
 	}
 	if target.proposesChange(text) {
 		return "probe_change"
+	}
+	if target == applicationEndpoint && wrongNeighbor.MatchString(text) {
+		return "probe_neighbor"
+	}
+	// Packet capture guides cover TCP as well. Do not apply their
+	// port and handshake fields to an ICMP observation.
+	if echoOnly(question) && connectionRequest.MatchString(text) {
+		for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;\n", r) }) {
+			if otherTest.MatchString(sentence) {
+				continue
+			}
+			// Link counters are relevant to ICMP. A caution in an earlier
+			// clause does not excuse a later request for a TCP handshake.
+			for _, part := range probeClause.FindAllString(linkPort.ReplaceAllString(sentence, ""), -1) {
+				if connectionRequest.MatchString(part) && !notRequired.MatchString(part) {
+					return "probe_protocol"
+				}
+			}
+		}
 	}
 	for _, part := range probeClause.FindAllString(text, -1) {
 		for _, match := range pathVerdict.FindAllStringIndex(part, -1) {
@@ -159,15 +204,40 @@ func (target probeTarget) rejection(text string) string {
 	return ""
 }
 
-func (target probeTarget) hint() string {
+// Use the user's latest packet observations, not the assistant's suggested
+// steps, to decide which boundary to check next.
+func nextPacketCheck(question string) string {
+	if !pairedProbe.MatchString(question) {
+		return ""
+	}
+	if endpointReplied.MatchString(question) {
+		return "请按时间、源和目标地址、报文标识对齐同一次响应，沿途核对到主机入口。入口没看到时对照相邻观测点，入口已看到时再查本机接收和处理，暂不能确定具体丢包点。"
+	}
+	if endpointReceived.MatchString(question) {
+		return "请说明在哪一端没看到响应。按同一次请求的时间、地址和报文标识，先核实后端是否发出响应，再核对主机入口。仅收到请求还不能定位到回程。"
+	}
+	return ""
+}
+
+func (target probeTarget) hint(question string) string {
+	var hint string
 	switch target {
 	case applicationEndpoint:
-		return "目标链路是到业务后端。结果不同不能证明路径不同。将网关本机探测与用户经网关（如 VPN）访问分别取证，不能相互证明。逐端对照实际目标、出口、源地址、匹配路由，按直连目标或下一跳核对邻居解析状态，再核回程。"
+		if check := nextPacketCheck(question); check != "" {
+			hint = "沿用到业务后端的同一探测，仅处理刚补充的结果，不重复已完成的检查。" + check
+		} else {
+			hint = "网关本机探测和用户经网关访问分别取证。逐端核对目标、出口、源地址、路由和邻居解析。直连时查目标 IP 对应的邻居，只有经路由转发时才查下一跳。网关发出但未见回包时，先查后端是否收到请求、是否发出响应，再查网关入口，不能直接归因于回程。"
+		}
+		hint = "目标链路是到业务后端。" + hint
 	case peerLink:
-		return "目标链路是设备间通信。对齐告警时间、双端角色、接口和地址，分别从对应源接口向对端检查，再对照同期链路计数与同步事件。业务正常或一次探测成功都不能证明心跳正常。"
+		hint = "目标链路是设备间通信。对齐告警时间、双端角色、接口和地址，分别从对应源接口向对端检查，再对照同期链路计数与同步事件。业务正常或一次探测成功都不能证明心跳正常。"
 	default:
 		return ""
 	}
+	if echoOnly(question) {
+		hint += echoHint
+	}
+	return hint + "用中文说明检查位置和判据，避免照搬手册中的内部页面路由或参数不完整的命令。"
 }
 
 // No approved answer survived review. Request observations only, without
@@ -176,6 +246,9 @@ func (target probeTarget) fallback(question string) string {
 	var body string
 	switch target {
 	case applicationEndpoint:
+		if check := nextPacketCheck(question); check != "" {
+			return check
+		}
 		body = "暂时无法确定到后端的故障位置。请保留当前配置和运行状态，先做只读对照，将结果脱敏后发回。\n\n" +
 			"1. 用户实际访问该资源是否受影响？设备本机探测和用户经网关（如 VPN）访问可能走不同路径，请分别记录结果。\n" +
 			"2. 请各节点在同一时段对同一后端 IP 做相同检测，按角色标注时间、目标和完整结果，包括报错或丢包。\n" +
@@ -197,14 +270,28 @@ func (target probeTarget) afterChange(question, body string) string {
 	if target == unspecified {
 		return body
 	}
+	paired := target == applicationEndpoint && pairedProbe.MatchString(question)
+	if paired && endpointReplied.MatchString(question) {
+		return body
+	}
+	if paired && endpointReceived.MatchString(question) {
+		if !checkReply.MatchString(body) {
+			return body + "\n\n" + nextPacketCheck(question)
+		}
+		return body
+	}
 	var upgraded, impactKnown bool
+	var observations []string
 	for _, part := range probeClause.FindAllString(question, -1) {
 		upgraded = upgraded || afterUpgrade.MatchString(part) && !uncertainUpgrade.MatchString(part)
+		if probeMissing.MatchString(part) {
+			continue
+		}
+		observations = append(observations, part)
 		impactKnown = impactKnown || businessResult.MatchString(part) && !impactUnknown.MatchString(part) && !strings.Contains(part, "是否")
 	}
-	context := question + "\n" + body
+	context := strings.Join(observations, "\n") + "\n" + body
 	var ask string
-	paired := target == applicationEndpoint && pairedProbe.MatchString(question)
 	// Stating that business impact is unknown does not ask for a test result.
 	for _, part := range probeClause.FindAllString(body, -1) {
 		if businessRequest.MatchString(part) && !impactUnknown.MatchString(part) {
@@ -224,6 +311,12 @@ func (target probeTarget) afterChange(question, body string) string {
 			ask += "请确认两端是在同一时段对同一后端 IP 做相同检测。"
 		case !output:
 			ask += "请按角色回传两端检测的完整结果，包括报错或丢包。"
+		}
+		if !neighborCheck.MatchString(context) {
+			ask += "请对照两端的邻居解析状态，直连查目标 IP，经路由查下一跳。"
+		}
+		if !checkReceipt.MatchString(body) || !checkReply.MatchString(body) {
+			ask += "若已发出但未见回包，请核实后端是否收到请求、是否发出响应，再核对网关入口。"
 		}
 	}
 	if upgraded && !packageCheck.MatchString(context) {

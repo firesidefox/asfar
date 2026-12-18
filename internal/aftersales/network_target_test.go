@@ -38,6 +38,32 @@ func TestNetworkDestinationIsIndependentOfRole(t *testing.T) {
 	require.False(t, diagnosticTarget(backend).conflicts("无需主备切换，检查两端网络"))
 }
 
+func TestProbeEvidenceStages(t *testing.T) {
+	const pair = "两台网关 ping 同一后端，主机不通，备机能通。"
+	const received = "后端收到了主机的请求，但没看到响应。"
+	const replied = "后端确认已发出响应，主机没有收到回包。"
+	first := applicationEndpoint.fallback(pair)
+	require.Equal(t, 1, strings.Count(first, "邻居"))
+	require.Equal(t, 1, strings.Count(first, "是否收到请求"))
+	for _, partial := range []string{received, "后端已收到请求，尚未确认是否发出响应。"} {
+		second := applicationEndpoint.fallback(pair + "\n" + partial)
+		require.Contains(t, second, "是否发出响应")
+		require.NotContains(t, second, "是否收到请求")
+		require.NotContains(t, second, "邻居")
+	}
+	third := applicationEndpoint.fallback(pair + "\n" + received + "\n" + replied)
+	require.NotContains(t, third, "是否发出响应")
+	require.Contains(t, third, "入口")
+	require.Contains(t, third, "沿途")
+	for _, unknown := range []string{"后端未收到请求。", "不确定后端是否发出响应。", "如果后端已发出响应呢？", "后端收到了备机的请求。", "后端收到请求了吗？", "后端发出了响应吗？"} {
+		require.Contains(t, applicationEndpoint.fallback(pair+unknown), "是否收到请求", unknown)
+	}
+	peer := peerLink.afterChange("主备心跳丢包，后端检测正常。", "先查看两端角色。")
+	require.Equal(t, "先查看两端角色。", peer)
+	require.Empty(t, peerLink.rejection("对照心跳端口的链路状态。", "主备心跳 IP 偶尔 ping 不通。"))
+	require.Equal(t, "probe_protocol", peerLink.rejection("请提供 ping 目标端口。", "主备心跳 IP 偶尔 ping 不通。"))
+}
+
 func TestMismatchedProbeIsNotSearchEvidence(t *testing.T) {
 	e := retrieval.Evidence{ID: "first", Readable: true, DocumentID: "ha", Title: "双机", Excerpt: "请确认对端心跳接口可达。"}
 	good := retrieval.Evidence{ID: "second", Readable: true, DocumentID: "net", Title: "网络诊断", Excerpt: "在业务出口查看发包方向。"}
@@ -93,6 +119,7 @@ func TestRetrievalDiagnosticsDistinguishUnreadableResults(t *testing.T) {
 
 func TestConnectivityInvestigationDoesNotAuthorizeChanges(t *testing.T) {
 	for _, instruction := range []string{
+		"建议断开心跳线后观察。", "拔掉心跳网线试试。", "先关闭心跳口再测。",
 		"两台都要查看成功记录，需在各自管理地址逐台串行安装。",
 		"建议直接切换主备后复测。", "可以重启网关试试。", "请修改默认路由再测。",
 		"先安装对应补丁。", "需要回退到升级前的版本。", "按发布记录更换路由。",
@@ -102,6 +129,8 @@ func TestConnectivityInvestigationDoesNotAuthorizeChanges(t *testing.T) {
 		require.False(t, unspecified.proposesChange(instruction), instruction)
 	}
 	for _, text := range []string{
+		"不要断开心跳线。", "检查心跳线是否断开。", "页面显示心跳断开。",
+		"不用切换主备。", "不需要重启网关。",
 		"核对两台设备各自安装记录、安装包名称、补丁号。", "先不切换主备，不改路由。",
 		"检查是否发生过重启。", "请确认已安装补丁号，保留现状。", "不要安装补丁。先看后端是否收包。",
 	} {

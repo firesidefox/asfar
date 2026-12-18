@@ -263,9 +263,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	request.Handbook = s.cfg.Handbook != nil
 	request.ComposeGuidance = s.cfg.ComposeGuidance
+	var observations string
 	if request.ComposeGuidance {
-		tools.probe = diagnosticTarget(tools.question + "\n" + strings.Join(tools.answers, "\n"))
-		p.ProbeTarget = tools.probe.hint()
+		observations = tools.question + "\n" + strings.Join(tools.answers, "\n")
+		tools.probe = diagnosticTarget(observations)
+		p.ProbeTarget = tools.probe.hint(observations)
 		tools.attachGuide(&p)
 	}
 	p.IssueLookup = (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil
@@ -421,7 +423,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 						len(tools.sources) == 0 && len(tools.issueNotices) == 0 && !requestsHandoff(m) {
 						tools.activity("verification", reason)
 						tools.activity("guidance", "fallback")
-						next.ProbeRequest = tools.probe.fallback(tools.question + "\n" + strings.Join(tools.answers, "\n"))
+						next.ProbeRequest = tools.probe.fallback(observations)
 						next.AcceptedSeq = t.Seq
 						return output{Body: next.ProbeRequest, Next: &next, Snapshot: s.cfg.Snapshot}, nil
 					}
@@ -473,7 +475,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if strings.ContainsAny(item.Question, "〔〕") || strings.Contains(item.Question, " · 提交 ") {
 			return tools.rejectOutput("clarification_citation", ErrUnverified)
 		}
-		if reason := tools.probe.rejection(inlineText(item.Question)); reason != "" {
+		if reason := tools.probe.rejection(inlineText(item.Question), observations); reason != "" {
 			return tools.rejectOutput(reason, ErrUnverified)
 		}
 		if checkClaims && claimText.MatchString(requestPrefix.ReplaceAllString(item.Question, "")) {
@@ -518,7 +520,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if withheld && !out.Composed && out.Body == "" {
 		tools.activity("guidance", "fallback")
-		out.Body = tools.probe.fallback(tools.question + "\n" + strings.Join(tools.answers, "\n"))
+		out.Body = tools.probe.fallback(observations)
 		if out.Body != "" && next.Question == nil && len(res.Escalations) == 0 && len(res.Images) == 0 {
 			next.ProbeRequest, next.AcceptedSeq = out.Body, t.Seq
 		}

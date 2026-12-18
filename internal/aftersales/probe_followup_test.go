@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 
@@ -54,6 +55,11 @@ func TestPairedProbeDiscardsWholeDraftOnBadCitation(t *testing.T) {
 }
 
 func TestDeliveredProbeRequestKeepsOnlyRelatedResults(t *testing.T) {
+	t.Run("fixed", func(t *testing.T) { checkDeliveredProbe(t, false) })
+	t.Run("composed", func(t *testing.T) { checkDeliveredProbe(t, true) })
+}
+
+func checkDeliveredProbe(t *testing.T, composed bool) {
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
@@ -73,6 +79,9 @@ func TestDeliveredProbeRequestKeepsOnlyRelatedResults(t *testing.T) {
 		}
 		r := guide(lookup(t, in).ID)
 		r.AnswerItems[0].Text = "**请核对诊断日志。** 未经核实的草稿，建议切换主备。"
+		if composed {
+			r.AnswerItems[0].Text = "**请核对诊断日志。** 先确认主机是否发出请求。"
+		}
 		return r, nil
 	})
 	s := open(t, c)
@@ -83,6 +92,11 @@ func TestDeliveredProbeRequestKeepsOnlyRelatedResults(t *testing.T) {
 	}{
 		{"paired", "主机走 eth0，备机走 eth1，实际业务正常。", "sent", 1100, true},
 		{"service", "用户经 VPN 访问业务失败。", "sent", 1100, true},
+		{"received", "后端收到了主机的请求，但没看到响应。", "sent", 1100, true},
+		{"sent", "后端确认已发出响应，主机没有收到回包。", "sent", 1100, true},
+		{"unknown", "还不确定后端是否收到请求。", "sent", 1100, false},
+		{"duplicate", "请核对后端有没有收到请求。", "sent", 1100, false},
+		{"unrelated", "客户端收到了一条通知。", "sent", 1100, false},
 		{"related", "查到了，后端收到备机的请求，没有收到主机的。", "sent", 1100, true},
 		{"vague", "还是不行", "sent", 1100, false},
 		{"another", "另一个问题，业务正常但页面报错", "sent", 1100, false},
@@ -94,7 +108,7 @@ func TestDeliveredProbeRequestKeepsOnlyRelatedResults(t *testing.T) {
 			receive(t, s, message("q"+tc.user, tc.user, original, 900))
 			process(t, s)
 			first := deliver(t, s, tc.status)
-			require.False(t, first.Composed)
+			require.Equal(t, composed, first.Composed)
 			require.Contains(t, first.Text, "同一时段")
 			follow = codex.Input{}
 			receive(t, s, message("a"+tc.user, tc.user, tc.feedback, tc.at))
@@ -113,6 +127,61 @@ func TestDeliveredProbeRequestKeepsOnlyRelatedResults(t *testing.T) {
 				require.NotContains(t, follow.Prompt, `"last_delivered_reply"`)
 			}
 		})
+	}
+}
+
+func TestComposedProbeFollowsObservationsAcrossThreeTurns(t *testing.T) {
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+	c.Knowledge = diagnosticDocument(t)
+	now := int64(1000)
+	c.Clock = func() time.Time { return time.UnixMilli(now) }
+	const original = "NSAG 7.0.29.2，两台网关检测同一个后端，主机 ping 不通，备机正常。"
+	const received = "用户经 VPN 访问业务正常。下一跳邻居解析正常。后端收到了主机的请求，但没看到响应。"
+	const replied = "后端确认已发出响应，主机没有收到回包。"
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.Empty(t, in.ThreadID)
+		var p struct {
+			Message  string
+			Target   string `json:"probe_target"`
+			Previous *struct {
+				Original string
+				Answers  []string
+			} `json:"previous_case"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		if p.Message == original {
+			require.Nil(t, p.Previous)
+		} else {
+			require.NotNil(t, p.Previous)
+			require.Equal(t, original, p.Previous.Original)
+			require.Contains(t, in.Prompt, `"observed_version":"7.0.29.2"`)
+			switch p.Message {
+			case received:
+				require.Empty(t, p.Previous.Answers)
+				require.Contains(t, p.Target, "是否发出响应")
+			case replied:
+				require.Equal(t, []string{received}, p.Previous.Answers)
+				require.Contains(t, p.Target, "入口")
+				require.NotContains(t, p.Target, "是否发出响应")
+			}
+		}
+		answer := guide(lookup(t, in).ID)
+		answer.AnswerItems[0].Text = "**请核对诊断日志。** 按同一时间对比主机入口和沿途记录。"
+		return answer, nil
+	})
+	s := open(t, c)
+	for _, text := range []string{original, received, replied} {
+		now += 1000
+		receive(t, s, message(strconv.FormatInt(now, 10), "one", text, now-10))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.True(t, d.Composed)
+		if text != original {
+			require.NotContains(t, d.Text, "同一时段")
+			require.NotContains(t, d.Text, "邻居")
+		}
 	}
 }
 

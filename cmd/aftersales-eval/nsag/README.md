@@ -6,10 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 原创合成回归 | `--suite synthetic-regression` | 2 | 5 | 0 |
-| 清点全部 | 不传筛选参数 | 257 | 335 | 28 |
+| 原创合成回归 | `--suite synthetic-regression` | 3 | 8 | 0 |
+| 清点全部 | 不传筛选参数 | 258 | 338 | 28 |
 
-原有基线包含视觉、客户端、高难和独立留出集，排除聚合入口和 200 道已归档冷冻题。现场题和合成题分别报告，维持 253 题验收分母。合成题分别覆盖对端心跳异常、四轮 Host 配置验证，来源均标为“合成回归”，待独立校准。
+原有基线包含视觉、客户端、高难和独立留出集，排除聚合入口和 200 道已归档冷冻题。现场题和合成题分别报告，维持 253 题验收分母。合成题分别覆盖对端心跳异常、四轮 Host 配置验证和[三轮主备探测追问](cases/library/SYN-20261218-HA-PATH-001.yaml)，来源均标为“合成回归”，待独立校准。三轮探测题检验机器人能否随用户反馈区分后端收到请求、发出响应和主机收到回包，按当轮已有信息判断下一步。
 
 现场集包含两道独立问题。
 
@@ -53,6 +53,7 @@ python3 -B "$DIR/registered_cases.py" --suite field-regression --suite synthetic
 ```sh
 python3 -B "$DIR/replay.py" --suite field-regression --suite synthetic-regression
 python3 -B "$DIR/replay.py" --selector FIELD-20261218-SP7-HOST-001
+python3 -B "$DIR/replay.py" --selector SYN-20261218-HA-PATH-001
 python3 -B -m unittest discover -s "$DIR" -p 'test_replay.py'
 go test -tags sqlite_fts5 -mod=readonly -count=1 -run '^TestNSAGReplay' ./internal/aftersales
 ```

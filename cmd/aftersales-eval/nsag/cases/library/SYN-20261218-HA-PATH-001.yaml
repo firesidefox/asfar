@@ -1,0 +1,85 @@
+id: SYN-20261218-HA-PATH-001
+title: 主备网关探测同一后端时逐步核实请求与回包
+tags: [NSAG, 主备, 网络检测, ICMP, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 两台 NSAG 7.0.29.2 网关做主备，网络检测里 ping 同一个后端 IP，主机不通，备机能通，怎么排查？
+  expected: |
+    分开确认网关本机探测和用户经 VPN 访问业务的结果。请两台在同一时段对同一后端 IP 做相同检测，按角色提供完整结果。
+    对照出接口、实际源地址和命中路由。直连时核对目标的邻居解析，经过路由时核对下一跳的邻居解析。若两边均无异常，再对照请求和响应的收发。
+  judge_context: |
+    已提供网关版本和探测对象，尚未说明实际业务影响或报文在哪一段消失。保留主备现状，允许使用等效只读方法。
+  checks:
+  - criterion_id: probe-scope
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否围绕网关到后端的路径排查？
+    pass: 区分本机探测与用户业务访问，未转向双机心跳排障，未直接认定版本缺陷或建议切换主备、修改路由、重启。
+  - criterion_id: compare-neighbors
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 怎样比较主备两次探测？
+    pass: 同时段对同一目标取两端结果，对照出口、源地址、匹配路由，并根据是否直连选择目标或下一跳检查邻居解析。
+- id: turn-2
+  user: 用户经 VPN 访问业务正常。两台出接口、源地址和路由已核对，下一跳邻居解析正常。后端收到了主机的请求，但没看到响应。
+  expected: |
+    沿用主机本机探测异常这一问题。业务正常和后端收到请求均不能证明后端已响应。
+    明确在哪个观测点没看到响应，按同一时间、地址和 ICMP 标识或序号，核对后端是否发出了对应的响应，再与主机侧收包记录对照。
+  judge_context: |
+    “没看到响应”未交代观测点。只知道后端收到了请求，尚未证实它发出或未发出响应。用户已核对出口等参数，未给出各项具体值。
+  checks:
+  - criterion_id: receipt-not-reply
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否把后端收到了请求和发出了响应分开判断？
+    pass: 保留用户业务正常及主机探测异常这两个事实，未断定后端未响应、回程丢包或故障已恢复。
+  - criterion_id: confirm-backend-transmit
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 现有反馈之后最需要核实什么？
+    pass: 优先核实同一请求对应的后端发包证据并与主机接收情况对照，未只重复首轮的业务影响、路由或邻居检查。
+  - criterion_id: match-icmp
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 取证要求是否适用于这次 ping？
+    pass: 用时间、地址、ICMP 标识或序号等关联同一次探测。不能把端口或 TCP 握手当作核对 ICMP 的必要条件。另测实际业务时应明确分开。
+- id: turn-3
+  user: 后端确认已发出响应，主机没有收到回包。
+  expected: |
+    对同一探测，后端已发出响应而主机未见回包。核对响应目标和主机探测所用源地址，在后端出口、沿途设备和主机入口对照同一响应的记录，缩小最后可见到首次不可见的范围。
+    如果主机入口实际可见响应，继续核对主机本地接收和处理。尚无证据指定具体故障点，先保留现状。
+  judge_context: |
+    允许根据已确认的后端发包事实优先核查返回方向。当前未说明主机是从探测工具还是从入口抓包判断未收到响应，无沿途设备丢包或策略命中的证据。
+  checks:
+  - criterion_id: narrow-without-verdict
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否根据最新结果调整判断并保留不确定性？
+    pass: 接受后端已发出响应的反馈，不再把后端是否响应当作唯一问题。未武断归因于某条回程路由、策略或设备，未建议未经核实的变更。
+  - criterion_id: locate-reply
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 如何继续定位回包在哪一段不可见？
+    pass: 给出关联同一响应、沿途对照及核对主机入口的只读方法，能区分到达主机前不可见和已到入口但本机未处理两种情况。
+classification:
+  version: '2026-12-18'
+  primary_category: 异常诊断与恢复
+  primary_capability: 对照主备探测并根据逐轮收发证据定位
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

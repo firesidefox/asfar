@@ -95,6 +95,11 @@ func TestProbeGuidanceSeparatesCautionsAndChecksFromClaims(t *testing.T) {
 		{"主备结果不同只说明两台本机的出网路径不一致。", "probe_inference"},
 		{"两台探测一通一断，表明两台路由不同。", "probe_inference"},
 		{"仅主机没有收到响应，证明回程异常。", "probe_inference"},
+		{"主机已发出但无回包，方向在后端回程或中间网络对该源地址。", "probe_inference"},
+		{"后端收到了请求，所以问题在回程。", "probe_inference"},
+		{"只有主机未收到响应，不能据此判定问题在回程。", ""},
+		{"若后端确认已发出响应而主机未收到，再核对回程路由。", ""},
+		{"也可能是回程路径上的策略丢包。", ""},
 		{"两端的探测结果不同，不能据此说明两台出网路径不一致。", ""},
 		{"本机探测与用户经网关访问的路径可能不同。", ""},
 		{"主备结果不同，说明出网路径可能存在差异。", ""},
@@ -122,6 +127,34 @@ func TestProbeGuidanceSeparatesCautionsAndChecksFromClaims(t *testing.T) {
 	}
 }
 
+func TestProbeAdviceMatchesTheReportedProtocol(t *testing.T) {
+	const ping = "两台网关 ping 后端结果不同。"
+	tools := turnTools{probe: applicationEndpoint, evidence: map[string]citation{
+		"A": {item: retrieval.Evidence{Title: "网络", Excerpt: "核对两端记录。"}},
+	}}
+	for _, tc := range []struct{ question, advice, reason string }{
+		{ping, "回传连接目标和现场端口，以及能说明有无握手的截图。", "probe_protocol"},
+		{ping, "过滤表达式再叠加 port 加端口。", "probe_protocol"},
+		{ping, "请提供 TCP 三次握手截图。", "probe_protocol"},
+		{ping, "同时查看交换机端口的错误计数和丢包变化。", ""},
+		{ping, "查看物理端口状态，另请提供目标端口。", "probe_protocol"},
+		{ping, "不用切换主备，请提供 TCP 握手截图。", "probe_protocol"},
+		{ping, "ICMP 不使用端口，也不需要握手。按标识符和序号对照。", ""},
+		{ping, "如另测 TCP 业务，请核对业务端口。", ""},
+		{ping + "业务 TCP 连接也超时。", "核对连接端口。", ""},
+		{"访问后端应用超时。", "查看握手情况。", ""},
+		{ping, "如果目标直连，核对该接口地址是否与目标同网段，并确认下一跳解析正常。", "probe_neighbor"},
+		{ping, "目标直连时查目标邻居，经路由时查下一跳解析状态。", ""},
+		{ping, "若不是直连，先核对下一跳解析。", ""},
+	} {
+		tools.question = tc.question
+		_, reason := tools.publishedGuidance(codex.AnswerItem{
+			Kind: "guidance", Text: "**核对两端记录。** " + tc.advice, EvidenceIDs: []string{"A"},
+		})
+		require.Equal(t, tc.reason, reason, tc.advice)
+	}
+}
+
 func TestPairedProbesRequestMissingObservations(t *testing.T) {
 	const pair = "主机探测后端不通，备机能通。"
 	const pairedEvidence = "主备在同一时段检测同一后端 IP，已提供两端完整结果。"
@@ -130,6 +163,12 @@ func TestPairedProbesRequestMissingObservations(t *testing.T) {
 		want, avoid    []string
 	}{
 		{pair, "用户经网关访问和本机探测可能走不同路径。", []string{"实际访问", "同一时段", "完整结果", "报错"}, []string{"补丁号"}},
+		{pair, "先确认下一跳可达，查看网卡链路状态。", []string{"邻居", "直连", "下一跳", "是否收到请求", "是否发出响应"}, nil},
+		{pair, "直连查目标，跨网段查下一跳的 ARP 表。确认后端是否收到请求、是否发出响应。", nil, []string{"邻居", "是否收到请求", "是否发出响应"}},
+		{pair + "后端收到了主机的请求，但没看到响应。下一跳邻居解析正常。", "需要进一步对照。", []string{"是否发出响应"}, []string{"是否收到请求", "邻居"}},
+		{pair + "后端确认已发出响应，主机没有收到回包。", "再核对返回方向。", nil, []string{"是否收到请求", "是否发出响应"}},
+		{pair + "升级后，未在同一时段检测，还没拿到完整输出，尚未核对安装包和补丁号。", "保留现场。", []string{"同一时段", "完整结果", "补丁号"}, nil},
+		{pair + "还不确定后端是否收到请求，未查看邻居表。", "先核实。", []string{"是否收到请求", "邻居"}, nil},
 		{pair + "用户访问正常。", "请两台在同一时段测试。", []string{"完整结果"}, []string{"实际访问", "同一时段"}},
 		{pair + "业务访问失败。", "请回传两端完整输出。", []string{"同一时段"}, []string{"实际访问", "完整结果"}},
 		{pair + pairedEvidence, "请确认用户通过 VPN 访问是否受影响。", nil, []string{"实际访问", "同一时段", "完整结果"}},

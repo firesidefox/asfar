@@ -150,8 +150,12 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	switch reason {
 	case "target_mismatch":
 		p.RepairHint = p.ProbeTarget
+	case "probe_protocol":
+		p.RepairHint = echoHint
+	case "probe_neighbor":
+		p.RepairHint = "按选路结果区分邻居对象，直连时核对目标本身，只有经路由转发时才核对下一跳。"
 	case "probe_inference":
-		p.RepairHint = "探测结果不同不能证明路径不同或回程异常。只说现场已观察到的现象，给出核实实际路径所需的只读对照。"
+		p.RepairHint = "探测结果不同不能证明路径不同或回程异常。只说现场已观察到的现象。" + p.ProbeTarget
 	case "response_body_inference":
 		p.RepairHint = "只列可见的请求路径、状态码和响应头声明的类型。无法据此确定实际正文，请说明怎样查看正文并核对来源。"
 	case "unsafe_operation", "probe_change":
@@ -228,7 +232,8 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 			return "", "reserved"
 		}
 	}
-	if reason := tools.probe.rejection(plain); reason != "" {
+	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
+	if reason := tools.probe.rejection(plain, inputs); reason != "" {
 		return "", reason
 	}
 	if bodyFromHeaders.MatchString(plain) {
@@ -266,7 +271,6 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		return "", "missing_argument"
 	}
 	reviewed := inlineText(markdown)
-	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
 	if !checkedBlocks(text, inputs, reviewed) {
 		return "", "unsupported_block"
 	}

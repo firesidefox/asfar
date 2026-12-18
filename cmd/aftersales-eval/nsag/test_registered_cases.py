@@ -19,7 +19,7 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("合计 257 题，335 轮，28 张图片", self.command())
+        self.assertIn("合计 258 题，338 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -46,12 +46,26 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
         self.assertEqual(next(registry.eval_cases.iter_turns([original]))["input_fingerprint"],
                          "ef8543c734949b6e8fec43ebd526d3898d69077f9cb9e76e214c8cc3f2bb11ac")
+
+    def test_gateway_probe_adds_only_the_current_observation_each_turn(self):
+        selected = registry.select(["synthetic-regression"], ["SYN-20261218-HA-PATH-001"])
+        payload, images = registry.inputs(selected)
+        rows = [json.loads(line) for line in payload.splitlines()]
+        self.assertEqual(images, {})
+        self.assertEqual([row["turn_index"] for row in rows], [1, 2, 3])
+        self.assertEqual([row["user"] for row in rows], [
+            "两台 NSAG 7.0.29.2 网关做主备，网络检测里 ping 同一个后端 IP，主机不通，备机能通，怎么排查？",
+            "用户经 VPN 访问业务正常。两台出接口、源地址和路由已核对，下一跳邻居解析正常。后端收到了主机的请求，但没看到响应。",
+            "后端确认已发出响应，主机没有收到回包。",
+        ])
+        for row in rows:
+            self.assertEqual(set(row), {"case_id", "suite", "turn_id", "turn_index", "user", "images", "input_fingerprint"})
 
     def test_export_keeps_order_and_rejects_leaked_judge_fields(self):
         selection = ["--selector", "SYN-20261218-HOST-LIVE-001", "--selector", "SYN-20261218-HA-HEARTBEAT-001"]

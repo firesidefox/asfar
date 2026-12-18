@@ -170,7 +170,7 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		}
 		return nil
 	}
-	if prev.ProbeRequest != "" && probeResult(prev.Original, text) {
+	if probeResult(prev.Original, text) {
 		return out
 	}
 	if !stepQuestion.MatchString(text) {
