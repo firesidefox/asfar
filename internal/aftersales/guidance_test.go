@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
@@ -138,6 +139,85 @@ func TestPublishedGuidanceCanRecoverWithoutToolsOrNewReferences(t *testing.T) {
 		require.NotContains(t, d.Text, "清空")
 		if i == 1 {
 			require.Equal(t, "请在系统诊断页导出诊断日志。〔nsag · 诊断日志〕", d.Text)
+		}
+	}
+}
+
+func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing.T) {
+	c := setup(t)
+	c.Clock = func() time.Time { return time.UnixMilli(100) }
+	c.ComposeGuidance = true
+	all := retrieval.Scope{All: true}
+	const excerpt = "版本 <= 3.2.1 使用旧管理组件。先核对部署清单。"
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "manual", Scope: all, Items: []retrieval.Item{{
+			ID: "A", DocumentID: "doc", Title: "管理组件", GitPath: "guide.md", Original: excerpt,
+			Content: excerpt, Approved: true, Revision: "1", Scope: all,
+		}}}}}})
+	require.NoError(t, err)
+	var mode, outcome, id, hint string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "repair" {
+			outcome = d.Outcome
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if !in.Repair {
+			raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "管理组件"})
+			var hits retrieval.Result
+			require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+			require.Len(t, hits.Evidence, 1)
+			require.True(t, hits.Evidence[0].Readable)
+			id = hits.Evidence[0].ID
+			r := guide(id)
+			r.AnswerItems[0].Text = "**版本 <= 3.2.1 使用旧管理组件。** 草稿标记"
+			return r, nil
+		}
+		require.Nil(t, in.MCP)
+		require.NotContains(t, in.Prompt, "草稿标记")
+		var prompt struct {
+			Hint string `json:"repair_hint"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+		hint = prompt.Hint
+		switch mode {
+		case "runtime":
+			return codex.Result{}, codex.ErrTurn
+		case "decode":
+			return codex.Result{}, codex.ErrResult
+		case "shape":
+			return ask("purpose", "请说明目的。"), nil
+		case "citation":
+			require.Contains(t, in.Prompt, `"last_delivered_reply"`)
+			return guide("invented"), nil
+		}
+		r := guide(id)
+		r.AnswerItems[0].Text = "**3.2.1 及以前使用旧管理组件。** 先核对部署清单。"
+		return r, nil
+	})
+	s := open(t, c)
+	const question = "3.2.0 上执行 docker exec demo 查看路由，提示没有这个容器，安装异常吗？"
+	for i, tc := range []struct{ mode, user, question, outcome, want string }{
+		{"ok", "one", question, "accepted", "3.2.1 及以前使用旧管理组件"},
+		{"citation", "one", "刚才用命令行检查路由报错，找不到服务", "invalid_citations", "业务"},
+		{"runtime", "two", question, "runtime_error", "业务"},
+		{"decode", "three", "看过命令行，管理页面没有选项", "invalid_result", "当前所在页面"},
+		{"shape", "four", "管理页面保存时提示没有权限", "invalid_result", "当前所在页面"},
+	} {
+		mode, hint, outcome = tc.mode, "", ""
+		receive(t, s, message(mode, tc.user, tc.question, int64(100+i)))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Contains(t, hint, "及以前")
+		require.Equal(t, tc.outcome, outcome)
+		require.Equal(t, mode == "ok", d.Composed)
+		require.Contains(t, d.Text, tc.want)
+		require.NotContains(t, d.Text, "草稿标记")
+		require.NotContains(t, d.Text, "<=")
+		if mode == "runtime" || mode == "citation" {
+			require.NotContains(t, d.Text, "页面")
+			require.NotContains(t, d.Text, "旧管理组件")
 		}
 	}
 }

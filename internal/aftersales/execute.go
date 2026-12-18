@@ -525,9 +525,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			next.ProbeRequest, next.AcceptedSeq = out.Body, t.Seq
 		}
 		if out.Body == "" {
-			out.Body = "已找到相关文档，但还无法核实具体操作步骤。请说明当前所在页面或卡住的步骤。"
-			if p.LastReply != "" {
+			switch {
+			case commandFailure.MatchString(m.Text):
+				out.Body = "仅凭命令报错还不能判断服务是否异常。请保留当前运行状态，先核对命令适用的版本和实际部署的组件。若业务也受影响，请补充业务侧的现象和发生时间。"
+			case p.LastReply != "":
 				out.Body = "目前还无法核实下一步。请先保留现场，补充本次操作对应的时间和脱敏记录。"
+			default:
+				out.Body = "已找到相关文档，但还无法核实具体操作步骤。请说明当前所在页面或卡住的步骤。"
 			}
 		}
 	}
@@ -555,6 +559,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 const symptom = `(?:无法登录|服务不可用)`
 
 var (
+	// Match the command and its error together. A later observation such
+	// as a missing menu option may concern a different operation.
+	commandFailure = regexp.MustCompile(`(?i)(?:命令|\b(?:docker|podman|kubectl|systemctl)[ \t]+[\w-]+)[^。！？；;，,\n]{0,80}[，,：:\s]*` +
+		`(?:(?:提示|显示|返回|输出)[：:\s]*(?:找不到|不存在|没有|异常|错误)|报错|执行失败|no such|not found|failed|error)`)
 	deviceLabel = regexp.MustCompile(`(?i)(?:图(?:片)?|设备|节点|网关)\s*[一二三四甲乙丙丁a-d1-4]|[一二三四1-4]\s*(?:台|张|号|个)|[主备](?:机|节点)|[左右上下](?:边|图|侧)`)
 	claimText   = regexp.MustCompile(`(?i)兼容|支持|适配|可用|能否|已(?:经)?(?:修复|解决)|已知缺陷|compatib|support(ed|s)?\b` +
 		`|(?:可以?|能够?|无法|允许|禁止)\s*(?:(?:使用|用|通过|以)[^，。；！？,;!?\n]+)?(?:正常|直接)?登录` +

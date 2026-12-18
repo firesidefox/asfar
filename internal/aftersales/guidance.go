@@ -3,6 +3,7 @@ package aftersales
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -148,6 +149,10 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	}
 	tools.activity("guidance", reason)
 	switch reason {
+	case "restricted_markup":
+		p.RepairHint = "去掉半角尖括号、方括号和命令占位符。用中文准确表达原文的版本边界，区分“早于”和“该版本及以前”、“晚于”和“从该版本起”。先核对现场版本与检查对象是否对应，不推测安装状态。"
+	case "private_or_invalid":
+		p.RepairHint = "省略敏感值、网址、来源标记、人员提及和操作回执。按角色区分设备，只保留已核实的判据和只读核对方法。"
 	case "target_mismatch":
 		p.RepairHint = p.ProbeTarget
 	case "probe_protocol":
@@ -193,14 +198,21 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	retry, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	res, err := tools.service.cfg.Runtime.Run(retry, req)
-	if err != nil || res.Validate() != nil || len(res.AnswerItems) != 1 || len(res.Escalations) != 0 || len(res.Images) != 0 {
+	failed := func(outcome string) string {
 		tools.activity("guidance", "repair_failed")
+		tools.service.observe(tools.turn, start, Diagnostic{Stage: "repair", Outcome: outcome})
 		return ""
 	}
+	if err != nil && !errors.Is(err, codex.ErrResult) {
+		return failed("runtime_error")
+	}
+	if err != nil || res.Validate() != nil || len(res.AnswerItems) != 1 || len(res.Escalations) != 0 ||
+		len(res.Images) != 0 || res.AnswerItems[0].Kind != "guidance" {
+		return failed("invalid_result")
+	}
 	corrected := res.AnswerItems[0]
-	if corrected.Kind != "guidance" || !keptCitations(corrected.EvidenceIDs, item.EvidenceIDs) {
-		tools.activity("guidance", "repair_failed")
-		return ""
+	if !keptCitations(corrected.EvidenceIDs, item.EvidenceIDs) {
+		return failed("invalid_citations")
 	}
 	body, reason = tools.publishedGuidance(corrected)
 	if body != "" {
@@ -223,8 +235,13 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	plain := inlineText(text)
 	for _, s := range []string{text, plain} {
 		if privacy.Text(s) != s || privacy.HasPrivateAddress(s) || strings.Contains(s, types.RedactedMemoryPlaceholder) ||
-			fabricatedReceipt.MatchString(s) || unsupportedNotice.MatchString(s) || strings.ContainsAny(s, "[]<>") {
+			fabricatedReceipt.MatchString(s) || unsupportedNotice.MatchString(s) {
 			return "", "private_or_invalid"
+		}
+		// Rewriting version operators in a draft could silently change
+		// a command or redirection. Rephrase from the original passages.
+		if strings.ContainsAny(s, "[]<>") {
+			return "", "restricted_markup"
 		}
 	}
 	for _, line := range strings.Split(plain, "\n") {

@@ -33,6 +33,10 @@ func TestPublishedGuidanceChecksRequiredCommandArguments(t *testing.T) {
 		{"执行 `device status`。", ""},
 		{"执行 `device list`。", ""},
 		{"执行 `device inspect nodeA`。", ""},
+		{"执行 `device inspect <名称>`。", "restricted_markup"},
+		{"\n```text\ndevice status >=3.2.1\n```", "restricted_markup"},
+		{"执行 `device status > result.log`。", "restricted_markup"},
+		{"查看 192.168.1.1 的输出。", "private_or_invalid"},
 	} {
 		_, reason := tools.publishedGuidance(codex.AnswerItem{
 			Kind: "guidance", Text: "**核对当前配置。** " + tc.text, EvidenceIDs: []string{"A"},
