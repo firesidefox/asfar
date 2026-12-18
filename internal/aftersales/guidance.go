@@ -17,7 +17,15 @@ var (
 	concreteValue    = regexp.MustCompile(`(?i)\b(?:[a-z0-9_-]+\.)+[a-z0-9_-]+:\d{1,5}\b|\b\d+(?:\.\d+){2,}\b|\$[a-z_][a-z0-9_]*`)
 	menuSpacing      = strings.NewReplacer(" ", "", "」→「", "→", "”→“", "→")
 	riskyOperation   = regexp.MustCompile(`(?i)重启|停机|停服|删除|清空|禁用|绕过|重置|卸载|格式化|强制|降级|恢复出厂|\b(?:sudo|curl|wget|powershell|systemctl|chmod|shutdown|reboot)\b`)
+	diagnosticIssue  = regexp.MustCompile(`(?:页面|内容|其他)兼容性?问题`)
+	hypothesis       = regexp.MustCompile(`支持(\s*(?:该|这个|这一|上述|[A-Za-z0-9_-]+\s*(?:方向)?的)假设)`)
 )
+
+// A diagnostic topic and evidence for a hypothesis are not release verdicts.
+// Remove only these noun phrases. Keep any other claim in the same sentence.
+func diagnosticContent(text string) string {
+	return hypothesis.ReplaceAllString(diagnosticIssue.ReplaceAllString(text, "问题"), "$1")
+}
 
 // A match is a relevance check, not proof of a capability or a release.
 // Require an actual term or phrase from each passage, not just its title.
@@ -75,7 +83,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) string {
 			return ""
 		}
 	}
-	claims := claimContent(plain)
+	claims := diagnosticContent(claimContent(plain))
 	if reviewedClaim("", claims) || releaseClaim.MatchString(claims) {
 		return ""
 	}

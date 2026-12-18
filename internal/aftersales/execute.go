@@ -265,7 +265,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	usages := make(map[string]bool)
 	var suppressed, located bool
 	checkClaims := len(s.cfg.Products) > 0
-	compatibility := len(tools.facts) > 0 || strings.Contains(next.Original, "兼容")
+	compatibility := len(tools.facts) > 0 || strings.Contains(diagnosticContent(next.Original), "兼容")
 	// A general search hit is not a safe instruction while the model is
 	// still asking which product or release the user has. Keep validating
 	// citations but defer those instructions until the follow-up turn.
@@ -425,6 +425,10 @@ var (
 // Only reviewed steps may describe a symptom. Remove just its label from
 // the check so a second claim in the same sentence still requires proof.
 func reviewedClaim(title, excerpt string) bool {
+	if diagnosticIssue.MatchString(excerpt) && strings.Contains(excerpt, "先确认") {
+		title = strings.ReplaceAll(title, "内容兼容与", "内容与")
+		excerpt = diagnosticContent(excerpt)
+	}
 	if operationText.MatchString(excerpt) {
 		title = strings.ReplaceAll(title, "售后支持", "")
 		if !releaseScope.MatchString(title) {

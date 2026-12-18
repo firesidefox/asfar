@@ -25,16 +25,20 @@ func TestPublishedGuidanceUsesOneScopedAnswerAndRepeatsIt(t *testing.T) {
 		Bindings: []retrieval.Binding{{KBID: "manual", Scope: all, Items: []retrieval.Item{
 			{ID: "A", Title: "请求排查", Content: "请核对用户访问日志的命中资源和上游状态。", Approved: true, Revision: "1", Scope: all},
 			{ID: "B", Title: "参数入口", Content: "进入目标资源的“后端 HTTP 参数 → HTTP 请求 → 自定义 Host 字段”。", Approved: true, Revision: "1", Scope: v},
+			{ID: "C", Title: "内容兼容与安全边界", Content: "只有“页面兼容问题”时，先确认失败是地址路径、响应体/响应头还是字符集。", Approved: true, Revision: "1", Scope: all},
 		}}}}})
 	require.NoError(t, err)
-	const draft = "**直连返回图片，经代理返回 HTML，状态码 200 还不能证明图片正常。**\n\n1. 核对用户访问日志的命中资源和上游状态。\n2. 进入目标资源的“后端 HTTP 参数 → HTTP 请求 → 自定义 Host 字段”，对照直连请求的 Host。\n\n```text\norigin.example.test:6102\n```\n\n**还不能确认根因。** 请提供响应预览。"
+	const draft = "**状态码 200 还不能证明图片正常。**\n\n" +
+		"1. 核对响应体/响应头，区分路径和其他兼容问题。\n2. 核对用户访问日志的命中资源和上游状态。\n" +
+		"3. 进入目标资源的“后端 HTTP 参数 → HTTP 请求 → 自定义 Host 字段”，对照直连请求的 Host。\n\n" +
+		"```text\norigin.example.test:6102\n```\n\n**还不能确认根因。** 仅有状态码不足以支持 Host 方向的假设。"
 	calls := 0
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		calls++
 		require.True(t, in.ComposeGuidance)
 		require.False(t, in.Handbook)
 		ids := []string{}
-		for _, q := range []string{"上游状态", "自定义 Host 字段"} {
+		for _, q := range []string{"上游状态", "自定义 Host 字段", "响应体/响应头"} {
 			raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": q})
 			var result retrieval.Result
 			require.NoError(t, json.Unmarshal([]byte(raw), &result), raw)
@@ -51,7 +55,7 @@ func TestPublishedGuidanceUsesOneScopedAnswerAndRepeatsIt(t *testing.T) {
 	process(t, s)
 	d := deliver(t, s, "sent")
 	require.True(t, d.Composed)
-	require.Equal(t, draft+"〔nsag · 请求排查、参数入口〕", d.Text)
+	require.Equal(t, draft+"〔nsag · 请求排查、参数入口、内容兼容与安全边界〕", d.Text)
 	require.Empty(t, d.AtUserIDs)
 	receive(t, s, message("repeat", "one", "再发一次", 200))
 	process(t, s)
@@ -80,6 +84,8 @@ func TestUnsafePublishedDraftFallsBackToReviewedSteps(t *testing.T) {
 		"**导出诊断日志。** 然后重启网关。", "**导出诊断日志。**\n\n```text\n参数", "**导出诊断日志。**\n**来源** 虚构说明",
 		"**导出诊断日志。** 进入“系统诊断页 → 未发布配置”。",
 		"**导出诊断日志。** 核对 origin.example.test:610。", "**导出诊断日志。** 建议改成 9.9.9.9。",
+		"**导出诊断日志。** 页面兼容问题已修复。", "**导出诊断日志。** 这个版本支持证书登录，也支持上述假设。",
+		"**导出诊断日志。** 页面兼容问题，确认当前版本兼容 CA。",
 	} {
 		draft = bad
 		receive(t, s, message(string(rune('a'+i)), "one", "origin.example.test:6102 怎么导出诊断日志？", int64(100+i)))
