@@ -29,10 +29,20 @@ func TicketArchiveKey() []byte {
 }
 
 type archivedInput struct {
-	SenderName string `json:"sender_name"`
-	GroupName  string `json:"group_name"`
-	Text       string `json:"text"`
-	ImageCount int    `json:"image_count"`
+	SenderName      string               `json:"sender_name"`
+	GroupName       string               `json:"group_name"`
+	Text            string               `json:"text"`
+	ImageCount      int                  `json:"image_count"`
+	RelatedMessages []archivedGroupReply `json:"related_messages,omitempty"`
+}
+
+// Historical replies by group members are associated through the original
+// quoted message. They are never replayed through the bot or delivery queue.
+type archivedGroupReply struct {
+	SourceMessageID string `json:"source_message_id"`
+	SenderName      string `json:"sender_name"`
+	Text            string `json:"text"`
+	CreatedMS       int64  `json:"created_ms"`
 }
 
 type ticketImage struct {

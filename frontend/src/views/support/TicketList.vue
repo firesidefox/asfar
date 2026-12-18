@@ -78,6 +78,12 @@
             </div>
             <div class="message reply-message"><div v-if="reply.available" class="message-text">{{ reply.text }}</div><span v-else class="muted">{{ labels.noReplyContent }}</span></div>
           </div>
+          <div v-for="reply in turn.related_messages" :key="reply.source_message_id" class="reply">
+            <div class="message-meta"><strong>{{ reply.sender_name }}</strong><time>{{ format(reply.created_ms) }}</time>
+              <t-tag theme="default" variant="light" size="small">{{ labels.groupReply }}</t-tag>
+            </div>
+            <div class="message reply-message"><div class="message-text">{{ reply.text }}</div></div>
+          </div>
         </article>
       </section>
       <section class="ticket-content">
@@ -117,13 +123,13 @@ const labels = computed(() => locale.value.startsWith('zh') ? {
   turns: '轮对话', transfer: '转研状态', resolution: '解决状态', resolved: '已解决', open: '待解决', detail: '工单详情', conversation: '完整对话',
   historyMissing: '历史正文未归档', imageQuestion: '图片提问', noReplyContent: '本次投递暂无可查看的正文', screenshot: '截图', unavailable: '未取得', bot: '售后机器人',
   engineer: '值班研发', noTransfer: '未转研', transferring: '转研处理中', transferred: '已通知研发', attention: '转研需核查', transferResolved: '转研已解决',
-  markResolved: '标记已解决', reopen: '重新打开', unknownSender: '未知提问人',
+  markResolved: '标记已解决', reopen: '重新打开', unknownSender: '未知提问人', groupReply: '群内回复',
 } : {
   title: 'Support tickets', records: 'tickets', empty: 'No support tickets', question: 'Question', sender: 'Requester', group: 'Source group', updated: 'Updated', created: 'Created',
   turns: 'Turns', transfer: 'Escalation', resolution: 'Resolution', resolved: 'Resolved', open: 'Open', detail: 'Ticket details', conversation: 'Conversation',
   historyMissing: 'Historical content unavailable', imageQuestion: 'Image question', noReplyContent: 'No archived content for this delivery', screenshot: 'Screenshot', unavailable: 'Unavailable', bot: 'Support bot',
   engineer: 'On-call engineers', noTransfer: 'Not escalated', transferring: 'Escalation pending', transferred: 'Engineers notified', attention: 'Needs review', transferResolved: 'Escalation resolved',
-  markResolved: 'Mark resolved', reopen: 'Reopen', unknownSender: 'Unknown requester',
+  markResolved: 'Mark resolved', reopen: 'Reopen', unknownSender: 'Unknown requester', groupReply: 'Group reply',
 })
 const rows = ref<SupportTicket[]>([])
 const total = ref(0)

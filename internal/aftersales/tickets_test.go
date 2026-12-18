@@ -13,6 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -107,6 +108,19 @@ func TestTicketArchiveRetainsDeliveredConversationAndScreenshots(t *testing.T) {
 	require.NoError(t, c.DB.Table("support_turns").Where("id=?", id).Pluck("archive_input_cipher", &cipher).Error)
 	require.NotContains(t, cipher, "张三")
 	require.Contains(t, cipher, "enc:v1:")
+	// A history import can attach a group member's direct quote without
+	// creating a bot turn or a delivery attempt.
+	plain, err := utils.DecryptAESGCM(cipher, c.ArchiveKey)
+	require.NoError(t, err)
+	var archived map[string]any
+	require.NoError(t, json.Unmarshal([]byte(plain), &archived))
+	archived["related_messages"] = []map[string]any{{"source_message_id": "quote", "sender_name": "研发同事", "text": "已确认原问题", "created_ms": 1300}}
+	value, err := json.Marshal(archived)
+	require.NoError(t, err)
+	cipher, err = utils.EncryptAESGCMAlways(string(value), c.ArchiveKey)
+	require.NoError(t, err)
+	require.NoError(t, c.DB.Exec("UPDATE support_turns SET archive_input_cipher=? WHERE id=?", cipher, id).Error)
+	require.Contains(t, call(1, "GET", path, "", 200).Body.String(), `"related_messages":[{"source_message_id":"quote","sender_name":"研发同事","text":"已确认原问题","created_ms":1300}]`)
 }
 
 func TestTicketTransferStatusTracksExistingResolution(t *testing.T) {

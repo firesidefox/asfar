@@ -145,6 +145,7 @@ export interface TicketTurn {
   available: boolean
   images: number[]
   replies: TicketReply[]
+  related_messages?: { source_message_id: string; sender_name: string; text: string; created_ms: number }[]
 }
 
 export interface TicketTransfer {
