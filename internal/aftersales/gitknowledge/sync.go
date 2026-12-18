@@ -100,6 +100,19 @@ func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, 
 	var pending []file
 	for _, f := range files {
 		if s, ok := prior[f.path]; ok && s.Blob == f.blob {
+			// An earlier import hid the entire listener. Rebuild just that
+			// document once, after verifying its old fingerprint above.
+			if f.path == portTablePath {
+				var format string
+				if err := db.Model(&types.Knowledge{}).Where("tenant_id=? AND knowledge_base_id=? AND id=?", tenant, kbID, s.KnowledgeID).
+					Select("coalesce(json_extract(custom_metadata, '$.git_port_format'), '')").Scan(&format).Error; err != nil {
+					return Report{}, err
+				}
+				if format != portFormat {
+					pending = append(pending, f)
+					continue
+				}
+			}
 			result.Paths[f.path], result.Blobs[f.path] = s.KnowledgeID, s.Blob
 			result.Unchanged++
 			delete(prior, f.path)
@@ -236,7 +249,11 @@ func (s source) write(ctx context.Context, db *gorm.DB, index interfaces.Retriev
 	if err != nil {
 		return err
 	}
-	origin, err := json.Marshal(map[string]string{"git_path": s.Path, "git_blob": s.Blob, "git_commit": s.GitCommit})
+	fields := map[string]string{"git_path": s.Path, "git_blob": s.Blob, "git_commit": s.GitCommit}
+	if s.Path == portTablePath {
+		fields["git_port_format"] = portFormat
+	}
+	origin, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}

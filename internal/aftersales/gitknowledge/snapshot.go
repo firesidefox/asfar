@@ -157,7 +157,11 @@ func readChanges(ctx context.Context, repo string, files []file, apply func(file
 				continue
 			}
 			// Redact *before* chunking so multi-line credentials cannot straddle chunks.
-			body := privacy.RepositoryText(chunker.NormalizeLineEndings(string(raw)))
+			body := chunker.NormalizeLineEndings(string(raw))
+			if f.path == portTablePath {
+				body = localPorts(body)
+			}
+			body = privacy.RepositoryText(body)
 			if strings.TrimSpace(strings.ReplaceAll(body, types.RedactedMemoryPlaceholder, "")) == "" {
 				continue
 			}

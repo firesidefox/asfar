@@ -262,6 +262,35 @@ func TestSyncExistingTenant(t *testing.T) {
 		require.Len(t, search("replacementtext", "7.0.21.1"), 1)
 		require.Empty(t, search("reviewedalpha", "7.0.21.1"))
 		publish(false, 1)
+		t.Run("approved port table preserves local port without address", func(t *testing.T) {
+			const ports = "00_产品事实/系统管理/系统内部网络.md"
+			put(ports, "# 端口映射表\n\n"+
+				"| 监听地址 | 作用 | 所属容器 | 所属服务 | API 网关路由 | 备注 |\n"+
+				"|---|---|---|---|---|---|\n"+
+				"| http://127.0.0.1:54327 | 管理端口 | component-a/component-b | admin | | |\n"+
+				"| http://127.0.0.1:54329/?token=privatevalue | 示例 | example | | | |\n")
+			change()
+			publish(true, 2)
+			publish(false, 2)
+			available := search("54327", "7.0.21.1")
+			require.Len(t, available, 1)
+			hit := available[0]
+			require.True(t, hit.Readable)
+			require.Empty(t, search("54327", ""), "binding still applies")
+			snap, err := publication.Load(ctx, db, opt.tenant, "D")
+			require.NoError(t, err)
+			q := retrieval.Query{ProductID: p.ID, Purpose: "answer", Version: "7.0.21.1"}
+			page, err := snap.Engine.ReadGitDocument(ctx, q, hit.DocumentID, hit.MatchStart)
+			require.NoError(t, err)
+			require.Len(t, page.Passages, 1)
+			for _, body := range []string{hit.Excerpt, page.Passages[0].Excerpt} {
+				require.Contains(t, body, "54327")
+				require.Contains(t, body, "component-a/component-b")
+				for _, value := range []string{"127.0.0.1", "http://", "54329", "privatevalue"} {
+					require.NotContains(t, body, value)
+				}
+			}
+		})
 	})
 	o.kb = p.Resources[0].Ref
 	o.publishFull = true
