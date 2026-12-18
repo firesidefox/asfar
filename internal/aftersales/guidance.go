@@ -23,6 +23,7 @@ var (
 	reservedGuidance = regexp.MustCompile(`(?i)来源[：:]|^(?:来源|参考资料|源码定位|关联记录|转研进度|需要研发协助)|://|www\.|SOURCES:|＠|\bev_(?:[1-6]|[0-9]{15}|[A-Z2-7]{16})\b`)
 	concreteValue    = regexp.MustCompile(`(?i)\b(?:[a-z0-9_-]+\.)+[a-z0-9_-]+:\d{1,5}\b|\b\d+(?:\.\d+){2,}\b|\$[a-z_][a-z0-9_]*`)
 	menuSpacing      = strings.NewReplacer(" ", "", "->", "→", "」→「", "→", "”→“", "→")
+	menuLabelFormat  = strings.NewReplacer(" ", "", "->", "→", "“", "「", "”", "」")
 	quotedMenu       = regexp.MustCompile(`[“「][^”」\n\x60]{1,180}[”」]`)
 	riskyOperation   = regexp.MustCompile(`(?i)重启|停机|停服|删除|清空|禁用|绕过|重置|卸载|格式化|强制|降级|恢复出厂|\b(?:sudo|curl|wget|powershell|systemctl|chmod|shutdown|reboot)\b`)
 	diagnosticIssue  = regexp.MustCompile(`(?:页面|内容|其他)兼容性?问题`)
@@ -30,7 +31,7 @@ var (
 	portExclusion    = regexp.MustCompile(`(?:\b[0-9]{2,5}\b|端口)[^。；;！？\n]{0,40}(?:不适用|没有对应依据|不能用于|不再使用)|` +
 		`(?:不适用|不要检查|不用检查|无需检查)[^，,。；;！？\n]{0,18}\b[0-9]{2,5}\b\s*端口`)
 	uncertainPort = regexp.MustCompile(`(?:不能|无法|不足以)(?:仅凭此|据此)?(?:断定|判定|推断|说明|证明|确认)\s*[0-9]{2,5}\s*(?:端口)?不适用`)
-	citedLabel    = regexp.MustCompile(`《[^《》\n]*高可用[^《》\n]*》|[“「][^“「”」\n]*→[ \t]*高可用性[”」]|` +
+	citedLabel    = regexp.MustCompile(`《[^《》\n]*高可用[^《》\n]*》|[“「](?:[^“「”」\n]*→[ \t]*高可用性|高可用性[ \t]*→[^“「”」\n]+)[”」]|` +
 		`(?:核对|检查|查看)(?:当前)?[“「]?(高可用(?:页面|配置|菜单)|允许登录方式)`)
 	// Limit the check to explicit deductions from headers or status alone.
 	// A separate observation from a preview or body capture is valid.
@@ -57,7 +58,14 @@ func (tools *turnTools) maskCitedLabels(text string, ids []string) string {
 			label = part
 		}
 		for _, id := range ids {
-			if strings.Contains(inlineText(tools.evidence[id].item.Excerpt), label) {
+			passage := inlineText(tools.evidence[id].item.Excerpt)
+			if strings.Contains(label, "→") {
+				if strings.Contains(menuLabelFormat.Replace(passage), menuLabelFormat.Replace(label)) {
+					return strings.Replace(part, "高可用性", "HA", 1)
+				}
+				continue
+			}
+			if strings.Contains(passage, label) {
 				if label == "允许登录方式" {
 					return strings.TrimSuffix(part, label) + "登录方式字段"
 				}
@@ -188,6 +196,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return body, tools.replyLink(item.EvidenceIDs)
 	}
 	tools.citations("guidance", reason, time.Time{}, item.EvidenceIDs)
+	if body := tools.versionCheck(item.EvidenceIDs); body != "" {
+		return body, 0
+	}
 	if req.Repair {
 		return "", 0
 	}
@@ -196,6 +207,10 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint = "只回答用户指定的热备模式。剔除通用接口表中属于自负载的职责。逐项说明管理、业务和心跳接口的准备与验收，不添加其他模式的配置。"
 	case "port_inference":
 		p.RepairHint = "保留原文明确的组件和版本分界。去掉未核实的端口排除结论，说明应独立核对现场监听进程。"
+	case "listener_inference":
+		p.RepairHint = "本机监听不证明端口对外开放，也不能判定服务健康。只解释版本、端口用途和只读核对方法，另核对管理请求结果。"
+	case "unsupported_value":
+		p.RepairHint = "删去无依据的具体数值、版本号和示例。保留用户已确认的条件和有依据的查法，不补猜参数。"
 	case "restricted_markup":
 		p.RepairHint = "去掉半角尖括号、方括号和命令占位符。用中文准确表达原文的版本边界，区分“早于”和“该版本及以前”、“晚于”和“从该版本起”。先核对现场版本与检查对象是否对应，不推测安装状态。"
 	case "private_or_invalid":
@@ -243,6 +258,34 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return "", 0
 	}
 	return body, tools.replyLink(res.AnswerItems[0].EvidenceIDs)
+}
+
+// The only new information is a short screen label. If the rejected draft
+// already cited the approved procedure, keep just its read-only request.
+// Do not re-use the draft, invent a menu, or infer an installed release.
+func (tools *turnTools) versionCheck(ids []string) string {
+	if tools.displayProduct == "" || tools.menuProduct() != tools.displayProduct || !displayReply.MatchString(strings.TrimSpace(tools.message)) {
+		return ""
+	}
+	for _, id := range ids {
+		e := tools.evidence[id].item
+		if !e.Readable || e.ApplicableTo != "all" {
+			continue
+		}
+		passage := inlineText(e.Excerpt)
+		if !strings.Contains(passage, "右上角") || !strings.Contains(passage, "展示值可修改，不是版本证据") ||
+			!strings.Contains(passage, "升级历史") || !strings.Contains(passage, "成功记录") ||
+			!strings.Contains(passage, "升级后的版本") || !strings.Contains(passage, "升级包完整名称") {
+			continue
+		}
+		check := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{id},
+			Text: "**右上角是展示值，单凭它不能确认完整安装版本。**\n\n请在这台设备的升级历史里找到最近一次成功记录，回传「升级后的版本」和升级包完整名称，先用来核对菜单所属的版本范围。"}
+		if body, _ := tools.publishedGuidance(check); body != "" {
+			tools.citations("version_check", "accepted", time.Time{}, check.EvidenceIDs)
+			return body
+		}
+	}
+	return ""
 }
 
 // The caller holds tools.mu. The correction receives only reviewed excerpts
@@ -395,6 +438,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	if strings.Contains(inputs, "端口") && commandFailure.MatchString(inputs) {
 		// A dotted version ending in two digits is not a port.
 		portText := concreteValue.ReplaceAllString(plain, "…")
+		if listenerInference(portText, reviewed) {
+			return "", "listener_inference"
+		}
 		for _, exclusion := range portExclusion.FindAllString(uncertainPort.ReplaceAllString(portText, ""), -1) {
 			if !strings.Contains(reviewed, exclusion) {
 				return "", "port_inference"

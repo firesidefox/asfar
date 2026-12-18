@@ -233,6 +233,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	p.Site = next.Site
 	tools := turnTools{caseID: next.CaseID, renew: renew, imageText: imageText, site: next.Site, answers: next.Facts, previousUsage: p.PreviousUsage, facts: make(map[string]fact), service: s, turn: t, question: next.Original, evidence: make(map[string]citation)}
 	tools.message = m.Text
+	if p.Previous != nil && p.LastReply != "" && prior.LastComposed &&
+		displayReply.MatchString(strings.TrimSpace(m.Text)) && len(m.Images)+len(m.QuotedImages) == 0 &&
+		!ambiguousMenu.MatchString(prior.Original) && !deviceLabel.MatchString(prior.Original) {
+		tools.displayProduct = prior.MenuProduct
+	}
 	if linked && p.Previous != nil {
 		tools.handoffSummary = prior.followupSummary(m.Text)
 	}
@@ -546,13 +551,19 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			case commandFailure.MatchString(m.Text):
 				out.Body = "仅凭命令报错还不能判断服务是否异常。请保留当前运行状态，先核对命令适用的版本和实际部署的组件。若业务也受影响，请补充业务侧的现象和发生时间。"
 			case wiringPlan.MatchString(m.Text):
-				out.Body = "目前还无法核实具体接线方案。请先保留现网连接，盘点空闲接口和可分配的地址范围，确认配置已备份并预留回退窗口。拟接入的设备目前是否承载业务？"
+				out.Body = wiringCheck
 			case managementAccess.MatchString(m.Text):
-				out.Body = "目前还无法核实具体接入方案。请保留原有管理通道，暂不扩大管理入口的访问范围。请说明允许的访问来源和目标管理台所在的网络范围。"
+				out.Body = accessCheck
+				if strings.Contains(strings.ToLower(m.Text), "ukey") && !strings.Contains(m.Text, "签名") && !strings.Contains(m.Text, "选证书") {
+					out.Body = keyCheck
+				}
 			case p.LastReply != "":
 				out.Body = "目前还无法核实下一步。请先保留现场，补充本次操作对应的时间和脱敏记录。"
 			default:
 				out.Body = "已找到相关文档，但还无法核实具体操作步骤。请说明当前所在页面或卡住的步骤。"
+			}
+			if siteChecks[out.Body] != nil && next.Question == nil && len(res.Escalations) == 0 && len(res.Images)+len(next.Pictures) == 0 {
+				next.ProbeRequest, next.AcceptedSeq = out.Body, t.Seq
 			}
 		}
 	}

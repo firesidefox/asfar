@@ -5,12 +5,58 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/mark3labs/mcp-go/mcp"
 )
+
+// A short display label can prompt a version check but cannot select a release.
+// Only supplement the last delivered menu's product, in the original scope.
+func (tools *turnTools) includeVersionMethod(ctx context.Context, q retrieval.Query, r *retrieval.Result) {
+	if tools.displayProduct == "" || q.ProductID != tools.displayProduct || q.Version != "" ||
+		q.VersionRole != "current" || q.Purpose != "answer" || len(tools.site) > 1 || tools.probe != unspecified ||
+		tools.service.cfg.Handbook != nil || r.Status != "ok" || r.Verification != "clear" {
+		return
+	}
+	tools.includePassage(ctx, q, r, "右上角 展示值 升级历史 成功记录", "version_method_lookup", func(hits []retrieval.Evidence) *retrieval.Evidence {
+		for i := range hits {
+			h := &hits[i]
+			if h.Readable && h.SourceType == "document" && h.ReviewStatus == "approved" &&
+				strings.Contains(h.Excerpt, "右上角") && strings.Contains(h.Excerpt, "升级历史") && strings.Contains(h.Excerpt, "成功记录") {
+				return h
+			}
+		}
+		return nil
+	})
+}
+
+// One optional lookup per turn. Copy the host-built query unchanged except
+// for the keywords. Only ordinary approved hits can enter the citation pool.
+func (tools *turnTools) includePassage(ctx context.Context, q retrieval.Query, r *retrieval.Result,
+	keywords, stage string, find func([]retrieval.Evidence) *retrieval.Evidence) {
+	tools.extraLookup.Do(func() {
+		row := find(r.Evidence)
+		if row == nil && q.Query != keywords {
+			q.Query = keywords
+			extra, err := tools.service.cfg.Knowledge.Search(ctx, q)
+			if err != nil || extra.Status != "ok" || extra.Verification != "clear" {
+				tools.activity(stage, "unavailable")
+				return
+			}
+			row = find(extra.Evidence)
+		}
+		if row == nil {
+			tools.activity(stage, "no_exact_row")
+			return
+		}
+		// compactGitHits keeps the first readable passage per document.
+		r.Evidence = append([]retrieval.Evidence{*row}, r.Evidence...)
+		tools.activity(stage, "matched")
+	})
+}
 
 // Keep the best hit for each readable document. Titles beyond the excerpt
 // budget are still navigable, but do not authorize citations until read.

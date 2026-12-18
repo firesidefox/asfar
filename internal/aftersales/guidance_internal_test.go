@@ -109,6 +109,25 @@ func TestGuidanceKeepsStandbySeparateFromSelfBalancing(t *testing.T) {
 	}
 }
 
+func TestGuidanceLocalListenerDoesNotProveExposureOrHealth(t *testing.T) {
+	const excerpt = "控制组件由版本决定。\n| 本机端口 54123 | 管理接口 | 实例 |"
+	tools := turnTools{question: "执行 docker exec demo 提示没有容器，54123 端口如何核对？", evidence: map[string]citation{"A": {item: retrieval.Evidence{Excerpt: excerpt}}}}
+	for _, tc := range []struct{ text, reason string }{
+		{"54123 端口在本版本仍是对外开放的本机管理端口。", "listener_inference"},
+		{"对外开放的 54123 是管理端口。", "listener_inference"},
+		{"本机的 54123 端口暴露在公网。", "listener_inference"},
+		{"若容器运行正常且 54123 在监听，则说明管理网关并未异常。", "listener_inference"},
+		{"只能核对本机端口 54123，不能据此认定对外开放。", ""},
+		{"54123 为本机管理端口。不要对外开放。", ""},
+		{"54123 在监听仍不能说明管理网关正常。", ""},
+		{"请核对 54123 的实际监听进程和访问结果。", ""},
+		{"如 54123 在监听，继续核对管理页是否正常。", ""},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**控制组件由版本决定。** " + tc.text, EvidenceIDs: []string{"A"}})
+		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
 func TestGuidanceDoesNotInferPortScopeFromComponentChanges(t *testing.T) {
 	const excerpt = "旧版使用组件甲。新版使用组件乙，管理端口 55443。旧版不适用 45678 端口。"
 	tools := turnTools{question: "3.1.27 旧版执行 docker exec demo 提示没有容器，55443 端口也不对吗？",
@@ -163,10 +182,17 @@ func TestGuidanceDistinguishesCitedLabelsFromCapabilityClaims(t *testing.T) {
 		"A": {item: retrieval.Evidence{Title: "配置", Excerpt: common + title +
 			" 入口「网络配置 → 高可用性」。高可用页面、节点状态、高可用配置。允许登录方式、登录名字段。"}},
 		"B": {item: retrieval.Evidence{Title: "部署", Excerpt: common}},
+		"C": {item: retrieval.Evidence{Title: "双机", Excerpt: common + "历史界面可辨认“高可用性 → 集群自负载 → 负载状态”区域。"}},
 	}}
 	for _, tc := range []struct{ id, text, reason string }{
 		{"A", "参阅" + title + "。", ""},
 		{"A", "进入「网络配置 → 高可用性」。", ""},
+		{"C", "历史界面标有“高可用性 → 集群自负载 → 负载状态”。", ""},
+		{"C", "查看「高可用性→集群自负载→负载状态」。", ""},
+		{"C", "查看「高可用性 → 集群自负载 → 负载状态」，该版本可用。", "unverified_claim"},
+		{"C", "高可用性达到承诺。", "unverified_claim"},
+		{"C", "查看「高可用性 → 负载状态 → 集群自负载」。", "unverified_claim"},
+		{"B", "查看「高可用性 → 集群自负载 → 负载状态」。", "unverified_claim"},
 		{"A", "查看高可用页面的节点状态，核对高可用配置。", ""},
 		{"A", "检查“允许登录方式”是否开启。", ""},
 		{"A", "核对登录开关是否开启。", ""},

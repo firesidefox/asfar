@@ -27,7 +27,7 @@ type conversation struct {
 	Recent                                                  []string `json:",omitempty"`
 	LastGuidance                                            string
 	LastLinkIndex                                           int `json:",omitempty"`
-	// A request for observations can anchor a reply, but cannot be
+	// A request for observations or site conditions can anchor a reply, but cannot be
 	// repeated as reviewed guidance or resumed with the rejected draft.
 	ProbeRequest string `json:",omitempty"`
 	ScopeNotice  string `json:",omitempty"`
@@ -135,7 +135,8 @@ var (
 	// A release mentioned without a product cannot confirm a new version,
 	// but it rules out reusing the old one. Bare IPs and HTTP codes do not.
 	releaseUpdate      = regexp.MustCompile(`(?:版本号?\s*(?:是|为|[:：]|改为)?|[升降]级(?:到|至|为)了?)\s*[vV]?[0-9]+\.(?:[0-9]+|[xX])`)
-	observedStep       = regexp.MustCompile(`刚才|查到了|仍然?|还是|依然|重新打开|重试|复测|再试|成功|已经|依旧|无效|未生效|没生效`)
+	observedStep       = regexp.MustCompile(`刚才|查到了|重新打开|重试|复测|再试|成功|未生效|没生效|(?:仍然?|还是|依然|依旧)(?:没(?:有)?看到|看不到|找不到)`)
+	observedState      = regexp.MustCompile(`仍然?|还是|依然|已经|依旧|无效|接着问|只测了|已(?:打开|开启|关闭)`)
 	stepObject         = regexp.MustCompile(`(?i)保存|发布|配置|回退|复测|证书|登录|网关地址|接口|路由|资源|后端|请求|节点|代理|日志|客户端|host|http|vpn|dns`)
 	stepQuestion       = regexp.MustCompile(`^(?:那|那么|请问|接下来)?(?:然后呢|下一步(?:呢|怎么(?:做|操作|查|排查))?|接下来呢|第\s*[一二三四五六七八九十0-9]+\s*步(?:呢|怎么(?:做|操作|查)|在哪里)|(?:怎么|如何)(?:确认生效|验证(?:是否生效)?|复测|回退|恢复原值)|这个(?:在哪(?:里)?|怎么(?:看|查|验证|操作)))(?:呢)?[？?。！!]?$`)
 	imageSelection     = regexp.MustCompile(`^(?:选|选择|看|是)?\s*(?:图|第)\s*([1-4一二三四])\s*(?:张(?:截图|图片|图)?|台)?[。.!！]?$`)
@@ -218,6 +219,50 @@ func (prev conversation) recentReply(m ingress.Message) bool {
 		(!m.Quoted || m.ReplyToBot && prev.ReplyID != "" && m.QuotedID == prev.ReplyID)
 }
 
+var (
+	patchName      = regexp.MustCompile(`(?i)\bpatch\d+\b`)
+	packageRelease = regexp.MustCompile(`\b\d+(?:\.\d+){3}\b`)
+	upgradeOutcome = regexp.MustCompile(`升级(?:记录|历史)[^。\n]{0,96}(?:成功|失败)`)
+)
+
+// A returned package can answer a question about a specific patch. A shared
+// patch number on a different release must not carry a conversation across.
+// This check never turns an installer name or an image tag into an observation.
+func patchFeedback(question, text string) bool {
+	if !upgradeOutcome.MatchString(text) {
+		return false
+	}
+	for _, pattern := range []*regexp.Regexp{patchName, packageRelease} {
+		values := pattern.FindAllString(question+"\n"+text, -1)
+		if len(values) < 2 || !pattern.MatchString(question) || !pattern.MatchString(text) ||
+			slices.ContainsFunc(values, func(v string) bool { return !strings.EqualFold(v, values[0]) }) {
+			return false
+		}
+	}
+	return true
+}
+
+const (
+	wiringCheck = "目前还无法核实具体接线方案。请先保留现网连接，盘点空闲接口和可分配的地址范围，确认配置已备份并预留回退窗口。拟接入的设备目前是否承载业务？"
+	accessCheck = "目前还无法核实具体接入方案。请保留原有管理通道，暂不扩大管理入口的访问范围。请补充访问来源、目标管理台是本机还是其他设备，以及登录方式。"
+	keyCheck    = "请先保留原有管理通道，暂不扩大管理入口的访问范围。为核对 UKey 的认证环节，请确认是打开页面前就要选证书，还是到了登录页才用 UKey 签名？"
+)
+
+var (
+	siteLoad          = regexp.MustCompile(`^(?:目前|现在|现场)?(?:这)?(?:两台|一台|主机|备机|主节点|备节点|两边|设备)[^。？！?！\n]{0,24}(?:在用|在线|承载业务|跑业务|有业务|新设备|没接线)[^。？！?！\n]{0,32}[。.]?$`)
+	accessOrigin      = regexp.MustCompile(`外地|远程|异地|公网|内网|本地`)
+	accessDestination = regexp.MustCompile(`(?:本机|本台|这台|另一台|对端)(?:的)?管理(?:台|端|页面|后台|面|入口|控制台)`)
+	keyStage          = regexp.MustCompile(`(?i)^(?:是|在|到了|进入)?(?:登录页(?:面)?|打开页面前|建连时|握手时)[^。？！?！\n]{0,16}(?:签名|选(?:择)?证书|用\s*UKey)[。.]?$`)
+)
+
+// Only these specific host questions can accept a short site description.
+// They are never eligible for replay as approved steps or for SDK resume.
+var siteChecks = map[string]func(string) bool{
+	wiringCheck: siteLoad.MatchString,
+	accessCheck: func(s string) bool { return accessOrigin.MatchString(s) && accessDestination.MatchString(s) },
+	keyCheck:    keyStage.MatchString,
+}
+
 // Reuse only the authenticated, delivered reply in this user's session.
 // Never use quoted callback content or infer a version from a screenshot.
 func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *previousCase {
@@ -241,6 +286,14 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		}
 		return out
 	}
+	// These prompts were delivered without a verified plan. Accept an
+	// answer to that specific question, not a repeat or a vague next step.
+	if check := siteChecks[prev.ProbeRequest]; check != nil {
+		if len(m.Images)+len(m.QuotedImages) == 0 && check(strings.TrimSpace(m.Text)) {
+			return out
+		}
+		return nil
+	}
 	if m.Quoted {
 		return out
 	}
@@ -253,7 +306,7 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		}
 		return nil
 	}
-	if probeResult(prev.Original, text) {
+	if probeResult(prev.Original, text) || patchFeedback(prev.Original, text) {
 		return out
 	}
 	// A short UI label can clarify a menu question without establishing
@@ -264,13 +317,18 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		return out
 	}
 	if !stepQuestion.MatchString(text) {
-		if !observedStep.MatchString(m.Text) {
+		// A status word can start an independent question. Match its object
+		// against the user's own problem and updates. Only an explicit step
+		// result can also refer to an object introduced by our instructions.
+		topic := prev.Original + " " + strings.Join(prev.Facts, " ")
+		if observedStep.MatchString(text) {
+			reply, _, _ := strings.Cut(prev.LastGuidance, "〔")
+			topic += " " + reply + " " + prev.ProbeRequest
+		} else if !observedState.MatchString(text) {
 			return nil
 		}
-		// A result like "还是不行" has no object. Require a concrete
-		// shared term before joining an unquoted update to the old case.
-		context := strings.ToLower(prev.Original + " " + prev.LastGuidance + " " + prev.ProbeRequest)
-		related := slices.ContainsFunc(stepObject.FindAllString(m.Text, -1), func(term string) bool { return strings.Contains(context, strings.ToLower(term)) })
+		topic = strings.ToLower(topic)
+		related := slices.ContainsFunc(stepObject.FindAllString(text, -1), func(term string) bool { return strings.Contains(topic, strings.ToLower(term)) })
 		if !related {
 			return nil
 		}

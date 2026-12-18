@@ -19,6 +19,8 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 	const display = "右上角显示的是 7.0。"
 	const report = "后台输出里 upgradeVersion 是 7.0.29.2。我确认登录的是 sys，展开“网络配置”后还是没看到网络诊断。"
 	const general = "网络诊断入口位于网络配置中。右上角的展示值不足以确认安装版本。"
+	const method = "右上角展示值可修改。请核对升级历史的成功记录，查看升级后的版本。"
+	const checkedMethod = "右上角展示值可修改，不是版本证据。请核对升级历史，回传成功记录，保留“升级后的版本”、升级包完整名称。"
 	const specific = "网络诊断入口没显示时，核对诊断工具开关。"
 	const skill = ".agents/skills/nsag-menu/SKILL.md"
 	all := catalog.Scope{All: true}
@@ -30,6 +32,8 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 	var err error
 	items := []retrieval.Item{
 		{ID: "location", DocumentID: "where", Title: "菜单位置.md", Content: general, GitPath: "where.md", Original: general, Approved: true, Scope: all, Revision: "a"},
+		{ID: "method", DocumentID: "history", Title: "版本取证.md", Content: method, GitPath: "history.md", Original: method, Approved: true, Scope: all, Revision: "a"},
+		{ID: "checked", DocumentID: "checked", Title: "现场版本核实.md", Content: checkedMethod, GitPath: "checked.md", Original: checkedMethod, Approved: true, Scope: all, Revision: "a"},
 		{ID: "switch", DocumentID: "switch", Title: "版本专用.md", Content: specific, GitPath: "switch.md", Original: specific, Approved: true, Scope: catalog.Scope{Include: []string{"7.0.29.2"}}, Revision: "a"},
 	}
 	c.Products[1].Resources = []catalog.Resource{{Kind: "document", Ref: "other", Scope: all}}
@@ -45,6 +49,19 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		t := current
 		if in.Repair {
+			require.NotEqual(t, "checked-display", mode, "a verified minimal request should not need a model rewrite")
+			if mode == "repair-display" && turn == 2 {
+				require.Nil(t, in.MCP)
+				require.Empty(t, in.ThreadID)
+				require.Contains(t, in.Prompt, method)
+				require.Contains(t, in.Prompt, original)
+				require.Contains(t, in.Prompt, display)
+				require.Contains(t, in.Prompt, "查法")
+				require.NotContains(t, in.Prompt, "9.8.7.6")
+				out := guide("ev_1")
+				out.AnswerItems[0].Text = "**右上角展示值不足以确认完整版本。** 请核对升级历史最近的成功记录。"
+				return out, nil
+			}
 			return codex.Result{}, codex.ErrResult
 		}
 		var p struct {
@@ -68,6 +85,41 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		}
 		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": product, "query": "网络诊断入口"})
 		require.NoError(t, json.Unmarshal([]byte(raw), &hits), raw)
+		if mode == "checked-display" && turn == 2 {
+			raw = toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "升级包完整名称"})
+			var available retrieval.Result
+			require.NoError(t, json.Unmarshal([]byte(raw), &available))
+			for _, e := range available.Evidence {
+				if e.DocumentID == "checked" {
+					r := guide(e.ID)
+					r.AnswerItems[0].Text = "**伪造菜单 → 新入口。** 右上角展示值可修改，核对升级历史。"
+					return r, nil
+				}
+			}
+			t.Fatal("missing current approved method")
+		}
+		if mode == "repair-display" {
+			if turn == 2 {
+				require.NotNil(t, p.Previous)
+				require.NotEmpty(t, hits.Evidence)
+				require.Contains(t, []string{"history", "checked"}, hits.Evidence[0].DocumentID)
+				require.Empty(t, hits.Version)
+				raw = toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "请核对升级历史的成功记录"})
+				var limited retrieval.Result
+				require.NoError(t, json.Unmarshal([]byte(raw), &limited))
+				var methodID string
+				for _, e := range limited.Evidence {
+					if e.DocumentID == "history" {
+						methodID = e.ID
+					}
+				}
+				require.NotEmpty(t, methodID)
+				r := guide(methodID)
+				r.AnswerItems[0].Text = "**核对升级历史。** 界面应该显示 9.8.7.6。"
+				return r, nil
+			}
+			require.NotContains(t, raw, "版本取证.md")
+		}
 		id, body := "where", general
 		if turn == 3 && confirmed {
 			require.NotNil(t, p.Previous)
@@ -130,6 +182,8 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		bind              bool
 	}{
 		{"confirmed", original, report, true},
+		{"repair-display", original, report, true},
+		{"checked-display", original, report, true},
 		{"direct", original, report, true},
 		{"reversed", original, "我确认登录的是 sys，还是没看到网络诊断，后台输出里 upgradeVersion=7.0.29.2。", true},
 		{"requested", original, "upgradeVersion: 7.0.29.2", true},
@@ -175,6 +229,16 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 				receive(t, s, m)
 				process(t, s)
 				d := deliver(t, s, status)
+				if mode == "checked-display" && turn == 2 {
+					require.Contains(t, d.Text, "最近")
+					require.Contains(t, d.Text, "升级包完整名称")
+					require.Contains(t, d.Text, "现场版本核实.md")
+					require.NotContains(t, d.Text, "伪造")
+				}
+				if mode == "repair-display" && turn == 2 {
+					require.Contains(t, d.Text, "最近的成功记录")
+					require.NotContains(t, d.Text, "9.8.7.6")
+				}
 				if turn < 3 && mode != "fallback" {
 					require.True(t, d.Composed)
 				}

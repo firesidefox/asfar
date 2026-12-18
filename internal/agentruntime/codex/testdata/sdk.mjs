@@ -43,6 +43,9 @@ export class Codex {
           assert.match(policy, /开关.*关闭.*开启.*读取失败/)
           assert.match(policy, /关闭.*误关.*不建议.*变更/)
           assert.match(policy, /符合预期.*排除.*故障/)
+          assert.match(policy, /previous_case.*last_delivered_reply.*建议.*已执行/)
+          assert.match(policy, /右上角.*不能.*完整.*最近.*成功/)
+          assert.match(policy, /边界.*版本号.*不重叠/)
           assert.match(policy, /HA.*可用.*实测/)
         }
         if (prompt === "published-guidance") {

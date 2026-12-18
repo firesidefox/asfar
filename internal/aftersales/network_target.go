@@ -19,7 +19,8 @@ var (
 	connectivity      = regexp.MustCompile(`(?i)\b(?:ping|icmp|traceroute)\b|连通|探测|不通|丢包|不可达|超时|网络检测|路由|网络诊断|链路`)
 	backendEndpoint   = regexp.MustCompile(`(?i)后端|上游服务|应用服务器|业务服务器|资源服务器|业务地址|目标资源|upstream`)
 	clusterLink       = regexp.MustCompile(`(?i)心跳|同步(?:口|网卡|端口|链路|网络|接口)|keepalived|vrrp`)
-	ambiguousStatus   = regexp.MustCompile(`不|未|非|无|否|时而|偶尔|有时|异常|之前|原来|以前|如果|假设|？|\?`)
+	ambiguousStatus   = regexp.MustCompile(`不|未|非|无|否|时而|偶尔|有时|异常|超时|丢包|报错|故障|失败|中断|之前|原来|以前|如果|假设|？|\?`)
+	confirmedProbe    = regexp.MustCompile(`(^|[，,。；;\n])\s*(?:用户|您|你|现场)?已经?确认(?:过)?`)
 	checkAction       = regexp.MustCompile(`检查|核对|确认|查看|验证|排查|建议|请|执行|尝试|先查|对比|是否|需|应当`)
 	operationalChange = regexp.MustCompile(`(?:逐台|串行|批量)安装|安装(?:对应|该|最新|此|指定)?补丁(?:$|[。！,，；;\s]|后|再)|` + routeChange + `|` + nodeChange + `|` + disconnectHeartbeat + `|切换主备|主备切换后|重启(?:系统|服务|设备|网关|主机|备机)|回退到`)
 	probeClause       = regexp.MustCompile(`[^，,。；;！？：:\n]+`)
@@ -81,7 +82,8 @@ func diagnosticTarget(question string) probeTarget {
 			return strings.ContainsRune("，,。；;\n", r)
 		}) {
 			part = strings.TrimSpace(part)
-			if strings.HasSuffix(part, "正常") && !ambiguousStatus.MatchString(part) {
+			if strings.HasSuffix(part, "正常") && !ambiguousStatus.MatchString(part) &&
+				!checkAction.MatchString(confirmedProbe.ReplaceAllString(part, "")) {
 				continue
 			}
 			app = app || backendEndpoint.MatchString(part)
@@ -133,7 +135,13 @@ func (target probeTarget) conflicts(text string) bool {
 	for _, part := range strings.FieldsFunc(text, func(r rune) bool {
 		return strings.ContainsRune("，,。；;\n", r)
 	}) {
-		if other.MatchString(part) && (!strings.Contains(part, "正常") || checkAction.MatchString(part)) {
+		link := other.FindStringIndex(part)
+		if link == nil {
+			continue
+		}
+		// In “心跳超时但后端正常”, the timeout belongs to the first link.
+		before, _, ok := strings.Cut(part[link[1]:], "正常")
+		if !ok || ambiguousStatus.MatchString(before) || checkAction.MatchString(part) {
 			return true
 		}
 	}
@@ -169,7 +177,14 @@ func (target probeTarget) rejection(text, question string) string {
 	if target == unspecified {
 		return ""
 	}
-	if target.conflicts(text) {
+	// A single target with both links in the input means the user already
+	// supplied a healthy comparison. Ignore only a completed confirmation
+	// prefix, and only for the destination check. Keep every later action.
+	destination := text
+	if backendEndpoint.MatchString(question) && clusterLink.MatchString(question) {
+		destination = confirmedProbe.ReplaceAllString(text, "$1")
+	}
+	if target.conflicts(destination) {
 		return "target_mismatch"
 	}
 	if target.proposesChange(text) {

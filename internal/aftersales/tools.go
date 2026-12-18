@@ -38,7 +38,8 @@ type turnTools struct {
 	question       string
 	message        string
 	mu             sync.Mutex
-	portLookup     sync.Once
+	extraLookup    sync.Once
+	displayProduct string
 	called         bool
 	otherCall      bool
 	libraryReady   bool
@@ -220,6 +221,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		var omitted int
 		if s.cfg.ComposeGuidance {
 			tools.includeCommandPort(ctx, q, &result)
+			tools.includeVersionMethod(ctx, q, &result)
 			omitted = compactGitHits(&result, tools.probe)
 		}
 		tools.documentsRead("retrieval", retrievalOutcome(result, omitted), start, result.Evidence, len(result.Leads), omitted)
