@@ -49,6 +49,9 @@ export class Codex {
           assert.match(policy, /请求路径.*不含.*查询串/)
           assert.match(policy, /仅凭.*404.*不能.*路径错误/)
           assert.match(policy, /ev_.*document_id/)
+          assert.match(policy, /管理台.*本机.*另一台.*访问来源.*认证方式/)
+          assert.match(policy, /半角尖括号.*方括号.*早于.*从该版本起/)
+          assert.match(policy, /源码核验.*资料.*本轮/)
           for (const field of ["readable", "read_document", "related_documents", "next_start", "passages", "product_guide", "product_skills", "read_product_reference", "search_product_references", "reference_only"]) {
             assert.ok(policy.includes(field), field)
           }
@@ -136,6 +139,9 @@ export class Codex {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
           assert.match(policy, /本轮仅校订/)
           assert.match(policy, /按原顺序.*evidence_id/)
+          assert.match(policy, /管理台.*本机.*另一台.*访问来源.*认证方式/)
+          assert.match(policy, /半角尖括号.*方括号.*早于.*从该版本起/)
+          assert.match(policy, /源码核验.*资料.*本轮/)
           assert.match(policy, /repair_hint/)
           assert.doesNotMatch(policy, /search_product_knowledge|read_document|escalate|confirm_refs/)
           const passage = JSON.parse(prompt).manual[0]

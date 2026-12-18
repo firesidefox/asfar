@@ -16,9 +16,11 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+const maxRepairPassages = 6
+
 var (
 	guidanceOpening  = regexp.MustCompile(`^\*\*[^*\n]+\*\*`)
-	reservedGuidance = regexp.MustCompile(`(?i)来源[：:]|^(?:来源|参考资料|源码定位|关联记录|转研进度|需要研发协助)|://|www\.|SOURCES:|＠`)
+	reservedGuidance = regexp.MustCompile(`(?i)来源[：:]|^(?:来源|参考资料|源码定位|关联记录|转研进度|需要研发协助)|://|www\.|SOURCES:|＠|\bev_(?:[1-6]|[0-9]{15}|[A-Z2-7]{16})\b`)
 	concreteValue    = regexp.MustCompile(`(?i)\b(?:[a-z0-9_-]+\.)+[a-z0-9_-]+:\d{1,5}\b|\b\d+(?:\.\d+){2,}\b|\$[a-z_][a-z0-9_]*`)
 	menuSpacing      = strings.NewReplacer(" ", "", "->", "→", "」→「", "→", "”→“", "→")
 	quotedMenu       = regexp.MustCompile(`[“「][^”」\n\x60]{1,180}[”」]`)
@@ -162,7 +164,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			for _, id := range part.EvidenceIDs {
 				if !slices.Contains(item.EvidenceIDs, id) {
 					item.EvidenceIDs = append(item.EvidenceIDs, id)
-					if len(item.EvidenceIDs) > 6 {
+					if len(item.EvidenceIDs) > maxRepairPassages {
 						return ""
 					}
 				}
@@ -241,7 +243,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 // The caller holds tools.mu. The correction receives only reviewed excerpts
 // from this turn, never the rejected draft, SDK session or a live tool server.
 func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req codex.Input, ids []string) (codex.Result, string) {
-	if req.Repair || len(ids) == 0 || len(ids) > 6 || ctx.Err() != nil {
+	if req.Repair || len(ids) == 0 || ctx.Err() != nil {
 		return codex.Result{}, "skipped"
 	}
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 20*time.Second {
@@ -253,18 +255,24 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	// Only this isolated correction sees positional labels. Never accept
 	// them on the MCP path, or infer a passage from a misspelled ID.
 	p.Manual = nil
-	labels := make([]string, 0, len(ids))
-	byLabel := make(map[string]string, len(ids))
-	for i, id := range ids {
-		if slices.Contains(ids[:i], id) {
+	labels := make([]string, 0, maxRepairPassages)
+	byLabel := make(map[string]string, maxRepairPassages)
+	seen := make(map[string]bool, maxRepairPassages)
+	for _, id := range ids {
+		if seen[id] {
 			continue
 		}
+		if len(labels) == maxRepairPassages {
+			return codex.Result{}, "skipped"
+		}
+		seen[id] = true
 		label := "ev_" + strconv.Itoa(len(labels)+1)
 		labels = append(labels, label)
 		byLabel[label] = id
 		e := tools.evidence[id].item
 		p.Manual = append(p.Manual, manualSection{ID: label, Title: e.Title, Text: e.Excerpt})
 	}
+	p.RepairHint += "本次 evidence_ids 只从 " + strings.Join(labels, "、") + " 中按原顺序选择实际引用的段落。"
 	p.Guide, p.Skills, p.IssueLookup = "", nil, false
 	prompt, err := json.Marshal(p)
 	if err != nil {

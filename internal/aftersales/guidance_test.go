@@ -104,6 +104,78 @@ func TestUnsafePublishedDraftFallsBackToReviewedSteps(t *testing.T) {
 	}
 }
 
+func TestPublishedGuidanceKeepsEvidenceHandlesOutOfProse(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Knowledge = fixture(t)
+	repairs := 0
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			repairs++
+			r := guide("ev_1")
+			r.AnswerItems[0].Text = "**在系统诊断页导出诊断日志。**（ev_1）"
+			return r, nil
+		}
+		id := lookup(t, in).ID
+		r := guide(id)
+		r.AnswerItems[0].Text = "**在系统诊断页导出诊断日志。**（" + id + "）"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("labels", "one", "怎么导出诊断日志？", 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Equal(t, 1, repairs)
+	require.False(t, d.Composed)
+	require.Equal(t, "请在系统诊断页导出诊断日志。〔nsag · 诊断日志〕", d.Text)
+}
+
+func TestPublishedGuidanceRepairCountsDistinctPassages(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	all := retrieval.Scope{All: true}
+	binding := retrieval.Binding{KBID: "manual", Scope: all}
+	for i := range 7 {
+		id := strconv.Itoa(i)
+		binding.Items = append(binding.Items, retrieval.Item{ID: id, Title: "记录" + id,
+			Content: "请在系统诊断页导出诊断日志。", Approved: true, Revision: "1", Scope: all})
+	}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
+		Bindings: []retrieval.Binding{binding}}})
+	require.NoError(t, err)
+	var distinct, repairs int
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			repairs++
+			require.Equal(t, distinct, strings.Count(in.Prompt, `"evidence_id"`))
+			r := guide("ev_" + strconv.Itoa(distinct))
+			r.AnswerItems[0].Text = "**在系统诊断页导出诊断日志。**"
+			return r, nil
+		}
+		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "诊断日志"})
+		var hits retrieval.Result
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		require.Len(t, hits.Evidence, 7)
+		r := guide(hits.Evidence[0].ID)
+		for i := 1; i < 8; i++ {
+			r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, hits.Evidence[i%distinct].ID)
+		}
+		r.AnswerItems[0].Text = "未排版的草稿"
+		return r, nil
+	})
+	s := open(t, c)
+	for _, n := range []int{1, 6, 7} {
+		distinct, repairs = n, 0
+		id := strconv.Itoa(n)
+		receive(t, s, message(id, id, "怎么导出诊断日志？", 100))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Equal(t, n <= 6, repairs == 1)
+		require.Equal(t, n <= 6, d.Composed)
+	}
+}
+
 func TestPublishedGuidanceCanRecoverWithoutToolsOrNewReferences(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance = true
@@ -122,6 +194,7 @@ func TestPublishedGuidanceCanRecoverWithoutToolsOrNewReferences(t *testing.T) {
 		require.Empty(t, in.ThreadID)
 		require.NotContains(t, in.Prompt, id)
 		require.Contains(t, in.Prompt, `"evidence_id":"ev_1"`)
+		require.Contains(t, in.Prompt, "只从 ev_1 中按原顺序选择")
 		require.Contains(t, in.Prompt, "请在系统诊断页导出诊断日志。")
 		require.NotContains(t, in.Prompt, "原为空则清空")
 		r := guide("ev_1")
@@ -335,6 +408,7 @@ func TestPublishedGuidanceRepairKeepsOnlyUsedRecoveryEvidence(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
 			require.Contains(t, prompt.Hint, "原值")
+			require.Contains(t, prompt.Hint, "只从 ev_1、ev_2 中按原顺序选择")
 			require.NotContains(t, in.Prompt, recoveryID)
 			require.Contains(t, in.Prompt, `"evidence_id":"ev_2"`)
 			r := guide("ev_2")

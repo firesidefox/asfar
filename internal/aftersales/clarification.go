@@ -18,7 +18,10 @@ var (
 		`\b(?:sudo|shutdown|reboot)\b|\b(?:docker|podman|kubectl|systemctl|cat|ping|ip|curl|wget|grep)\s+[a-z0-9/.-]|\b[a-z][\w.-]*\s+--?[a-z]`)
 	clarificationChange = regexp.MustCompile(`改为|改成|设为|置为|调成|(?:^|[，,。；;：:\n]|请|先|再|然后|并|建议|尝试|(?:把|将).{1,24})\s*(?:重新)?` +
 		`(?:启用|停用|开启|关闭|禁用|切换|修改|重启|删除|执行|运行|保存|发布|勾选|设置)`)
-	loginGiven      = regexp.MustCompile(`(?i)(?:用|以)\s*(?:[a-z][\w.-]*|[\p{Han}]{0,5}管理员)\s*(?:账号|身份)?登录|登录(?:身份|账号|账户|用户|角色)?(?:的)?(?:是|为|[:：])\s*(?:[a-z][\w.-]*|[\p{Han}]{0,5}管理员)`)
+	// “用 X 登录” can name a client or an authentication method. Require
+	// an account label for arbitrary names, or an explicit administrator role.
+	loginGiven = regexp.MustCompile(`(?i)(?:用|以)\s*(?:sys|admin|root|[\p{Han}]{0,5}管理员\s*(?:账号|身份)?|[a-z][\w.-]*\s*(?:账号|账户|用户|身份|角色))\s*登录|` +
+		`登录(?:身份|账号|账户|用户|角色)?(?:的)?(?:是|为|[:：])\s*(?:[a-z][\w.-]*|[\p{Han}]{0,5}管理员)`)
 	loginQuestion   = regexp.MustCompile(`(?i)登录(?:的)?(?:身份|账号|账户|用户|角色|是\s*(?:谁|哪|[a-z]))|(?:用|以)(?:.{0,12}(?:账号|用户|管理员|身份|角色).{0,5}|\s*[a-z][\w.-]*\s*)登录`)
 	explicitVersion = regexp.MustCompile(`(?i)(?:\bupgradeVersion\b|(?:当前|安装|现场)版本号?)\s*(?:是|为|[:：])?\s*v?\d+(?:\.\d+){3,}\b`)
 	otherVersion    = regexp.MustCompile(`目标|升级前|计划|拟升级|另一|对端|补丁|客户端|包名|构建|升级包`)
