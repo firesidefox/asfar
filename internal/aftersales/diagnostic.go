@@ -49,6 +49,22 @@ func (tools *turnTools) activity(stage, status string) {
 	tools.service.observe(tools.turn, time.Time{}, Diagnostic{Stage: stage, Outcome: status})
 }
 
+// Record the kind of unsupported instruction, never the draft or command.
+func operationCategory(op string) string {
+	switch op {
+	case "重启", "停机", "停服", "禁用":
+		return "service_state"
+	case "删除", "清空", "重置", "卸载", "格式化", "降级", "恢复出厂":
+		return "destructive"
+	case "强制":
+		return "force"
+	case "绕过":
+		return "bypass"
+	default:
+		return "command"
+	}
+}
+
 // The matched value can contain a full login phrase or a version. Log
 // only the rule family, never the value, the surrounding draft or its ID.
 func claimCategory(match, claims string) string {

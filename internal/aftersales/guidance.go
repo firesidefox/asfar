@@ -492,6 +492,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 	for _, op := range riskyOperation.FindAllString(tools.probe.actions(plain), -1) {
 		if !strings.Contains(reviewed, op) {
+			if tools.service != nil {
+				tools.activity("operation_check", operationCategory(op))
+			}
 			return "", "unsafe_operation"
 		}
 	}

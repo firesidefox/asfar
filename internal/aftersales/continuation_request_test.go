@@ -61,6 +61,13 @@ func TestContinuationAfterUnverifiedPlanKeepsOnlyRequestedDetails(t *testing.T) 
 			receive(t, s, message("q"+tc.name, tc.name, tc.original, 900))
 			process(t, s)
 			first := deliver(t, s, tc.status)
+			if tc.original == setupPlan {
+				for _, part := range []string{"管理", "业务", "心跳", "实地址", "浮动地址", "同步方向", "备份", "回退", "承载业务"} {
+					require.Contains(t, first.Text, part)
+				}
+				require.NotContains(t, first.Text, "所在页面")
+				require.NotContains(t, first.Text, "必须配置")
+			}
 			if tc.original == key {
 				require.Contains(t, first.Text, "选证书")
 				require.NotContains(t, first.Text, "登录方式")
@@ -75,8 +82,13 @@ func TestContinuationAfterUnverifiedPlanKeepsOnlyRequestedDetails(t *testing.T) 
 			require.Empty(t, follow.ThreadID)
 			require.NotContains(t, follow.Prompt, "未核实的草稿")
 			if tc.keep {
-				require.Contains(t, follow.Prompt, tc.original)
-				require.Contains(t, follow.Prompt, first.Text)
+				var history struct {
+					Previous struct{ Original string } `json:"previous_case"`
+					Reply    string                    `json:"last_delivered_reply"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(follow.Prompt), &history))
+				require.Equal(t, tc.original, history.Previous.Original)
+				require.Equal(t, first.Text, history.Reply)
 			} else {
 				require.NotContains(t, follow.Prompt, "previous_case")
 				require.NotContains(t, follow.Prompt, "last_delivered_reply")

@@ -111,6 +111,28 @@ func TestGuidanceRecordsOnlyBoundedClaimCategories(t *testing.T) {
 	}
 }
 
+func TestGuidanceRecordsOnlyOperationCategory(t *testing.T) {
+	var events []Diagnostic
+	s := &Service{cfg: Config{Observe: func(d Diagnostic) { events = append(events, d) }}}
+	tools := turnTools{service: s, evidence: map[string]citation{"A": {item: retrieval.Evidence{Excerpt: "核对部署清单。"}}}}
+	for _, tc := range []struct{ text, category string }{
+		{"请重启业务。", "service_state"},
+		{"请删除原配置。", "destructive"},
+		{"强制执行。", "force"},
+		{"绕过检查。", "bypass"},
+		{"运行 systemctl status demo", "command"},
+	} {
+		events = nil
+		body, reason := tools.publishedGuidance(codex.AnswerItem{Text: "**核对部署清单。** " + tc.text, EvidenceIDs: []string{"A"}})
+		require.Empty(t, body)
+		require.Equal(t, "unsafe_operation", reason)
+		require.Len(t, events, 1)
+		require.Equal(t, "operation_check", events[0].Stage)
+		require.Equal(t, tc.category, events[0].Outcome)
+		require.Empty(t, events[0].Sources)
+	}
+}
+
 func TestGuidanceDistinguishesRequestedChecksFromVerdicts(t *testing.T) {
 	tools := turnTools{evidence: map[string]citation{"A": {item: retrieval.Evidence{Excerpt: "核对部署清单。"}}}}
 	for _, tc := range []struct{ text, reason string }{
