@@ -33,6 +33,15 @@ export class Codex {
             }
           : {kind: "clarify", field: "product", question: "请补充产品名称。"}
         const prompt = input[0].text
+        if (prompt === "published-guidance") {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          const example = policy.split("\n").find(line => line.startsWith("格式示意 "))
+          const item = JSON.parse(example.slice(example.indexOf("{"), example.lastIndexOf("}") + 1)).answer_items[0]
+          assert.equal(item.kind, "guidance")
+          assert.match(item.text, /^\*\*.*\*\*/)
+          assert.match(item.text, /\n\n```\n[^\n]+\n```\n\n/)
+          assert.doesNotMatch(policy, /text":"核查操作步骤/)
+        }
         const providers = {
           "check-tencent": ["Tencent_Cloud_Token_Plan", "hy4", "Token_Plan_API_KEY", "https://tokenhub.tencentmaas.com/plan/v3"],
           "check-aliyun": ["Aliyun_Token_Plan", "qwen3.8-flash", "ALIYUN_TOKEN_PLAN_API_KEY", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"],

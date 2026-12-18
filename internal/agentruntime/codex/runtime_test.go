@@ -45,6 +45,13 @@ func TestSDKConvertsOnlyCitedLibraryTextToGuidance(t *testing.T) {
 	require.ErrorIs(t, err, codex.ErrResult)
 }
 
+func TestSDKPublishedGuidanceExamplePreservesCopyableBlocks(t *testing.T) {
+	rt, err := codex.New(fixture(t))
+	require.NoError(t, err)
+	_, err = rt.Run(t.Context(), codex.Input{Prompt: "published-guidance", ComposeGuidance: true})
+	require.NoError(t, err)
+}
+
 func TestSDKCommitsOnlyFinalClarification(t *testing.T) {
 	rt, err := codex.New(fixture(t))
 	require.NoError(t, err)
