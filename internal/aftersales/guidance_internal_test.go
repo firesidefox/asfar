@@ -54,7 +54,25 @@ func TestPublishedLinkRequiresExactRedactedAnchor(t *testing.T) {
 	} {
 		tools.evidence["x"] = citation{product: "a", item: retrieval.Evidence{Excerpt: tc.excerpt,
 			Readable: true, ReviewStatus: "approved", SourceType: "document", SourceRef: "kb/1", SourceRevision: "1"}}
-		require.Equal(t, tc.want, tools.replyLink([]string{"x"}), tc.excerpt)
+		require.Equal(t, tc.want, tools.replyLink([]string{"x"}, ""), tc.excerpt)
+	}
+}
+
+func TestPublishedLinkRequiresCurrentRoleAndSectionInSamePassage(t *testing.T) {
+	link := PublishedLink{ProductID: "nsag", Title: "设备指引", SourceRef: "kb/1", Revision: "1", Version: "7.0.29.2", Section: "1.热备模式"}
+	tools := turnTools{service: &Service{cfg: Config{ReplyLinks: []PublishedLink{link}}}, evidence: map[string]citation{}}
+	const anchor = "[设备指引](【已隐藏】"
+	const section = "第四部分「1.热备模式」"
+	for _, tc := range []struct {
+		role, excerpt string
+		want          int
+	}{
+		{"current", anchor + section, 1}, {"target", anchor + section, 0},
+		{"current", anchor, 0}, {"current", anchor + "“11.热备模式”", 0},
+	} {
+		tools.evidence["x"] = citation{product: link.ProductID, role: tc.role, item: retrieval.Evidence{Excerpt: tc.excerpt,
+			Readable: true, ReviewStatus: "approved", SourceType: "document", SourceRef: link.SourceRef, SourceRevision: link.Revision, ApplicableTo: link.Version}}
+		require.Equal(t, tc.want, tools.replyLink([]string{"x"}, section))
 	}
 }
 

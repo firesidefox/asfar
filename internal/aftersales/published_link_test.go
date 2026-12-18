@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
@@ -43,6 +44,11 @@ func TestPublishedLinkManifest(t *testing.T) {
 	bad := good
 	bad.Title = "入口](https://docs.example.org)"
 	require.False(t, bad.Valid())
+	bad = good
+	bad.Version = "7.0.29.x"
+	require.False(t, bad.Valid())
+	bad.Version, bad.Section = "7.0.29.2", "1.热备模式\n其他章节"
+	require.False(t, bad.Valid())
 	manual := good
 	manual.Title = "设备接入&管理台登录"
 	manual.URL = "https://alidocs.dingtalk.com/i/nodes/Guide123?utm_scene=team_space"
@@ -54,6 +60,65 @@ func TestPublishedLinkManifest(t *testing.T) {
 	} {
 		manual.URL = url
 		require.False(t, manual.Valid(), url)
+	}
+}
+
+func TestPublishedLinkScopedToCurrentVersionAndFinalSection(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Products = pair(t)
+	all := retrieval.Scope{All: true}
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: all}}
+	const excerpt = "双机部署参考[《双机配置手册》](【已隐藏】，第四部分“1.热备模式”。已建集群请核对业务状态。"
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "manual", Scope: all, Items: []retrieval.Item{{
+			ID: "doc", DocumentID: "ha", Title: "双机部署", GitPath: "ha.md", Content: excerpt, Original: excerpt, Approved: true, Revision: "r1", Scope: all,
+		}}}}}})
+	require.NoError(t, err)
+	bind := approvedLink()
+	bind.Title = "双机配置手册"
+	bind.Version, bind.Section = "7.0.29.2", "1.热备模式"
+	c.ReplyLinks = []a.PublishedLink{bind}
+	const plan = "**双机部署参考第四部分“1. 热备模式”。**"
+	const fault = "**已建集群请核对业务状态。**"
+	var mode string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			r := guide("ev_1")
+			r.AnswerItems[0].Text = fault
+			return r, nil
+		}
+		var hits retrieval.Result
+		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "双机部署"})
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		require.NotEmpty(t, hits.Evidence)
+		r := guide(hits.Evidence[0].ID)
+		r.AnswerItems[0].Text = plan
+		switch mode {
+		case "fault":
+			r.AnswerItems[0].Text = fault
+		case "different":
+			r.AnswerItems[0].Text = "**双机部署参考第四部分“11.热备模式”。**"
+		case "repair":
+			r.AnswerItems[0].Text += " https://bad.example.org"
+		}
+		return r, nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		name, version string
+		link          bool
+	}{
+		{"current", "7.0.29.2", true}, {"old", "7.0.21.27", false}, {"unknown", "", false},
+		{"fault", "7.0.29.2", false}, {"repair", "7.0.29.2", false}, {"different", "7.0.29.2", false},
+	} {
+		mode = tc.name
+		receive(t, s, message("m"+mode, mode, "NSAG "+tc.version+" 双机部署", 100))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.True(t, d.Composed, tc.name)
+		require.Equal(t, tc.link, d.Link != nil, tc.name)
 	}
 }
 

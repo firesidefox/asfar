@@ -195,7 +195,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	body, reason := tools.publishedGuidance(item)
 	if body != "" {
 		tools.citations("guidance", "accepted", time.Time{}, item.EvidenceIDs)
-		return body, tools.replyLink(item.EvidenceIDs)
+		return body, tools.replyLink(item.EvidenceIDs, item.Text)
 	}
 	tools.citations("guidance", reason, time.Time{}, item.EvidenceIDs)
 	if body := tools.versionCheck(item.EvidenceIDs); body != "" {
@@ -266,7 +266,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if body == "" {
 		return "", 0
 	}
-	return body, tools.replyLink(res.AnswerItems[0].EvidenceIDs)
+	return body, tools.replyLink(res.AnswerItems[0].EvidenceIDs, res.AnswerItems[0].Text)
 }
 
 // The only new information is a short screen label. If the rejected draft

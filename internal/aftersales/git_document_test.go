@@ -13,6 +13,72 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGitDocumentHighlightsOnlyRequestedModeInCurrentPage(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Products = pair(t)
+	all := catalog.Scope{All: true}
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: all}}
+	const roles = "| 热备 `HOTSPARE` | 一台承载业务，另一台待命 | VRRP |"
+	const vip = "| 热备 | 心跳 Redis VIP 和业务 VIP 由 VRRP 接管，不建立自负载 LVS |"
+	var docs []retrieval.Item
+	for i, s := range []string{
+		"双机部署\n| 热备准备 | 不应命中 |\n" + roles + "\n| 自负载 | 主备同时承载业务 |",
+		vip + "\n| 外部负载 | 后端转发 |",
+		"| 热备 | 未批准的行 |",
+	} {
+		docs = append(docs, retrieval.Item{ID: []string{"a", "b", "c"}[i], Kind: "document", DocumentID: "ha", Title: "双机部署",
+			Content: s, Original: s, GitPath: "ha.md", Approved: i < 2, Scope: all, Revision: "1"})
+	}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "kb", Scope: all, Items: docs}}}})
+	require.NoError(t, err)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var res retrieval.Result
+		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "双机部署"})
+		require.NoError(t, json.Unmarshal([]byte(raw), &res))
+		require.NotEmpty(t, res.Evidence)
+		type passage struct {
+			ID   string `json:"evidence_id"`
+			Text string `json:"text"`
+		}
+		for _, start := range []int{1, 2} {
+			var doc struct {
+				Passages []passage
+				Rows     []passage `json:"matching_rows"`
+			}
+			raw = toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": res.Evidence[0].DocumentID, "start": start})
+			require.NoError(t, json.Unmarshal([]byte(raw), &doc))
+			require.Len(t, doc.Passages, 3-start)
+			require.NotContains(t, raw, "未批准")
+			if strings.Contains(in.Prompt, "准备首次组热备") {
+				require.Len(t, doc.Rows, 3-start)
+				for j, row := range doc.Rows {
+					require.Equal(t, doc.Passages[j].ID, row.ID)
+					require.Equal(t, []string{roles, vip}[start-1+j], row.Text)
+					require.Contains(t, doc.Passages[j].Text, row.Text)
+				}
+			} else {
+				require.Empty(t, doc.Rows)
+			}
+		}
+		return ask("purpose", "要核对哪台设备？"), nil
+	})
+	s := open(t, c)
+	for user, q := range map[string]string{
+		"install": "两台 NSAG 还没接线，准备首次组热备，业务口该怎么安排？",
+		"compare": "NSAG 还没接线，热备与自负载怎么选？",
+		"fault":   "NSAG 热备已建，VIP 不漂移，怎么办？",
+		"negated": "NSAG 还没接线，这次不做热备，需要备几根线？",
+		"repair":  "NSAG 热备已建，备用节点还没接线，有故障如何恢复？",
+	} {
+		receive(t, s, message("q"+user, user, q, 100))
+		process(t, s)
+		deliver(t, s, "sent")
+	}
+}
+
 func TestPublishedDocumentAndLinkedEvidenceInOneTurn(t *testing.T) {
 	c := setup(t)
 	var read [][]string

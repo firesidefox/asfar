@@ -161,15 +161,38 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 		Text string `json:"text"`
 	}
 	res := struct {
-		Title    string                      `json:"title"`
-		ID       string                      `json:"document_id"`
-		Passages []passage                   `json:"passages"`
-		Next     int                         `json:"next_start,omitempty"`
-		Related  []retrieval.RelatedDocument `json:"related_documents,omitempty"`
+		Title        string                      `json:"title"`
+		ID           string                      `json:"document_id"`
+		Passages     []passage                   `json:"passages"`
+		MatchingRows []passage                   `json:"matching_rows,omitempty"`
+		Next         int                         `json:"next_start,omitempty"`
+		Related      []retrieval.RelatedDocument `json:"related_documents,omitempty"`
 	}{Title: privacy.Text(page.Title), ID: id, Next: page.Next, Related: page.Related}
+	var mode string
+	if q.ProductID == "nsag" && q.VersionRole == "current" && len(tools.site) <= 1 {
+		mode = deploymentMode(tools.question)
+	}
 	for _, e := range page.Passages {
 		tools.retainEvidence(q, &e)
 		res.Passages = append(res.Passages, passage{ID: e.ID, Text: e.Excerpt})
+		// Highlight verbatim rows only after applying the normal page and
+		// privacy filters. They confer no additional citation rights.
+		if mode == "" {
+			continue
+		}
+		for _, line := range strings.Split(e.Excerpt, "\n") {
+			if len(res.MatchingRows) >= 4 {
+				break
+			}
+			row := strings.TrimSpace(line)
+			if len(row) > 512 || !strings.HasPrefix(row, "|") || !strings.HasSuffix(row, "|") {
+				continue
+			}
+			cell, _, ok := strings.Cut(row[1:], "|")
+			if label := strings.TrimSpace(cell); ok && (label == mode || label == mode+" `"+haModes[mode]+"`") {
+				res.MatchingRows = append(res.MatchingRows, passage{ID: e.ID, Text: row})
+			}
+		}
 	}
 	for i := range res.Related {
 		link := &res.Related[i]

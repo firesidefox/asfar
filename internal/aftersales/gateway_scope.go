@@ -28,6 +28,27 @@ var (
 	otherEndpoint = regexp.MustCompile("客户端|sslclient|sslproxy|oneconnect|(?:作为|用作|是|做)后端|被代理|7\\.0\\.|升级到|迁移到")
 )
 
+var haModes = map[string]string{"热备": "HOTSPARE", "自负载": "ADAPTIVELOAD", "外部负载": "EXTERNALLOAD"}
+var ambiguousDeployment = regexp.MustCompile(`已建|故障|不漂移|(?:不|无需|取消)(?:再|打算|是|做|用|建|组|选|采用|部署|配置|需要){0,3}(?:双机)?(?:热备|自负载|外部负载)`)
+
+// Use only the user's stated mode. Generic interface tables can cover
+// several incompatible topologies on the same page.
+func deploymentMode(question string) string {
+	if !wiringPlan.MatchString(question) || ambiguousDeployment.MatchString(question) {
+		return ""
+	}
+	var mode string
+	for name := range haModes {
+		if strings.Contains(question, name) {
+			if mode != "" {
+				return ""
+			}
+			mode = name
+		}
+	}
+	return mode
+}
+
 func (p *modelInput) gatewayReferral(m ingress.Message, prior conversation) string {
 	text := strings.TrimSpace(p.Message)
 	if prior.ScopeNotice != "" && len(m.Images) == 0 && (stepQuestion.MatchString(text) || requestsHandoff(m) || quotedTransfer.MatchString(text) ||

@@ -21,15 +21,22 @@ type PublishedLink struct {
 	Revision  string `json:"revision"`
 	Title     string `json:"title"`
 	URL       string `json:"url"`
+	Version   string `json:"version,omitempty"`
+	Section   string `json:"section,omitempty"`
 }
 
 var (
 	publishedURL = regexp.MustCompile(`^https://(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[a-zA-Z]{2,}/[A-Za-z0-9._~/-]+$`)
 	teamSpaceURL = regexp.MustCompile(`^https://alidocs\.dingtalk\.com/i/nodes/[A-Za-z0-9_-]+\?utm_scene=team_space$`)
 	linkTitle    = regexp.MustCompile(`^[\p{Han}A-Za-z0-9][\p{Han}A-Za-z0-9 ._（）·+&-]{0,99}$`)
+	linkVersion  = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+){1,6}$`)
 )
 
 func (l PublishedLink) Valid() bool {
+	if l.Version != "" && !linkVersion.MatchString(l.Version) ||
+		l.Section != "" && (!linkTitle.MatchString(l.Section) || privacy.Text(l.Section) != l.Section) {
+		return false
+	}
 	if l.ProductID == "" || l.SourceRef == "" || l.Revision == "" || !linkTitle.MatchString(l.Title) ||
 		privacy.Text(l.Title) != l.Title || len(l.URL) > 1024 || !(publishedURL.MatchString(l.URL) || teamSpaceURL.MatchString(l.URL)) {
 		return false
@@ -70,9 +77,21 @@ func LoadPublishedLinks(path string) ([]PublishedLink, error) {
 	return links, nil
 }
 
+// A document can mention a deployment guide and an unrelated fault on
+// the same page. Match the quoted section in both the passage and the
+// final answer, never the previous draft or a generated source label.
+func quotesSection(text, section string) bool {
+	for _, label := range quotedMenu.FindAllString(inlineText(text), -1) {
+		if menuLabelFormat.Replace(label) == "「"+menuLabelFormat.Replace(section)+"」" {
+			return true
+		}
+	}
+	return false
+}
+
 // Store a one-based index only. The immutable manifest participates in
 // the same snapshot check as publication changes and repeated replies.
-func (tools *turnTools) replyLink(ids []string) int {
+func (tools *turnTools) replyLink(ids []string, text string) int {
 	selected := 0
 	for _, id := range ids {
 		c := tools.evidence[id]
@@ -83,6 +102,8 @@ func (tools *turnTools) replyLink(ids []string) int {
 		for i, l := range tools.service.cfg.ReplyLinks {
 			const suffix = "](" + types.RedactedMemoryPlaceholder
 			if l.ProductID != c.product || l.SourceRef != e.SourceRef || l.Revision != e.SourceRevision ||
+				l.Version != "" && (c.role != "current" || l.Version != e.ApplicableTo) ||
+				l.Section != "" && (!quotesSection(e.Excerpt, l.Section) || !quotesSection(text, l.Section)) ||
 				!(strings.Contains(e.Excerpt, "["+l.Title+suffix) || strings.Contains(e.Excerpt, "[《"+l.Title+"》"+suffix)) {
 				continue
 			}
