@@ -40,8 +40,10 @@ var (
 	// A selected certificate alone does not tell us what the client offered.
 	offerFromCert   = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n]|因此)\s*(?:只|仅)(?:抓到|看到|见到|见)\s*RSA\s*(?:证书)?(?:就)?(?:证明|说明|属于|意味着|是因为)(?:客户端|浏览器)(?:未|没有)发起国密握手`)
 	hypothesis      = regexp.MustCompile(`支持(\s*(?:该|这个|这一|上述|[A-Za-z0-9_-]+\s*(?:方向)?的)假设)`)
-	commandTemplate = regexp.MustCompile(`\x60([\w./-]+(?:[ \t]+[\w./-]+)*)[ \t]+<[^<>\x60\n]+>`)
-	runCommand      = regexp.MustCompile(`(?:执行|运行)[ \t:：]*(?:\x60[^\x60\n]+\x60[ \t、，,和]+)*$`)
+	commandTemplate = regexp.MustCompile(`\x60([\w./-]+(?:[ \t]+[\w./-]+)*)[ \t]+<([^<>\x60\n]+)>`)
+	runCommand      = regexp.MustCompile(`(?:执行|运行|查看|看)[ \t:：]*(?:\x60[^\x60\n]+\x60[ \t、，,和]+)*$`)
+	probeCommand    = regexp.MustCompile(`^(?:ip|ping6?|traceroute6?|arp|tcpdump)[ \t]+`)
+	inlineCode      = regexp.MustCompile("\x60([^\x60\n]+)\x60")
 )
 
 // A diagnostic topic and evidence for a hypothesis are not release verdicts.
@@ -123,17 +125,52 @@ func checkedBlocks(text, inputs, reviewed string) bool {
 func missingCommandArgument(text, markdown string) bool {
 	for _, match := range commandTemplate.FindAllStringSubmatch(markdown, -1) {
 		command := "`" + match[1] + "`"
-		if strings.Contains(markdown, command) {
-			continue
-		}
+		standalone := strings.Contains(markdown, command)
+		// Dropping the angle brackets still leaves an unusable template.
+		bare := strings.Join(strings.Fields(match[1]+" "+match[2]), " ")
 		for _, line := range strings.Split(text, "\n") {
-			before, _, found := strings.Cut(line, command)
-			if strings.TrimSpace(line) == match[1] || found && runCommand.MatchString(before) {
+			for _, code := range inlineCode.FindAllStringSubmatch(line, -1) {
+				if strings.EqualFold(strings.Join(strings.Fields(code[1]), " "), bare) {
+					return true
+				}
+			}
+			before, after, found := strings.Cut(line, command)
+			example := found && runCommand.MatchString(before) && !strings.HasPrefix(strings.TrimSpace(after), "字段")
+			if !standalone && (strings.TrimSpace(line) == match[1] || example) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// A port, table number or destination seen elsewhere in the turn cannot
+// supply an argument. Only reproduce the whole reviewed probe command.
+func verifiedProbeCommands(text, markdown string) bool {
+	verified := func(cmd string) bool {
+		if !probeCommand.MatchString(cmd) || strings.Contains(markdown, "`"+cmd+"`") {
+			return true
+		}
+		return slices.ContainsFunc(strings.Split(markdown, "\n"), func(line string) bool {
+			return strings.TrimSpace(line) == cmd
+		})
+	}
+	inside := false
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			inside = !inside
+			continue
+		}
+		if inside && !verified(strings.TrimSpace(line)) {
+			return false
+		}
+		for _, code := range inlineCode.FindAllStringSubmatch(line, -1) {
+			if !verified(strings.TrimSpace(code[1])) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // A repair can drop unused citations. Keep the order and reject new or
@@ -240,6 +277,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint = "命令缺少原文要求的参数。省略命令，说明应核对的实际参数、结果和判断依据，不猜参数值。"
 	case "menu_order", "unsupported_block":
 		p.RepairHint = "省略未经核对的代码块。所引原文有明确完整的菜单路径时，用一对中文引号逐字引用整条路径，角色和操作说明写在引号外。不得拼接、增删或重排层级。缺少完整依据时才省略路径，改用已核实的字段说明位置和下一步。"
+		if reason == "unsupported_block" && tools.probe != unspecified {
+			p.RepairHint = "省略未核实的探测命令。用文字说明逐台核对的字段、从哪里读取实际值、如何比较结果和下一步，不把参数名当作实参。"
+		}
 	case "unverified_claim":
 		p.RepairHint = "仅写有原文依据的操作和核查，不作能力承诺。避开“支持、能否、可用”等能力措辞。部署前保留准备清单、实施顺序和验收方法。用“空闲、未占用”描述资源，用“核对登录结果、实测业务访问”描述验收。排障时区分报错和待确认的原因。"
 		if wiringPlan.MatchString(tools.message) {
@@ -463,7 +503,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 			}
 		}
 	}
-	if !checkedBlocks(text, inputs, reviewed) {
+	if !checkedBlocks(text, inputs, reviewed) || tools.probe != unspecified && !verifiedProbeCommands(text, markdown) {
 		return "", "unsupported_block"
 	}
 	values := concreteValue.FindAllString(inputs+"\n"+reviewed, -1)

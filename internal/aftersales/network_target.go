@@ -13,12 +13,16 @@ const (
 	unspecified probeTarget = iota
 	applicationEndpoint
 	peerLink
+	bothLinks
 )
 
 var (
 	connectivity      = regexp.MustCompile(`(?i)\b(?:ping|icmp|traceroute)\b|连通|探测|不通|丢包|不可达|超时|网络检测|路由|网络诊断|链路`)
 	backendEndpoint   = regexp.MustCompile(`(?i)后端|上游服务|应用服务器|业务服务器|资源服务器|业务地址|目标资源|upstream`)
 	clusterLink       = regexp.MustCompile(`(?i)心跳|同步(?:口|网卡|端口|链路|网络|接口)|keepalived|vrrp`)
+	probeFault        = regexp.MustCompile(`超时|不通|不可达|不正常|丢包|中断|异常`)
+	noProbeFault      = regexp.MustCompile(`(?:无|没有)(?:丢包|异常|超时)$`)
+	persistentFault   = regexp.MustCompile(`(?:仍然?|还是|依然|继续)(?:有|会|出现)?(?:超时|不通|不可达|不正常|丢包|中断|异常)`)
 	ambiguousStatus   = regexp.MustCompile(`不|未|非|无|否|时而|偶尔|有时|异常|超时|丢包|报错|故障|失败|中断|之前|原来|以前|如果|假设|？|\?`)
 	confirmedProbe    = regexp.MustCompile(`(^|[，,。；;\n])\s*(?:用户|您|你|现场)?已经?确认(?:过)?`)
 	checkAction       = regexp.MustCompile(`检查|核对|确认|查看|验证|排查|建议|请|执行|尝试|先查|对比|是否|需|应当`)
@@ -66,7 +70,7 @@ const endpointEnd = `(?:[，,。；;\n]|$)`
 const echoHint = "本次 ping 用 ICMP 标识符、序号、地址和时间关联请求与响应，不要求端口、握手或应用层日志。"
 
 func echoOnly(question string) bool {
-	return echoProbe.MatchString(question) && !connectionProbe.MatchString(question)
+	return echoProbe.MatchString(question) && !connectionProbe.MatchString(linkPort.ReplaceAllString(question, ""))
 }
 
 func diagnosticTarget(question string) probeTarget {
@@ -78,16 +82,26 @@ func diagnosticTarget(question string) probeTarget {
 		// An explicitly healthy comparison is context, not the fault.
 		// Keep mixed or ambiguous failures unfiltered.
 		app, cluster = false, false
+		var appFault, peerFault bool
 		for _, part := range strings.FieldsFunc(question, func(r rune) bool {
 			return strings.ContainsRune("，,。；;\n", r)
 		}) {
-			part = strings.TrimSpace(part)
+			// A negative loss report is a comparison, not another fault.
+			part = noProbeFault.ReplaceAllString(strings.TrimSpace(part), "正常")
 			if strings.HasSuffix(part, "正常") && !ambiguousStatus.MatchString(part) &&
 				!checkAction.MatchString(confirmedProbe.ReplaceAllString(part, "")) {
 				continue
 			}
-			app = app || backendEndpoint.MatchString(part)
-			cluster = cluster || clusterLink.MatchString(part)
+			hasApp, hasPeer := backendEndpoint.MatchString(part), clusterLink.MatchString(part)
+			app = app || hasApp
+			cluster = cluster || hasPeer
+			if probeFault.MatchString(part) && !strings.ContainsAny(part, "？?") && !strings.Contains(part, "是否") {
+				appFault = appFault || hasApp
+				peerFault = peerFault || hasPeer
+			}
+		}
+		if appFault && peerFault {
+			return bothLinks
 		}
 	}
 	switch {
@@ -100,13 +114,48 @@ func diagnosticTarget(question string) probeTarget {
 	}
 }
 
+// An explicit update to both links supersedes their initial comparison.
+// Never let an instruction, proposed check or partial status narrow a probe.
+func remainingProbe(text string) probeTarget {
+	if !backendEndpoint.MatchString(text) || !clusterLink.MatchString(text) ||
+		!persistentFault.MatchString(text) || checkAction.MatchString(text) || strings.ContainsAny(text, "？?") {
+		return unspecified
+	}
+	target := diagnosticTarget(text)
+	if target == applicationEndpoint || target == peerLink {
+		return target
+	}
+	return unspecified
+}
+
+func currentProbe(original string, answers []string) probeTarget {
+	initial := diagnosticTarget(original)
+	if len(answers) == 0 {
+		return initial
+	}
+	if initial == bothLinks {
+		for i := len(answers) - 1; i >= 0; i-- {
+			if diagnosticTarget(answers[i]) == bothLinks {
+				return bothLinks
+			}
+			if target := remainingProbe(answers[i]); target != unspecified {
+				return target
+			}
+		}
+		return bothLinks
+	}
+	return diagnosticTarget(original + "\n" + strings.Join(answers, "\n"))
+}
+
 // Accept a direct answer to the requested checks even when the user
 // replies with the result alone, without a phrase such as “查到了”.
-func probeResult(original, text string) bool {
+func probeResult(target probeTarget, text string) bool {
 	if strings.ContainsAny(text, "？?") {
 		return false
 	}
-	switch diagnosticTarget(original) {
+	switch target {
+	case bothLinks:
+		return remainingProbe(text) != unspecified
 	case applicationEndpoint:
 		return !clusterLink.MatchString(text) && (endpointReceived.MatchString(text) || endpointReplied.MatchString(text) ||
 			!checkAction.MatchString(text) && businessResult.MatchString(text) && !impactUnknown.MatchString(text))
@@ -117,7 +166,7 @@ func probeResult(original, text string) bool {
 }
 
 func (target probeTarget) conflicts(text string) bool {
-	if target == unspecified {
+	if target == unspecified || target == bothLinks {
 		return false
 	}
 	other, expected := clusterLink, backendEndpoint
@@ -135,6 +184,7 @@ func (target probeTarget) conflicts(text string) bool {
 	for _, part := range strings.FieldsFunc(text, func(r rune) bool {
 		return strings.ContainsRune("，,。；;\n", r)
 	}) {
+		part = noProbeFault.ReplaceAllString(strings.TrimSpace(part), "正常")
 		link := other.FindStringIndex(part)
 		if link == nil {
 			continue
@@ -190,20 +240,25 @@ func (target probeTarget) rejection(text, question string) string {
 	if target.proposesChange(text) {
 		return "probe_change"
 	}
-	if target == applicationEndpoint && wrongNeighbor.MatchString(text) {
+	if (target == applicationEndpoint || target == bothLinks) && wrongNeighbor.MatchString(text) {
 		return "probe_neighbor"
 	}
 	// Packet capture guides cover TCP as well. Do not apply their
 	// port and handshake fields to an ICMP observation.
-	if echoOnly(question) && connectionRequest.MatchString(text) {
+	if echoProbe.MatchString(question) && connectionRequest.MatchString(text) {
+		onlyEcho := echoOnly(question)
 		for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;\n", r) }) {
-			if otherTest.MatchString(sentence) {
-				continue
-			}
-			// Link counters are relevant to ICMP. A caution in an earlier
-			// clause does not excuse a later request for a TCP handshake.
+			// A separate business test may introduce a port check in the
+			// following clause. It never excuses an earlier or explicit ping.
+			checkEcho := onlyEcho
 			for _, part := range probeClause.FindAllString(linkPort.ReplaceAllString(sentence, ""), -1) {
-				if connectionRequest.MatchString(part) && !notRequired.MatchString(part) {
+				switch {
+				case echoProbe.MatchString(part):
+					checkEcho = true
+				case otherTest.MatchString(part):
+					checkEcho = false
+				}
+				if checkEcho && connectionRequest.MatchString(part) && !notRequired.MatchString(part) {
 					return "probe_protocol"
 				}
 			}
@@ -246,6 +301,8 @@ func (target probeTarget) hint(question string) string {
 		hint = "目标链路是到业务后端。" + hint
 	case peerLink:
 		hint = "目标链路是设备间通信。对齐告警时间、双端角色、接口和地址，分别从对应源接口向对端检查，再对照同期链路计数与同步事件。业务正常或一次探测成功都不能证明心跳正常。"
+	case bothLinks:
+		hint = "分开核对心跳和后端探测。保留主备现状，对齐时间、双端角色、心跳接口和收发，再分别比较两台到同一后端的源地址、出口、路由和邻居。单独确认用户实际业务影响，不预设两个异常同因。"
 	default:
 		return ""
 	}
@@ -273,6 +330,11 @@ func (target probeTarget) fallback(question string) string {
 			"1. 按同一时段记录两端角色、心跳告警原文和时间，核对有无角色变化或两端同时为主。\n" +
 			"2. 确认各自心跳接口、源地址和对端地址，从对应接口向对端做少量双向探测，分别记录完整结果。\n" +
 			"3. 对照告警时段的接口错误、丢包计数和心跳收发记录，分别核实一端发出时另一端是否收到，区分单向和双向异常。"
+	case bothLinks:
+		body = "暂不能判定两处异常是否同因。先保留主备角色、接线和配置，按同一时段分别取证。\n\n" +
+			"1. 记录两端角色和心跳告警时间，核对心跳接口、对端地址及双向收发记录。\n" +
+			"2. 两端对同一后端 IP 做相同探测，按角色记录完整结果、实际源地址、出接口和路由。直连查目标的邻居解析，经路由查下一跳。\n" +
+			"3. 请单独确认用户实际业务是否也受影响。物理链路状态不能代替心跳或业务验证。"
 	default:
 		return ""
 	}

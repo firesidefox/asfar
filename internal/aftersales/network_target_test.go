@@ -31,7 +31,7 @@ func TestNetworkDestinationIsIndependentOfRole(t *testing.T) {
 	require.True(t, diagnosticTarget(backend).conflicts("后端无法访问。建议确认心跳正常。"))
 	require.Equal(t, peerLink, diagnosticTarget("心跳口间歇性丢包。到后端的检测一直正常，用户访问也正常。"))
 	require.Equal(t, applicationEndpoint, diagnosticTarget("心跳正常，但探测应用服务器超时。"))
-	require.Equal(t, unspecified, diagnosticTarget("心跳不正常，同时后端 ping 不通"))
+	require.Equal(t, bothLinks, diagnosticTarget("心跳不正常，同时后端 ping 不通"))
 	require.Equal(t, unspecified, diagnosticTarget("业务地址能访问，但同时也报错，对端心跳异常，两个目标怎么验证？"))
 	require.Equal(t, unspecified, diagnosticTarget("后端正常吗？心跳口不通。"))
 	require.False(t, diagnosticTarget(backend).unrelatedPassage("后端和心跳有不同的故障表现"))
@@ -62,6 +62,26 @@ func TestProbeEvidenceStages(t *testing.T) {
 	require.Equal(t, "先查看两端角色。", peer)
 	require.Empty(t, peerLink.rejection("对照心跳端口的链路状态。", "主备心跳 IP 偶尔 ping 不通。"))
 	require.Equal(t, "probe_protocol", peerLink.rejection("请提供 ping 目标端口。", "主备心跳 IP 偶尔 ping 不通。"))
+}
+
+func TestProbeSeparatesPhysicalPortsAndBusinessChecksFromEcho(t *testing.T) {
+	const ping = "主备心跳 IP 偶尔 ping 不通。"
+	const physical = ping + "交换机端口状态正常，网卡端口没有丢包。"
+	const mixed = ping + "业务 TCP 连接也超时。"
+	require.Contains(t, peerLink.hint(physical), echoHint)
+	require.NotContains(t, peerLink.hint(mixed), echoHint)
+	for _, tc := range []struct{ question, advice, reason string }{
+		{physical, "请提供 TCP 握手记录。", "probe_protocol"},
+		{physical, "核对心跳端口的错误计数，查看交换机端口状态。", ""},
+		{ping, "请提供 ping 目标端口，业务连接另测。", "probe_protocol"},
+		{ping, "另测 TCP 业务时核对连接端口，再提供 ping 握手记录。", "probe_protocol"},
+		{ping, "如另测 TCP 业务，请核对业务端口。", ""},
+		{ping, "先核对 ICMP 序号，另测 TCP 业务时记录端口。", ""},
+		{mixed, "核对业务连接端口。", ""},
+		{mixed, "请提供此次 ping 的目标端口。", "probe_protocol"},
+	} {
+		require.Equal(t, tc.reason, peerLink.rejection(tc.advice, tc.question), tc.advice)
+	}
 }
 
 func TestMismatchedProbeIsNotSearchEvidence(t *testing.T) {

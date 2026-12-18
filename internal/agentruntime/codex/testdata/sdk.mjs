@@ -45,6 +45,7 @@ export class Codex {
           assert.match(policy, /现网.*备份.*同步方向.*回退/)
           assert.match(policy, /承载业务.*实地址.*浮动地址.*心跳/)
           assert.match(policy, /部署.*编号.*接线.*验收.*可选/)
+          assert.match(policy, /网络探测.*缺少实参.*省略命令.*参数名/)
           assert.match(policy, /开关.*关闭.*开启.*读取失败/)
           assert.match(policy, /关闭.*误关.*不建议.*变更/)
           assert.match(policy, /符合预期.*排除.*故障/)

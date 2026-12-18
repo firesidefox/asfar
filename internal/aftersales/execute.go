@@ -272,7 +272,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	var observations string
 	if request.ComposeGuidance {
 		observations = tools.question + "\n" + strings.Join(tools.answers, "\n")
-		tools.probe = diagnosticTarget(observations)
+		tools.probe = currentProbe(tools.question, tools.answers)
 		p.ProbeTarget = tools.probe.hint(observations)
 		tools.attachGuide(&p)
 	}

@@ -213,9 +213,15 @@ func TestPublishedGuidanceChecksRequiredCommandArguments(t *testing.T) {
 	}{
 		{"依次执行 `device list`、`net show table`。", "missing_argument"},
 		{"运行 `device inspect`。", "missing_argument"},
+		{"有策略路由时看 `net show table TableId`。", "missing_argument"},
+		{"执行 `net  show table  tableid`。", "missing_argument"},
+		{"执行 `device inspect 名称`。", "missing_argument"},
+		{"`TableId` 表示此规则的表号。", ""},
+		{"核对 `device inspect 名称A`。", ""},
 		{"\n```text\nnet show table\n```", "missing_argument"},
 		{"记录实际表号，按表号核对路由。", ""},
 		{"核对 `set Host` 字段的实际值。", ""},
+		{"查看 `set Host` 字段的实际值。", ""},
 		{"执行 `device status`。", ""},
 		{"执行 `device list`。", ""},
 		{"执行 `device inspect nodeA`。", ""},
@@ -227,6 +233,30 @@ func TestPublishedGuidanceChecksRequiredCommandArguments(t *testing.T) {
 		_, reason := tools.publishedGuidance(codex.AnswerItem{
 			Kind: "guidance", Text: "**核对当前配置。** " + tc.text, EvidenceIDs: []string{"A"},
 		})
+		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
+func TestProbeRequiresVerifiedCommandsInsteadOfGuessedArguments(t *testing.T) {
+	const question = "主备网关 ping 后端不通。产品编号 101。"
+	const excerpt = "核对路由规则。先检查 `ip rule show`，再检查 `ip route show table <TableId>`。"
+	tools := turnTools{question: question, probe: applicationEndpoint, evidence: map[string]citation{
+		"A": {item: retrieval.Evidence{Title: "路由管理", Excerpt: excerpt}},
+	}}
+	for _, tc := range []struct{ text, reason string }{
+		{"看 `ip rule show` 与 `ip route show table TableId`。", "missing_argument"},
+		{"看 `ip route show table 101`。", "unsupported_block"},
+		{"\n\n```text\nip rule\n```", "unsupported_block"},
+		{"看 `ip route get 目标IP`。", "unsupported_block"},
+		{"看 `ip route show table`。", "missing_argument"},
+		{"看 `ip rule`。", "unsupported_block"},
+		{"分别核对 `ip rule show` 中匹配规则的实际表号。", ""},
+		{"\n\n```text\nip rule show\n```", ""},
+		{"\nIP 地址和接口分别核对。\nping 结果不同，不能据此确认故障。", ""},
+		{"核对 `IP 地址`、接口和源地址。", ""},
+		{"先核对实际表号和命中路由，不预设两台表号相同。", ""},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Text: "**核对路由规则。** " + tc.text, EvidenceIDs: []string{"A"}})
 		require.Equal(t, tc.reason, reason, tc.text)
 	}
 }

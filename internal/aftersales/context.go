@@ -312,7 +312,7 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		}
 		return nil
 	}
-	if probeResult(prev.Original, text) || patchFeedback(prev.Original, text) {
+	if probeResult(currentProbe(prev.Original, prev.Facts), text) || patchFeedback(prev.Original, text) {
 		return out
 	}
 	if prev.LastComposed && len(m.QuotedImages) == 0 && accessFeedback(prev.Original, prev.LastGuidance, text) {

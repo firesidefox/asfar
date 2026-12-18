@@ -43,20 +43,52 @@ func TestProbeKeepsReportedComparisonButRejectsCheckingAnotherLink(t *testing.T)
 	require.Equal(t, "target_mismatch", applicationEndpoint.rejection("请确认心跳正常，再查后端的收包记录。", app))
 }
 
-func TestProbeMixedFailuresKeepBothSearchTargets(t *testing.T) {
-	for _, question := range []string{
-		"主备心跳超时，后端也超时。",
-		"主备心跳超时，后端有丢包但用户访问正常。",
-		"后端 ping 不通，心跳超时但同步状态正常。",
-		"主备心跳超时，后端是否正常？",
-		"主备心跳超时，请确认后端正常。",
-		"主备心跳超时，尚未确认后端正常。",
+func TestProbeMixedFailuresRemainReadOnly(t *testing.T) {
+	const both = "主备心跳超时，后端 ping 也不通。交换机物理端口状态正常。"
+	target := diagnosticTarget(both)
+	require.False(t, target.unrelatedPassage("主备心跳口探测"))
+	require.False(t, target.unrelatedPassage("后端是否收到请求"))
+	require.Equal(t, "probe_change", target.rejection("先断开心跳线，再修改路由。", both))
+	require.Equal(t, "probe_change", target.rejection("不要切换主备。请修改路由。", both))
+	require.Equal(t, "probe_protocol", target.rejection("提供此次 ping 的目标端口。", both))
+	require.Empty(t, target.rejection("不要断开心跳线。先对照心跳告警和到后端的探测结果。", both))
+	for _, body := range []string{target.hint(both), target.fallback(both)} {
+		require.Contains(t, body, "心跳")
+		require.Contains(t, body, "后端")
+		require.Contains(t, body, "业务")
+	}
+	const plan = "准备首次组建热备，心跳网卡和后端路由怎么配置？"
+	require.Equal(t, unspecified, diagnosticTarget(plan))
+	require.Empty(t, diagnosticTarget(plan).hint(plan))
+	const heartRecovered = "两端心跳已恢复正常，后端 ping 还是不通。"
+	const appRecovered = "后端已恢复正常，主备心跳仍然超时。"
+	require.True(t, probeResult(target, heartRecovered))
+	require.True(t, probeResult(target, appRecovered))
+	require.Equal(t, applicationEndpoint, currentProbe(both, []string{heartRecovered, "后端已收到请求。"}))
+	require.Equal(t, peerLink, currentProbe(both, []string{appRecovered}))
+	for _, update := range []string{"如果后端恢复正常，心跳还是不通呢？", "心跳已恢复正常，另一个问题是登录失败。", "尚未确认心跳正常，后端仍不通。"} {
+		require.False(t, probeResult(target, update))
+		require.Equal(t, bothLinks, currentProbe(both, []string{update}))
+	}
+}
+
+func TestProbeReportedStatusSelectsRelatedPassages(t *testing.T) {
+	for question, want := range map[string]probeTarget{
+		"主备心跳超时，后端 ping 没有丢包。":    peerLink,
+		"心跳无异常，但到后端 ping 不通。":     applicationEndpoint,
+		"心跳超时，后端是否丢包还没查。":         unspecified,
+		"主备心跳超时，后端也超时。":           bothLinks,
+		"主备心跳超时，后端有丢包但用户访问正常。":    bothLinks,
+		"后端 ping 不通，心跳超时但同步状态正常。": bothLinks,
+		"主备心跳超时，后端是否正常？":          unspecified,
+		"主备心跳超时，请确认后端正常。":         unspecified,
+		"主备心跳超时，尚未确认后端正常。":        unspecified,
 	} {
 		t.Run(question, func(t *testing.T) {
 			target := diagnosticTarget(question)
-			require.Equal(t, unspecified, target)
-			require.False(t, target.unrelatedPassage("核对心跳接口"))
-			require.False(t, target.unrelatedPassage("检查后端收到的请求"))
+			require.Equal(t, want, target)
+			require.Equal(t, want == applicationEndpoint, target.unrelatedPassage("核对心跳接口"))
+			require.Equal(t, want == peerLink, target.unrelatedPassage("检查后端收到的请求"))
 		})
 	}
 }

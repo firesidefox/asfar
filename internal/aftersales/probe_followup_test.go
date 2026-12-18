@@ -130,6 +130,83 @@ func checkDeliveredProbe(t *testing.T, composed bool) {
 	}
 }
 
+func TestMixedProbeRetainsVersionAndNarrowsOnlyAfterDelivery(t *testing.T) {
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+	c.Knowledge = diagnosticDocument(t)
+	now := int64(1000)
+	c.Clock = func() time.Time { return time.UnixMilli(now) }
+	const original = "两台 NSAG 7.0.29.2 网关做主备，主备间心跳超时，两台网关 ping 同一个后端 IP 也不通。交换机物理端口状态正常，先查什么？"
+	const follow = "两端心跳已恢复正常，后端 ping 还是不通。"
+	var repairs int
+	var status string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.Empty(t, in.ThreadID)
+		require.NotContains(t, in.Prompt, "建议断开心跳线")
+		if in.Repair {
+			repairs++
+			require.Nil(t, in.MCP)
+			require.Contains(t, in.Prompt, "只读核对")
+			return codex.Result{}, codex.ErrResult
+		}
+		var p struct {
+			Message  string
+			Target   string                     `json:"probe_target"`
+			Previous *struct{ Original string } `json:"previous_case"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		if p.Message == original {
+			require.Contains(t, p.Target, "心跳和后端")
+			require.Contains(t, p.Target, "ICMP")
+			r := guide(lookup(t, in).ID)
+			r.AnswerItems[0].Text = "**先核对诊断日志。** 建议断开心跳线，修改路由再试。"
+			return r, nil
+		}
+		if status == "unknown" {
+			require.Nil(t, p.Previous)
+			require.NotContains(t, in.Prompt, "7.0.29.2")
+			return ask("version", "请确认网关版本。"), nil
+		}
+		require.NotNil(t, p.Previous)
+		require.Equal(t, original, p.Previous.Original)
+		require.Contains(t, in.Prompt, `"observed_version":"7.0.29.2"`)
+		require.Contains(t, p.Target, "目标链路是到业务后端")
+		if p.Message == follow {
+			require.Contains(t, p.Target, "邻居")
+		} else {
+			require.Contains(t, p.Target, "是否发出响应")
+			require.NotContains(t, p.Target, "邻居")
+		}
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = "**请核对诊断日志。** 对照主机和后端的同次探测记录。"
+		return r, nil
+	})
+	s := open(t, c)
+	for _, status = range []string{"sent", "unknown"} {
+		for i, text := range []string{original, follow, "后端已收到请求，但没看到响应。"} {
+			now += 1000
+			receive(t, s, message(status+strconv.Itoa(i), status, text, now-10))
+			process(t, s)
+			if i == 0 {
+				d := deliver(t, s, status)
+				require.False(t, d.Composed)
+				require.Contains(t, d.Text, "心跳告警")
+				require.Contains(t, d.Text, "同一后端")
+				require.NotContains(t, d.Text, "断开")
+				continue
+			}
+			d := deliver(t, s, "sent")
+			if status == "unknown" {
+				break
+			}
+			require.True(t, d.Composed)
+			require.NotContains(t, d.Text, "心跳")
+		}
+	}
+	require.Equal(t, 2, repairs)
+}
+
 func TestComposedProbeFollowsObservationsAcrossThreeTurns(t *testing.T) {
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
