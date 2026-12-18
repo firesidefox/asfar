@@ -1,0 +1,140 @@
+"""Offline execution audit for replay.py. No answer text, grading rules or scores."""
+
+import argparse
+from collections import Counter
+from hashlib import sha256
+import json
+from pathlib import Path
+
+import registered_cases as registry
+from replay import SUITES
+
+
+KEYS = ("suite", "case_id", "turn_id", "turn_index", "input_fingerprint")
+FIELDS = {*KEYS, "snapshot", "simulated_reply", "composed", "execution_failed", "trace"}
+MISSING = {"delivery": "missing", "output": "missing"}
+
+
+def selection(suites, ids):
+    if not (suites or ids):
+        raise ValueError("必须指定补充套件或题号")
+    payload, images = registry.inputs(registry.select(suites or SUITES, ids))
+    if images:
+        raise ValueError("只支持纯文本回放")
+    return [{k: row[k] for k in KEYS} for row in map(json.loads, payload.splitlines())]
+
+
+def unique(pairs):
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("重复字段")
+    return row
+
+
+def outcome(row):
+    events = row["trace"]
+    if not isinstance(events, list) or any(not isinstance(e, dict) or
+            not isinstance(e.get("stage"), str) or not isinstance(e.get("outcome"), str) for e in events):
+        raise ValueError("无效诊断记录")
+    if len({e.get("turn") for e in events}) > 1:
+        raise ValueError("混入其他轮次")
+    stages = [(e["stage"], e["outcome"]) for e in events]
+    execute = [v for k, v in stages if k == "execute"]
+    delivery = [v for k, v in stages if k == "delivery"]
+    if (len(execute) > 1 or len(delivery) > 1 or (delivery and stages[-1][0] != "delivery")
+            or (execute and stages[-1 - len(delivery)][0] != "execute")):
+        raise ValueError("重复或乱序的执行记录或回执")
+    receipt = delivery[0] if delivery else "missing"
+    if receipt not in ("sent", "unknown", "missing"):
+        receipt = "failed"
+    result = {"delivery": receipt}
+    accepted = [k for k, v in stages if k in ("guidance", "repair") and v == "accepted"]
+    fallback = ("guidance", "fallback") in stages
+    action = execute[0] if execute else ""
+    if row["execution_failed"] or (action and action not in ("composed", "recorded", "clarify", "escalation")):
+        result["output"] = "failed"
+    elif not action or not row["simulated_reply"].strip() or row["composed"] != (action == "composed"):
+        result["output"] = "incomplete"
+    elif row["composed"]:
+        # Repeating a prior answer can carry its Composed flag without a new acceptance.
+        result["output"] = "unconfirmed"
+        if len(accepted) == 1 and not fallback:
+            result.update(output="composed", accepted_by=accepted[0])
+    else:
+        result["output"] = "fallback" if fallback else action
+    return result
+
+
+def read_run(path, refs, number):
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        raise ValueError(f"第 {number} 份文件不可读") from None
+    positions = {tuple(ref[k] for k in KEYS): i for i, ref in enumerate(refs)}
+    results, replies, snapshot, previous = {}, {}, None, -1
+    for n, line in enumerate(raw.splitlines(), 1):
+        try:
+            row = json.loads(line, object_pairs_hook=unique)
+            if (not isinstance(row, dict) or row.keys() != FIELDS or type(row["turn_index"]) is not int
+                    or type(row["composed"]) is not bool or type(row["execution_failed"]) is not bool
+                    or not isinstance(row["snapshot"], str) or not row["snapshot"].strip()
+                    or not isinstance(row["simulated_reply"], str)):
+                raise ValueError
+            i = positions[tuple(row[k] for k in KEYS)]
+            if i <= previous or snapshot not in (None, row["snapshot"]):
+                raise ValueError
+            previous, snapshot = i, row["snapshot"]
+            results[i] = outcome(row)
+            if row["simulated_reply"].strip():
+                replies[i] = sha256(row["simulated_reply"].encode()).digest()
+        except (KeyError, TypeError, ValueError, RecursionError):
+            raise ValueError(f"第 {number} 份文件第 {n} 行不匹配，请核对题号、轮次、指纹、快照和记录格式") from None
+    counts = {}
+    for i, ref in enumerate(refs):
+        c = counts.setdefault(ref["suite"], Counter(total=0, sent=0, composed=0, fallback=0, failed=0, missing=0))
+        status = results.get(i, MISSING)
+        c["total"] += 1
+        c["sent"] += status["delivery"] == "sent"
+        c[status["output"]] += 1
+        if status["delivery"] == "failed" and status["output"] != "failed":
+            c["failed"] += 1
+    evidence = dict(run=number, file_sha256=sha256(raw).hexdigest(),
+                    snapshot_sha256=sha256(snapshot.encode()).hexdigest() if snapshot else None, counts=counts)
+    return evidence, results, replies
+
+
+def report(refs, files):
+    records = [read_run(path, refs, n) for n, path in enumerate(files, 1)]
+    runs = [run for run, _, _ in records]
+    snapshots = {r["snapshot_sha256"] for r in runs if r["snapshot_sha256"]}
+    turns = []
+    for i, ref in enumerate(refs):
+        states = [result.get(i, MISSING) for _, result, _ in records]
+        variants = {replies[i] for _, _, replies in records if i in replies}
+        turns.append(dict(ref, runs=states, status_changed=any(s != states[0] for s in states),
+                          reply_variants=len(variants)))
+    return dict(mode="isolated_replay", semantic="unscored", runs=runs, turns=turns,
+                snapshot_changed=len(snapshots) > 1)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="离线核对补充回放的模拟投递与成文证据，不判分")
+    parser.add_argument("--suite", choices=SUITES, action="append")
+    parser.add_argument("--selector", action="append", help="精确补充题号，可重复")
+    parser.add_argument("files", type=Path, nargs="+", help="按执行顺序提供一份或多份回放 JSONL")
+    args = parser.parse_args(argv)
+    try:
+        refs = selection(args.suite, args.selector)
+    except (OSError, ValueError, KeyError):
+        parser.error("请核对原题库、补充套件和题号选择")
+    try:
+        result = report(refs, args.files)
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return int(any(s["delivery"] != "sent" or s["output"] in ("incomplete", "failed", "missing")
+                   for turn in result["turns"] for s in turn["runs"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,131 @@
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import registered_cases as registry
+import visual_cases
+
+
+class VisualCasesTest(unittest.TestCase):
+    def command(self, *args):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            visual_cases.main(list(map(str, args)))
+        return json.loads(output.getvalue())
+
+    def test_inventory_counts_the_whole_baseline_without_exposing_inputs(self):
+        report = self.command()
+        self.assertEqual(set(report), {"cases", "totals"})
+        self.assertEqual(report["totals"], {"cases": 16, "turns": 16, "images": 28})
+        self.assertEqual(len(report["cases"]), 16)
+        for row in report["cases"]:
+            self.assertEqual(set(row), {"suite", "case_id", "images_per_turn"})
+        self.assertEqual(sorted(sum(c["images_per_turn"]) for c in report["cases"]),
+                         [1] * 6 + [2] * 8 + [3] * 2)
+
+    def test_export_requires_explicit_visual_ids_and_a_new_destination(self):
+        text_id = next(c["id"] for _, c in registry.select(["baseline"], None)
+                       if not any(t.get("images") for t in c["turns"]))
+        chosen = ["--selector", "VISION-20261209-01"]
+        with tempfile.TemporaryDirectory(prefix="tmp-20261218-visual-") as tmp:
+            path = Path(tmp) / "tmp-20261218-visual-bundle"
+            for selection in [[], ["--selector", "unknown"], [*chosen, "--selector", text_id],
+                              ["--selector", "FIELD-20261218-HA-PING-001"]]:
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self.command(*selection, "--export", path)
+                self.assertFalse(path.exists())
+            link = Path(tmp) / "tmp-20261218-visual-link"
+            link.symlink_to(path)
+            for target in [tmp, link]:
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self.command(*chosen, "--export", target)
+            self.assertFalse(path.exists())
+
+    def test_private_export_matches_original_order_and_image_bytes(self):
+        ids = ["VISION-20261211-13", "VISION-20261209-02"]
+        with tempfile.TemporaryDirectory(prefix="tmp-20261218-visual-") as tmp:
+            path = Path(tmp) / "tmp-20261218-visual-bundle"
+            report = self.command("--selector", ids[0], "--selector", ids[1], "--export", path)
+            self.assertEqual(report["totals"], {"cases": 2, "turns": 2, "images": 5})
+            payload = path / "inputs.jsonl"
+            assets = path / "inputs.jsonl.assets"
+            rows = [json.loads(line) for line in payload.read_text().splitlines()]
+            self.assertEqual([r["case_id"] for r in rows], ids[::-1])
+            selected = registry.select(["baseline"], ids)
+            registry.bundle(selected, payload, verify=True)
+            for row, (_, case) in zip(rows, selected, strict=True):
+                self.assertEqual(set(row), {"case_id", "suite", "turn_id", "turn_index",
+                                             "input_fingerprint", "user", "images"})
+                turn = case["turns"][0]
+                self.assertEqual(row["user"], turn["user"])
+                images = registry.eval_cases.resolve_turn_image_paths(turn["images"])
+                for digest, source in zip(row["images"], images, strict=True):
+                    self.assertEqual(digest, hashlib.sha256(source.read_bytes()).hexdigest())
+                    self.assertEqual((assets / digest).read_bytes(), source.read_bytes())
+            for item in [path, payload, assets, *assets.iterdir()]:
+                self.assertEqual(item.stat().st_mode & 0o077, 0)
+
+    def test_selection_keeps_text_before_and_after_the_image(self):
+        visual = {"id": "sample", "turns": [
+            {"user": "先问背景"}, {"user": "补图", "images": ["left", "right"]}, {"user": "追问"}]}
+        cases = [("other-suite", visual), ("other-suite", {"id": "text", "turns": [{"user": "无图"}]})]
+        with patch.object(registry, "select", return_value=cases) as select:
+            rows = visual_cases.selection(None)
+            select.assert_called_once_with(["baseline"], None)
+        self.assertEqual(rows, [("other-suite", visual)])
+        self.assertEqual(visual_cases.inventory(rows)["cases"][0]["images_per_turn"], [0, 2, 0])
+
+    @patch("visual_cases.subprocess.run")
+    def test_live_requires_fresh_output_and_visual_selection(self, run):
+        chosen = ["--selector", "VISION-20261209-01"]
+        with tempfile.TemporaryDirectory(prefix="tmp-20261218-visual-") as tmp:
+            out = Path(tmp) / "tmp-20261218-visual-output.jsonl"
+            live = ["--live-deepseek", tmp]
+            target = ["--out", out]
+            self.command(*chosen)
+            for args in [[*live, *target], [*chosen, *live], [*chosen, *target],
+                         [*chosen, "--direct-images"], [*chosen, *live, *target, "--direct"],
+                         [*chosen, *live, *target, "--export", out],
+                         ["--selector", "FIELD-20261218-HA-PING-001", *live, *target]]:
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self.command(*args)
+            out.touch()
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.command(*chosen, *live, *target)
+            run.assert_not_called()
+
+    @patch("visual_cases.subprocess.run")
+    def test_live_checks_the_private_ordered_bundle_and_cleans_up_on_failure(self, run):
+        sources = []
+        chosen = "VISION-20261211-13"
+
+        def check(cmd, **kwargs):
+            source = Path(cmd[cmd.index("-nsag-input") + 1])
+            sources.append(source)
+            self.assertEqual(source.parent.stat().st_mode & 0o077, 0)
+            self.assertEqual(cmd[cmd.index("-nsag-visual-sha256") + 1],
+                             hashlib.sha256(source.read_bytes()).hexdigest())
+            self.assertEqual(cmd[cmd.index("-nsag-live-deepseek") + 1], str(Path(tmp).resolve()))
+            self.assertEqual(cmd[cmd.index("-nsag-out") + 1], str(out.absolute()))
+            self.assertEqual("-nsag-direct-images" in cmd, len(sources) == 2)
+            self.assertNotIn(chosen, cmd)
+            self.assertTrue(kwargs["check"])
+            registry.bundle(visual_cases.selection([chosen]), source, verify=True)
+            if len(sources) > 1:
+                raise subprocess.CalledProcessError(1, cmd)
+
+        run.side_effect = check
+        with tempfile.TemporaryDirectory(prefix="tmp-20261218-visual-") as tmp:
+            out = Path(tmp) / "tmp-20261218-visual-output.jsonl"
+            args = ["--selector", chosen, "--live-deepseek", tmp, "--out", out]
+            self.assertEqual(self.command(*args)["totals"]["images"], 3)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.command(*args, "--direct-images")
+        self.assertEqual(len(sources), 2)
+        self.assertFalse(any(p.parent.exists() for p in sources))

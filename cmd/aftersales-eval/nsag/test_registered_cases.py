@@ -18,11 +18,31 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
-        self.assertIn("1 题，1 轮，0 张图片", self.command("--suite", "field-regression"))
+        self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
+        self.assertIn("合计 257 题，335 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
         self.assertNotIn("patch005", prompt)
+
+    def test_sp7_host_question_keeps_the_screenshot_answer_out_of_replay(self):
+        case_id = "FIELD-20261218-SP7-HOST-001"
+        selected = registry.select(["field-regression"], [case_id])
+        payload, images = registry.inputs(selected)
+        self.assertEqual(images, {})
+        row = json.loads(payload)
+        self.assertEqual(row["user"], "5.2.4sp7网关反向代理，如何透传 host")
+        self.assertEqual(row["images"], [])
+        self.assertEqual(set(row), {"suite", "case_id", "turn_index", "turn_id",
+                                    "input_fingerprint", "user", "images"})
+        turn = selected[0][1]["turns"][0]
+        self.assertIn("待校准", turn["judge_context"])
+        self.assertIn("7.x", turn["judge_context"])
+        self.assertIn("SSL-5", turn["judge_context"])
+        self.assertIn("安全分流不计为已答出配置", turn["judge_context"])
+        self.assertIn("Host字段改写", turn["expected"])
+        self.assertIn("www.example.com:8443", turn["expected"])
+        self.assertNotIn("Host字段改写", payload.decode())
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)

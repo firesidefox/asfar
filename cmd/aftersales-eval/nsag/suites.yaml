@@ -3,7 +3,7 @@ case_membership: exclusive
 suites:
 - id: field-regression
   name: 现场补充
-  description: 独立复核 NSAG 现场问题，单独统计，保留历史回归基线。
+  description: 独立复核 NSAG 现场问题与跨产品分流，单独统计，保留历史回归基线。
   path: field-regression-cases.yaml
   tier: custom
   custom: true

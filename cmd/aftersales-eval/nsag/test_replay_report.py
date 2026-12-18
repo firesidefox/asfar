@@ -1,0 +1,108 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import replay_report as audit
+
+
+class ReplayReportTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.refs = audit.selection(["synthetic-regression"], ["SYN-20261218-HOST-LIVE-001"])
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="tmp-20261218-nsag-audit-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def row(self, index, kind="composed"):
+        trace = []
+        if kind in ("composed", "repaired"):
+            trace.append(dict(stage="repair" if kind == "repaired" else "guidance", outcome="accepted"))
+        if kind == "fallback":
+            trace.append(dict(stage="guidance", outcome="fallback"))
+        composed = kind in ("composed", "repaired", "reused")
+        execute = "composed" if composed else "recorded" if kind == "fallback" else kind
+        trace.extend([dict(stage="execute", outcome=execute), dict(stage="delivery", outcome="sent")])
+        return dict(self.refs[index], snapshot="private-snapshot", simulated_reply="private-reply accepted fallback",
+                    composed=composed, execution_failed=kind == "timeout", trace=trace)
+
+    def write(self, rows, suffix="a"):
+        path = self.root / f"tmp-20261218-private-path-{suffix}.jsonl"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return path
+
+    def test_only_current_accepted_guidance_is_composed_even_if_all_replies_were_sent(self):
+        path = self.write([self.row(i, k) for i, k in enumerate(["composed", "fallback", "reused", "timeout"])])
+        report = audit.report(self.refs, [path])
+        counts = report["runs"][0]["counts"]["synthetic-regression"]
+        self.assertEqual((counts["sent"], counts["composed"], counts["fallback"], counts["failed"]), (4, 1, 1, 1))
+        self.assertEqual(report["turns"][2]["runs"][0]["output"], "unconfirmed")
+        self.assertEqual(report["semantic"], "unscored")
+        self.assertNotIn("private-", json.dumps(report))
+
+    def test_missing_turns_are_not_shifted_and_changed_snapshots_are_flagged(self):
+        one = self.write([self.row(0), self.row(2, "clarify")])
+        two = self.write([dict(self.row(0, "fallback"), snapshot="other", simulated_reply="other"),
+                          dict(self.row(2, "clarify"), snapshot="other")], "b")
+        report = audit.report(self.refs, [one, two])
+        self.assertTrue(report["snapshot_changed"])
+        self.assertEqual(report["runs"][0]["counts"]["synthetic-regression"]["missing"], 2)
+        self.assertEqual(report["turns"][0]["reply_variants"], 2)
+        self.assertTrue(report["turns"][0]["status_changed"])
+        self.assertEqual(report["turns"][1]["runs"][0]["output"], "missing")
+        self.assertFalse(report["turns"][2]["status_changed"])
+        self.assertEqual(report["turns"][2]["runs"][0]["output"], "clarify")
+        self.assertEqual(report["turns"][3]["reply_variants"], 0)
+
+    def test_repair_and_delivery_are_independent(self):
+        repaired = self.row(0, "repaired")
+        repaired["trace"][-1]["outcome"] = "failed"
+        path = self.write([repaired, dict(self.row(1), trace=[])])
+        report = audit.report(self.refs, [path])
+        counts = report["runs"][0]["counts"]["synthetic-regression"]
+        self.assertEqual((counts["sent"], counts["composed"], counts["failed"]), (0, 1, 1))
+        self.assertEqual(report["turns"][0]["runs"][0]["accepted_by"], "repair")
+        self.assertEqual(report["turns"][1]["runs"][0]["output"], "incomplete")
+
+    def test_rejects_duplicate_foreign_misordered_or_changed_input_without_disclosing_data(self):
+        row = self.row(0)
+        invalid = [[row, row], [self.row(1), row], [dict(row, checks=["private-rubric"])],
+                   [dict(row, turn_index=True)], [dict(row, composed=1)], [row, dict(self.row(1), snapshot="bad")]]
+        invalid.extend([[dict(row, **{key: "private-invalid"})] for key in self.refs[0]])
+        for rows in invalid:
+            with self.assertRaises(ValueError) as caught:
+                audit.report(self.refs, [self.write(rows)])
+            self.assertNotIn("private-", str(caught.exception))
+
+    def test_cli_rejects_ambiguous_json_without_printing_it(self):
+        path = self.write([])
+        path.write_text('{"case_id":"private-answer","case_id":"private-rubric"}\n')
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+            audit.main(["--selector", "SYN-20261218-HOST-LIVE-001", str(path)])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertNotIn("private-", err.getvalue())
+
+    def test_cli_never_grades_or_discloses_raw_diagnostics_and_signals_incomplete_runs(self):
+        rows = [self.row(i, "fallback") for i in range(4)]
+        rows[0]["trace"].insert(0, dict(stage="private-internal", outcome="private-diagnosis"))
+        for expected, data in [(0, rows), (1, rows[:1]), (1, [])]:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = audit.main(["--selector", "SYN-20261218-HOST-LIVE-001", str(self.write(data))])
+            self.assertEqual(code, expected)
+            self.assertNotIn("private-", out.getvalue())
+            self.assertEqual(json.loads(out.getvalue())["semantic"], "unscored")
+
+    def test_mixed_turns_or_acceptance_after_delivery_cannot_confirm_composition(self):
+        mixed = self.row(0)
+        mixed["trace"][0]["turn"] = "another-turn"
+        late = self.row(0)
+        late["trace"].append(late["trace"].pop(0))
+        for row in [mixed, late]:
+            with self.assertRaises(ValueError):
+                audit.report(self.refs, [self.write([row])])

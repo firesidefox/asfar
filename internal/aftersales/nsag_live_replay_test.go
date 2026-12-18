@@ -1,7 +1,9 @@
 package aftersales_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -18,8 +20,10 @@ import (
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/clientkb"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/issueindex"
 	"github.com/Tencent/WeKnora/internal/aftersales/publication"
+	"github.com/Tencent/WeKnora/internal/aftersales/screenocr"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -28,12 +32,14 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-// Only replay.py opts into a live run. No ambient credential or environment
-// variable can turn an ordinary go test into a model request.
+// replay.py and visual_cases.py must opt in. No ambient credential or
+// environment variable can turn an ordinary go test into a model request.
 var (
-	nsagLive  = flag.String("nsag-live-deepseek", "", "explicitly replay via the selected channel's DeepSeek Flash model")
-	nsagInput = flag.String("nsag-input", "", "selected supplemental turns, without evaluation fields")
-	nsagOut   = flag.String("nsag-out", "", "new private JSONL answer file")
+	nsagLive   = flag.String("nsag-live-deepseek", "", "explicitly replay via the selected channel's DeepSeek Flash model")
+	nsagInput  = flag.String("nsag-input", "", "selected turns, without evaluation fields")
+	nsagVisual = flag.String("nsag-visual-sha256", "", "verified visual_cases.py input digest including ordered image IDs")
+	nsagDirect = flag.Bool("nsag-direct-images", false, "send the selected screenshots to the model instead of local OCR")
+	nsagOut    = flag.String("nsag-out", "", "new private JSONL answer file")
 )
 
 type replayRef struct {
@@ -52,10 +58,14 @@ type nsagTurn struct {
 
 // Check the entire selection before opening the model or sending the first prompt.
 func readNSAGTurns(r io.Reader) ([]nsagTurn, error) {
+	return decodeNSAGTurns(r, false)
+}
+
+func decodeNSAGTurns(r io.Reader, visual bool) ([]nsagTurn, error) {
 	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	var turns []nsagTurn
-	seen := map[string]bool{}
+	hasImages := map[string]bool{}
 	var prev nsagTurn
 	for {
 		var row nsagTurn
@@ -68,24 +78,122 @@ func readNSAGTurns(r io.Reader) ([]nsagTurn, error) {
 		}
 		field := row.Suite == "field-regression" && strings.HasPrefix(row.Case, "FIELD-")
 		synthetic := row.Suite == "synthetic-regression" && strings.HasPrefix(row.Case, "SYN-")
-		if (!field && !synthetic) || row.Turn == "" || row.Fingerprint == "" || strings.TrimSpace(row.User) == "" || len(row.Images) != 0 {
+		if row.Turn == "" || row.Fingerprint == "" || strings.TrimSpace(row.User) == "" {
+			return nil, errors.New("incomplete replay turn")
+		}
+		if visual {
+			if row.Suite != "vision-regression" || !strings.HasPrefix(row.Case, "VISION-") || len(row.Images) > 4 {
+				return nil, errors.New("invalid visual replay turn")
+			}
+		} else if (!field && !synthetic) || len(row.Images) != 0 {
 			return nil, errors.New("invalid supplemental text turn")
 		}
 		if row.Case != prev.Case {
-			if seen[row.Case] || row.Index != 1 {
+			if _, seen := hasImages[row.Case]; seen || row.Index != 1 {
 				return nil, errors.New("invalid case order")
 			}
-			seen[row.Case] = true
 		} else if row.Index != prev.Index+1 {
 			return nil, errors.New("invalid turn order")
 		}
+		hasImages[row.Case] = hasImages[row.Case] || len(row.Images) > 0
 		turns = append(turns, row)
 		prev = row
 	}
 	if len(turns) == 0 {
 		return nil, errors.New("empty replay")
 	}
+	for _, ok := range hasImages {
+		if visual && !ok {
+			return nil, errors.New("visual case has no images")
+		}
+	}
 	return turns, nil
+}
+
+type nsagImages map[string][]byte
+
+func (images nsagImages) read(_ context.Context, code string) ([]byte, error) {
+	if data, ok := images[code]; ok {
+		return data, nil
+	}
+	return nil, a.ErrInput
+}
+
+func (images nsagImages) configure(c *a.Config, ocrPath string, direct bool) error {
+	if len(images) == 0 {
+		if direct {
+			return errors.New("direct images require a verified visual selection")
+		}
+		return nil
+	}
+	if direct {
+		c.Image, c.ImageOCR = images.read, nil
+		c.Snapshot += "/images=direct"
+		return nil
+	}
+	reader, err := screenocr.New(ocrPath)
+	if err != nil {
+		return err
+	}
+	helper, err := os.ReadFile(ocrPath)
+	if err != nil {
+		return err
+	}
+	c.Image, c.ImageOCR = images.read, reader
+	c.Snapshot += fmt.Sprintf("/images=ocr/ocr=%x", sha256.Sum256(helper))
+	return nil
+}
+
+// Preload the exact verified bundle. Only directory entries are used as
+// filenames, never strings taken from a question or an image reference.
+func readNSAGBundle(path, digest string) ([]nsagTurn, nsagImages, error) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, nil, errors.New("invalid replay input")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if digest == "" {
+		turns, err := readNSAGTurns(bytes.NewReader(data))
+		return turns, nil, err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
+		return nil, nil, errors.New("visual turn or image order changed")
+	}
+	turns, err := decodeNSAGTurns(bytes.NewReader(data), true)
+	if err != nil {
+		return nil, nil, err
+	}
+	images := nsagImages{}
+	for _, row := range turns {
+		for _, id := range row.Images {
+			images[id] = nil
+		}
+	}
+	dir := path + ".assets"
+	info, err = os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return nil, nil, errors.New("invalid image directory")
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != len(images) {
+		return nil, nil, errors.New("image set mismatch")
+	}
+	for _, file := range files {
+		name := file.Name()
+		info, err := file.Info()
+		if _, ok := images[name]; !ok || err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 5<<20 {
+			return nil, nil, errors.New("invalid image asset")
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != name {
+			return nil, nil, errors.New("image content mismatch")
+		}
+		images[name] = raw
+	}
+	return turns, images, nil
 }
 
 func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
@@ -109,6 +217,9 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 			sender = fmt.Sprintf("sender-%d", i)
 		}
 		m := message(fmt.Sprintf("q-%d", i), sender, row.User, time.Now().UnixMilli()+1)
+		for j, digest := range row.Images {
+			m.Images = append(m.Images, ingress.Image{Number: j + 1, Code: digest})
+		}
 		require.Equal(t, "queued", receive(t, s, m).Status)
 		worked, err := s.Process(t.Context())
 		require.True(t, worked)
@@ -151,14 +262,11 @@ func replayModel(ctx context.Context, db *gorm.DB, tenant uint64, channel string
 
 func TestLiveNSAGReplay(t *testing.T) {
 	if *nsagLive == "" {
-		t.Skip("select supplemental cases with replay.py --live-deepseek")
+		t.Skip("select cases with replay.py or visual_cases.py --live-deepseek")
 	}
 	root := *nsagLive
 	require.True(t, filepath.IsAbs(root) && filepath.IsAbs(*nsagInput) && filepath.IsAbs(*nsagOut))
-	f, err := os.Open(*nsagInput)
-	require.NoError(t, err)
-	defer f.Close()
-	turns, err := readNSAGTurns(f)
+	turns, images, err := readNSAGBundle(*nsagInput, *nsagVisual)
 	require.NoError(t, err)
 	out, err := os.OpenFile(*nsagOut, os.O_WRONLY|os.O_EXCL|os.O_CREATE, 0600)
 	require.NoError(t, err)
@@ -213,6 +321,7 @@ func TestLiveNSAGReplay(t *testing.T) {
 	c.Timeout = 115 * time.Second
 	c.Knowledge, c.Products = bundle.Engine, bundle.Products
 	c.ClientKnowledge, c.ReadIssues = kb, idx.Read
-	c.Snapshot = strings.Join([]string{model.Model, bundle.ID, kb.Revision(), idx.Revision()}, "/")
+	c.Snapshot = strings.Join([]string{model.Model, bundle.ID, kb.Revision(), idx.Revision(), codex.BridgeRevision()}, "/")
+	require.NoError(t, images.configure(&c, filepath.Join(root, "bin", "aftersales-ocr"), *nsagDirect))
 	replayNSAG(t, c, turns, out)
 }

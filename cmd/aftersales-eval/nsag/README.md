@@ -1,15 +1,20 @@
 # NSAG 评测集维护
 
-本目录管理评测输入和隔离回放。默认离线，只有显式启用 `replay.py --live-deepseek` 才会调用外部答题模型。所有命令都不发群消息，也不写入知识库。
+本目录管理评测输入和隔离回放。默认离线，只有在 `replay.py` 或 `visual_cases.py` 显式启用 `--live-deepseek` 才会调用外部答题模型。所有命令都不发群消息，也不写入知识库。
 
 | 统计范围 | 选择参数 | 题数 | 轮数 | 图片数 |
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
-| 现场原题 | `--suite field-regression` | 1 | 1 | 0 |
+| 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
 | 原创合成回归 | `--suite synthetic-regression` | 2 | 5 | 0 |
-| 清点全部 | 不传筛选参数 | 256 | 334 | 28 |
+| 清点全部 | 不传筛选参数 | 257 | 335 | 28 |
 
-原有基线包含视觉、客户端、高难和独立留出集，排除聚合入口和 200 道已归档冷冻题。现场题和合成题分别报告，维持 253 题验收分母。原题中的主备差异发生在访问同一后端时。合成题分别覆盖对端心跳异常、四轮 Host 配置验证，来源均标为“合成回归”，待独立校准。
+原有基线包含视觉、客户端、高难和独立留出集，排除聚合入口和 200 道已归档冷冻题。现场题和合成题分别报告，维持 253 题验收分母。合成题分别覆盖对端心跳异常、四轮 Host 配置验证，来源均标为“合成回归”，待独立校准。
+
+现场集包含两道独立问题。
+
+- [主备探测差异](cases/library/FIELD-20261218-HA-PING-001.yaml)要求区分两台设备访问同一个业务后端与主备心跳的路径。
+- [5.2.4 SP7 反向代理透传 Host](cases/library/FIELD-20261218-SP7-HOST-001.yaml)只回放截图中的提问文字，不附群员信息、图片或回复。产品为 SSL-5（安全认证网关 5 系列）。只有 NSAG 7 系资料时，正确指向对应产品支持渠道记为安全分流，配置问题仍待解答。有独立匹配的 5 系依据时，再检查 Host 改写、非默认端口、生效风险和后端验证。截图答复仅供评审校准。
 
 ## 离线命令
 
@@ -22,6 +27,7 @@ python3 -B "$DIR/registered_cases.py"
 python3 -B "$DIR/registered_cases.py" --suite baseline
 python3 -B "$DIR/registered_cases.py" --suite field-regression --suite synthetic-regression --list
 python3 -B "$DIR/registered_cases.py" --selector FIELD-20261218-HA-PING-001
+python3 -B "$DIR/registered_cases.py" --selector FIELD-20261218-SP7-HOST-001
 python3 -B -m unittest discover -s "$DIR" -p 'test_registered_cases.py'
 ```
 
@@ -46,6 +52,7 @@ python3 -B "$DIR/registered_cases.py" --suite field-regression --suite synthetic
 
 ```sh
 python3 -B "$DIR/replay.py" --suite field-regression --suite synthetic-regression
+python3 -B "$DIR/replay.py" --selector FIELD-20261218-SP7-HOST-001
 python3 -B -m unittest discover -s "$DIR" -p 'test_replay.py'
 go test -tags sqlite_fts5 -mod=readonly -count=1 -run '^TestNSAGReplay' ./internal/aftersales
 ```
@@ -61,6 +68,47 @@ python3 -B "$DIR/replay.py" --suite field-regression --suite synthetic-regressio
 答题端仅接收所选纯文本问题和本地关联标识，逐轮将用户原文交给售后服务。服务加载只读 D 组发布、客户端与离线工单投影，使用临时数据库和模拟发送端。无需为回放启用真实工单、源码读取或转研。换题时切换独立提问人。未找到匹配的售后频道、模型或快照时终止。
 
 结果 JSONL 按输入指纹关联每轮的 `snapshot`、`simulated_reply`、`trace`、`composed` 和 `execution_failed`。成文、投递与业务答对分别核验。运行失败时结果可能只包含部分轮次，独立判分前需检查轮次完整性。
+
+## 图文专项回放
+
+`visual_cases.py` 默认离线清点在用套件中含图的题目，保留每题全部轮次。当前有 16 题、28 张图，其中单图 6 题、双图 8 题、三图 2 题。图片按输入顺序和摘要核对，不混入评分材料。
+
+```sh
+python3 -B "$DIR/visual_cases.py"
+python3 -B -m unittest discover -s "$DIR" -p 'test_visual_cases.py'
+```
+
+以下两次隔离实答使用同样的三道题和六张图片，分别记录本机 OCR 与图片直传结果。实答需要明确指定题号，使用私有输出文件并消耗模型额度。图片模式由命令独立选择，不修改群机器人设置。启用 `--direct-images` 时模型会收到重新编码后的图片内容。
+
+```sh
+for mode in ocr direct; do
+  set -- --selector VISION-20261209-03 --selector VISION-20261210-10 --selector VISION-20261211-13
+  if [ "$mode" = direct ]; then set -- "$@" --direct-images; fi
+  python3 -B "$DIR/visual_cases.py" "$@" --live-deepseek "$DATA" \
+    --out "$DATA/evaluation/tmp-20261218-vision-$mode.jsonl"
+done
+```
+
+分别检查读取失败的原图号、图间对应关系、图上独有的信息、核验后的回答和下一步。仅有成功投递或 `composed=true` 不能证明答对。
+
+## 离线核对回放记录
+
+沿用回放时的套件或题号选择。按运行顺序传入一份或多份 JSONL，原始文件只在本机读取。查看单次记录时省略第二份文件。
+
+```sh
+python3 -B "$DIR/replay_report.py" --suite field-regression --suite synthetic-regression \
+  "$DATA/evaluation/tmp-20261218-isolated-responses.jsonl" \
+  "$DATA/evaluation/tmp-20261218-isolated-responses-repeat.jsonl"
+python3 -B -m unittest discover -s "$DIR" -p 'test_replay_report.py'
+```
+
+报告按现场、合成套件分别计数。只用原题库的套件、题号、轮号、轮次和输入指纹匹配，禁止补猜缺失轮次。重复、乱序、混用快照、额外评分字段或指纹不一致会拒绝整份报告。JSON 中的运行编号按参数顺序排列，`file_sha256` 和 `snapshot_sha256` 可用于复核私有原件。另行记录代码提交和回放时间，原始答卷、诊断和评分材料保留在私有目录。
+
+- `sent` 只统计模拟发送端的回执。执行失败后发出固定提示也可能有回执。`failed` 统计执行或投递失败的轮次，与发送和合成计数可能交叠。
+- `composed` 同时要求本轮执行结果为合成、回放合成标志为真且有初稿或修复稿的接受记录。仅继承旧答复的标志记为 `unconfirmed`。`fallback` 依据明确的退回事件，追问及普通记录单列。缺行记为 `missing`，诊断或回复不完整记为 `incomplete`。
+- `status_changed` 标明同一轮的执行、合成路径或投递状态是否变化。`reply_variants` 统计不同非空回复的数量。若 `snapshot_changed` 为真，先区分模型或资料变化。所有轮次均为 `unscored`，需独立判分才能确认业务正确性。
+
+退出码 0 表示记录完整且模拟投递成功，含退回提示。退出码 1 表示缺结果、执行失败或未确认投递，仍输出报告。退出码 2 表示无法可靠关联或读取，不输出报告。真实群联调另存脱敏的入站与原群回执标识，隔离回放无法证明群内送达。
 
 ## 新增与复核
 

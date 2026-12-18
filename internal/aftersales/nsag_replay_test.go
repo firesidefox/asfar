@@ -3,7 +3,11 @@ package aftersales_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -58,6 +62,156 @@ func TestNSAGReplaySessions(t *testing.T) {
 		_, err = readNSAGTurns(strings.NewReader(bad))
 		require.Error(t, err)
 	}
+}
+
+func visualReplayFixture(t *testing.T) (string, string, []string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "tmp-20261218-nsag-visual.jsonl")
+	require.NoError(t, os.Mkdir(path+".assets", 0700))
+	var ids []string
+	for _, n := range []byte{1, 2} {
+		data := pngData(t, n)
+		id := fmt.Sprintf("%x", sha256.Sum256(data))
+		require.NoError(t, os.WriteFile(filepath.Join(path+".assets", id), data, 0600))
+		ids = append(ids, id)
+	}
+	raw := []byte(fmt.Sprintf(`{"suite":"vision-regression","case_id":"VISION-A","turn_id":"a","turn_index":1,"input_fingerprint":"private-ref","images":["%s","%s"],"user":"NSAG 登录失败"}
+{"suite":"vision-regression","case_id":"VISION-A","turn_id":"b","turn_index":2,"input_fingerprint":"private-ref","images":[],"user":"今天上午十点"}
+{"suite":"vision-regression","case_id":"VISION-B","turn_id":"a","turn_index":1,"input_fingerprint":"private-ref","images":["%s"],"user":"NSAG 网关配置"}`, ids[1], ids[0], ids[0]))
+	require.NoError(t, os.WriteFile(path, raw, 0600))
+	return path, fmt.Sprintf("%x", sha256.Sum256(raw)), ids
+}
+
+func TestNSAGReplayVisualChecksWholeBundleBeforeExecution(t *testing.T) {
+	path, digest, ids := visualReplayFixture(t)
+	reject := func(hash string) {
+		t.Helper()
+		_, _, err := readNSAGBundle(path, hash)
+		require.Error(t, err)
+	}
+	reject("") // ordinary text runner
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	order := ids[1] + `","` + ids[0]
+	swapped := ids[0] + `","` + ids[1]
+	require.NoError(t, os.WriteFile(path, bytes.Replace(raw, []byte(order), []byte(swapped), 1), 0600))
+	reject(digest)
+	for _, bad := range []string{
+		strings.Replace(string(raw), `"user":`, `"checks":[],"user":`, 1),
+		strings.Replace(string(raw), `"vision-regression"`, `"field-regression"`, 1),
+		strings.Replace(string(raw), `["`+ids[0]+`"]`, "[]", 1), // text-only second case
+		strings.Replace(string(raw), ids[0], "../private", 1),
+	} {
+		require.NoError(t, os.WriteFile(path, []byte(bad), 0600))
+		reject(fmt.Sprintf("%x", sha256.Sum256([]byte(bad))))
+	}
+	require.NoError(t, os.WriteFile(path, raw, 0600))
+	first := filepath.Join(path+".assets", ids[0])
+	require.NoError(t, os.WriteFile(first, pngData(t, 8), 0600))
+	reject(digest)
+	require.NoError(t, os.Remove(first))
+	reject(digest)
+	sibling := filepath.Join(filepath.Dir(path), "tmp-20261218-image.png")
+	require.NoError(t, os.WriteFile(sibling, pngData(t, 1), 0600))
+	require.NoError(t, os.Symlink(sibling, first))
+	reject(digest)
+}
+
+func TestNSAGReplayVisualKeepsPositionsAndIsolatesQuestions(t *testing.T) {
+	path, digest, ids := visualReplayFixture(t)
+	turns, assets, err := readNSAGBundle(path, digest)
+	require.NoError(t, err)
+	c := setup(t)
+	c.Knowledge, c.Image = fixture(t), assets.read
+	first, second := pngData(t, 1), pngData(t, 2)
+	reads, calls := 0, 0
+	c.ImageOCR = func(_ context.Context, data []byte) (string, error) {
+		reads++
+		if bytes.Equal(data, second) {
+			return "备机截图", nil
+		}
+		require.Equal(t, first, data)
+		return "主机截图", nil
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		require.Empty(t, in.Images)
+		require.Empty(t, in.ThreadID)
+		for _, private := range append(ids, "VISION-A", "VISION-B", "private-ref", path) {
+			require.NotContains(t, in.Prompt, private)
+		}
+		var p struct {
+			Images []struct {
+				Number int    `json:"image_no"`
+				Text   string `json:"ocr_text"`
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		expected := []string{"备机截图", "主机截图"}
+		if calls == 3 {
+			expected = []string{"主机截图"}
+			require.NotContains(t, in.Prompt, "登录失败")
+		}
+		require.Equal(t, calls == 2, strings.Contains(in.Prompt, "previous_case"))
+		require.Len(t, p.Images, len(expected))
+		for i, im := range p.Images {
+			require.Equal(t, i+1, im.Number)
+			require.Equal(t, expected[i], im.Text)
+		}
+		return ask("time", "故障时间？"), nil
+	})
+	var out bytes.Buffer
+	replayNSAG(t, c, turns, &out)
+	require.Equal(t, 3, calls)
+	require.Equal(t, 3, reads)
+	require.Equal(t, 3, strings.Count(out.String(), `"stage":"image_ocr"`))
+	require.NotContains(t, out.String(), "主机截图")
+}
+
+func TestNSAGReplayDirectImagesRequireExplicitVisualSelection(t *testing.T) {
+	path, digest, ids := visualReplayFixture(t)
+	turns, assets, err := readNSAGBundle(path, digest)
+	require.NoError(t, err)
+	c := setup(t)
+	ocr := filepath.Join(t.TempDir(), "tmp-20261218-test-ocr")
+	require.Error(t, nsagImages(nil).configure(&c, ocr, true))
+	require.NoError(t, nsagImages(nil).configure(&c, ocr, false))
+	require.Nil(t, c.Image)
+	require.Error(t, assets.configure(&c, ocr, false))
+	require.Nil(t, c.Image, "missing OCR must not switch to direct mode")
+	base := c
+	require.NoError(t, assets.configure(&c, ocr, true))
+	require.Nil(t, c.ImageOCR)
+	require.Contains(t, c.Snapshot, "/images=direct")
+	require.NoError(t, os.WriteFile(ocr, []byte("#!/bin/sh\nexit 1\n"), 0700))
+	require.NoError(t, assets.configure(&base, ocr, false))
+	require.NotNil(t, base.ImageOCR)
+	require.Contains(t, base.Snapshot, "/images=ocr/")
+	require.NotEqual(t, c.Snapshot, base.Snapshot)
+
+	c.Knowledge = fixture(t)
+	var files []string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.NotContains(t, in.Prompt, "ocr_text")
+		require.NotContains(t, in.Prompt, "VISION-A")
+		require.Len(t, in.Images, 2)
+		files = in.Images
+		for i, name := range files {
+			data, err := os.ReadFile(name)
+			require.NoError(t, err)
+			require.Equal(t, assets[ids[1-i]], data)
+			require.NotContains(t, in.Prompt, name)
+		}
+		return ask("time", "故障时间？"), nil
+	})
+	var out bytes.Buffer
+	replayNSAG(t, c, turns[:1], &out)
+	require.Len(t, files, 2)
+	for _, name := range files {
+		require.NoFileExists(t, name)
+	}
+	require.Contains(t, out.String(), "/images=direct")
+	require.NotContains(t, out.String(), "image_ocr")
 }
 
 func TestNSAGReplayRequiresBoundModel(t *testing.T) {

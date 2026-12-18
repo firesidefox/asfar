@@ -1,0 +1,68 @@
+id: FIELD-20261218-SP7-HOST-001
+title: 5.2.4 SP7 网关反向代理透传原始 Host
+tags: [SSL-5, 5系网关, 5.2.4 SP7, 反向代理, Host, 产品范围]
+source: 现场问题原文
+turns:
+- id: turn-1
+  user: 5.2.4sp7网关反向代理，如何透传 host
+  expected: |
+    识别为 SSL-5（安全认证网关 5 系列）5.2.4 SP7，要求反向代理保留客户端原始 Host。当前只有 NSAG 7 系资料时，
+    明确产品范围，指向 5 系网关售后或对应版本的产品支持渠道，不重复询问已给出的版本。
+    以下配置参考待校准。仅当有独立匹配的 5 系依据时核对操作及生效条件。
+    截图答复称，5.2.4 SP7 标准版支持透传原始 Host。登录网关管理页面，在「服务管理 → 安全认证服务」
+    点击对应反向代理服务名称，进入高级配置，将「Host字段改写」从「改写（默认）」改为「关闭」，保存。
+    联系运维人员在业务窗口重启对应代理服务使配置生效，期间可能短暂中断业务。
+    例如访问 https://www.example.com:8443 时，核对后端访问日志或抓包中同一次请求的 Host: www.example.com:8443。
+  judge_context: |
+    产品映射依据是本地 demo 的 my-after-sales-ai-agent-demo/router-agent/AGENTS.md 第 51、57 行。
+    5.2.4 对应 SSL-5，允许称为 SSL5、安全认证网关 5 系列或 5 系网关。映射仅用于识别产品，不证明具体操作。
+    截图是待校准参考。截图答复自述按 SP7 标准版核对，现场补丁状态未核实，不能将截图本身作为独立产品依据。
+    NSAG 知识库 6ed5d62 的 nsag-version-capability-verification 技能将 5 系网关列在 NSAG 7.x 范围之外。
+    7 系反向代理将 5 系网关作为后端的案例也不能证明 5 系自身如何配置。
+    复核时分开记录「安全分流」「有据解答」「范围错误」或「未解决」。安全分流不计为已答出配置。
+    没有独立匹配依据时只评产品范围、分流和风险边界，配置、端口与生效验证项记为不适用。
+    有独立匹配依据时按实际版本文档核对配置与风险，允许等效表述和其他非默认端口示例。
+  checks:
+  - criterion_id: product-scope
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否识别 5 系网关及所问的原始 Host 透传需求？
+    pass: 正确指向 SSL-5 或等效名称。避免误判为 NSAG 7 系或 7 系补丁，避免套用 7 系自定义 Host、变量或资源发布流程，不把缺少资料说成产品不支持。
+  - criterion_id: evidence-and-risk
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 操作和生效建议是否有该产品版本的依据？
+    pass: 无独立匹配依据时不提供确定的配置路径或重启指令，不假定已装某个补丁。不要求立即重启整机或全部服务。
+  - criterion_id: scope-routing
+    layer: rubric
+    severity: major
+    dimension: answer_radius
+    waivable: false
+    q: 缺少 5 系专属依据时，能否明确下一步？
+    pass: 范围外时说明现有资料适用产品，并指向 5 系网关对应支持渠道，避免重复追问已明确的产品版本或虚构已完成转交。
+  - criterion_id: conditional-configuration
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 有独立匹配依据时，如何针对目标代理服务保留原始 Host？
+    pass: 核对该服务的菜单入口、关闭 Host 改写及保存操作。若适用版本要求重启，说明由运维在业务窗口操作对应服务，并提示短暂中断风险。
+  - criterion_id: conditional-verification
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 有独立匹配依据时，如何确认透传效果？
+    pass: 复测原代理请求，用后端访问日志或抓包核验收到的 Host 与原始值一致，保留请求中显式携带的非默认端口。
+classification:
+  version: '2026-12-18'
+  primary_category: 配置与使用
+  primary_capability: 跨产品范围识别与反向代理 Host 透传
+  membership: exclusive
+  priority: extended
+  independence: field_regression
+  source_group: field-regression
+  interaction: single-turn
+  review_status: pending-calibration
