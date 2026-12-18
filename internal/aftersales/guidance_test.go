@@ -120,10 +120,11 @@ func TestPublishedGuidanceCanRecoverWithoutToolsOrNewReferences(t *testing.T) {
 		retries++
 		require.Nil(t, in.MCP)
 		require.Empty(t, in.ThreadID)
-		require.Contains(t, in.Prompt, id)
+		require.NotContains(t, in.Prompt, id)
+		require.Contains(t, in.Prompt, `"evidence_id":"ev_1"`)
 		require.Contains(t, in.Prompt, "请在系统诊断页导出诊断日志。")
 		require.NotContains(t, in.Prompt, "原为空则清空")
-		r := guide(id)
+		r := guide("ev_1")
 		r.AnswerItems[0].Text = "**在系统诊断页导出诊断日志。**"
 		if retries == 2 {
 			r.AnswerItems[0].EvidenceIDs = []string{"invented"}
@@ -174,7 +175,7 @@ func TestPublishedGuidanceRepairKeepsVerifiedMenuOrder(t *testing.T) {
 		require.Contains(t, in.Prompt, "中文引号")
 		require.Contains(t, in.Prompt, "逐字引用")
 		require.Contains(t, in.Prompt, "缺少完整依据时才省略路径")
-		r := guide(id)
+		r := guide("ev_1")
 		r.AnswerItems[0].Text = "**系统管理员的标准入口是「" + path + "」。**"
 		return r, nil
 	})
@@ -245,7 +246,7 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 			require.Contains(t, in.Prompt, `"last_delivered_reply"`)
 			return guide("invented"), nil
 		}
-		r := guide(id)
+		r := guide("ev_1")
 		r.AnswerItems[0].Text = "**3.2.1 及以前使用旧管理组件。** 先核对部署清单。"
 		return r, nil
 	})
@@ -298,8 +299,9 @@ func TestPublishedGuidanceRecomposesSplitStepsOnce(t *testing.T) {
 		repairs++
 		require.Nil(t, in.MCP)
 		require.NotContains(t, in.Prompt, "分段草稿")
-		require.Contains(t, in.Prompt, id)
-		r := guide(id)
+		require.NotContains(t, in.Prompt, id)
+		require.Equal(t, 1, strings.Count(in.Prompt, `"evidence_id"`))
+		r := guide("ev_1")
 		r.AnswerItems[0].Text = "**在系统诊断页导出诊断日志。**"
 		return r, nil
 	})
@@ -333,7 +335,9 @@ func TestPublishedGuidanceRepairKeepsOnlyUsedRecoveryEvidence(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
 			require.Contains(t, prompt.Hint, "原值")
-			r := guide(recoveryID)
+			require.NotContains(t, in.Prompt, recoveryID)
+			require.Contains(t, in.Prompt, `"evidence_id":"ev_2"`)
+			r := guide("ev_2")
 			r.AnswerItems[0].Text = "**测试没有改善原故障。** 恢复记录的原值，保存并发布到测试节点。复测同一请求。"
 			return r, nil
 		}

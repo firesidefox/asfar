@@ -66,15 +66,22 @@ func TestRecoverMalformedPublishedAnswer(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
 		require.Len(t, p.Manual, 1)
-		require.Equal(t, ref, p.Manual[0].ID)
+		require.NotContains(t, in.Prompt, ref)
+		require.Equal(t, "ev_1", p.Manual[0].ID)
 		require.Contains(t, p.Manual[0].Passage, "管理通道")
-		r := guide(ref)
+		r := guide(p.Manual[0].ID)
 		r.AnswerItems[0].Text = good
 		switch mode {
 		case "repeat":
 			return codex.Result{}, codex.ErrResult
 		case "forged":
 			return guide("stale"), nil
+		case "original":
+			return guide(ref), nil
+		case "unselected":
+			return guide("ev_2"), nil
+		case "duplicate":
+			r.AnswerItems[0].EvidenceIDs = []string{"ev_1", "ev_1"}
 		case "escalate":
 			r.Escalations = []json.RawMessage{json.RawMessage(`{"event_id":"x","product_id":"nsag","confirm_refs":["a"],"cancel_refs":[]}`)}
 		case "unsafe":
@@ -91,6 +98,7 @@ func TestRecoverMalformedPublishedAnswer(t *testing.T) {
 	}{
 		{"good", 2, nil, true}, {"invalid", 2, nil, true}, {"repeat", 2, codex.ErrResult, false},
 		{"forged", 2, codex.ErrResult, false}, {"escalate", 2, codex.ErrResult, false}, {"unsafe", 2, nil, false},
+		{"original", 2, codex.ErrResult, false}, {"unselected", 2, codex.ErrResult, false}, {"duplicate", 2, codex.ErrResult, false},
 		{"empty", 1, codex.ErrResult, false}, {"transport", 1, codex.ErrTurn, false},
 		{"transfer", 1, codex.ErrResult, false}, {"issuer", 1, codex.ErrResult, false},
 	} {
@@ -119,8 +127,11 @@ func TestRecoverMalformedPublishedAnswer(t *testing.T) {
 			if mode == "transfer" || mode == "issuer" {
 				require.Equal(t, []string{"skipped"}, phases)
 			}
-			if mode == "forged" {
+			if mode == "forged" || mode == "original" || mode == "unselected" {
 				require.Equal(t, []string{"outside_selection", "invalid_citations"}, phases)
+			}
+			if mode == "duplicate" {
+				require.Equal(t, []string{"duplicate", "invalid_citations"}, phases)
 			}
 		}
 	}

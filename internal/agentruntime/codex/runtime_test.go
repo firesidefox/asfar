@@ -60,6 +60,24 @@ func TestSDKPublishedGuidanceExamplePreservesCopyableBlocks(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestSDKPublishedRepairIsIsolated(t *testing.T) {
+	rt, err := codex.New(fixture(t))
+	require.NoError(t, err)
+	in := codex.Input{ComposeGuidance: true, Repair: true, Prompt: `{"manual":[{"evidence_id":"ev_1","passage":"核对原始记录。"}],"message":"如何核实？"}`}
+	result, err := rt.Run(t.Context(), in)
+	require.NoError(t, err)
+	require.Len(t, result.AnswerItems, 1)
+	require.Equal(t, []string{"ev_1"}, result.AnswerItems[0].EvidenceIDs)
+	require.Empty(t, result.Escalations)
+	in.ThreadID = "stale-thread"
+	_, err = rt.Run(t.Context(), in)
+	require.ErrorIs(t, err, codex.ErrInput)
+	in.ThreadID = ""
+	in.MCP = &codex.Endpoint{URL: "http://127.0.0.1:8080/mcp", Token: "fixture"}
+	_, err = rt.Run(t.Context(), in)
+	require.ErrorIs(t, err, codex.ErrInput)
+}
+
 func TestSDKPublishedGuidanceAllowsOmittedEmptyDecisionsOnly(t *testing.T) {
 	rt, err := codex.New(fixture(t))
 	require.NoError(t, err)

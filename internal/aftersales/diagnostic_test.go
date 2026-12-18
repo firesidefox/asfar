@@ -101,6 +101,8 @@ func TestVerificationDiagnosticsDoNotExposeRejectedValues(t *testing.T) {
 	}{
 		{"unknown_evidence", guide(unknown)},
 		{"unknown_evidence", guide("ev_ABCDEFGHIJKLMNOP")},
+		{"unknown_evidence", guide("ev_001122334455667")},
+		{"evidence_format", guide("ev_1122334455667")},
 		{"evidence_format", guide("ev_" + secret)},
 		{"evidence_format", guide("〔" + secret + "〕")},
 		{"unknown_fact", fact},
@@ -162,18 +164,20 @@ func TestVerificationRejectsDocumentIDInsteadOfEvidence(t *testing.T) {
 			return guide(oldID), nil
 		case "unprefixed-passage":
 			return guide(strings.TrimPrefix(hit.ID, "ev_")), nil
+		case "repair-only":
+			return guide("ev_1"), nil
 		}
 		oldID = hit.ID
 		return guide(hit.DocumentID), nil
 	})
 	s := open(t, c)
-	for _, variant = range []string{"doc", "prefixed-doc", "old-passage", "unprefixed-passage"} {
+	for _, variant = range []string{"doc", "prefixed-doc", "old-passage", "unprefixed-passage", "repair-only"} {
 		receive(t, s, message(variant, variant, "后端检测超时，请核对诊断日志。", 100))
 		_, err := s.Process(t.Context())
 		require.ErrorIs(t, err, a.ErrUnverified, variant)
 		require.Equal(t, "本轮未能完成排查，请稍后重试。", deliver(t, s, "sent").Text)
 	}
-	require.Equal(t, []string{"document_as_evidence", "evidence_format", "unknown_evidence", "evidence_format"}, rejections())
+	require.Equal(t, []string{"document_as_evidence", "evidence_format", "unknown_evidence", "evidence_format", "evidence_format"}, rejections())
 }
 
 func TestProbeCannotRecommendPatchEvenDuringRepair(t *testing.T) {
@@ -187,6 +191,7 @@ func TestProbeCannotRecommendPatchEvenDuringRepair(t *testing.T) {
 		} else {
 			require.Contains(t, in.Prompt, "只读核对")
 			require.Nil(t, in.MCP)
+			id = "ev_1"
 		}
 		r := guide(id)
 		r.AnswerItems[0].Text = "**请在系统诊断页导出诊断日志。** 接着在两台设备上逐台串行安装。"
@@ -220,7 +225,7 @@ func TestProbeRepairRejectsUnprovenPathAndNodeChanges(t *testing.T) {
 		}
 		require.Nil(t, in.MCP)
 		require.Contains(t, in.Prompt, "路径")
-		r := guide(id)
+		r := guide("ev_1")
 		r.AnswerItems[0].Text = "**请核对诊断日志。** 须在从节点单独修改。"
 		return r, nil
 	})
@@ -248,7 +253,7 @@ func TestProbeFallbackCollectsOnlyRelevantEvidence(t *testing.T) {
 			r.AnswerItems[0].Text = "**请核对诊断日志。** 建议切换主备。"
 			return r, nil
 		}
-		r := guide(id)
+		r := guide("ev_1")
 		r.AnswerItems[0].Text = "**请核对诊断日志。** 已知缺陷已修复。"
 		return r, nil
 	})

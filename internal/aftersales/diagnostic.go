@@ -77,7 +77,9 @@ func (tools *turnTools) rejectOutput(reason string, err error) (output, error) {
 	return output{}, err
 }
 
-var passageHandle = regexp.MustCompile(`^ev_[A-Z2-7]{16}$`)
+// Classify stale handles from both formats. Only an exact match in this
+// turn's evidence map grants access, regardless of format.
+var passageHandle = regexp.MustCompile(`^ev_(?:[0-9]{15}|[A-Z2-7]{16})$`)
 
 // Classify a missing grant only after the exact lookup has failed. Neither
 // a navigation handle nor a reformatted UUID can authorize an answer.

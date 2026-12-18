@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -249,12 +250,22 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	if tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
 		return codex.Result{}, "skipped"
 	}
+	// Only this isolated correction sees positional labels. Never accept
+	// them on the MCP path, or infer a passage from a misspelled ID.
 	p.Manual = nil
-	for _, id := range ids {
+	labels := make([]string, 0, len(ids))
+	byLabel := make(map[string]string, len(ids))
+	for i, id := range ids {
+		if slices.Contains(ids[:i], id) {
+			continue
+		}
+		label := "ev_" + strconv.Itoa(len(labels)+1)
+		labels = append(labels, label)
+		byLabel[label] = id
 		e := tools.evidence[id].item
-		p.Manual = append(p.Manual, manualSection{ID: id, Title: e.Title, Text: e.Excerpt})
+		p.Manual = append(p.Manual, manualSection{ID: label, Title: e.Title, Text: e.Excerpt})
 	}
-	p.Guide, p.Skills = "", nil
+	p.Guide, p.Skills, p.IssueLookup = "", nil, false
 	prompt, err := json.Marshal(p)
 	if err != nil {
 		return codex.Result{}, "skipped"
@@ -270,9 +281,13 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 		len(res.Images) != 0 || res.AnswerItems[0].Kind != "guidance" {
 		return codex.Result{}, "invalid_result"
 	}
-	if reason := repairCitationError(res.AnswerItems[0].EvidenceIDs, ids); reason != "" {
+	selected := res.AnswerItems[0].EvidenceIDs
+	if reason := repairCitationError(selected, labels); reason != "" {
 		tools.activity("repair_citations", reason)
 		return codex.Result{}, "invalid_citations"
+	}
+	for i, label := range selected {
+		selected[i] = byLabel[label]
 	}
 	return res, ""
 }

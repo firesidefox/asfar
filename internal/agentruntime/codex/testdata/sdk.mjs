@@ -12,8 +12,10 @@ export class Codex {
     assert.equal(config.skills.bundled.enabled, false)
     const instructions = readFileSync(config.model_instructions_file, "utf8")
     assert.match(instructions, /^你是企业售后助手/)
-    assert.match(instructions, /search_product_knowledge/)
-    assert.match(instructions, /escalate/)
+    if (!instructions.startsWith("你是企业售后助手，本轮仅校订")) {
+      assert.match(instructions, /search_product_knowledge/)
+      assert.match(instructions, /escalate/)
+    }
   }
 
   startThread(opts) {
@@ -130,6 +132,15 @@ export class Codex {
           "local-file": {answer_items: [answer], escalations: [], images:["/etc/passwd"]},
         }
         let text = JSON.stringify(canned[prompt] ?? {answer_items: [answer], escalations: []})
+        if (prompt.startsWith('{"manual":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          assert.match(policy, /本轮仅校订/)
+          assert.match(policy, /按原顺序.*evidence_id/)
+          assert.match(policy, /repair_hint/)
+          assert.doesNotMatch(policy, /search_product_knowledge|read_document|escalate|confirm_refs/)
+          const passage = JSON.parse(prompt).manual[0]
+          text = JSON.stringify({answer_items: [{kind:"guidance", text:passage.passage, evidence_ids:[passage.evidence_id]}], escalations: []})
+        }
         if (prompt.startsWith('{"test_image_options":')) {
           text = JSON.stringify({
             answer_items: [{kind:"clarify",field:"affected_object",question:"要排查图一还是图三？",options:JSON.parse(prompt).test_image_options}],

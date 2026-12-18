@@ -191,6 +191,9 @@ func (r *Runtime) Run(ctx context.Context, in Input) (Result, error) {
 }
 
 func checkInput(in Input) error {
+	if in.Repair && (in.MCP != nil || in.ThreadID != "") {
+		return ErrInput
+	}
 	if strings.TrimSpace(in.Prompt) == "" || in.ThreadID != "" && !opaqueID.MatchString(in.ThreadID) || len(in.Images) > 4 {
 		return ErrInput
 	}

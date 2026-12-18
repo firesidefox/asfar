@@ -493,6 +493,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			suppressed = true
 			continue
 		}
+		if request.ComposeGuidance {
+			if safe, reason := p.checkedClarification(item, observations); reason != "" {
+				tools.activity("clarification", reason)
+				// Resume only the delivered question, never the rejected SDK draft.
+				item, res.ThreadID = safe, ""
+			}
+		}
 		next.Question = &item
 		lines = append(lines, item.Question)
 	}

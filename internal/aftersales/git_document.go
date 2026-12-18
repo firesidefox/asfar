@@ -3,6 +3,8 @@ package aftersales
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
+	"fmt"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
@@ -78,10 +80,12 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 	// The original passage may exclude overlapping lines from the search excerpt.
 	// Keep the two grants independent even if they came from the same chunk.
 	key := e.ID + "\x00" + e.Excerpt
-	// Short, turn-local handles distinguish passages from navigation UUIDs.
-	// They are labels within the exact grant map, not credentials.
+	// Decimal handles avoid mixed letter/digit transcription errors. These
+	// are opaque labels within one turn's exact grant map, not credentials.
 	for tools.evidenceRefs[key] == "" {
-		id := "ev_" + rand.Text()[:16]
+		var raw [8]byte
+		rand.Read(raw[:])
+		id := fmt.Sprintf("ev_%015d", binary.BigEndian.Uint64(raw[:])%1_000_000_000_000_000)
 		if _, used := tools.evidence[id]; !used && id != e.DocumentID {
 			tools.evidenceRefs[key] = id
 		}

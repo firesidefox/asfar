@@ -52,7 +52,7 @@ func TestPublishedDocumentAndLinkedEvidenceInOneTurn(t *testing.T) {
 		require.NotEmpty(t, hits.Evidence)
 		count := 0
 		for _, hit := range hits.Evidence {
-			require.Regexp(t, "^ev_[A-Z2-7]{16}$", hit.ID, "distinguish a citation from the document handle")
+			require.Regexp(t, "^ev_[0-9]{15}$", hit.ID, "distinguish a citation from the document handle")
 			if hit.DocumentID == "console" {
 				count++
 			}
@@ -73,7 +73,10 @@ func TestPublishedDocumentAndLinkedEvidenceInOneTurn(t *testing.T) {
 		raw = get(oldRef)
 		require.NoError(t, json.Unmarshal([]byte(raw), &first), raw)
 		require.Len(t, first.Passages, 2)
-		require.Regexp(t, "^ev_[A-Z2-7]{16}$", first.Passages[0].ID)
+		require.Regexp(t, "^ev_[0-9]{15}$", first.Passages[0].ID)
+		var repeated page
+		require.NoError(t, json.Unmarshal([]byte(get(oldRef)), &repeated))
+		require.Equal(t, first.Passages, repeated.Passages)
 		require.NotEqual(t, first.Passages[0].ID, first.Passages[1].ID)
 		require.Equal(t, menu.Content, first.Passages[0].Text)
 		require.Contains(t, first.Passages[1].Text, "核对目标节点是否接收")

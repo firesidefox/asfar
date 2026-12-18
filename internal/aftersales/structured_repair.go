@@ -67,7 +67,6 @@ func (tools *turnTools) recoverStructure(ctx context.Context, p modelInput, req 
 		outcome = "no_eligible_passages"
 		return codex.Result{}, false
 	}
-	p.IssueLookup = false
 	p.RepairHint = "上次应答结构无效。仅根据本轮所附段落回答当前问题，返回一个 guidance。产品步骤以原文为准，现场部署只采用用户确认的情况。不要把资料里的设备数量、主备角色、版本或示例当成现场事实。"
 	res, failure := tools.repairPublished(ctx, p, req, ids)
 	outcome = failure
