@@ -1,6 +1,6 @@
 # NSAG 评测集维护
 
-本目录只管理评测。命令离线读取本地冻结题库，生成回放输入，不调用模型、发群消息或写入知识库。
+本目录管理评测输入和隔离回放。默认离线，只有显式启用 `replay.py --live-deepseek` 才会调用外部答题模型。所有命令都不发群消息，也不写入知识库。
 
 | 统计范围 | 选择参数 | 题数 | 轮数 | 图片数 |
 |---|---|---:|---:|---:|
@@ -39,6 +39,28 @@ python3 -B "$DIR/registered_cases.py" --suite field-regression --suite synthetic
 2. 同一题使用同一会话。每轮仅发送当轮 `user` 和对应图片，收到回答再发下一轮，换题时重置会话。题号、套件名和指纹仅供回放器关联记录，不拼入提示词。可以跨题并发。
 3. `--verify` 用相同选择条件重新构造输入，逐字节核对 JSONL 和图片。意外添加评分字段、改写问题、打乱顺序或更换图片都会导致失败。
 4. 独立判分进程使用 `registered_cases()` 读取规范化原题和判据，通过 `eval_cases.iter_turns()` 获取判分字段。按题号、轮号、轮次及输入指纹核对答卷。不要把这两个接口的原始返回值给答题端。缺轮、工具执行异常和未判定结果单独记录。
+
+## 仅回放新增用例
+
+沿用上面的 `PYTHONPATH` 和 `DIR`。必须选择现场或合成补充套件，或用 `--selector` 指定其中的题号。此入口拒绝基线与图片，默认只校验所选输入。
+
+```sh
+python3 -B "$DIR/replay.py" --suite field-regression --suite synthetic-regression
+python3 -B -m unittest discover -s "$DIR" -p 'test_replay.py'
+go test -tags sqlite_fts5 -mod=readonly -count=1 -run '^TestNSAGReplay' ./internal/aftersales
+```
+
+以下可选命令会使用已安装的 Codex SDK 和本机频道所绑定的 DeepSeek Flash，消耗模型额度。需先确认可向该模型发送问题及售后工具允许的查证内容。每次使用新的私有输出文件。
+
+```sh
+DATA="$PWD/../.weknora-service"
+python3 -B "$DIR/replay.py" --suite field-regression --suite synthetic-regression \
+  --live-deepseek "$DATA" --out "$DATA/evaluation/tmp-20261218-isolated-responses.jsonl"
+```
+
+答题端仅接收所选纯文本问题和本地关联标识，逐轮将用户原文交给售后服务。服务加载只读 D 组发布、客户端与离线工单投影，使用临时数据库和模拟发送端。无需为回放启用真实工单、源码读取或转研。换题时切换独立提问人。未找到匹配的售后频道、模型或快照时终止。
+
+结果 JSONL 按输入指纹关联每轮的 `snapshot`、`simulated_reply`、`trace`、`composed` 和 `execution_failed`。成文、投递与业务答对分别核验。运行失败时结果可能只包含部分轮次，独立判分前需检查轮次完整性。
 
 ## 新增与复核
 
