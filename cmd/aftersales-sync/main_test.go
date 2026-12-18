@@ -13,6 +13,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/center"
+	"github.com/Tencent/WeKnora/internal/aftersales/gitknowledge"
 	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/database"
@@ -65,6 +66,7 @@ func TestSyncExistingTenant(t *testing.T) {
 		git("knowledge", "", "update-ref", "refs/heads/main", commit)
 	}
 	put(indexPath, index)
+	put("AGENTS.md", "referenceonly")
 	change()
 	require.ErrorContains(t, run(ctx, o), "拒绝清空")
 	current, err := product(ctx, db, o.tenant)
@@ -99,6 +101,12 @@ func TestSyncExistingTenant(t *testing.T) {
 			return hits.Evidence
 		}
 		require.Empty(t, search("运行状态", ""))
+		refs := func() map[string]string {
+			result, err := gitknowledge.ReadReferences(ctx, db, opt.tenant, opt.kb)
+			require.NoError(t, err)
+			return result
+		}
+		require.Nil(t, refs(), "ordinary sync does not publish references")
 		seedReviews(t, ctx, db, opt)
 		require.Empty(t, search("运行状态", "7.0.21.1"))
 		require.Empty(t, search("回退结果", "7.0.21.1"))
@@ -118,8 +126,11 @@ func TestSyncExistingTenant(t *testing.T) {
 			require.NoError(t, json.NewDecoder(r).Decode(&report))
 			require.Equal(t, changed, report["publication_changed"])
 			require.EqualValues(t, count, report["published_git_documents"])
+			require.EqualValues(t, 1, report["git_references"])
 		}
 		publish(true, 1)
+		require.Equal(t, map[string]string{"AGENTS.md": "referenceonly"}, refs())
+		require.Empty(t, search("referenceonly", "7.0.21.1"))
 		hits := search("运行状态", "7.0.21.1")
 		require.Len(t, hits, 1)
 		require.Contains(t, hits[0].Excerpt, "查看管理页面的运行状态。")
@@ -131,6 +142,26 @@ func TestSyncExistingTenant(t *testing.T) {
 		require.Empty(t, search("hiddenbeta", ""))
 		require.Empty(t, search("unreviewedgamma", ""))
 		publish(false, 1)
+
+		// A guide-only update must invalidate the live snapshot without
+		// re-approving or re-indexing an unchanged answer document.
+		var cache publication.Cache
+		checkGuide := func(want string) string {
+			s, err := cache.Load(ctx, db, opt.tenant, "D")
+			require.NoError(t, err)
+			got, _ := s.Engine.GitGuide(retrieval.Query{ProductID: p.ID, Purpose: "answer", Version: "7.0.21.1"})
+			require.Equal(t, want, got)
+			return s.ID
+		}
+		original := checkGuide("referenceonly")
+		put("AGENTS.md", "updatedguide")
+		change()
+		publish(false, 1)
+		require.NotEqual(t, original, checkGuide("updatedguide"))
+		put("AGENTS.md", "referenceonly")
+		change()
+		publish(false, 1)
+		require.Equal(t, original, checkGuide("referenceonly"))
 
 		const extra = "10_现场支持/second.md"
 		put(extra, "addedtext")
@@ -154,14 +185,17 @@ func TestSyncExistingTenant(t *testing.T) {
 			BEGIN SELECT RAISE(ABORT,'forced publication failure'); END`).Error)
 		publish(false, 1)
 		put("00_产品事实/guide.md", "replacementtext")
+		put("AGENTS.md", "replacementreference")
 		change()
 		require.ErrorContains(t, run(ctx, opt), "forced publication failure")
+		require.Equal(t, "referenceonly", refs()["AGENTS.md"])
 		require.Len(t, search("revisedtext", "7.0.21.1"), 1)
 		require.Empty(t, search("replacementtext", "7.0.21.1"))
 		require.NoError(t, db.Exec("DROP TRIGGER interrupt_publish").Error)
 		require.NoError(t, run(ctx, o), "without the flag the updated text must wait for review")
 		require.Empty(t, search("replacementtext", "7.0.21.1"))
 		publish(true, 1)
+		require.Equal(t, "replacementreference", refs()["AGENTS.md"])
 		require.Len(t, search("replacementtext", "7.0.21.1"), 1)
 		require.Empty(t, search("replacementtext", ""))
 	})

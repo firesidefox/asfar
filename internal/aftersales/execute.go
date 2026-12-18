@@ -213,6 +213,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	request.Handbook = s.cfg.Handbook != nil
 	request.ComposeGuidance = s.cfg.ComposeGuidance
+	if request.ComposeGuidance {
+		tools.attachGuide(&p)
+	}
 	p.IssueLookup = request.Handbook && s.cfg.ReadIssues != nil
 	prompt, err := json.Marshal(p)
 	if err != nil {
@@ -391,9 +394,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	out := output{Body: strings.Join(lines, "\n\n"), Next: &next, Snapshot: s.cfg.Snapshot, Decisions: res.Escalations, proofs: maps.Clone(tools.facts), Joint: len(reported) > 0}
 	// Consider a draft only after every ID has passed the normal publication
 	// checks. Keep only individually reviewed excerpts as a fallback.
-	if request.ComposeGuidance && len(res.AnswerItems) == 1 && len(res.Escalations) == 0 && len(res.Images) == 0 &&
+	if request.ComposeGuidance && len(res.AnswerItems) > 0 && len(res.Escalations) == 0 && len(res.Images) == 0 &&
 		len(p.Missing) == 0 && !compatibility && !suppressed && !located && len(used) > 0 {
-		if body := tools.composePublished(ctx, p, request, res.AnswerItems[0]); body != "" {
+		if body := tools.composePublished(ctx, p, request, res.AnswerItems); body != "" {
 			out.Body, out.Composed = body, true
 		}
 	}

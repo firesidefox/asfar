@@ -107,6 +107,7 @@ func run(ctx context.Context, o options) error {
 	}
 	var docs gitknowledge.Report
 	var publicationChanged bool
+	var referenceCount int
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		current, err := product(ctx, tx, o.tenant)
 		if err != nil {
@@ -144,6 +145,10 @@ func run(ctx context.Context, o options) error {
 			return errors.New("Git 目录没有可导入的文档，拒绝清空知识库")
 		}
 		if o.publishFull {
+			referenceCount, err = gitknowledge.SyncReferences(ctx, tx, o.tenant, o.kb, repo, sha)
+			if err != nil {
+				return fmt.Errorf("同步 Git 参考资料: %w", err)
+			}
 			publicationChanged, err = publication.PublishGitDocuments(ctx, tx, p.ID, o.kb, priorIDs, docs.Paths)
 			if err != nil {
 				return fmt.Errorf("发布 Git 文档: %w", err)
@@ -162,6 +167,7 @@ func run(ctx context.Context, o options) error {
 	if o.publishFull {
 		report["publication_changed"] = publicationChanged
 		report["published_git_documents"] = len(docs.Paths)
+		report["git_references"] = referenceCount
 	}
 	return json.NewEncoder(os.Stdout).Encode(report)
 }

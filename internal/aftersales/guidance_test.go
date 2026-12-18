@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,7 +48,7 @@ func TestPublishedGuidanceUsesOneScopedAnswerAndRepeatsIt(t *testing.T) {
 		}
 		r := guide(ids[0])
 		r.AnswerItems[0].EvidenceIDs = append(ids, ids[0])
-		r.AnswerItems[0].Text = draft
+		r.AnswerItems[0].Text = strings.ReplaceAll(draft, " → ", " -> ")
 		return r, nil
 	})
 	s := open(t, c)
@@ -87,6 +88,7 @@ func TestUnsafePublishedDraftFallsBackToReviewedSteps(t *testing.T) {
 		"**导出诊断日志。** 从 192.168.12.23 获取。", "**导出诊断日志。**\n\n```\nfoo.example.test:8443\n```",
 		"**导出诊断日志。** 然后重启网关。", "**导出诊断日志。**\n\n```text\n参数", "**导出诊断日志。**\n**来源** 虚构说明",
 		"**导出诊断日志。** 进入“系统诊断页 → 未发布配置”。",
+		"**导出诊断日志。** 进入“系统诊断页 -> 未发布配置”。",
 		"**导出诊断日志。** 核对 origin.example.test:610。", "**导出诊断日志。** 建议改成 9.9.9.9。",
 		"**导出诊断日志。** 页面兼容问题已修复。", "**导出诊断日志。** 这个版本支持证书登录，也支持上述假设。",
 		"**导出诊断日志。** 页面兼容问题，确认当前版本兼容 CA。",
@@ -138,6 +140,37 @@ func TestPublishedGuidanceCanRecoverWithoutToolsOrNewReferences(t *testing.T) {
 			require.Equal(t, "请在系统诊断页导出诊断日志。〔nsag · 诊断日志〕", d.Text)
 		}
 	}
+}
+
+func TestPublishedGuidanceRecomposesSplitStepsOnce(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Knowledge = fixture(t)
+	var id string
+	repairs := 0
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if !in.Repair {
+			id = lookup(t, in).ID
+			r := guide(id)
+			r.AnswerItems[0].Text = "**分段草稿一。**"
+			r.AnswerItems = append(r.AnswerItems, codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{id}, Text: "**分段草稿二。**"})
+			return r, nil
+		}
+		repairs++
+		require.Nil(t, in.MCP)
+		require.NotContains(t, in.Prompt, "分段草稿")
+		require.Contains(t, in.Prompt, id)
+		r := guide(id)
+		r.AnswerItems[0].Text = "**在系统诊断页导出诊断日志。**"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("split", "one", "怎么导出诊断日志？", 100))
+	process(t, s)
+	result := deliver(t, s, "sent")
+	require.Equal(t, 1, repairs)
+	require.True(t, result.Composed)
+	require.NotContains(t, result.Text, "分段草稿")
 }
 
 func TestComposedGuidanceCannotMixReleaseRoles(t *testing.T) {

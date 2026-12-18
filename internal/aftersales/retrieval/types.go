@@ -37,6 +37,8 @@ type Binding struct {
 	VectorSpaces []string `json:"vector_spaces,omitempty"`
 	Scope        Scope    `json:"scope"`
 	Items        []Item   `json:"items"`
+	// Sanitized, non-citable reference files from this Git publication only.
+	GitReferences map[string]string `json:"git_references,omitempty"`
 }
 
 func (b Binding) spaces() []string {

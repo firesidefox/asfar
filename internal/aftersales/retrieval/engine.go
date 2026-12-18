@@ -31,6 +31,7 @@ type Engine struct {
 	timeout      time.Duration
 	spaces       map[string]vectorIndex
 	lexical      map[*Item]termVector
+	gitRefs      map[*Binding]*Library
 	ranker       Reranker
 }
 
@@ -83,6 +84,7 @@ func New(products []Product, opts ...Option) (*Engine, error) {
 	ids := map[string]bool{}
 	faqKB := map[string]bool{}
 	e.lexical = make(map[*Item]termVector)
+	e.gitRefs = make(map[*Binding]*Library)
 	for i := range e.products {
 		p := &e.products[i]
 		if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.Name) == "" || ids[p.ID] {
@@ -100,6 +102,14 @@ func New(products []Product, opts ...Option) (*Engine, error) {
 				return nil, errors.New("invalid or duplicate product binding")
 			}
 			bindings[key] = true
+			// References never become Items or enter the lexical/vector indexes.
+			if p.Enabled && p.ID == "nsag" && b.Purpose == "answer" && e.group != "B" && len(b.GitReferences) != 0 {
+				lib, err := NewLibrary(b.GitReferences)
+				if err != nil {
+					return nil, err
+				}
+				e.gitRefs[b] = lib
+			}
 			slices.Sort(b.VectorSpaces)
 			for i, name := range b.VectorSpaces {
 				if strings.TrimSpace(name) == "" || i > 0 && b.VectorSpaces[i-1] == name {

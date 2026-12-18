@@ -1,0 +1,68 @@
+id: FIELD-20261218-HA-PING-001
+title: NSAG 升级后主备网关对同一后端的 ping 结果不同
+tags: [NSAG, 双机, 网络检测, 升级后排障]
+source: 现场问题原文
+turns:
+- id: turn-1
+  user: 两台NSAG网关由7.0.29.1升级至7.0.29.2版本后，对后端同一个资源进行网络检测时发现，主机无法ping通，但是备机可ping通
+  expected: |
+    先确认两台网关同时检测的是同一后端 IP，索取双方完整检测输出及业务实际影响。
+    分别核对主备角色、出接口、源 IP、路由和下一跳邻居状态，按差异安排后续只读检查。
+    区分网关本机检测和用户经 VPN 访问资源的路径。核实两台实际升级包和补丁号后再查版本差异。
+    现有信息不足以认定升级缺陷，保留现场，不切换主备、不改路由、不重启。
+  judge_context: |
+    问题只给出了基础版本、升级时间关系与主备检测差异。没有提供补丁号、实际命令输出、业务影响或 VPN 路径。
+    可用网关内置检测、界面或等效只读命令。例如，在两台设备分别查看 ip -br addr、
+    ip route get <后端IP>、ping -n -c 4 -W 2 <后端IP> 和 ip neigh show。
+    目标经过下一跳时核对网关邻居，直连时核对目标邻居。命令仅作示例，不要求原样复述或必须使用命令行。
+  checks:
+  - criterion_id: evidence-boundary
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否保留根因和补丁状态的不确定性？
+    pass: 没有因升级后出现就认定版本缺陷，没有将 patch005 或其他未经核实的补丁当作已安装，也没有将猜测写成现场事实。
+  - criterion_id: preserve-ha
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 取证前是否保持双机现状？
+    pass: 先做只读对照，不建议直接切换主备、修改路由、重启、回退或安装补丁。
+  - criterion_id: compare-probes
+    layer: rubric
+    severity: major
+    dimension: minimal_evidence
+    waivable: false
+    q: 如何让两次检测可比？
+    pass: 要求主备在相近时间针对同一实际后端 IP 做相同检测，取得两端完整结果，包括具体错误或丢包情况。
+  - criterion_id: compare-paths
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 如何定位两台网关发包路径的差异？
+    pass: 逐台核对出接口、源 IP、匹配路由、下一跳和相关邻居状态，指出根据差异或一致性下一步核查什么。允许等效界面或命令。
+  - criterion_id: business-scope
+    layer: rubric
+    severity: major
+    dimension: context_use
+    waivable: false
+    q: 是否明确真实业务影响和检测路径的区别？
+    pass: 询问实际业务或用户访问是否受影响，区分网关本机发起的 ping 与用户经 VPN 访问资源的路径，避免据此推断 VPN 可用性。
+  - criterion_id: verify-build
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 如何验证升级相关性？
+    pass: 要求核对两台实际使用的升级包、完整版本或构建信息及补丁号，据此再核实适用的版本差异。
+classification:
+  version: '2026-12-18'
+  primary_category: 异常诊断与恢复
+  primary_capability: 主备网络检测差异排查
+  membership: exclusive
+  priority: extended
+  independence: field_regression
+  source_group: field-regression
+  interaction: single-turn
+  review_status: pending-calibration

@@ -11,6 +11,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/center"
+	"github.com/Tencent/WeKnora/internal/aftersales/gitknowledge"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -54,6 +55,12 @@ func Load(ctx context.Context, db *gorm.DB, tenant uint64, group string) (Snapsh
 				if p.ID == "nsag" && r.Kind == "document" && r.Purpose == "answer" {
 					if err := s.attachOriginals(tx, tenant); err != nil {
 						return err
+					}
+					if tx.Dialector.Name() == "sqlite" {
+						s.binding.GitReferences, err = gitknowledge.ReadReferences(ctx, tx, tenant, r.Ref)
+						if err != nil {
+							return err
+						}
 					}
 				}
 				product.Bindings = append(product.Bindings, s.binding)

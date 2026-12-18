@@ -94,13 +94,19 @@ func inputKey(tx *gorm.DB, tenant uint64, group string, products []catalog.Produ
 		 CAST(aliases AS TEXT),CAST(source_refs AS TEXT),CAST(chunk_refs AS TEXT),CAST(out_links AS TEXT))
 		 FROM wiki_pages WHERE tenant_id=? AND knowledge_base_id IN ? AND deleted_at IS NULL ORDER BY id`,
 	}
-	var git bool
-	if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='support_git_documents')").Scan(&git).Error; err != nil {
+	var tables []string
+	if err := tx.Raw("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('support_git_documents','support_git_references') ORDER BY name").Scan(&tables).Error; err != nil {
 		return "", err
 	}
-	if git {
-		queries = append(queries, `SELECT json_array(kb_id,path,knowledge_id) FROM support_git_documents
+	for _, table := range tables {
+		switch table {
+		case "support_git_documents":
+			queries = append(queries, `SELECT json_array(kb_id,path,knowledge_id) FROM support_git_documents
 		 WHERE tenant_id=? AND kb_id IN ? ORDER BY kb_id,path`)
+		case "support_git_references":
+			queries = append(queries, `SELECT json_array(kb_id,path,blob,content,fingerprint) FROM support_git_references
+		 WHERE tenant_id=? AND kb_id IN ? ORDER BY kb_id,path`)
+		}
 	}
 	h := sha256.New()
 	h.Write([]byte(key))

@@ -18,6 +18,14 @@ func asciiWord(c byte) bool {
 var prefixRole = regexp.MustCompile(`(目标|计划升级到|计划升到|拟升级到|升级到|升级前|原来|之前)\s*$`)
 var buildPhrase = regexp.MustCompile(`(?i)^\s*(?:构建号?|build)\s*[:：]?\s*([a-z0-9][a-z0-9._+-]*)`)
 
+// A transition following a product name has two different roles. Anchor
+// the whole expression to avoid treating package filenames as observations.
+const releaseNumber = `[vV]?(\d+(?:\.\d+){1,6})`
+
+var transition = regexp.MustCompile(`^\s*(?:网关)?\s*(计划|准备|拟|打算|将)?\s*(?:从|由)\s*` + releaseNumber + `\s*(?:版本)?\s*(?:已)?升级(?:至|到)\s*` + releaseNumber + `\s*(?:版本)?\s*(成功后|完成后|之后|后)?`)
+var hypothetical = regexp.MustCompile(`(?:如果|若|假如|假设|计划|准备|拟|打算|将)\s*$`)
+var upgradeQuestion = regexp.MustCompile(`^[\s，,]*(?:是否|能否|会不会|需要|能不能|可否|如何|怎么)`)
+
 func observedRole(phrase string) string {
 	switch phrase {
 	case "升级前", "原来", "之前":
@@ -73,6 +81,22 @@ func Observe(products []Product, text, src string, at int64) Observations {
 		}
 		found := false
 		ref := id + "-1"
+		if change := transition.FindStringSubmatch(tail); change != nil {
+			rest := tail[len(change[0]):]
+			if rest == "" || !asciiWord(rest[0]) && !strings.ContainsRune(".-+", rune(rest[0])) {
+				before, after := "current", "target"
+				if hypothetical.MatchString(text[:a]) {
+					before = ""
+				} else if change[1] == "" && change[4] != "" && !upgradeQuestion.MatchString(rest) {
+					before, after = "previous", "current"
+				}
+				if before != "" {
+					out = append(out, Observation{ProductID: id, ObjectRef: ref, Version: change[2], Role: before, Source: src, At: at})
+				}
+				out = append(out, Observation{ProductID: id, ObjectRef: ref, Version: change[3], Role: after, Source: src, At: at})
+				found, tail = true, rest
+			}
+		}
 		for {
 			parts := versionPhrase.FindStringSubmatch(tail)
 			if parts == nil {

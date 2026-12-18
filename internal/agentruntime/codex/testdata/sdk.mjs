@@ -43,7 +43,7 @@ export class Codex {
           assert.match(item.text, /\n\n```\n[^\n]+\n```\n\n/)
           assert.doesNotMatch(policy, /text":"核查操作步骤/)
           assert.doesNotMatch(policy, /不要用 read_document 重读/)
-          for (const field of ["readable", "read_document", "related_documents", "next_start", "passages"]) {
+          for (const field of ["readable", "read_document", "related_documents", "next_start", "passages", "product_guide", "product_skills", "read_product_reference", "search_product_references", "reference_only"]) {
             assert.ok(policy.includes(field), field)
           }
         }

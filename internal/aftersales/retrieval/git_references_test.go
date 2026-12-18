@@ -1,0 +1,135 @@
+package retrieval_test
+
+import (
+	"testing"
+
+	r "github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/stretchr/testify/require"
+)
+
+func gitReferenceBinding(kb string) r.Binding {
+	return r.Binding{KBID: kb, Scope: all,
+		Items:         []r.Item{gitPart("part", "manual", "00_产品事实/说明.md", "正常发布的操作说明")},
+		GitReferences: map[string]string{"AGENTS.md": kb + " 规则", "00_产品事实/模块.toml": "referenceonly"},
+	}
+}
+
+func TestGitReferencesStayOutsidePublishedEvidence(t *testing.T) {
+	b := gitReferenceBinding("git")
+	e, err := r.New([]r.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []r.Binding{b}}})
+	require.NoError(t, err)
+	clear(b.GitReferences)
+	q := r.Query{ProductID: "nsag", Purpose: "answer", Query: "referenceonly"}
+	lib, err := e.GitReferences(q)
+	require.NoError(t, err)
+	match, err := lib.SearchFiles("", q.Query, 5)
+	require.NoError(t, err)
+	require.Equal(t, "00_产品事实/模块.toml:1: referenceonly", match)
+	require.False(t, lib.Contains("正常发布的操作说明"))
+	again, err := e.GitReferences(q)
+	require.NoError(t, err)
+	require.Same(t, lib, again)
+
+	answer, err := e.Search(t.Context(), q)
+	require.NoError(t, err)
+	require.Empty(t, answer.Evidence)
+	require.Empty(t, answer.Leads)
+	_, err = e.ReadGitDocument(t.Context(), q, "00_产品事实/模块.toml", 1)
+	require.Error(t, err)
+}
+
+func TestGitGuideUsesOnlyRootAndDirectNSAGSkills(t *testing.T) {
+	b := gitReferenceBinding("git")
+	const guide = "第一行\n第二行\n"
+	b.GitReferences["AGENTS.md"] = guide
+	for _, path := range []string{
+		"subdir/AGENTS.md", ".agents/skills/other/SKILL.md",
+		".agents/skills/nsag-z/SKILL.md", ".agents/skills/nsag-a/SKILL.md", ".agents/skills/nsag-a-more/SKILL.md",
+		".agents/skills/nsag-deep/sub/SKILL.md", ".agents/skills/nsag-refs/references/guide.md",
+		".agents/skills/nsag-/SKILL.md", ".agents/skills/nsag-lower/skill.md",
+	} {
+		b.GitReferences[path] = "说明"
+	}
+	e, err := r.New([]r.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []r.Binding{b}}})
+	require.NoError(t, err)
+	q := r.Query{ProductID: "nsag", Purpose: "answer"}
+	root, skills := e.GitGuide(q)
+	require.Equal(t, guide, root)
+	require.Equal(t, []string{"nsag-a", "nsag-a-more", "nsag-z"}, skills)
+	skills[0] = "changed"
+	_, next := e.GitGuide(q)
+	require.Equal(t, []string{"nsag-a", "nsag-a-more", "nsag-z"}, next)
+}
+
+func requireNoReferences(t *testing.T, e *r.Engine, q r.Query) {
+	t.Helper()
+	lib, err := e.GitReferences(q)
+	require.Error(t, err)
+	require.Nil(t, lib)
+	root, skills := e.GitGuide(q)
+	require.Empty(t, root)
+	require.Empty(t, skills)
+}
+
+func TestGitReferencesRequireOneMatchingBinding(t *testing.T) {
+	first, second := gitReferenceBinding("first"), gitReferenceBinding("second")
+	second.Scope = r.Scope{Series: []string{"7.x"}}
+	second.Items[0].Scope = r.Scope{All: true, Exclude: []string{"7.1"}}
+	e, err := r.New([]r.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []r.Binding{first, second}}})
+	require.NoError(t, err)
+	q := r.Query{ProductID: "nsag", Purpose: "answer", Version: "7.0"}
+	requireNoReferences(t, e, q) // Both libraries match. Never merge or pick one.
+	q.AllowedKBs = []string{}
+	requireNoReferences(t, e, q)
+	q.AllowedKBs = []string{"second"}
+	root, _ := e.GitGuide(q)
+	require.Equal(t, "second 规则", root)
+	lib, err := e.GitReferences(q)
+	require.NoError(t, err)
+	require.False(t, lib.Contains("first 规则"))
+	for _, v := range []string{"", "8.0", "7.1"} {
+		q.Version = v
+		requireNoReferences(t, e, q)
+		allKB := q
+		allKB.AllowedKBs = nil
+		root, _ = e.GitGuide(allKB)
+		require.Equal(t, "first 规则", root)
+	}
+}
+
+func TestGitReferencesRequireVisibleGitDocument(t *testing.T) {
+	for _, tc := range []string{"group B", "disabled", "other product", "other query", "identify binding", "identify query", "manual", "draft", "wiki", "empty"} {
+		t.Run(tc, func(t *testing.T) {
+			p := r.Product{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []r.Binding{gitReferenceBinding("git")}}
+			q := r.Query{ProductID: "nsag", Purpose: "answer"}
+			b := &p.Bindings[0]
+			group := "D"
+			switch tc {
+			case "group B":
+				group = "B"
+			case "disabled":
+				p.Enabled = false
+			case "other product":
+				p.ID, q.ProductID = "aisg", "aisg"
+			case "other query":
+				q.ProductID = "aisg"
+			case "identify binding":
+				b.Purpose = "identify"
+			case "identify query":
+				q.Purpose = "identify"
+			case "manual":
+				b.Items[0].GitPath = ""
+			case "draft":
+				b.Items[0].Approved = false
+				b.Items = append(b.Items, manual("other"))
+			case "wiki":
+				b.Items[0].Kind = "wiki"
+			case "empty":
+				b.GitReferences = nil
+			}
+			e, err := r.New([]r.Product{p}, r.WithGroup(group))
+			require.NoError(t, err)
+			requireNoReferences(t, e, q)
+		})
+	}
+}

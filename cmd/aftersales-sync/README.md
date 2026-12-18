@@ -49,6 +49,12 @@ python3 cmd/aftersales-sync/fetch_nsag.py "$DATA/git" &&
 - 同步和发布共用一次事务。文档更新后重算指纹，删除时撤回，内容和审批均未变化时不改写审批记录。发布失败会回滚本轮同步。移除开关仅关闭后续自动发布，已发布的内容需在产品中心调整或撤回。
 - 启用时 JSON 额外返回 `published_git_documents`（当前发布的 Git 文档总数）和 `publication_changed`（本轮是否更新审批记录）。`revision` 仍表示产品修订号。
 
+### 产品查证参考
+
+开启 `-publish-full` 后，同一事务按 Git 路径和 blob 同步独立参考集。返回的 `git_references` 是参考文件数。参考集包括根目录的 AGENTS.md、README.md、NSAG 各技能说明与 Markdown 参考、模块登记与事实表、两类业务目录的原始素材 Markdown、授权厂商目录与漏洞核验快照。版本清单仍用于导入版本和组件。脚本、研发工作目录、二进制附件及外部数据库不在参考集中。
+
+启用产品和版本范围内有唯一可用 Git 知识库时，智能体用 `product_guide` 和 `product_skills` 了解规则和技能目录。按需调用 `search_product_references` 和 `read_product_reference` 检索、阅读脱敏后的静态文本。所有结果标记 `reference_only`，只作查证线索，不产生可用于群答复的引用编号。正式文档仍按原审批和版本策略检索。撤回或更新参考资料后，缓存随发布输入变更失效。
+
 ## 机器人
 
 启用售后答复后，`search_product_knowledge` 对已全文发布且当前版本适用的 Git 文档返回 `readable`、`document_id` 和命中段号 `match_start`。同一文档只返回排名最高的片段，超出摘要预算的文档列为可读线索。使用 `read_document` 从第一页或指定的 `start` 开始阅读，按 `next_start` 继续。使用 `related_documents` 中的编号和可选章节位置读取同库关联文档。引用使用实际段落的 `evidence_id`，文档编号、链接和线索本身不能作为依据。文档授权只在本轮相同产品、对象和版本范围内有效。

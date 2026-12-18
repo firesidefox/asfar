@@ -18,7 +18,8 @@ var (
 	guidanceOpening  = regexp.MustCompile(`^\*\*[^*\n]+\*\*`)
 	reservedGuidance = regexp.MustCompile(`(?i)来源[：:]|^(?:来源|参考资料|源码定位|关联记录|转研进度|需要研发协助)|://|www\.|SOURCES:|＠`)
 	concreteValue    = regexp.MustCompile(`(?i)\b(?:[a-z0-9_-]+\.)+[a-z0-9_-]+:\d{1,5}\b|\b\d+(?:\.\d+){2,}\b|\$[a-z_][a-z0-9_]*`)
-	menuSpacing      = strings.NewReplacer(" ", "", "」→「", "→", "”→“", "→")
+	menuSpacing      = strings.NewReplacer(" ", "", "->", "→", "」→「", "→", "”→“", "→")
+	quotedMenu       = regexp.MustCompile(`[“「][^”」\n\x60]{1,180}[”」]`)
 	riskyOperation   = regexp.MustCompile(`(?i)重启|停机|停服|删除|清空|禁用|绕过|重置|卸载|格式化|强制|降级|恢复出厂|\b(?:sudo|curl|wget|powershell|systemctl|chmod|shutdown|reboot)\b`)
 	diagnosticIssue  = regexp.MustCompile(`(?:页面|内容|其他)兼容性?问题`)
 	hypothesis       = regexp.MustCompile(`支持(\s*(?:该|这个|这一|上述|[A-Za-z0-9_-]+\s*(?:方向)?的)假设)`)
@@ -72,7 +73,26 @@ func checkedBlocks(text, inputs, reviewed string) bool {
 // No tool server is running here. Give one fresh turn the same scoped,
 // approved passages and original question, never the rejected draft. The
 // correction can only replace prose; it cannot alter citations or actions.
-func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req codex.Input, item codex.AnswerItem) string {
+func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req codex.Input, items []codex.AnswerItem) string {
+	// Split guidance has no single validated draft. Recompose once using
+	// only the original scoped citations. Never fold in questions or facts.
+	item := items[0]
+	if len(items) > 1 {
+		item = codex.AnswerItem{Kind: "guidance"}
+		for _, part := range items {
+			if part.Kind != "guidance" {
+				return ""
+			}
+			for _, id := range part.EvidenceIDs {
+				if !slices.Contains(item.EvidenceIDs, id) {
+					item.EvidenceIDs = append(item.EvidenceIDs, id)
+					if len(item.EvidenceIDs) > 6 {
+						return ""
+					}
+				}
+			}
+		}
+	}
 	if item.Kind != "guidance" || len(item.EvidenceIDs) == 0 {
 		return ""
 	}
@@ -100,6 +120,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		e := tools.evidence[id].item
 		p.Manual = append(p.Manual, manualSection{ID: id, Title: e.Title, Text: e.Excerpt})
 	}
+	p.Guide, p.Skills = "", nil
 	prompt, err := json.Marshal(p)
 	if err != nil {
 		return ""
@@ -120,6 +141,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 
 func (tools *turnTools) publishedGuidance(item codex.AnswerItem) string {
 	text := strings.TrimSpace(strings.ReplaceAll(item.Text, "\r\n", "\n"))
+	// Some manuals use an ASCII arrow. Normalize quoted paths only, then
+	// apply the same source ordering check to both spellings.
+	if strings.Contains(text, "->") {
+		text = quotedMenu.ReplaceAllStringFunc(text, func(s string) string { return strings.ReplaceAll(s, "->", "→") })
+	}
 	if len(text) > 3000 || !guidanceOpening.MatchString(text) {
 		return ""
 	}

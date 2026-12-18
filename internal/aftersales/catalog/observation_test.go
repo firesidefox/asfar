@@ -9,6 +9,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestObserveCompletedUpgradeDoesNotPromotePlans(t *testing.T) {
+	products := []c.Product{{ID: "nsag", Name: "NSAG 网关", Enabled: true}}
+	for _, tc := range []struct{ text, previous, current, target string }{
+		{"两台NSAG网关由7.0.29.1升级至7.0.29.2版本后，对后端同一个资源进行网络检测时发现，主机无法ping通，但是备机可ping通", "7.0.29.1", "7.0.29.2", ""},
+		{"NSAG 从 v7.0.28.2 升级到 7.0.29.2 后出现告警", "7.0.28.2", "7.0.29.2", ""},
+		{"NSAG 计划从 7.0.28.2 升级至 7.0.29.2 后做测试", "", "7.0.28.2", "7.0.29.2"},
+		{"如果 NSAG 从7.0.28.2升级到7.0.29.2后出现告警怎么办？", "", "", "7.0.29.2"},
+		{"NSAG 从7.0.28.2升级到7.0.29.2后是否需要重启？", "", "7.0.28.2", "7.0.29.2"},
+		{"NSAG 从7.0.28.2升级到7.0.29.2失败了", "", "7.0.28.2", "7.0.29.2"},
+	} {
+		site := c.Observe(products, tc.text, "msg", 1)
+		got := map[string]string{}
+		for _, o := range site {
+			got[o.Role] = o.Version
+		}
+		require.Equal(t, tc.previous, got["previous"], tc.text)
+		require.Equal(t, tc.current, got["current"], tc.text)
+		require.Equal(t, tc.target, got["target"], tc.text)
+	}
+}
+
 func TestObserveRepeatedProductMentions(t *testing.T) {
 	products := []c.Product{{ID: "edge", Name: "边缘网关", Enabled: true}, {ID: "hub", Enabled: true}}
 	for _, text := range []string{

@@ -26,8 +26,10 @@ var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // as a possible secret. In paths that would discard the entire 密码安全 module.
 // Reject explicit credentials and identifiers here. The publication layer
 // independently redacts every title before it can leave the workspace.
+// A token may follow Chinese text or an underscore, but the "sk-" suffix
+// in English words like "risk-aware" and "disk-cleanup" is not a prefix.
 var sensitivePath = regexp.MustCompile(`(?i)@|https?://|(?:密码|口令|密钥|秘钥|账号|客户名|token|passw(?:or)?d|secret|api[_-]?key)\s*[:=：＝]` +
-	`|(?:sk-|ghp_|github_pat_|AKIA|ASIA)[a-z0-9_-]{12,}|[a-z0-9]{32,}|1[3-9]\d{9}|\d{13,}`)
+	`|(?:(?:^|[^a-z])sk-|ghp_|github_pat_|AKIA|ASIA)[a-z0-9_-]{12,}|[a-z0-9]{32,}|1[3-9]\d{9}|\d{13,}`)
 
 type file struct {
 	path, blob string
@@ -72,13 +74,20 @@ func safePath(name string) bool {
 	return !sensitivePath.MatchString(name) && !privacy.HasPrivateAddress(name) && utils.CleanMarkdown(name) == name
 }
 
-func list(ctx context.Context, repo, commit string) ([]file, error) {
+func checkCommit(ctx context.Context, repo, commit string) error {
 	if repo == "" || !objectID.MatchString(commit) {
-		return nil, errors.New("expected a local Git repository and a full commit SHA")
+		return errors.New("expected a local Git repository and a full commit SHA")
 	}
 	kind, err := git(ctx, repo, "cat-file", "-t", commit).Output()
 	if err != nil || string(kind) != "commit\n" {
-		return nil, errors.New("Git commit not available locally")
+		return errors.New("Git commit not available locally")
+	}
+	return nil
+}
+
+func list(ctx context.Context, repo, commit string) ([]file, error) {
+	if err := checkCommit(ctx, repo, commit); err != nil {
+		return nil, err
 	}
 	return listTree(ctx, repo, commit, documentPath, "00_产品事实/", "10_现场支持/")
 }

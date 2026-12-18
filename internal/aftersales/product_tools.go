@@ -49,9 +49,15 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 		readOpts = append(readOpts, mcp.WithString("direction", mcp.Enum("previous", "next")))
 	}
 	add("read_document", readDesc, readOpts...)
+	if tools.service.cfg.ComposeGuidance && tools.service.cfg.Knowledge != nil {
+		add("search_product_references", "仅查产品技能、模块事实表和原始素材。query 支持 | 分隔的字面词，path 可选。结果只作线索，不能引用。", version, mcp.WithString("query", mcp.Required()), mcp.WithString("path"))
+		add("read_product_reference", "读取产品查证参考。技能路径 .agents/skills/技能名/SKILL.md，亦可读参考库相对路径。start 为起始行，默认 1。正文另用 read_document。", version, mcp.WithString("path", mcp.Required()), mcp.WithNumber("start"))
+	}
 	add("get_version", "查询发布记录。发布版本不能证明设备已安装此版。", mcp.WithString("version", mcp.Required()))
-	add("search_issues", "检索所选对象适用的已脱敏工单摘要。", version, mcp.WithString("query", mcp.Required()))
-	add("get_issue", "按返回的 issue_id 读取项目内工单详情。", version, mcp.WithString("issue_id", mcp.Required()))
+	if tools.service.cfg.ReadIssues != nil {
+		add("search_issues", "检索所选对象适用的已脱敏工单摘要。", version, mcp.WithString("query", mcp.Required()))
+		add("get_issue", "按返回的 issue_id 读取项目内工单详情。", version, mcp.WithString("issue_id", mcp.Required()))
+	}
 	if tools.service.cfg.ReadSource != nil && tools.sourceRequested() {
 		add("query_source", "仅按唯一现场版本与已登记模块定位用户原文中的关键词。仅返回文件和行号，用 guidance 引用 evidence_id。", mcp.WithString("version", mcp.Required()), mcp.WithString("module_id", mcp.Required()), mcp.WithString("query", mcp.Required()))
 	}
@@ -74,6 +80,8 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 		return mcp.NewToolResultError("产品未启用"), nil
 	}
 	switch req.Params.Name {
+	case "search_product_references", "read_product_reference":
+		return tools.productReference(req)
 	case "wiki_index", "wiki_search", "wiki_read_page", "read_document":
 		return tools.browse(ctx, req)
 	case "search_issues", "get_issue":
@@ -101,7 +109,15 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 			}
 			releases = append(releases, map[string]any{"id": r.ID, "release_version": r.Version, "series": r.Series, "model": r.Model, "build": r.Build, "status": r.Status, "released_at": r.ReleasedAt, "changes": r.Changes, "module_ids": modules, "evidence_ref": r.EvidenceRef, "snapshot_ready": len(modules) > 0 && cfg.ReadSource != nil})
 		}
-		return toolJSON(map[string]any{"id": product.ID, "name": product.Name, "description": product.Description, "aliases": product.Aliases, "models": product.Models, "signatures": product.Signatures, "releases": releases})
+		info := map[string]any{"id": product.ID, "name": product.Name, "description": product.Description, "aliases": product.Aliases, "models": product.Models, "signatures": product.Signatures, "releases": releases}
+		if req.Params.Name == "get_product" && cfg.ComposeGuidance && cfg.Knowledge != nil {
+			if o, err := tools.site.Resolve(q); err == nil {
+				if guide, skills := cfg.Knowledge.GitGuide(tools.knowledgeQuery(o, "answer", "")); guide != "" || len(skills) > 0 {
+					info["product_guide"], info["product_skills"] = guide, skills
+				}
+			}
+		}
+		return toolJSON(info)
 	case "query_source":
 		return tools.querySource(ctx, req, product, q)
 	case "query_compatibility":

@@ -1,0 +1,7 @@
+version: field-20261218
+metadata:
+  name: field-regression
+  purpose: 复核现场诊断建议、证据边界与操作风险。
+  membership: exclusive
+case_files:
+- cases/library/FIELD-20261218-HA-PING-001.yaml
