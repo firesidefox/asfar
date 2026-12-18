@@ -13,17 +13,18 @@ import (
 )
 
 type Delivery struct {
-	ProductID string   `json:"product_id,omitempty"`
-	AtUserIDs []string `json:"atUserIds,omitempty"`
-	TurnID    string   `json:"turn_id"`
-	ChatID    string   `json:"chat_id"`
-	MessageID string   `json:"source_message_id"`
-	Text      string   `json:"text"`
-	Composed  bool     `json:"-"` // Set only for checked guidance, never model-supplied.
-	Footer    string   `json:"footer,omitempty"`
-	Images    [][]byte `json:"-"`
-	Webhook   string   `json:"-"`
-	Expiry    int64    `json:"-"`
+	ProductID string         `json:"product_id,omitempty"`
+	AtUserIDs []string       `json:"atUserIds,omitempty"`
+	TurnID    string         `json:"turn_id"`
+	ChatID    string         `json:"chat_id"`
+	MessageID string         `json:"source_message_id"`
+	Text      string         `json:"text"`
+	Composed  bool           `json:"-"` // Set only for checked guidance, never model-supplied.
+	Footer    string         `json:"footer,omitempty"`
+	Images    [][]byte       `json:"-"`
+	Link      *PublishedLink `json:"-"`
+	Webhook   string         `json:"-"`
+	Expiry    int64          `json:"-"`
 }
 type Confirmation struct {
 	Status, MessageID, Reason string
@@ -222,6 +223,10 @@ func (s *Service) compose(tx *gorm.DB, d *dispatch, short bool) (Delivery, error
 	var lines []string
 	if d.WithReply {
 		msg.Composed = d.out.Composed && d.Kind != "escalation" && d.FallbackFor == ""
+		if idx := d.out.LinkIndex; !short && msg.Composed && d.out.Snapshot != "" && idx > 0 && idx <= len(s.cfg.ReplyLinks) {
+			link := s.cfg.ReplyLinks[idx-1]
+			msg.Link = &link
+		}
 		if d.out.Body != "" {
 			lines = append(lines, strings.ReplaceAll(d.out.Body, "@", "＠"))
 		}

@@ -94,6 +94,7 @@ type Config struct {
 	TrialGroup      string
 	Products        []catalog.Product
 	ReplyImages     []PublishedImage
+	ReplyLinks      []PublishedLink
 	// Snapshot identifies the complete immutable catalog, model and policy.
 	// Changing it prevents reuse of queued results and previous SDK threads.
 	Snapshot string
@@ -166,6 +167,14 @@ func New(c Config) (*Service, error) {
 		c.Snapshot += fmt.Sprintf("-%x", sha256.Sum256(raw))
 	}
 	c.Groups = maps.Clone(c.Groups)
+	if len(c.ReplyLinks) > 0 {
+		if !c.ComposeGuidance || !validLinks(c.ReplyLinks) {
+			return nil, ErrInput
+		}
+		c.ReplyLinks = slices.Clone(c.ReplyLinks)
+		raw, _ := json.Marshal(c.ReplyLinks)
+		c.Snapshot += fmt.Sprintf("/links/%x", sha256.Sum256(raw))
+	}
 	for chat, ids := range c.Groups {
 		c.Groups[chat] = slices.Clone(ids)
 	}
@@ -253,6 +262,7 @@ type output struct {
 	Next           *conversation
 	Snapshot       string
 	Images         []PublishedImage
+	LinkIndex      int `json:",omitempty"`
 }
 
 func (s *Service) seal(value any) (string, error) {

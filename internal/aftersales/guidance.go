@@ -151,7 +151,7 @@ func repairCitationError(ids, original []string) string {
 
 // No tool server is running here. Give one fresh turn the same scoped,
 // approved passages and original question, never the rejected draft.
-func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req codex.Input, items []codex.AnswerItem) string {
+func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req codex.Input, items []codex.AnswerItem) (string, int) {
 	// Split guidance has no single validated draft. Recompose once using
 	// only the original scoped citations. Never fold in questions or facts.
 	item := items[0]
@@ -159,37 +159,37 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		item = codex.AnswerItem{Kind: "guidance"}
 		for _, part := range items {
 			if part.Kind != "guidance" {
-				return ""
+				return "", 0
 			}
 			for _, id := range part.EvidenceIDs {
 				if !slices.Contains(item.EvidenceIDs, id) {
 					item.EvidenceIDs = append(item.EvidenceIDs, id)
 					if len(item.EvidenceIDs) > maxRepairPassages {
-						return ""
+						return "", 0
 					}
 				}
 			}
 		}
 	}
 	if item.Kind != "guidance" || len(item.EvidenceIDs) == 0 {
-		return ""
+		return "", 0
 	}
 	first := tools.evidence[item.EvidenceIDs[0]]
 	for _, id := range item.EvidenceIDs {
 		c, ok := tools.evidence[id]
 		if !ok || c.product != first.product || c.role != first.role || c.object != first.object ||
 			c.item.ApplicableTo != first.item.ApplicableTo || (c.item.ReviewStatus != "approved" && c.item.ReviewStatus != "client_guidance") || !c.item.Readable && reviewedClaim(c.item.Title, c.item.Excerpt) {
-			return ""
+			return "", 0
 		}
 	}
 	body, reason := tools.publishedGuidance(item)
 	if body != "" {
 		tools.citations("guidance", "accepted", time.Time{}, item.EvidenceIDs)
-		return body
+		return body, tools.replyLink(item.EvidenceIDs)
 	}
 	tools.citations("guidance", reason, time.Time{}, item.EvidenceIDs)
 	if req.Repair {
-		return ""
+		return "", 0
 	}
 	switch reason {
 	case "port_inference":
@@ -230,14 +230,17 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			tools.activity("guidance", "repair_failed")
 			tools.service.observe(tools.turn, start, Diagnostic{Stage: "repair", Outcome: failure})
 		}
-		return ""
+		return "", 0
 	}
 	body, reason = tools.publishedGuidance(res.AnswerItems[0])
 	if body != "" {
 		reason = "accepted"
 	}
 	tools.citations("repair", reason, start, res.AnswerItems[0].EvidenceIDs)
-	return body
+	if body == "" {
+		return "", 0
+	}
+	return body, tools.replyLink(res.AnswerItems[0].EvidenceIDs)
 }
 
 // The caller holds tools.mu. The correction receives only reviewed excerpts
@@ -344,7 +347,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 	if match := reviewedClaimMatch("", claims); match != "" || releaseClaim.MatchString(claims) {
 		if tools.service != nil {
-			tools.activity("claim_check", claimCategory(match))
+			tools.activity("claim_check", claimCategory(match, claims))
 		}
 		return "", "unverified_claim"
 	}

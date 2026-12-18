@@ -1,0 +1,188 @@
+package aftersales_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/stretchr/testify/require"
+)
+
+func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
+	const original = "我用系统管理员登录后没看到“网络诊断”，它在什么位置？"
+	const display = "右上角显示的是 7.0。"
+	const report = "后台输出里 upgradeVersion 是 7.0.29.2。我确认登录的是 sys，展开“网络配置”后还是没看到网络诊断。"
+	const general = "网络诊断入口位于网络配置中。右上角的展示值不足以确认安装版本。"
+	const specific = "网络诊断入口没显示时，核对诊断工具开关。"
+	const skill = ".agents/skills/nsag-menu/SKILL.md"
+	all := catalog.Scope{All: true}
+	c := setup(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Groups = map[string][]string{"room": {"ca"}} // A default is never the identity of the observed device.
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: all}}
+	var err error
+	items := []retrieval.Item{
+		{ID: "location", DocumentID: "where", Title: "菜单位置.md", Content: general, GitPath: "where.md", Original: general, Approved: true, Scope: all, Revision: "a"},
+		{ID: "switch", DocumentID: "switch", Title: "版本专用.md", Content: specific, GitPath: "switch.md", Original: specific, Approved: true, Scope: catalog.Scope{Include: []string{"7.0.29.2"}}, Revision: "a"},
+	}
+	c.Products[1].Resources = []catalog.Resource{{Kind: "document", Ref: "other", Scope: all}}
+	c.Knowledge, err = retrieval.New([]retrieval.Product{
+		{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{{KBID: "kb", Scope: all, Items: items, GitReferences: map[string]string{skill: "关注菜单权限。"}}}},
+		{ID: "ca", Name: "CA", Enabled: true, Bindings: []retrieval.Binding{{KBID: "other", Scope: all, Items: items[:1]}}},
+	})
+	require.NoError(t, err)
+	var mode, first string
+	var confirmed bool
+	var turn int
+	var current *testing.T
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		t := current
+		if in.Repair {
+			return codex.Result{}, codex.ErrResult
+		}
+		var p struct {
+			Ref      string               `json:"message_ref"`
+			Site     catalog.Observations `json:"observations"`
+			Previous *struct {
+				Original string
+				Answers  []string
+			} `json:"previous_case"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		var hits retrieval.Result
+		// No version argument comes from the model.
+		product := "nsag"
+		if mode == "different-products" && turn == 2 {
+			product = "ca"
+		}
+		if mode == "confirmed" && turn < 3 {
+			require.NotEqual(t, "error", toolResult(t, in, "get_product", map[string]any{"product_id": product}))
+			require.Contains(t, toolResult(t, in, "read_product_reference", map[string]any{"product_id": product, "path": skill}), "关注菜单权限")
+		}
+		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": product, "query": "网络诊断入口"})
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits), raw)
+		id, body := "where", general
+		if turn == 3 && confirmed {
+			require.NotNil(t, p.Previous)
+			require.Equal(t, first, p.Previous.Original)
+			if mode == "direct" {
+				require.Empty(t, p.Previous.Answers)
+			} else {
+				require.Equal(t, []string{display}, p.Previous.Answers)
+			}
+			require.Equal(t, "7.0.29.2", hits.Version)
+			require.Contains(t, raw, "版本专用.md")
+			require.Len(t, p.Site, 1)
+			o := p.Site[0]
+			require.Equal(t, "nsag", o.ProductID)
+			require.Equal(t, "nsag-1", o.ObjectRef)
+			require.Equal(t, "current", o.Role)
+			require.Equal(t, "7.0.29.2", o.Version)
+			require.Equal(t, "confirmed", o.VersionStatus)
+			require.NotEmpty(t, p.Ref)
+			require.Equal(t, p.Ref, o.Source)
+			require.Equal(t, int64(1200), o.At)
+			id, body = "switch", specific
+		} else {
+			require.NotContains(t, raw, "版本专用.md")
+			require.NotContains(t, raw, specific)
+			if turn == 3 {
+				require.Empty(t, p.Site)
+				if mode == "ask-about-field" || mode == "not-menu" {
+					require.NotNil(t, p.Previous)
+				} else {
+					require.Nil(t, p.Previous)
+				}
+				require.Equal(t, "error", toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": "switch"}))
+				return ask("affected_object", "请发当前页面的脱敏截图。"), nil
+			}
+		}
+		read := toolResult(t, in, "read_document", map[string]any{"product_id": product, "document_id": id})
+		var page struct {
+			Passages []struct {
+				ID   string `json:"evidence_id"`
+				Text string
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(read), &page), read)
+		require.Len(t, page.Passages, 1)
+		require.Equal(t, body, page.Passages[0].Text)
+		r := guide(page.Passages[0].ID)
+		r.AnswerItems[0].Text = "**" + body + "**"
+		if mode == "requested" && turn == 2 {
+			r.AnswerItems[0].Text += " 请提供本机后台输出里的 upgradeVersion 字段值。"
+		}
+		if mode == "fallback" && turn == 2 {
+			r.AnswerItems[0].Text = "未核实的操作。"
+		}
+		return r, nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		name, first, last string
+		bind              bool
+	}{
+		{"confirmed", original, report, true},
+		{"direct", original, report, true},
+		{"reversed", original, "我确认登录的是 sys，还是没看到网络诊断，后台输出里 upgradeVersion=7.0.29.2。", true},
+		{"requested", original, "upgradeVersion: 7.0.29.2", true},
+		{"unrequested", original, "upgradeVersion: 7.0.29.2", false},
+		{"ask-about-field", original, "在网络配置里还是没看到网络诊断，upgradeVersion 要在哪里看？", false},
+		{"named", "NSAG " + original, report, true},
+		{"target", original, "计划升级，" + report, false},
+		{"example", original, "文档样例的" + report, false},
+		{"ticket", original, "工单附件中的" + report, false},
+		{"original-ticket", "工单附件里，" + original, report, false},
+		{"not-menu", "网络诊断执行后服务器超时，怎么处理？", "网络诊断还是超时，后台输出里 upgradeVersion 是 7.0.29.2，登录后配置仍然未生效。", false},
+		{"multi-product", "NSAG 和 CA，" + original, report, false},
+		{"different-products", original, report, false},
+		{"multi-device", "在两台设备上，" + original, report, false},
+		{"prior-version", "NSAG 7.0.28.1，" + original, report, false},
+		{"partial", original, strings.Replace(report, "7.0.29.2", "7.0", 1), false},
+		{"other-device", original, "另一台设备的" + report, false},
+		{"other-feature", original, strings.Replace(report, "网络诊断", "安全策略", 1), false},
+		{"new-problem", original, report + "还有一个问题。", false},
+		{"image", original, report, false},
+		{"undelivered", original, report, false},
+		{"expired", original, report, false},
+		{"fallback", original, report, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode, first, confirmed, current = tc.name, tc.first, tc.bind, t
+			for i, question := range []string{first, display, tc.last} {
+				turn = i + 1
+				if mode == "direct" && turn == 2 {
+					continue
+				}
+				m := message(tc.name+string(rune('a'+i)), tc.name, question, int64(1000+i*100))
+				status := "sent"
+				if turn == 2 && mode == "undelivered" {
+					status = "unknown"
+				}
+				if turn == 3 && mode == "expired" {
+					m.CreatedAt = 602000
+				}
+				if turn == 3 && mode == "image" {
+					m.Images = []ingress.Image{{Number: 1, Code: "a"}}
+				}
+				receive(t, s, m)
+				process(t, s)
+				d := deliver(t, s, status)
+				if turn < 3 && mode != "fallback" {
+					require.True(t, d.Composed)
+				}
+				if turn == 3 && confirmed {
+					require.True(t, d.Composed)
+					require.Contains(t, d.Text, specific)
+				}
+			}
+		})
+	}
+}

@@ -27,7 +27,7 @@ import (
 
 type options struct {
 	mode, path, bot, corp, agent, channel, chat, sdk, home, secret string
-	sourceRoot, gatewayRoot, imageOCR                              string
+	sourceRoot, gatewayRoot, imageOCR, publishedLinks              string
 	clientKB, clientSourceRoot, issueIndex, kws                    string
 	issueEvidence                                                  bool
 	pg, images, configuredGroupsOnly                               bool
@@ -50,6 +50,7 @@ func (o *options) parse(args []string) error {
 	flags.StringVar(&o.sdk, "sdk", "", "Absolute Codex SDK entry path")
 	flags.StringVar(&o.home, "home", "", "Absolute private runtime directory for this channel")
 	flags.StringVar(&o.sourceRoot, "source-root", "", "Optional absolute directory of approved local bare <repository_ref>.git mirrors")
+	flags.StringVar(&o.publishedLinks, "published-links", "", "Optional absolute path to the approved publication links manifest")
 	flags.StringVar(&o.clientKB, "nsag-client-kb", "", "Private client guidance SQLite snapshot")
 	flags.StringVar(&o.clientSourceRoot, "nsag-client-sources", "", "Pinned client repository directory")
 	flags.StringVar(&o.gatewayRoot, "nsag-module-sources", "", "Auxiliary module snapshots outside the gateway release index")
@@ -94,6 +95,9 @@ func (o *options) parse(args []string) error {
 	}
 	if o.sourceRoot != "" && !filepath.IsAbs(o.sourceRoot) {
 		return errors.New("-source-root 需指定本地只读仓库根目录的绝对路径")
+	}
+	if o.publishedLinks != "" && !filepath.IsAbs(o.publishedLinks) {
+		return errors.New("-published-links 需指定已核准资料入口清单的绝对路径")
 	}
 	if o.imageOCR != "" && (!o.images || !filepath.IsAbs(o.imageOCR)) {
 		return errors.New("-image-ocr 需启用预脱敏截图并提供本机识别程序的绝对路径")

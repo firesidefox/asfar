@@ -26,11 +26,13 @@ type conversation struct {
 	Facts                                                   []string
 	Recent                                                  []string `json:",omitempty"`
 	LastGuidance                                            string
+	LastLinkIndex                                           int `json:",omitempty"`
 	// A request for observations can anchor a reply, but cannot be
 	// repeated as reviewed guidance or resumed with the rejected draft.
 	ProbeRequest string `json:",omitempty"`
 	ScopeNotice  string `json:",omitempty"`
 	LastComposed bool
+	MenuProduct  string `json:",omitempty"`
 	AcceptedSeq  int64
 }
 
@@ -132,14 +134,84 @@ var (
 	newTopic = regexp.MustCompile(`另(?:外)?(?:一|有)?(?:个|台|款)?(?:问题|产品|设备|网关|客户)|换(?:个|一台)(?:话题|问题|产品|设备)|(?:换|切)到(?:主机|备机|另|其他)|另外[，, ]|新问题`)
 	// A release mentioned without a product cannot confirm a new version,
 	// but it rules out reusing the old one. Bare IPs and HTTP codes do not.
-	releaseUpdate  = regexp.MustCompile(`(?:版本号?\s*(?:是|为|[:：]|改为)?|[升降]级(?:到|至|为)了?)\s*[vV]?[0-9]+\.(?:[0-9]+|[xX])`)
-	observedStep   = regexp.MustCompile(`刚才|查到了|仍然?|还是|依然|重新打开|重试|复测|再试|成功|已经|依旧|无效|未生效|没生效`)
-	stepObject     = regexp.MustCompile(`(?i)保存|发布|配置|回退|复测|证书|登录|网关地址|接口|路由|资源|后端|请求|节点|代理|日志|客户端|host|http|vpn|dns`)
-	stepQuestion   = regexp.MustCompile(`^(?:那|那么|请问|接下来)?(?:然后呢|下一步(?:呢|怎么(?:做|操作|查|排查))?|接下来呢|第\s*[一二三四五六七八九十0-9]+\s*步(?:呢|怎么(?:做|操作|查)|在哪里)|(?:怎么|如何)(?:确认生效|验证(?:是否生效)?|复测|回退|恢复原值)|这个(?:在哪(?:里)?|怎么(?:看|查|验证|操作)))(?:呢)?[？?。！!]?$`)
-	imageSelection = regexp.MustCompile(`^(?:选|选择|看|是)?\s*(?:图|第)\s*([1-4一二三四])\s*(?:张(?:截图|图片|图)?|台)?[。.!！]?$`)
-	displayReply   = regexp.MustCompile(`^(?:页面|管理台)?右上角\s*(?:显示|标注)(?:的)?(?:是|为|[：:])?\s*[vV]?[0-9]{1,3}\.[0-9]{1,3}[。.]?$`)
-	menuContext    = regexp.MustCompile(`菜单|页面|管理台|管理界面|入口|右上角`)
+	releaseUpdate      = regexp.MustCompile(`(?:版本号?\s*(?:是|为|[:：]|改为)?|[升降]级(?:到|至|为)了?)\s*[vV]?[0-9]+\.(?:[0-9]+|[xX])`)
+	observedStep       = regexp.MustCompile(`刚才|查到了|仍然?|还是|依然|重新打开|重试|复测|再试|成功|已经|依旧|无效|未生效|没生效`)
+	stepObject         = regexp.MustCompile(`(?i)保存|发布|配置|回退|复测|证书|登录|网关地址|接口|路由|资源|后端|请求|节点|代理|日志|客户端|host|http|vpn|dns`)
+	stepQuestion       = regexp.MustCompile(`^(?:那|那么|请问|接下来)?(?:然后呢|下一步(?:呢|怎么(?:做|操作|查|排查))?|接下来呢|第\s*[一二三四五六七八九十0-9]+\s*步(?:呢|怎么(?:做|操作|查)|在哪里)|(?:怎么|如何)(?:确认生效|验证(?:是否生效)?|复测|回退|恢复原值)|这个(?:在哪(?:里)?|怎么(?:看|查|验证|操作)))(?:呢)?[？?。！!]?$`)
+	imageSelection     = regexp.MustCompile(`^(?:选|选择|看|是)?\s*(?:图|第)\s*([1-4一二三四])\s*(?:张(?:截图|图片|图)?|台)?[。.!！]?$`)
+	displayReply       = regexp.MustCompile(`^(?:页面|管理台)?右上角\s*(?:显示|标注)(?:的)?(?:是|为|[：:])?\s*[vV]?[0-9]{1,3}\.[0-9]{1,3}[。.]?$`)
+	menuContext        = regexp.MustCompile(`菜单|页面|管理台|管理界面|入口|右上角`)
+	menuQuestion       = regexp.MustCompile(`菜单|入口|什么位置|在哪里|在哪儿|找不到|看不到|没(?:有)?看到`)
+	ambiguousMenu      = regexp.MustCompile(`工单|附件|截图|样例|示例|计划|目标版本|主备|双机|[两多几]台|#\d+|\d+\.\d+`)
+	menuVersionField   = regexp.MustCompile(`(?i)((?:当前|本机|现场)?(?:后台|设备)(?:输出|返回)(?:里|中)?[：:\s]*)?["\x60]?upgradeVersion["\x60]?\s*(?:是|为|[=:：])\s*["\x60]?v?(\d+(?:\.\d+){1,6})["\x60]?`)
+	menuVersionRequest = regexp.MustCompile(`(?i)(?:补充|提供|回传|发来|贴出|告知)[^，,。；;！？\n]{0,32}\bupgradeVersion\b`)
+	menuFeedback       = regexp.MustCompile(`^(?:我?(?:确认)?登录的?(?:是|为)\s*[\w.-]+[，,。；;\s]+)?(?:展开[“「"]?[\p{Han}\w ]{1,24}[”」"]?后[，,\s]*)?` +
+		`(?:还是|仍然?|依旧|依然)(?:没(?:有)?看到|看不到|找不到)[“「"]?([\p{Han}\w]{2,24})[”」"]?$`)
 )
+
+// Only a single product backed by approved, current documents can anchor
+// a later report. The product itself is not an observed device or release.
+func (tools *turnTools) menuProduct() string {
+	if !menuQuestion.MatchString(tools.question) || tools.otherCall || len(tools.site) > 1 || len(tools.sources)+len(tools.history)+len(tools.issueNotices) != 0 {
+		return ""
+	}
+	var id string
+	for _, c := range tools.evidence {
+		if c.product == "" || id != "" && id != c.product || c.role != "current" ||
+			c.item.SourceType != "document" || c.item.ReviewStatus != "approved" {
+			return ""
+		}
+		id = c.product
+	}
+	for _, o := range tools.site {
+		if o.ProductID != id || catalog.Role(o.Role) != "current" || o.Version != "" || o.VersionStatus == "conflict" || o.ObjectRef != id+"-1" {
+			return ""
+		}
+	}
+	return id
+}
+
+func (p *modelInput) observeMenuVersion(m ingress.Message, prev conversation, field []string) bool {
+	id := prev.MenuProduct
+	if id == "" || !prev.LastComposed || strings.Count(field[2], ".") != 3 ||
+		len(p.Site) != 0 || len(m.Images)+len(m.QuotedImages) != 0 || p.MessageRef == "" ||
+		deviceLabel.MatchString(prev.Original) || ambiguousMenu.MatchString(prev.Original) {
+		return false
+	}
+	// The field can precede or follow the symptom. Only an explicit request
+	// for this field permits an otherwise unqualified reply. No version is
+	// ever read out of the last answer, its citations or the display label.
+	rest := strings.Trim(strings.Replace(m.Text, field[0], "", 1), " ，,。；;！!\t\r\n")
+	last, _, _ := strings.Cut(prev.LastGuidance, "〔")
+	if (rest == "" || field[1] == "") && !menuVersionRequest.MatchString(last) {
+		return false
+	}
+	if rest != "" {
+		match := menuFeedback.FindStringSubmatch(rest)
+		if match == nil || !strings.Contains(prev.Original, match[1]) {
+			return false
+		}
+	}
+	// Some bare product names do not create an observation. A second
+	// product still rules out carrying this menu's identity forward.
+	active := false
+	for _, other := range p.Products {
+		if other.ID == id {
+			active = true
+			continue
+		}
+		for _, name := range append([]string{other.ID, other.Name}, other.Aliases...) {
+			if name != "" && strings.Contains(strings.ToLower(prev.Original), strings.ToLower(name)) {
+				return false
+			}
+		}
+	}
+	if !active {
+		return false
+	}
+	p.Site = catalog.Observations{{ProductID: id, ObjectRef: id + "-1", Role: "current", Version: field[2], Source: p.MessageRef, At: m.CreatedAt}}
+	return true
+}
 
 func (prev conversation) recentReply(m ingress.Message) bool {
 	return m.CreatedAt > prev.AskedAt && m.CreatedAt-prev.AskedAt <= (10*time.Minute).Milliseconds() &&
@@ -160,6 +232,15 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		}
 	}
 	out := &previousCase{Original: prev.Original, Facts: prev.Facts}
+	// A question about the field, or progress in an unrelated workflow,
+	// still follows the ordinary continuation rules below.
+	if field := menuVersionField.FindStringSubmatch(m.Text); field != nil &&
+		(menuQuestion.MatchString(prev.Original) || displayReply.MatchString(strings.TrimSpace(prev.Original))) {
+		if !p.observeMenuVersion(m, prev, field) {
+			return nil
+		}
+		return out
+	}
 	if m.Quoted {
 		return out
 	}

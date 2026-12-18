@@ -51,9 +51,18 @@ func (tools *turnTools) activity(stage, status string) {
 
 // The matched value can contain a full login phrase or a version. Log
 // only the rule family, never the value, the surrounding draft or its ID.
-func claimCategory(match string) string {
+func claimCategory(match, claims string) string {
 	switch strings.ToLower(match) {
 	case "可用":
+		// Only classify the first rejected match. A later product term
+		// must not disguise a separate assertion earlier in the answer.
+		before, after, _ := strings.Cut(claims, match)
+		if strings.HasSuffix(before, "高") {
+			return "ha_term"
+		}
+		if strings.HasPrefix(after, "于") {
+			return "intended_use"
+		}
 		return "availability"
 	case "支持", "support", "supported", "supports":
 		return "support"

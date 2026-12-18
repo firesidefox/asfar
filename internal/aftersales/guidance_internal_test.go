@@ -46,6 +46,9 @@ func TestGuidanceRecordsOnlyBoundedClaimCategories(t *testing.T) {
 	for _, tc := range []struct{ text, category string }{
 		{"现场版本为 9.8.7.6。", "version"},
 		{"核对可用地址。", "availability"},
+		{"核对高可用网络的接口。", "ha_term"},
+		{"当前版本可用，高可用网络正常。", "availability"},
+		{"此账号可用于其他设备。", "intended_use"},
 		{"当前版本能否兼容旧设备？", "question"},
 		{"可以通过应用名登录。", "login"},
 		{"当前版本支持所有组件。", "support"},

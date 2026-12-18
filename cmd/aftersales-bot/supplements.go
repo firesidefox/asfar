@@ -16,6 +16,13 @@ import (
 func (o options) supplements() (aftersales.Config, func(), error) {
 	c := aftersales.Config{Snapshot: "p2"}
 	closeSources := func() {}
+	if o.publishedLinks != "" {
+		links, err := aftersales.LoadPublishedLinks(o.publishedLinks)
+		if err != nil {
+			return c, nil, fmt.Errorf("无法加载已核准的资料入口清单（%w）", err)
+		}
+		c.ReplyLinks = links
+	}
 	if o.imageOCR != "" {
 		read, err := screenocr.New(o.imageOCR)
 		if err != nil {

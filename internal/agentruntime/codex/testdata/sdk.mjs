@@ -41,6 +41,9 @@ export class Codex {
           assert.match(policy, /应用层签名.*TLS.*客户端证书/)
           assert.match(policy, /现网.*备份.*同步方向.*回退/)
           assert.match(policy, /开关.*关闭.*开启.*读取失败/)
+          assert.match(policy, /关闭.*误关.*不建议.*变更/)
+          assert.match(policy, /符合预期.*排除.*故障/)
+          assert.match(policy, /HA.*可用.*实测/)
         }
         if (prompt === "published-guidance") {
           assert.match(readFileSync(this.options.config.model_instructions_file, "utf8"), /仅用端口号.*检索/)

@@ -110,7 +110,12 @@ func composedMarkdown(d aftersales.Delivery) string {
 		titles[i] = documentExt.ReplaceAllString(strings.TrimSpace(title), "")
 	}
 	source := strings.ToUpper(match[2]) + " · " + composedPlain(withoutLinks(strings.Join(titles, "、")))
-	blocks := []string{strings.Join(lines, "\n"), "**来源** " + source}
+	blocks := []string{strings.Join(lines, "\n")}
+	// Only the server-selected entry can add a destination to a reply.
+	if link := d.Link; link != nil && d.ProductID == "" && len(d.AtUserIDs) == 0 && link.ProductID == match[2] && link.Valid() {
+		blocks = append(blocks, "["+composedPlain(link.Title)+"]("+link.URL+")")
+	}
+	blocks = append(blocks, "**来源** "+source)
 	if d.Footer != "" {
 		blocks = append(blocks, "**提示** "+composedPlain(withoutLinks(d.Footer)))
 	}

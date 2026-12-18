@@ -101,7 +101,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				if unknown > 0 {
 					body = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。\n" + body
 				}
-				return output{Body: body, Composed: prior.LastComposed, Snapshot: s.cfg.Snapshot}, nil
+				return output{Body: body, Composed: prior.LastComposed, LinkIndex: prior.LastLinkIndex, Snapshot: s.cfg.Snapshot}, nil
 			}
 		}
 		// A failed delivery may leave an older extract available for repeat.
@@ -531,8 +531,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	// checks. Keep only individually reviewed excerpts as a fallback.
 	if request.ComposeGuidance && len(res.AnswerItems) > 0 && len(res.Escalations) == 0 && len(res.Images) == 0 &&
 		len(p.Missing) == 0 && !compatibility && !suppressed && !located && len(used) > 0 {
-		if body := tools.composePublished(ctx, p, request, res.AnswerItems); body != "" {
-			out.Body, out.Composed = body, true
+		if body, index := tools.composePublished(ctx, p, request, res.AnswerItems); body != "" {
+			out.Body, out.Composed, out.LinkIndex = body, true, index
 		}
 	}
 	if withheld && !out.Composed && out.Body == "" {
@@ -561,7 +561,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if next.Question == nil && len(p.Missing) == 0 && len(res.Images) == 0 && len(used) > 0 && !located && !ticketStatus && !suppressed && len(tools.facts) == 0 && (!withheld || out.Composed) {
 		next.LastGuidance = out.Body
+		next.LastLinkIndex = out.LinkIndex
 		next.LastComposed = out.Composed
+		if out.Composed && len(p.Images)+len(m.QuotedImages) == 0 {
+			if id := tools.menuProduct(); p.Previous == nil || id == prior.MenuProduct {
+				next.MenuProduct = id
+			}
+		}
 		next.AcceptedSeq = t.Seq
 	}
 	for _, id := range res.Images {
