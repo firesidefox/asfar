@@ -1,9 +1,12 @@
 package aftersales
 
 import (
+	"context"
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
@@ -66,9 +69,58 @@ func checkedBlocks(text, inputs, reviewed string) bool {
 	return !inside
 }
 
+// No tool server is running here. Give one fresh turn the same scoped,
+// approved passages and original question, never the rejected draft. The
+// correction can only replace prose; it cannot alter citations or actions.
+func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req codex.Input, item codex.AnswerItem) string {
+	if item.Kind != "guidance" || len(item.EvidenceIDs) == 0 {
+		return ""
+	}
+	first := tools.evidence[item.EvidenceIDs[0]]
+	for _, id := range item.EvidenceIDs {
+		c, ok := tools.evidence[id]
+		if !ok || c.product != first.product || c.role != first.role || c.object != first.object ||
+			c.item.ApplicableTo != first.item.ApplicableTo || c.item.ReviewStatus != "approved" || reviewedClaim(c.item.Title, c.item.Excerpt) {
+			return ""
+		}
+	}
+	if body := tools.publishedGuidance(item); body != "" {
+		return body
+	}
+	if len(item.EvidenceIDs) > 6 || ctx.Err() != nil {
+		return ""
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 20*time.Second {
+		return ""
+	}
+	if tools.service.current(ctx, tools.turn) != nil {
+		return ""
+	}
+	for _, id := range item.EvidenceIDs {
+		e := tools.evidence[id].item
+		p.Manual = append(p.Manual, manualSection{ID: id, Title: e.Title, Text: e.Excerpt})
+	}
+	prompt, err := json.Marshal(p)
+	if err != nil {
+		return ""
+	}
+	req.Prompt, req.ThreadID, req.MCP, req.Repair = string(prompt), "", nil, true
+	retry, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	res, err := tools.service.cfg.Runtime.Run(retry, req)
+	if err != nil || res.Validate() != nil || len(res.AnswerItems) != 1 || len(res.Escalations) != 0 || len(res.Images) != 0 {
+		return ""
+	}
+	corrected := res.AnswerItems[0]
+	if corrected.Kind != "guidance" || !slices.Equal(corrected.EvidenceIDs, item.EvidenceIDs) {
+		return ""
+	}
+	return tools.publishedGuidance(corrected)
+}
+
 func (tools *turnTools) publishedGuidance(item codex.AnswerItem) string {
 	text := strings.TrimSpace(strings.ReplaceAll(item.Text, "\r\n", "\n"))
-	if item.Kind != "guidance" || len(item.EvidenceIDs) == 0 || len(text) > 3000 || !guidanceOpening.MatchString(text) {
+	if len(text) > 3000 || !guidanceOpening.MatchString(text) {
 		return ""
 	}
 	plain := inlineText(text)
@@ -96,10 +148,8 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) string {
 			continue
 		}
 		seen[id] = true
-		c, ok := tools.evidence[id]
-		if !ok || c.product != first.product || c.role != first.role || c.object != first.object ||
-			c.item.ApplicableTo != first.item.ApplicableTo || c.item.ReviewStatus != "approved" ||
-			reviewedClaim(c.item.Title, c.item.Excerpt) || !mentionsExcerpt(plain, c.item.Excerpt) {
+		c := tools.evidence[id]
+		if !mentionsExcerpt(plain, c.item.Excerpt) {
 			return ""
 		}
 		if !slices.Contains(titles, c.item.Title) {

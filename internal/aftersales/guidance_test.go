@@ -71,6 +71,10 @@ func TestUnsafePublishedDraftFallsBackToReviewedSteps(t *testing.T) {
 	c.Knowledge = fixture(t)
 	var draft string
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			require.Nil(t, in.MCP)
+			return codex.Result{}, codex.ErrResult
+		}
 		r := guide(lookup(t, in).ID)
 		r.AnswerItems[0].Text = draft
 		return r, nil
@@ -96,6 +100,46 @@ func TestUnsafePublishedDraftFallsBackToReviewedSteps(t *testing.T) {
 	}
 }
 
+func TestPublishedGuidanceCanRecoverWithoutToolsOrNewReferences(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Knowledge = fixture(t)
+	var id string
+	retries := 0
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if !in.Repair {
+			id = lookup(t, in).ID
+			r := guide(id)
+			r.AnswerItems[0].Text = "**请在系统诊断页导出诊断日志。** 原为空则清空。"
+			return r, nil
+		}
+		retries++
+		require.Nil(t, in.MCP)
+		require.Empty(t, in.ThreadID)
+		require.Contains(t, in.Prompt, id)
+		require.Contains(t, in.Prompt, "请在系统诊断页导出诊断日志。")
+		require.NotContains(t, in.Prompt, "原为空则清空")
+		r := guide(id)
+		r.AnswerItems[0].Text = "**在系统诊断页导出诊断日志。**"
+		if retries == 2 {
+			r.AnswerItems[0].EvidenceIDs = []string{"invented"}
+		}
+		return r, nil
+	})
+	s := open(t, c)
+	for i, user := range []string{"first", "second"} {
+		receive(t, s, message(user, user, "怎么导出诊断日志？", 100))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Equal(t, i+1, retries)
+		require.Equal(t, i == 0, d.Composed)
+		require.NotContains(t, d.Text, "清空")
+		if i == 1 {
+			require.Equal(t, "请在系统诊断页导出诊断日志。〔nsag · 诊断日志〕", d.Text)
+		}
+	}
+}
+
 func TestComposedGuidanceCannotMixReleaseRoles(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance = true
@@ -103,6 +147,7 @@ func TestComposedGuidanceCannotMixReleaseRoles(t *testing.T) {
 	c.Products = pair(t)
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.False(t, in.Repair)
 		r := guide(lookup(t, in).ID)
 		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "诊断日志", "version_role": "target"})
 		var hits retrieval.Result

@@ -22,7 +22,7 @@ type fact struct {
 
 func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, product mcp.ToolOption) {
 	common := []mcp.ToolOption{readOnly, product, mcp.WithString("version_role", mcp.Enum("current", "target", "previous")),
-		mcp.WithString("object_ref"), mcp.WithArray("evidence_refs", mcp.WithStringItems())}
+		mcp.WithString("object_ref"), mcp.WithArray("evidence_refs", mcp.WithStringItems(), mcp.Description("仅用于区分多台设备，取 observations 中的 source_ref，不能传检索结果的 evidence_id。单台设备省略。"))}
 	add := func(name, desc string, opts ...mcp.ToolOption) {
 		args := slices.Concat(common, []mcp.ToolOption{mcp.WithDescription(desc)}, opts)
 		srv.AddTool(mcp.NewTool(name, args...), tools.call)
@@ -40,6 +40,9 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 	add("wiki_search", "检索版本范围内的专题。", version, mcp.WithString("query", mcp.Required()))
 	add("wiki_read_page", "展开已审核专题和原文引用。", version, mcp.WithString("page_ref", mcp.Required()))
 	readDesc := "读取范围内的原文。B 组请传本轮已读专题的 source_ref。"
+	if tools.service.cfg.ComposeGuidance {
+		readDesc = "按已展开的 Wiki 专题核对原文。检索结果的 excerpt 已是本轮可引用的完整摘录，不能用此工具续读或扩展。"
+	}
 	readOpts := []mcp.ToolOption{version, mcp.WithString("document_id", mcp.Required()), mcp.WithString("source_ref")}
 	if tools.service.cfg.Handbook != nil {
 		readDesc += "手册需续读时用本轮返回的 manual: 开头的 document_id，direction 选 previous 查上文或 next 查下文，不传 source_ref。只引用返回的 evidence_id。"

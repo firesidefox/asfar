@@ -231,8 +231,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if err != nil {
 		return output{}, err
 	}
-	defer closeTools()
 	res, err := s.cfg.Runtime.Run(ctx, request)
+	closeTools() // A correction must not reopen retrieval or register another matter.
 	if request.Handbook && ctx.Err() == nil && tools.needsManualRepair(&p, res, err) {
 		if e := s.current(ctx, t); e != nil {
 			return output{}, e
@@ -383,7 +383,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	// checks. Keep the reviewed excerpts intact as a fallback.
 	if request.ComposeGuidance && len(res.AnswerItems) == 1 && len(res.Escalations) == 0 && len(res.Images) == 0 &&
 		len(p.Missing) == 0 && !compatibility && !suppressed && !located && len(used) > 0 {
-		if body := tools.publishedGuidance(res.AnswerItems[0]); body != "" {
+		if body := tools.composePublished(ctx, p, request, res.AnswerItems[0]); body != "" {
 			out.Body, out.Composed = body, true
 		}
 	}
