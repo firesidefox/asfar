@@ -140,9 +140,15 @@ var fabricatedReceipt = regexp.MustCompile(`(?:已经|已|正在)(?:为您|帮�
 var certificateIssuer = regexp.MustCompile(`(?i)\bCA\b|签发|颁发机构`)
 var diagnosisLabel = regexp.MustCompile(`(?:排查|核查|检查|定位|分析|调查|核对)(?:协议|浏览器|客户端|版本|签名|算法)?兼容性(?:问题|原理|([，。；、\n])|$)|兼容性故障的排查入口|\bcompatible_with_[a-z0-9_]+\b`)
 
+// Only a reported suspicion or a verification step in the user's words
+// can be set aside. Never apply this expression to the assistant's answer.
+var reportedCheck = regexp.MustCompile(`(?:怀疑|疑似|猜测|担心)[^，。；！？\n]{0,24}不兼容|(?:定制|升级|版本)兼容性?(?:确认|评估|检查|测试)`)
+var diagnosticStep = regexp.MustCompile(`^(?:请|建议)?(?:先|优先)?(?:在[^，。；！？\n]{1,20}中)?(?:检查|排查|核对|查看|对比|确认|收集|记录|保留)`)
+
 var diagnosticTerms = strings.NewReplacer("兼容模式", "", "网络适配器", "", "联系技术支持", "", "售后支持团队", "", "技术支持团队", "", "高可用部署", "", "高可用集群", "")
 
-var manualListPrefix = regexp.MustCompile(`^(?:[-*+]|[1-9][0-9]?[.)])[ \t]+`)
+// A lone ">" can be a version bound. Only strip it before a list marker.
+var manualListPrefix = regexp.MustCompile(`^(?:>[ \t]+)?(?:[-*+]|[1-9][0-9]?[.)])[ \t]+`)
 var manualInline = regexp.MustCompile(`\x60([^\x60\n]+)\x60|\*\*([^*\n]+)\*\*`)
 
 // Ignore paired inline formatting without deleting the words inside it.
@@ -155,7 +161,7 @@ func inlineText(text string) string {
 }
 
 func manualSentence(text string) string {
-	return inlineText(manualListPrefix.ReplaceAllString(strings.TrimSpace(text), ""))
+	return manualListPrefix.ReplaceAllString(strings.TrimSpace(text), "")
 }
 
 func claimContent(text string) string {
@@ -168,17 +174,30 @@ func (tools *turnTools) manualNeedsFact(current, draft string) bool {
 	if len(tools.facts) != 0 {
 		return true
 	}
-	text := claimContent(tools.question + "\n" + current + "\n" + draft)
+	question := claimContent(tools.question + "\n" + current)
+	answer := claimContent(draft)
+	crossProduct := false
+	for _, o := range tools.site {
+		if o.ProductID != "" && o.ProductID != tools.service.cfg.Handbook.ProductID {
+			crossProduct = true
+			break
+		}
+	}
+	// Keep the full context for issuer questions, product pairs, verdicts
+	// and short replies such as "可以". Only independent checks qualify.
+	if tools.libraryReady && !crossProduct && !certificateIssuer.MatchString(question) &&
+		(answer == "" || diagnosticStep.MatchString(manualSentence(answer)) && !claimText.MatchString(answer)) {
+		question = reportedCheck.ReplaceAllString(question, "")
+	}
+	text := question + "\n" + answer
 	if strings.Contains(text, "兼容") {
 		return true
 	}
 	if !claimText.MatchString(text) {
 		return false
 	}
-	for _, o := range tools.site {
-		if o.ProductID != "" && o.ProductID != tools.service.cfg.Handbook.ProductID {
-			return true
-		}
+	if crossProduct {
+		return true
 	}
 	// A diagnosis can mention a CA and, in a separate step, explain how
 	// to contact support. Only claims about the issuer need this check.
@@ -198,14 +217,22 @@ var (
 )
 
 func restrictedManualHint(text string) string {
-	switch {
-	case fabricatedReceipt.MatchString(text):
-		return "去掉人员提及、@、自写的来源标记和操作回执。只给交接建议，不声称已执行。"
-	case manualURL.MatchString(text):
-		return "不要写完整网址。截图中的目标仅保留完整域名、端口与必要路径，不带协议头、查询串或凭据。资料链接只用已读原文中的标记。"
-	default:
-		return "去掉敏感值及其赋值示例。不要复述账号、口令、密钥或 IP 地址，改用节点角色指代。保留非敏感的完整域名、错误码、产品配置路径和只读核对方法。"
+	// There is one retry. Report all applicable categories in that call,
+	// using only fixed text, even when the first match is a receipt.
+	var hints []string
+	if fabricatedReceipt.MatchString(text) {
+		hints = append(hints, "去掉人员提及、@、自写的来源标记和操作回执。只给交接建议，不声称已执行。")
 	}
+	if manualURL.MatchString(text) {
+		hints = append(hints, "示例、命令和日志也不能写完整网址。保留完整域名、端口与必要路径，协议名称分开写，去掉查询串。资料链接只用已读原文中的标记。")
+	}
+	if len(hints) == 0 || privacy.ManualText(text) != text {
+		hints = append(hints, "省略所有敏感值和赋值示例。不要写账号值、IP 地址、Cookie 等。节点用角色指代。")
+		if strings.Contains(text, "密码") || strings.Contains(text, "口令") || strings.Contains(text, "密钥") || strings.Contains(text, "秘钥") {
+			hints = append(hints, "凭据名紧接文字也会被隐去。按语义改用“登录凭据”“解密凭据”“私钥文件”等称呼。保留实际菜单、设备名、错误码和只读核对方法。")
+		}
+	}
+	return strings.Join(hints, "")
 }
 
 // Repair only a malformed draft, using the same turn's read-only results.
@@ -252,7 +279,7 @@ func (tools *turnTools) needsManualRepair(p *modelInput, r codex.Result, err err
 		case errRestrictedManual:
 			p.RepairHint = restrictedHint
 		case errManualRelease:
-			p.RepairHint = "版本或兼容性结论未核实。只有能从本轮依据逐字摘录完整原句时才能给出版本支持或修复结论，原句须单独成行，保留所有条件，不加前缀。否则只写已查明的机制、限制、配置步骤和验证方法。历史工单写编号、当时做法和观察结果，不能推断当前版本已修复。"
+			p.RepairHint = "版本或兼容性结论未核实。若有充分依据，将对应完整原句逐字摘录并单独成行，保留所有条件，不加前缀。否则只写已查明的机制、限制、配置步骤和验证方法。用户提出猜测时，从检查步骤开始，不重复猜测。历史工单只写编号、当时做法和观察结果。"
 		default:
 			p.RepairHint = "检查输出格式及引用。只用本轮正文的 H 编号，链接标记单独一行，正文不超过 3000 字。"
 		}
@@ -304,7 +331,7 @@ func (tools *turnTools) manualAnswer(item codex.AnswerItem) (string, error) {
 			if s.ID == id {
 				title = s.Title
 				directoryOnly = directoryOnly && strings.HasPrefix(key, "file:"+resourceIndex+":")
-				evidence = append(evidence, s.Text)
+				evidence = append(evidence, inlineText(s.Text))
 				if strings.HasPrefix(key, "file:") {
 					linkEvidence = append(linkEvidence, s.Text)
 				}
@@ -330,7 +357,9 @@ func (tools *turnTools) manualAnswer(item codex.AnswerItem) (string, error) {
 	}
 	// A paraphrase must not create a release commitment. Require the
 	// complete sentence from a cited passage, including any conditions.
-	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。！？\n", r) }) {
+	// Normalize emphasis before splitting. In **claim。** the closing
+	// delimiter belongs to the same span as the opening one.
+	for _, sentence := range strings.FieldsFunc(inlineText(text), func(r rune) bool { return strings.ContainsRune("。！？\n", r) }) {
 		if !releaseClaim.MatchString(claimContent(sentence)) {
 			continue
 		}

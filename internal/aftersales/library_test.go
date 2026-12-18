@@ -81,6 +81,83 @@ func TestFileEvidenceAndDelivery(t *testing.T) {
 	require.Equal(t, 3, round)
 }
 
+func TestLibrarySeparatesReportedSuspicionFromVerifiedConclusion(t *testing.T) {
+	const step = "请在日志中检查 E4102。"
+	for _, tc := range []struct {
+		name, question, draft string
+		allowStep             bool
+	}{
+		{"hypothesis", "NSAG 连接失败，怀疑 TLS 版本不兼容，如何排查？", step, true},
+		{"checkpoint", "NSAG 升级前需要等待定制兼容确认吗？怎么查日志？", step, true},
+		{"unsupported conclusion", "NSAG 连接失败，怀疑 TLS 版本不兼容", "客户端和网关不兼容。" + step, false},
+		{"issuer", "NSAG 与 CA 签发的证书兼容吗？", "可以。" + step, false},
+		{"direct question", "NSAG 和客户端兼容吗？", "当然可以。" + step, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := readerConfig(t)
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				if !in.Repair {
+					require.Contains(t, toolResult(t, in, "read_file", map[string]any{"path": "00_产品事实/步骤.md"}), "H1")
+				}
+				r := guide("H1")
+				r.AnswerItems[0].Text = tc.draft
+				return r, nil
+			})
+			s := open(t, c)
+			receive(t, s, message("a", "u", tc.question, 100))
+			process(t, s)
+			got := deliver(t, s, "sent").Text
+			if tc.allowStep {
+				require.Contains(t, got, step+"〔nsag · 步骤〕")
+			} else {
+				require.Contains(t, got, "尚待核验")
+				require.NotContains(t, got, tc.draft)
+			}
+		})
+	}
+}
+
+func TestCitedReleaseStatementKeepsItsScope(t *testing.T) {
+	const name = "00_产品事实/版本说明.md"
+	const claim = "仅企业版 7.0.29 已支持证书登录"
+	for _, tc := range []struct {
+		name, source, answer string
+		allowed              bool
+	}{
+		{"quoted list", "> - **" + claim + "。**", claim + "。", true},
+		{"emphasized response", claim + "。请先核验授权。", "**" + claim + "。**", true},
+		{"missing condition", "> - **" + claim + "。**", "7.0.29 已支持证书登录。", false},
+		{"version comparison", "> 7.0.29 支持证书登录。", "7.0.29 支持证书登录。", false},
+		{"question", "> - **" + claim + "？**", claim + "。", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := readerConfig(t)
+			b := a.Handbook{ProductID: "nsag", KBID: "manual", Revision: "r1", Index: retrieval.NewPassageIndex(nil)}
+			var err error
+			c.Handbook, err = b.WithLibrary(map[string]string{name: tc.source})
+			require.NoError(t, err)
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				if !in.Repair {
+					require.Contains(t, toolResult(t, in, "read_file", map[string]any{"path": name}), "evidence_id=H1")
+				}
+				r := guide("H1")
+				r.AnswerItems[0].Text = tc.answer
+				return r, nil
+			})
+			s := open(t, c)
+			receive(t, s, message("a", "u", "NSAG 证书登录的版本条件", 100))
+			_, err = s.Process(t.Context())
+			if tc.allowed {
+				require.NoError(t, err)
+				require.Contains(t, deliver(t, s, "sent").Text, tc.answer)
+			} else {
+				require.ErrorIs(t, err, a.ErrUnverified)
+				require.NotContains(t, deliver(t, s, "sent").Text, tc.answer)
+			}
+		})
+	}
+}
+
 func TestFileReaderCannotCiteAnIncompleteLine(t *testing.T) {
 	c := readerConfig(t)
 	const name = "00_产品事实/版本说明.md"
@@ -108,6 +185,32 @@ func TestFileReaderCannotCiteAnIncompleteLine(t *testing.T) {
 	_, err = s.Process(t.Context())
 	require.ErrorIs(t, err, a.ErrUnverified)
 	require.NotContains(t, deliver(t, s, "sent").Text, claim)
+}
+
+func TestLibraryRepairCoversAllRestrictionsWithoutSendingRejectedValues(t *testing.T) {
+	c := readerConfig(t)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		r := guide("H1")
+		if !in.Repair {
+			require.Contains(t, toolResult(t, in, "read_file", map[string]any{"path": "00_产品事实/步骤.md"}), "H1")
+			r.AnswerItems[0].Text = "已通知 @someone。打开 https://site.invalid/private，密码=NotForRetry。"
+			return r, nil
+		}
+		require.Nil(t, in.MCP)
+		require.Empty(t, in.ThreadID)
+		for _, value := range []string{"someone", "site.invalid", "NotForRetry"} {
+			require.NotContains(t, in.Prompt, value)
+		}
+		for _, category := range []string{"回执", "域名", "敏感", "登录凭据"} {
+			require.Contains(t, in.Prompt, category)
+		}
+		r.AnswerItems[0].Text = "请在日志中检查 E4102。"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("a", "u", "NSAG 怎么排查？", 100))
+	process(t, s)
+	require.Contains(t, deliver(t, s, "sent").Text, "请在日志中检查 E4102。")
 }
 
 func TestLibraryRepairsReadOnlyAnswersWithNoToolReplay(t *testing.T) {
