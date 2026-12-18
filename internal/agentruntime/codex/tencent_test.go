@@ -49,6 +49,10 @@ func TestResponsesProviderSDKUsesResponsesWithoutStorage(t *testing.T) {
 				assert.False(t, body.Store)
 				assert.NotContains(t, string(body.Input), cfg.APIKey)
 				assert.Contains(t, string(body.Input), "你是企业售后助手")
+				if n > 1 {
+					assert.Contains(t, string(body.Input), "章节序号")
+					assert.NotContains(t, string(body.Input), "15 位数字")
+				}
 				if n == 1 || tc.provider != "deepseek" {
 					assert.NotEqual(t, "json_schema", body.Text.Format["type"])
 				} else {

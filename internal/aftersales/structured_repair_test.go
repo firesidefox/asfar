@@ -28,7 +28,12 @@ func TestRecoverMalformedPublishedAnswer(t *testing.T) {
 	var mode, ref string
 	var calls int
 	var phases []string
+	var form string
 	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "repair_id_form" {
+			form = d.Outcome
+			require.Empty(t, d.Sources)
+		}
 		if d.Stage == "structure_repair" || d.Stage == "repair_citations" {
 			phases = append(phases, d.Outcome)
 		}
@@ -80,6 +85,8 @@ func TestRecoverMalformedPublishedAnswer(t *testing.T) {
 			return guide(ref), nil
 		case "unselected":
 			return guide("ev_2"), nil
+		case "zero", "padded":
+			return guide(map[string]string{"zero": "ev_0", "padded": "ev_01"}[mode]), nil
 		case "duplicate":
 			r.AnswerItems[0].EvidenceIDs = []string{"ev_1", "ev_1"}
 		case "escalate":
@@ -99,10 +106,11 @@ func TestRecoverMalformedPublishedAnswer(t *testing.T) {
 		{"good", 2, nil, true}, {"invalid", 2, nil, true}, {"repeat", 2, codex.ErrResult, false},
 		{"forged", 2, codex.ErrResult, false}, {"escalate", 2, codex.ErrResult, false}, {"unsafe", 2, nil, false},
 		{"original", 2, codex.ErrResult, false}, {"unselected", 2, codex.ErrResult, false}, {"duplicate", 2, codex.ErrResult, false},
+		{"zero", 2, codex.ErrResult, false}, {"padded", 2, codex.ErrResult, false},
 		{"empty", 1, codex.ErrResult, false}, {"transport", 1, codex.ErrTurn, false},
 		{"transfer", 1, codex.ErrResult, false}, {"issuer", 1, codex.ErrResult, false},
 	} {
-		mode, calls, phases = tc.mode, 0, nil
+		mode, calls, phases, form = tc.mode, 0, nil, ""
 		question := "远程维护如何准备？"
 		switch mode {
 		case "transfer":
@@ -127,8 +135,11 @@ func TestRecoverMalformedPublishedAnswer(t *testing.T) {
 			if mode == "transfer" || mode == "issuer" {
 				require.Equal(t, []string{"skipped"}, phases)
 			}
-			if mode == "forged" || mode == "original" || mode == "unselected" {
+			if want := map[string]string{"forged": "other", "original": "long_handle", "unselected": "out_of_range", "zero": "zero", "padded": "padded"}[mode]; want != "" {
+				require.Equal(t, want, form)
 				require.Equal(t, []string{"outside_selection", "invalid_citations"}, phases)
+			} else {
+				require.Empty(t, form)
 			}
 			if mode == "duplicate" {
 				require.Equal(t, []string{"duplicate", "invalid_citations"}, phases)

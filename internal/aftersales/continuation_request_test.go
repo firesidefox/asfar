@@ -53,6 +53,8 @@ func TestContinuationAfterDeploymentQuestion(t *testing.T) {
 		keep                         bool
 	}{
 		{"active", question, active, "sent", 1100, true},
+		{"offline", question, "两台都未上线。", "sent", 1100, true},
+		{"not-asked", "请核对地址。", "两台都未上线。", "sent", 1100, false},
 		{"new", "两台设备是否已经承载业务？", "两台都是新设备，暂未承载业务。", "sent", 1100, true},
 		{"clarify", question, active, "sent", 1100, true},
 		{"unasked", "一台承载业务，另一台待命。需要几条链路？", active, "sent", 1100, false},

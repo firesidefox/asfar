@@ -57,6 +57,7 @@ type citation struct {
 	role, object string
 	sourceHash   string
 	openedHit    bool
+	original     bool // this exact grant was returned by read_document
 }
 
 func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func(), error) {

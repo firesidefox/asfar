@@ -1,0 +1,215 @@
+package aftersales
+
+import (
+	"context"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+)
+
+// Use only the affirmative rows for the requested mode. Other rows in
+// these same passages describe incompatible load balancing topologies.
+var (
+	standbyRole     = regexp.MustCompile(`^\| *热备 HOTSPARE *\| *(一台承载业务，另一台待命) *\| *VRRP \+ VIP 漂移 *\|$`)
+	standbyVIP      = regexp.MustCompile(`^\| *热备 *\| *(心跳 Redis VIP 和业务 VIP 由 VRRP 接管)(?:，不建立自负载 LVS)? *\|$`)
+	standbyRow      = regexp.MustCompile(`^\| *热备(?: HOTSPARE)? *\|`)
+	standbyManual   = regexp.MustCompile(`(?:^|，)指向(第[一二三四五六七八九十]+部分)“部署介绍”中的“([0-9]+\.热备模式)”，包含拓扑和首次组建流程`)
+	standbyMenu     = regexp.MustCompile(`^NSAG 高可用创建入口按 Console 版本分界：([0-9.]+)–([0-9.]+) 为「([\p{Han}]+ → 高可用集群)」`)
+	heartbeatBuilds = regexp.MustCompile(`^心跳链路版本分界：([0-9.]+)\+ 起（已核 gw-cloud-rms ([0-9./]+) 源码，存在 nicType 独立心跳线网口配置）支持并建议配置(独立心跳网卡/独立链路)用于主从同步与心跳通信[；。]`)
+	planTopics      = regexp.MustCompile(`(?:连线|接线|接口)[^。！？?\n]{0,32}(?:地址|步骤|流程)|(?:地址|步骤|流程)[^。！？?\n]{0,32}(?:接线|接口|连线)`)
+	siteConstraints = regexp.MustCompile(`(?i)主机|备机|主节点|备节点|已在|在用|跑业务|承载业务|配置为准|只有|必须|能否|是否|吗|失败|不通|连不上|上次|特殊|补丁|patch|build|定制|升级|迁移`)
+)
+
+// Preserve specific sizing, topology, incident and follow-up answers. A
+// single version for one node isn't evidence for the rest of the pair.
+func (tools *turnTools) standbyPlanning() bool {
+	if tools.message != tools.question || len(tools.site) != 1 || deploymentMode(tools.question) != "热备" ||
+		!planTopics.MatchString(tools.question) || siteConstraints.MatchString(tools.question) ||
+		tools.probe != unspecified || tools.otherCall || len(tools.sources)+len(tools.facts)+len(tools.issueNotices)+len(tools.history) > 0 {
+		return false
+	}
+	o := tools.site[0]
+	return o.ProductID == "nsag" && catalog.Role(o.Role) == "current" && o.ObjectRef != "" && o.VersionStatus == "confirmed" && o.Version != "" && o.Build == "" && o.Branch == ""
+}
+
+const managementRule = "管理口 IP 必须是真实网卡 IP，不应配置为 VRRP VIP"
+
+// The interface table can follow the topology page. Check at most the
+// immediately following page using its original scope. Neither its other
+// passages nor its navigation links become grants in this turn.
+func (tools *turnTools) nextInterface(ctx context.Context, q retrieval.Query, doc string, next int) *retrieval.Evidence {
+	if next == 0 || !tools.service.cfg.ComposeGuidance || tools.service.cfg.Handbook != nil ||
+		q.ProductID != "nsag" || q.VersionRole != "current" || q.Purpose != "answer" || !tools.standbyPlanning() ||
+		q.Version != tools.site[0].Version || q.ObjectRef != tools.site[0].ObjectRef {
+		return nil
+	}
+	for _, c := range tools.evidence {
+		if c.original && c.item.DocumentID == doc && strings.Contains(c.item.Excerpt, "| 管理口 |") {
+			return nil
+		}
+	}
+	var found *retrieval.Evidence
+	tools.extraLookup.Do(func() {
+		start := time.Now()
+		page, err := tools.service.cfg.Knowledge.ReadGitDocument(ctx, q, doc, next)
+		if err != nil {
+			tools.activity("interface_lookup", "unavailable")
+			return
+		}
+		for i := range page.Passages {
+			e := &page.Passages[i]
+			if !strings.Contains(e.Excerpt, "| 管理口 |") {
+				continue
+			}
+			if found != nil || !e.Readable || e.DocumentID != doc || e.SourceType != "document" || e.ReviewStatus != "approved" ||
+				e.ApplicableTo != q.Version || !strings.Contains(e.Excerpt, managementRule) {
+				found = nil
+				tools.activity("interface_lookup", "ambiguous")
+				return
+			}
+			found = e
+		}
+		if found != nil {
+			tools.documentsRead("read_document", "ok", start, []retrieval.Evidence{*found}, 0, 0)
+			tools.activity("interface_lookup", "matched")
+		} else {
+			tools.activity("interface_lookup", "no_exact_row")
+		}
+	})
+	return found
+}
+
+func completeDeployment(text string) bool {
+	return strings.Contains(text, "待命") && strings.Contains(text, "业务 VIP") &&
+		strings.Contains(text, "Redis VIP") && strings.Contains(text, "实地址") &&
+		strings.Contains(text, "同步方向") && strings.Contains(text, "接管") &&
+		strings.Contains(text, "回退") && strings.Contains(text, ".热备模式")
+}
+
+// NSAG builds have four numeric components. Series, patches and unknown
+// versions must not inherit a console path from a nearby release.
+func inConsoleRange(version, start, end string) bool {
+	var parsed [3][4]int
+	for i, v := range []string{version, start, end} {
+		nums := strings.Split(v, ".")
+		if len(nums) != 4 {
+			return false
+		}
+		for j, n := range nums {
+			x, err := strconv.Atoi(n)
+			if err != nil || x < 0 || strconv.Itoa(x) != n {
+				return false
+			}
+			parsed[i][j] = x
+		}
+	}
+	return slices.Compare(parsed[1][:], parsed[0][:]) <= 0 && slices.Compare(parsed[0][:], parsed[2][:]) <= 0
+}
+
+// Read an independent checklist from ONE already opened, cited document.
+// Never reinterpret a model label, retain a rejected sentence or grant a
+// citation for a search summary. Each original keeps its own revision.
+func (tools *turnTools) deploymentCheck(draft codex.AnswerItem, reason string) (string, int) {
+	if !tools.standbyPlanning() || reason == "" && completeDeployment(draft.Text) {
+		return "", 0
+	}
+	o := tools.site[0]
+
+	var refs []string
+	var role, vip, section, entry, heartbeat, mgmt string
+	var doc, kb string
+	for id, c := range tools.evidence {
+		e := c.item
+		if !c.original {
+			continue
+		}
+		if c.product != o.ProductID || c.object != o.ObjectRef || c.role != "current" || !e.Readable ||
+			e.ApplicableTo != o.Version || e.SourceType != "document" || e.ReviewStatus != "approved" {
+			return "", 0
+		}
+		used := false
+		lines := strings.Split(inlineText(e.Excerpt), "\n")
+		for _, raw := range lines {
+			line := strings.TrimSpace(raw)
+			switch {
+			case standbyRow.MatchString(line):
+				if m := standbyRole.FindStringSubmatch(line); m != nil && role == "" {
+					role = m[1]
+				} else if m := standbyVIP.FindStringSubmatch(line); m != nil && vip == "" {
+					vip = m[1]
+				} else {
+					return "", 0
+				}
+			case strings.HasPrefix(line, "NSAG 高可用创建入口按 Console 版本分界"):
+				m := standbyMenu.FindStringSubmatch(line)
+				if m == nil || entry != "" || !inConsoleRange(o.Version, m[1], m[2]) {
+					return "", 0
+				}
+				entry = m[3]
+			case strings.HasPrefix(manualSentence(line), "心跳链路版本分界"):
+				m := heartbeatBuilds.FindStringSubmatch(manualSentence(line))
+				if m == nil || heartbeat != "" || !inConsoleRange(o.Version, m[1], o.Version) || !slices.Contains(strings.Split(m[2], "/"), o.Version) ||
+					!slices.Contains(lines, "1. 两台设备版本一致。") ||
+					!slices.Contains(lines, "3. 业务网卡处于同网段，VIP 不与真实管理口 IP 冲突。") ||
+					!slices.Contains(lines, "4. 对端节点的系统管理员账号可用于创建阶段的节点加入。") {
+					return "", 0
+				}
+				heartbeat = m[3]
+			case strings.HasPrefix(line, "| 管理口 |"):
+				if mgmt != "" || !strings.HasSuffix(line, "| "+managementRule+" |") {
+					return "", 0
+				}
+				mgmt = managementRule
+			case standbyManual.MatchString(line) && strings.Contains(e.Excerpt, "页面连通性、同步和配置比对正常不能替代真实故障切换与业务验收。"):
+				if section != "" {
+					return "", 0
+				}
+				m := standbyManual.FindStringSubmatch(line)
+				section = m[1] + "“" + m[2] + "”"
+			default:
+				continue
+			}
+			used = true
+		}
+		if !used {
+			continue
+		}
+		source, part, ok := strings.Cut(e.SourceRef, "/")
+		if !ok || source == "" || part == "" || e.DocumentID == "" || e.SourceRevision == "" ||
+			doc != "" && (doc != e.DocumentID || kb != source) {
+			return "", 0
+		}
+		doc, kb = e.DocumentID, source
+		refs = append(refs, id)
+	}
+	if role == "" || vip == "" || section == "" || entry == "" || heartbeat == "" || mgmt == "" ||
+		!slices.ContainsFunc(draft.EvidenceIDs, func(id string) bool { return slices.Contains(refs, id) }) {
+		return "", 0
+	}
+	slices.SortFunc(refs, func(a, b string) int {
+		return strings.Compare(tools.evidence[a].item.SourceRef, tools.evidence[b].item.SourceRef)
+	})
+	check := codex.AnswerItem{Kind: "guidance", EvidenceIDs: refs, Text: "**按 " + o.Version + " 规划双机热备，" + role + "。先保留现网管理和业务通路。**\n\n" +
+		"1. **进场准备**　确认两台设备版本一致，逐台核对补丁、授权和对端系统管理员权限。备份两端配置，明确以哪台为准、同步方向、维护窗口和回退条件。未确认前暂不改线。\n" +
+		"2. **接线**　逐台登记管理口、业务口和心跳口的接口、实地址与掩码。" + mgmt + "。确认两端业务网卡处于同网段，建议用" + heartbeat + "连接两端做同步和心跳通信。\n" +
+		"3. **浮动地址**　" + vip + "。分别预留未占用的地址，核对与两端实地址无冲突。\n" +
+		"4. **组建**　在维护窗口进入「" + entry + "」，按部署手册" + section + "核对拓扑，选择热备，核对主备角色和同步方向后再加入对端节点。\n" +
+		"5. **业务验收**　先核对主备状态、同步结果和 VIP 归属，实际访问业务。再按预案实测接管，确认 VIP 漂移后业务仍能访问。接管或业务验证失败时停止变更，按预案回退。\n\n" +
+		"目前哪台设备在承载业务？如果两台都未上线，也请说明。"}
+	body, _ := tools.publishedGuidance(check)
+	if body == "" {
+		return "", 0
+	}
+	if reason == "" {
+		reason = "incomplete_plan"
+	}
+	tools.citations("guidance", reason, time.Time{}, draft.EvidenceIDs)
+	tools.citations("deployment_check", "accepted", time.Time{}, refs)
+	return body, tools.replyLink(refs, check.Text)
+}

@@ -230,6 +230,12 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		}
 	}
 	body, reason := tools.publishedGuidance(item)
+	// A model can cite the interface table yet leave out the mode-specific
+	// roles or the chapter. Independently verify a complete plan from the
+	// current original before asking for a rewrite with the same omissions.
+	if checked, index := tools.deploymentCheck(item, reason); checked != "" {
+		return checked, index
+	}
 	if body != "" {
 		tools.citations("guidance", "accepted", time.Time{}, item.EvidenceIDs)
 		return body, tools.replyLink(item.EvidenceIDs, item.Text)
@@ -409,6 +415,14 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	selected := res.AnswerItems[0].EvidenceIDs
 	if reason := repairCitationError(selected, labels); reason != "" {
 		tools.activity("repair_citations", reason)
+		if reason == "outside_selection" {
+			for _, id := range selected {
+				if !slices.Contains(labels, id) {
+					tools.activity("repair_id_form", repairIDForm(id))
+					break
+				}
+			}
+		}
 		return codex.Result{}, "invalid_citations"
 	}
 	for i, label := range selected {

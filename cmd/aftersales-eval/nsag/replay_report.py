@@ -17,7 +17,7 @@ MISSING = {"delivery": "missing", "output": "missing"}
 # Never copy an unrecognized event or free-form model error into the report.
 REJECTIONS = frozenset("""
     format private_or_invalid restricted_markup reserved unverified_claim unsupported_value
-    management_access mode_mismatch build_inference passage_not_used missing_argument unsupported_block
+    management_access mode_mismatch build_inference passage_not_used missing_argument unsupported_block incomplete_plan
     command_inference listener_inference port_inference menu_order unsafe_operation target_mismatch probe_change
     probe_neighbor probe_protocol probe_inference response_body_inference handshake_inference
 """.split())
@@ -25,6 +25,7 @@ VALIDATION = {
     "guidance": REJECTIONS,
     "repair": REJECTIONS | {"invalid_result", "invalid_citations", "runtime_error", "timeout", "canceled"},
     "repair_citations": {"missing", "duplicate", "out_of_order", "outside_selection"},
+    "repair_id_form": {"zero", "padded", "out_of_range", "long_handle", "other"},
     "markup_check": {"version_comparison", "square_bracket", "angle_bracket"},
     "privacy_check": {"placeholder", "address", "url", "redaction", "citation", "receipt"},
     "claim_check": {"ha_term", "intended_use", "availability", "availability_question", "usage_phrase", "support", "question",
@@ -49,7 +50,7 @@ def unique(pairs):
     return row
 
 
-ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check")
+ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check")
 
 
 def citation_counts(events, accepted_by):
@@ -59,6 +60,8 @@ def citation_counts(events, accepted_by):
     for event in events:
         stage = event["stage"]
         if stage not in groups or "sources" not in event:
+            continue
+        if stage == "deployment_rows" and event["outcome"] != "matched":
             continue
         values = event["sources"]
         if not isinstance(values, list) or len(values) > 12 or any(
@@ -74,8 +77,10 @@ def citation_counts(events, accepted_by):
         if final:
             counts["deployment"]["accepted"] = len(highlighted & final)
     if final:
+        # Highlighted rows are originals on this page, including those
+        # beyond the first twelve digests in the ordinary read event.
         counts.update(accepted=len(final), in_search=len(final & groups["retrieval"]),
-                      in_read=len(final & groups["read_document"]))
+                      in_read=len(final & (groups["read_document"] | highlighted)))
         if accepted_by != "guidance" and draft:
             counts["dropped"] = len(draft - final)
     return counts
@@ -131,6 +136,9 @@ def outcome(row):
     if receipt not in ("sent", "unknown", "missing"):
         receipt = "failed"
     result = {"delivery": receipt}
+    lookups = [v for k, v in stages if k == "interface_lookup"]
+    if len(lookups) == 1 and lookups[0] in ("matched", "unavailable", "ambiguous", "no_exact_row"):
+        result["interface_lookup"] = lookups[0]
     if links:
         result["published_link"] = link
     accepted = [k for k, v in stages if k in ACCEPTANCE_STAGES and v == "accepted"]

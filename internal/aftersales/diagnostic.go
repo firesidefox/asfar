@@ -131,6 +131,24 @@ func (tools *turnTools) rejectOutput(reason string, err error) (output, error) {
 // turn's evidence map grants access, regardless of format.
 var passageHandle = regexp.MustCompile(`^ev_(?:[0-9]{15}|[A-Z2-7]{16})$`)
 
+// Classify the first unknown label only. Do not infer the intended slot,
+// emit the supplied value or look it up among the original tool grants.
+func repairIDForm(id string) string {
+	digits, ok := strings.CutPrefix(id, "ev_")
+	switch {
+	case passageHandle.MatchString(id):
+		return "long_handle"
+	case !ok || digits == "" || strings.Trim(digits, "0123456789") != "":
+		return "other"
+	case digits == "0":
+		return "zero"
+	case digits[0] == '0':
+		return "padded"
+	default:
+		return "out_of_range"
+	}
+}
+
 // Classify a missing grant only after the exact lookup has failed. Neither
 // a navigation handle nor a reformatted UUID can authorize an answer.
 func (tools *turnTools) missingEvidenceReason(id string) string {

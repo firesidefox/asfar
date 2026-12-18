@@ -94,7 +94,7 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 
 结果 JSONL 按输入指纹关联每轮的 `snapshot`、`simulated_reply`、`trace`、`composed` 和 `execution_failed`。成文、投递与业务答对分别核验。运行失败时结果可能只包含部分轮次，独立判分前需检查轮次完整性。
 
-带段落摘要的回放会在 `replay_report.py` 每轮结果中附上 `citations` 计数。`draft` 是初答引用的不同段落数，`accepted` 是通过校验的引用数，`dropped` 是修订后未保留的初答引用数。`in_search` 和 `in_read` 分别计算通过校验的引用中有多少能与检索、原文阶段的记录对应。同一段可以同时命中两项，每次调用最多记录 12 个摘要。旧记录没有选段信息时省略相应字段。计数只说明段落被引用，仍须核对正文是否使用了正确的事实。
+带段落摘要的回放会在 `replay_report.py` 每轮结果中附上 `citations` 计数。`draft` 是初答引用的不同段落数，`accepted` 是通过校验的引用数，`dropped` 是定稿未保留的初答引用数。`in_search` 和 `in_read` 分别计算通过校验的引用中有多少能与检索、原文阶段的记录对应。同一段可以同时命中两项，每次调用最多记录 12 个摘要。旧记录没有选段信息时省略相应字段。计数只说明段落被引用，仍须核对正文是否使用了正确的事实。
 
 回退按轮次分成三类。同一轮多次检索和阅读只计一次，已读原文优先。
 
@@ -105,6 +105,10 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 逐轮 `validation` 按发生顺序列出已识别的校验原因，保留后来修订成功的初稿问题。未知类别和原始错误内容不进入报告。校验拒绝不等于误拦，读到段落也不代表答案正确。
 
 修订稿引用校验失败时，`repair_citations` 仅报告缺失（`missing`）、重复（`duplicate`）、乱序（`out_of_order`）或超出本次选段（`outside_selection`），不输出引用编号。旧记录若只有 `repair/invalid_citations`，则无法确定具体原因。
+
+超出选段时，`repair_id_form` 可进一步标明编号形式，限于零值（`zero`）、前导零（`padded`）、序号越界（`out_of_range`）、长编号（`long_handle`）和其他形式（`other`）。仅凭形式无法确定模型想引用的原文。
+
+首次组建热备时，`interface_lookup` 记录是否在同一已打开文档的相邻页找到唯一的接口说明。命中时只补充该段原文，原有分页和其他文档的访问范围不变。`in_read` 对普通原文摘要和部署模式匹配行取并集，同一段只计一次。初稿缺少部署准备项且有完整依据时，会出现 `guidance/incomplete_plan` 和 `deployment_check/accepted`。具体网卡或现场约束的单项问题不应被整套清单覆盖。
 
 ## 图文专项回放
 
@@ -144,10 +148,10 @@ python3 -B -m unittest discover -s "$DIR" -p 'test_replay_report.py'
 报告按原套件分别计数。只用原题库的套件、题号、轮号、轮次和输入指纹匹配，禁止补猜缺失轮次。重复、乱序、混用快照、额外评分字段或指纹不一致会拒绝整份报告。JSON 中的运行编号按参数顺序排列，`file_sha256` 和 `snapshot_sha256` 可用于复核私有原件。另行记录代码提交和回放时间，原始答卷、诊断和评分材料保留在私有目录。
 
 - `sent` 只统计模拟发送端的回执。执行失败后发出固定提示也可能有回执。`failed` 统计执行或投递失败的轮次，与发送和合成计数可能交叠。
-- `composed` 同时要求本轮执行结果为合成、回放合成标志为真且有一条接受记录。`accepted_by` 区分初稿、修订稿及仅保留可核实原文的版本查法（`version_check`）或菜单核对（`menu_check`）。仅继承旧答复的标志记为 `unconfirmed`。`fallback` 依据明确的退回事件，追问及普通记录单列。缺行记为 `missing`，诊断或回复不完整记为 `incomplete`。
+- `composed` 同时要求本轮执行结果为合成、回放合成标志为真且有一条接受记录。`accepted_by` 区分初稿（`guidance`）、模型修订稿（`repair`）以及服务端核验原文后形成的版本查法（`version_check`）、菜单核对（`menu_check`）和部署准备答复（`deployment_check`）。仅继承旧答复的标志记为 `unconfirmed`。`fallback` 依据明确的退回事件，追问及普通记录单列。缺行记为 `missing`，诊断或回复不完整记为 `incomplete`。
 - `status_changed` 标明同一轮的执行、合成路径或投递状态是否变化。`reply_variants` 统计不同非空回复的数量。若 `snapshot_changed` 为真，先区分模型或资料变化。所有轮次均为 `unscored`，需独立判分才能确认业务正确性。
 - `composition_changes` 逐轮比较相邻两次运行，只记录已模拟送达的成文答复与回退、执行失败或投递失败之间的双向变化。缺轮、回执未知、追问或结果无法确认时中断比较。
-- `citations.deployment` 按段落去重统计阅读工具突出展示的部署模式表格段落（`shown`）、初稿选择的段落（`draft`）和最终采信的段落（`accepted`）。没有采信依据时省略末项。该计数覆盖原文分页中排在第 12 段以后的匹配行。不能据此认定答复解释了所有字段。
+- `citations.deployment` 按段落去重统计阅读工具突出展示的部署模式表格段落（`shown`）、初稿选择的段落（`draft`）和最终采信的段落（`accepted`）。服务端在本轮已读原文中独立核验时，定稿可采用初稿未选中的段落，这些引用归入 `deployment_check`，不计为模型修订成功。没有采信依据时省略末项。该计数覆盖原文分页中排在第 12 段以后的匹配行。不能据此认定答复解释了所有字段。
 - `published_link` 表示模拟发送端收到的最终消息是否附带资料入口。`attached` 表示已附带，`absent` 表示未附带，消息缩短时也可能去掉入口。未启用非空清单或旧记录缺少此项时省略该字段。不能据此判断知识是否已发布或群内链接能否打开。
 - `redirect` 只统计有明确产品范围分流记录的普通回复。引导至对应的产品支持渠道与已回答配置问题分别计数。宿主规则修订号、模型、知识和桥接文件均参与回放快照。
 

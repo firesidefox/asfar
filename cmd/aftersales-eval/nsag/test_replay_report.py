@@ -93,6 +93,20 @@ class ReplayReportTest(unittest.TestCase):
         self.assertNotIn("ev_99", json.dumps(report))
         self.assertNotIn("private-", json.dumps(report))
 
+    def test_repair_id_form_only_reports_known_shapes(self):
+        for form in ("zero", "padded", "out_of_range", "long_handle", "other"):
+            row = self.row(0, "fallback")
+            row["trace"][:0] = [
+                dict(stage="repair_citations", outcome="outside_selection"),
+                dict(stage="repair_id_form", outcome=form, evidence_ids=["ev_99"]),
+                dict(stage="repair_id_form", outcome="other/ev_99"),
+                dict(stage="repair", outcome="invalid_citations"),
+            ]
+            result = audit.outcome(row)
+            self.assertEqual(result["validation"], ["repair_citations/outside_selection",
+                                                    f"repair_id_form/{form}", "repair/invalid_citations"])
+            self.assertNotIn("ev_99", json.dumps(result))
+
     def test_deployment_rows_distinguish_available_selected_and_kept(self):
         a, b, other = "1" * 16, "2" * 16, "a" * 16
         row = self.row(0, "repaired")
@@ -108,6 +122,50 @@ class ReplayReportTest(unittest.TestCase):
         self.assertNotIn(a, json.dumps(result))
         row["trace"] = row["trace"][2:]
         self.assertNotIn("deployment", audit.outcome(row)["citations"])
+
+    def test_deployment_check_counts_independent_sources_after_rejected_repair(self):
+        a, b, other = "1" * 16, "2" * 16, "a" * 16
+        row = self.row(0)
+        row["trace"][:1] = [
+            dict(stage="read_document", outcome="ok", sources=[a, b, other]),
+            dict(stage="deployment_rows", outcome="matched", sources=[a, b]),
+            dict(stage="guidance", outcome="unverified_claim", sources=[a, other]),
+            dict(stage="repair", outcome="mode_mismatch", sources=[other]),
+            dict(stage="deployment_check", outcome="accepted", sources=[a, b]),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["accepted_by"], "deployment_check")
+        self.assertEqual(result["validation"], ["guidance/unverified_claim", "repair/mode_mismatch"])
+        self.assertEqual(result["citations"], {
+            "draft": 2, "accepted": 2, "in_read": 2, "in_search": 0, "dropped": 1,
+            "deployment": {"shown": 2, "draft": 1, "accepted": 2},
+        })
+        self.assertNotIn(b, json.dumps(result))
+        row["trace"][3]["outcome"] = "accepted"
+        self.assertEqual(audit.outcome(row)["output"], "unconfirmed")
+
+    def test_deployment_read_counts_highlight_beyond_truncated_page(self):
+        row = self.row(0)
+        page = [f"{i:016x}" for i in range(12)]
+        later, interface = "c" * 16, "d" * 16
+        row["trace"][:1] = [
+            dict(stage="read_document", outcome="ok", sources=page, evidence=19),
+            dict(stage="deployment_rows", outcome="matched", sources=[page[-1], later]),
+            dict(stage="read_document", outcome="ok", sources=[interface]),
+            dict(stage="interface_lookup", outcome="matched"),
+            dict(stage="guidance", outcome="incomplete_plan", sources=[page[-1]]),
+            dict(stage="deployment_check", outcome="accepted", sources=[page[-1], later, interface]),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["citations"]["in_read"], 3)
+        self.assertEqual(result["interface_lookup"], "matched")
+        self.assertEqual(result["validation"], ["guidance/incomplete_plan"])
+        row["trace"][1]["outcome"] = "unknown"
+        row["trace"][3]["outcome"] = "private-content"
+        result = audit.outcome(row)
+        self.assertEqual(result["citations"]["in_read"], 2)
+        self.assertNotIn("interface_lookup", result)
+        self.assertNotIn("private-content", json.dumps(result))
 
     def test_verified_excerpt_does_not_count_as_model_repair(self):
         row = self.row(0)

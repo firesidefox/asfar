@@ -147,7 +147,14 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 	// another page or a different overlapping excerpt must not boost it.
 	prev := tools.evidence[e.ID]
 	opened := prev.openedHit || e.Readable && len(e.MatchedBy) == 0 && len(prev.item.MatchedBy) != 0
-	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef, sourceHash: ref, openedHit: opened}
+	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef, sourceHash: ref, openedHit: opened, original: prev.original}
+}
+
+func (tools *turnTools) retainOriginal(q retrieval.Query, e *retrieval.Evidence) {
+	tools.retainEvidence(q, e)
+	c := tools.evidence[e.ID]
+	c.original = true
+	tools.evidence[e.ID] = c
 }
 
 func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, id string, start int) (*mcp.CallToolResult, error) {
@@ -165,19 +172,20 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 		Text string `json:"text"`
 	}
 	res := struct {
-		Title        string                      `json:"title"`
-		ID           string                      `json:"document_id"`
-		MatchingRows []passage                   `json:"matching_rows,omitempty"`
-		Passages     []passage                   `json:"passages"`
-		Next         int                         `json:"next_start,omitempty"`
-		Related      []retrieval.RelatedDocument `json:"related_documents,omitempty"`
+		Title            string                      `json:"title"`
+		ID               string                      `json:"document_id"`
+		MatchingRows     []passage                   `json:"matching_rows,omitempty"`
+		InterfacePassage *passage                    `json:"interface_passage,omitempty"`
+		Passages         []passage                   `json:"passages"`
+		Next             int                         `json:"next_start,omitempty"`
+		Related          []retrieval.RelatedDocument `json:"related_documents,omitempty"`
 	}{Title: privacy.Text(page.Title), ID: id, Next: page.Next, Related: page.Related}
 	var mode string
 	if q.ProductID == "nsag" && q.VersionRole == "current" && len(tools.site) <= 1 {
 		mode = deploymentMode(tools.question)
 	}
 	for _, e := range page.Passages {
-		tools.retainEvidence(q, &e)
+		tools.retainOriginal(q, &e)
 		res.Passages = append(res.Passages, passage{ID: e.ID, Text: e.Excerpt})
 		// Highlight verbatim rows only after applying the normal page and
 		// privacy filters. They confer no additional citation rights.
@@ -206,6 +214,12 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 			ids = append(ids, row.ID)
 		}
 		tools.citations("deployment_rows", "matched", time.Time{}, ids)
+		if mode == "热备" && start == 1 && len(res.MatchingRows) >= 2 {
+			if e := tools.nextInterface(ctx, q, id, page.Next); e != nil {
+				tools.retainOriginal(q, e)
+				res.InterfacePassage = &passage{ID: e.ID, Text: e.Excerpt}
+			}
+		}
 	}
 	for i := range res.Related {
 		link := &res.Related[i]
