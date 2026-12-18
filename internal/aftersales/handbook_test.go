@@ -28,10 +28,10 @@ func TestLibraryRedactsAddressesAndForgedTokens(t *testing.T) {
 
 func TestDiagnosisIsNotACompatibilityVerdict(t *testing.T) {
 	tools := turnTools{service: &Service{cfg: Config{Handbook: &Handbook{ProductID: "gw"}}}, libraryReady: true}
-	for _, text := range []string{"需排查协议兼容性问题，请补充日志。", "这是客户端兼容性故障的排查入口。", "检查 CA 证书链。联系技术支持核对时间。"} {
+	for _, text := range []string{"需排查协议兼容性问题，请补充日志。", "这是客户端兼容性故障的排查入口。", "检查 CA 证书链。联系技术支持核对时间。", "调查签名兼容性，尚无处理反馈。", "排查算法兼容性问题。"} {
 		require.False(t, tools.manualNeedsFact("", text), text)
 	}
-	for _, text := range []string{"网关兼容 CA 吗？", "网关可以使用 CA 签发的证书登录。", "网关与对端兼容。", "版本已支持 CA 证书。"} {
+	for _, text := range []string{"网关兼容 CA 吗？", "网关可以使用 CA 签发的证书登录。", "网关与对端兼容。", "版本已支持 CA 证书。", "检查签名兼容性良好。", "排查算法兼容性问题，网关与对端兼容。"} {
 		require.True(t, tools.manualNeedsFact("", text), text)
 	}
 }
@@ -41,7 +41,10 @@ func TestLibraryRepairIdentifiesProblemWithoutReturningDraft(t *testing.T) {
 		manualRefs: map[string]manualSection{"entry": {ID: "H1", Title: "诊断", Text: "请查日志。两者兼容。"}}}
 	for _, tc := range []struct{ draft, want string }{
 		{"密码=SecretValue", "敏感"},
+		{"访问 https://example.org/SecretValue", "域名"},
+		{"联系 @SecretValue", "回执"},
 		{"此版本已经修复。", "版本"},
+		{"7.0.29 支持此方案。", "完整原句"},
 		{"两者兼容。", "兼容"},
 		{"入口 [[L8]]", "引用"},
 	} {
@@ -85,13 +88,21 @@ func TestLibraryFormattingPreservesLinkAndReleaseChecks(t *testing.T) {
 
 func TestDiagnosticNounsDoNotMakeReleaseClaims(t *testing.T) {
 	tools := turnTools{service: &Service{cfg: Config{Handbook: &Handbook{ProductID: "gw"}}}, manualRefs: map[string]manualSection{"entry": {ID: "H1", Title: "排障", Text: "日志核对"}}}
-	for _, text := range []string{"请记录网络适配器名称。", "收集版本号后联系技术支持。"} {
+	for _, text := range []string{"请记录网络适配器名称。", "收集版本号后联系技术支持。", "收集版本号交给售后支持团队。", "核实 7.0.29 高可用部署的节点关系。", "调查签名兼容性，核对日志。", "查看 compatible_with_legacy 的值。"} {
 		item := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"H1"}, Text: text}
 		_, err := tools.manualAnswer(item)
 		require.NoError(t, err, text)
 		item.Text = strings.TrimSuffix(text, "。") + "，此版本已支持免认证登录。"
 		_, err = tools.manualAnswer(item)
 		require.ErrorIs(t, err, ErrUnverified)
+	}
+}
+
+func TestManualTermInsideReleaseClaimNeedsEvidence(t *testing.T) {
+	tools := turnTools{manualRefs: map[string]manualSection{"page": {ID: "H1", Title: "排障", Text: "核实节点。"}}}
+	for _, text := range []string{"7.0.29 已支持高可用部署。", "7.0.29 高可用部署可用。", "版本 7.0 已修复签名兼容性问题。", "7.0.29 支持该服务。", "This version is compatible with all clients."} {
+		_, err := tools.manualAnswer(codex.AnswerItem{EvidenceIDs: []string{"H1"}, Text: text})
+		require.ErrorIs(t, err, errManualRelease, text)
 	}
 }
 

@@ -9,6 +9,49 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestObserveRepeatedProductMentions(t *testing.T) {
+	products := []c.Product{{ID: "edge", Name: "边缘网关", Enabled: true}, {ID: "hub", Enabled: true}}
+	for _, text := range []string{
+		"EDGE 3.2 安装 EDGE-3.2-3.4-fix.zip",
+		"EDGE-3.2-3.4-fix.zip，现场边缘网关 3.2",
+	} {
+		site := c.Observe(products, text, "msg", 1)
+		require.Len(t, site, 1, text)
+		site.Annotate(products)
+		current, err := site.Resolve(c.Selection{ProductID: "edge"})
+		require.NoError(t, err)
+		require.Equal(t, "3.2", current.Version)
+		require.Equal(t, "confirmed", current.VersionStatus)
+	}
+
+	site := c.Observe(products, "EDGE 安装 EDGE-3.2-3.4-fix.zip，计划升级到 EDGE 3.4，HUB", "msg", 1)
+	require.Len(t, site, 3)
+	for _, id := range []string{"edge", "hub"} {
+		current, err := site.Resolve(c.Selection{ProductID: id})
+		require.NoError(t, err)
+		require.Empty(t, current.Version)
+		require.Equal(t, "msg", current.Source)
+	}
+	target, err := site.Resolve(c.Selection{ProductID: "edge", Role: "target"})
+	require.NoError(t, err)
+	require.Equal(t, "3.4", target.Version)
+
+	site = c.Observe(products, "EDGE 主机 3.2，EDGE 3.3，EDGE 备机 3.1，EDGE 补丁", "msg", 1)
+	require.Len(t, site, 3)
+	_, err = site.Resolve(c.Selection{ProductID: "edge", ObjectRef: "edge-1"})
+	require.ErrorIs(t, err, c.ErrSelection)
+	standby, err := site.Resolve(c.Selection{ProductID: "edge", ObjectRef: "edge-2"})
+	require.NoError(t, err)
+	require.Equal(t, "3.1", standby.Version)
+
+	site = c.Observe(products, "EDGE 主机 3.2，EDGE 备机版本不明", "msg", 1)
+	_, err = site.Resolve(c.Selection{ProductID: "edge"})
+	require.ErrorIs(t, err, c.ErrSelection)
+	standby, err = site.Resolve(c.Selection{ProductID: "edge", ObjectRef: "edge-2"})
+	require.NoError(t, err)
+	require.Empty(t, standby.Version)
+}
+
 func TestT53AnnotateKeepsVersionsSeparateAndClearsStaleIDs(t *testing.T) {
 	p := gateway()
 	require.NoError(t, c.Normalize(&p))

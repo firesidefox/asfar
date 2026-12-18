@@ -74,7 +74,7 @@ func (b Handbook) WithLibrary(files map[string]string) (*Handbook, error) {
 
 func (tools *turnTools) registerFiles(s *server.MCPServer, ro mcp.ToolOption) {
 	s.AddTool(mcp.NewTool("list_files", ro, mcp.WithDescription("列出知识目录内的文件和子目录。省略 path 表示根目录。"), mcp.WithString("path")), tools.call)
-	s.AddTool(mcp.NewTool("search_files", ro, mcp.WithDescription("全文搜索本产品知识库与技能文档。关键词可用 | 分隔，path 可限定文件或目录。命中行仅用于定位。"), mcp.WithString("query", mcp.Required()), mcp.WithString("path"), mcp.WithNumber("limit")), tools.call)
+	s.AddTool(mcp.NewTool("search_files", ro, mcp.WithDescription("搜索本产品知识库与技能文档。默认按字面匹配，用 | 分隔至多 10 个备选词。正则表达式必须加 re: 前缀，例如 re:入口.*参数。path 可限定文件或目录。命中行仅用于定位。"), mcp.WithString("query", mcp.Required()), mcp.WithString("path"), mcp.WithNumber("limit")), tools.call)
 	s.AddTool(mcp.NewTool("read_file", ro, mcp.WithDescription("按相对路径逐行读产品手册、AGENTS.md、.agents/skills 下的技能文本和资料入口.md。手册引用的文件未必已收录。路径不存在时请用 list_files 或 search_files 定位已收录的正文，勿反复猜路径。start 从 1 开始，最多 200 行。正文最上方标出本轮证据编号。"), mcp.WithString("path", mcp.Required()), mcp.WithNumber("start"), mcp.WithNumber("limit")), tools.call)
 }
 

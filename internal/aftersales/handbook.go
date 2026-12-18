@@ -138,9 +138,9 @@ func (tools *turnTools) readManual(q retrieval.Query, id, direction string) ([]m
 
 var fabricatedReceipt = regexp.MustCompile(`(?:已经|已|正在)(?:为您|帮您)?(?:通知|转交|提交|登记|转研|联系研发|安排研发)|〔|〕| · 提交 |@`)
 var certificateIssuer = regexp.MustCompile(`(?i)\bCA\b|签发|颁发机构`)
-var diagnosisLabel = regexp.MustCompile(`(?:排查|核查|检查|定位|分析)(?:协议|浏览器|客户端|版本)?兼容性问题|兼容性故障的排查入口`)
+var diagnosisLabel = regexp.MustCompile(`(?:排查|核查|检查|定位|分析|调查|核对)(?:协议|浏览器|客户端|版本|签名|算法)?兼容性(?:问题|原理|([，。；、\n])|$)|兼容性故障的排查入口|\bcompatible_with_[a-z0-9_]+\b`)
 
-var diagnosticTerms = strings.NewReplacer("兼容模式", "", "网络适配器", "", "联系技术支持", "")
+var diagnosticTerms = strings.NewReplacer("兼容模式", "", "网络适配器", "", "联系技术支持", "", "售后支持团队", "", "技术支持团队", "", "高可用部署", "", "高可用集群", "")
 
 var manualListPrefix = regexp.MustCompile(`^(?:[-*+]|[1-9][0-9]?[.)])[ \t]+`)
 var manualInline = regexp.MustCompile(`\x60([^\x60\n]+)\x60|\*\*([^*\n]+)\*\*`)
@@ -159,7 +159,7 @@ func manualSentence(text string) string {
 }
 
 func claimContent(text string) string {
-	return diagnosisLabel.ReplaceAllString(diagnosticTerms.Replace(inlineText(text)), "")
+	return diagnosisLabel.ReplaceAllString(diagnosticTerms.Replace(inlineText(text)), "$1")
 }
 
 // A browser setting is not a compatibility decision. In contrast a
@@ -197,6 +197,17 @@ var (
 	errManualRelease    = fmt.Errorf("%w: unverified release statement", ErrUnverified)
 )
 
+func restrictedManualHint(text string) string {
+	switch {
+	case fabricatedReceipt.MatchString(text):
+		return "去掉人员提及、@、自写的来源标记和操作回执。只给交接建议，不声称已执行。"
+	case manualURL.MatchString(text):
+		return "不要写完整网址。截图中的目标仅保留完整域名、端口与必要路径，不带协议头、查询串或凭据。资料链接只用已读原文中的标记。"
+	default:
+		return "去掉敏感值及其赋值示例。不要复述账号、口令、密钥或 IP 地址，改用节点角色指代。保留非敏感的完整域名、错误码、产品配置路径和只读核对方法。"
+	}
+}
+
 // Repair only a malformed draft, using the same turn's read-only results.
 // Never repeat an action, reuse the draft or let the second call use tools.
 func (tools *turnTools) needsManualRepair(p *modelInput, r codex.Result, err error) bool {
@@ -207,6 +218,7 @@ func (tools *turnTools) needsManualRepair(p *modelInput, r codex.Result, err err
 	}
 	repair := errors.Is(err, codex.ErrResult)
 	var reason error
+	var restrictedHint string
 	if len(tools.manualRefs) == 0 && !(tools.libraryReady && repair && !tools.called) {
 		return false
 	}
@@ -220,6 +232,9 @@ func (tools *turnTools) needsManualRepair(p *modelInput, r codex.Result, err err
 			}
 			if _, e := tools.manualAnswer(item); e != nil {
 				repair, reason = true, e
+				if e == errRestrictedManual {
+					restrictedHint = restrictedManualHint(item.Text)
+				}
 			} else if tools.libraryReady && !tools.manualNeedsFact(p.Message, "") && tools.manualNeedsFact(p.Message, item.Text) {
 				// A diagnosis may have introduced an unsolicited compatibility
 				// verdict. Keep explicit compatibility requests on the fact path.
@@ -235,9 +250,9 @@ func (tools *turnTools) needsManualRepair(p *modelInput, r codex.Result, err err
 		// rejected response, credentials or arbitrary error messages back.
 		switch reason {
 		case errRestrictedManual:
-			p.RepairHint = "去掉敏感值、账号、密钥、网址、人员提及和操作回执。只说明必要的现场核对方法，不复述示例凭据。"
+			p.RepairHint = restrictedHint
 		case errManualRelease:
-			p.RepairHint = "版本或兼容性表述未核实。保留已查明的现象、具体操作和验证方法，省略推测的支持范围及修复承诺。"
+			p.RepairHint = "版本或兼容性结论未核实。只有能从本轮依据逐字摘录完整原句时才能给出版本支持或修复结论，原句须单独成行，保留所有条件，不加前缀。否则只写已查明的机制、限制、配置步骤和验证方法。历史工单写编号、当时做法和观察结果，不能推断当前版本已修复。"
 		default:
 			p.RepairHint = "检查输出格式及引用。只用本轮正文的 H 编号，链接标记单独一行，正文不超过 3000 字。"
 		}

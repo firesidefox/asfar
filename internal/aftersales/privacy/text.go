@@ -50,7 +50,7 @@ func RepositoryText(s string) string {
 
 func HasPrivateAddress(s string) bool { return privateAddress.MatchString(s) }
 
-const noun = `密码(?:机(?:[ \t]*(?:SSL|TLS))?|策略|设备|安全|登录|算法|代填|找回|重置|审计|卡)|口令(?:登录|认证)|密钥(?:交换|协商|管理|长度|对|用法|不落地)`
+const noun = `密码(?:机(?:[ \t]*(?:SSL|TLS))?|策略|设备|安全|登录|算法|代填|找回|重置|审计|卡|认证|错误)|口令(?:登录|认证|错误|策略)|密钥(?:交换|协商|管理|长度|对|用法|不落地|文件)`
 
 var technicalTerm = regexp.MustCompile(noun)
 var diagnosticName = regexp.MustCompile(`\b(?:ERR_(?:SSL|CERT|HTTP2|CONNECTION)|SSL_ERROR|SEC_ERROR|NS_ERROR)(?:_[A-Z0-9]{1,16}){2,10}\b`)

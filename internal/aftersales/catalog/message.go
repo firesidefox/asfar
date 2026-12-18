@@ -59,7 +59,7 @@ func Observe(products []Product, text, src string, at int64) Observations {
 		names[i] = regexp.QuoteMeta(n)
 	}
 	tokens := regexp.MustCompile("(?i)"+strings.Join(names, "|")).FindAllStringIndex(text, -1)
-	var out Observations
+	var out, mentions Observations
 	for i, pos := range tokens {
 		a, b := pos[0], pos[1]
 		name := strings.ToLower(text[a:b])
@@ -103,10 +103,15 @@ func Observe(products []Product, text, src string, at int64) Observations {
 			found = true
 		}
 		if !found && id != "ca" {
-			out = append(out, Observation{ProductID: id, ObjectRef: id + "-1", Role: "current", Source: src, At: at})
+			if strings.HasPrefix(strings.TrimLeft(tail, " \t\r\n,，、:："), "备机") {
+				ref = id + "-2"
+			}
+			mentions = append(mentions, Observation{ProductID: id, ObjectRef: ref, Role: "current", Source: src, At: at})
 		}
 	}
-	return out
+	// A product name in a package filename is only a fallback. Merge bare
+	// mentions last so they cannot conflict with an explicit device version.
+	return out.Merge(mentions)
 }
 
 // Accept only an explicit edit of a single known product and role. Never

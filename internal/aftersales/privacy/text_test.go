@@ -59,7 +59,7 @@ func TestManualDistinguishesBrowserDiagnosticsFromLongOpaqueValues(t *testing.T)
 }
 
 func TestManualTerminologyInArticleTitlesAndAssignments(t *testing.T) {
-	for _, term := range []string{"密码代填", "密码找回", "密码重置", "密码审计", "密码卡", "密钥用法", "密钥不落地"} {
+	for _, term := range []string{"密码代填", "密码找回", "密码重置", "密码审计", "密码卡", "密钥用法", "密钥不落地", "密钥文件", "密码认证", "密码错误", "口令错误", "口令策略"} {
 		title := "产品" + term + "操作说明"
 		require.Equal(t, title, privacy.ManualText(title))
 		for _, tail := range []string{"=VerySecret", "的值是 VerySecret", " PIN: VerySecret", "VerySecret", "的密码：VerySecret"} {
