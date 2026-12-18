@@ -103,7 +103,8 @@
     </template>
   </t-drawer>
 
-  <t-dialog :visible="!!preview" :header="labels.screenshot" width="min(1000px, 95vw)" :footer="false" @close="closeImage">
+  <t-dialog :visible="!!preview" :header="labels.screenshot" width="min(1000px, 95vw)" :close-btn="false" :cancel-btn="false"
+    :confirm-btn="{ content: t('common.close'), theme: 'default' }" @confirm="closeImage" @close="closeImage">
     <t-loading v-if="imageLoading" />
     <t-alert v-if="imageError" theme="error" :message="imageError" />
     <img v-if="imageURL" class="preview-image" :src="imageURL" :alt="labels.screenshot" />
