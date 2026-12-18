@@ -1,0 +1,53 @@
+package aftersales_test
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
+)
+
+func TestInboxPasswordLoginMethodWithoutValues(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	var got string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var p struct{ Message string }
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		got = p.Message
+		return ask("product", "请确认产品。"), nil
+	})
+	s := open(t, c)
+	for i, tc := range []struct{ text, want string }{
+		{"用口令登录。", "用口令。"},
+		{"使用密码登录", "用口令。"},
+		{"只从内网访问另一台管理台，口令登录。", "只从内网访问另一台管理台，用口令。"},
+		{"不用 UKey； 密码登录.", "不用 UKey；用口令。"},
+		{"PaSsWoRd=Demo123,用密码登录。", types.RedactedMemoryPlaceholder + ",用口令。"},
+		{"口令：Demo123，密码登录。", types.RedactedMemoryPlaceholder + "，用口令。"},
+		{"口令登录=Demo123", ""},
+		{"用密码登录123。", ""},
+		{"用口令登录AaBb。", ""},
+		{"口令登录，密码=Demo123", ""},
+		{"密码是用口令登录。", ""},
+		{"PASSWORD=口令登录。", ""},
+		{"口令登录失败。", ""},
+		{"请问用口令登录？", ""},
+	} {
+		id := strconv.Itoa(i)
+		got = ""
+		receive(t, s, message(id, id, tc.text, int64(100+i)))
+		process(t, s)
+		deliver(t, s, "sent")
+		if tc.want == "" {
+			tc.want = privacy.Text(tc.text)
+			require.Contains(t, tc.want, types.RedactedMemoryPlaceholder)
+		}
+		require.Equal(t, tc.want, got, tc.text)
+	}
+}

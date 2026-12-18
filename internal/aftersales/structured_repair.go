@@ -47,9 +47,28 @@ func (tools *turnTools) recoveryCitations() []string {
 		}
 	}
 	queries := []string{tools.message, tools.question, strings.Join(tools.answers, " ")}
+	limit := maxRepairPassages
+	if first.product == "nsag" && first.role == "current" && managementAccess.MatchString(tools.question) {
+		// Use the existing fusion window to keep one relevant original
+		// alongside general access guidance. Never add an unranked hit.
+		limit = 20
+	}
 	var ids []string
-	for _, hit := range retrieval.NewPassageIndex(passages).Search(queries, maxRepairPassages) {
-		ids = append(ids, byRank[hit.ID])
+	opened := false
+	for _, hit := range retrieval.NewPassageIndex(passages).Search(queries, limit) {
+		id := byRank[hit.ID]
+		if len(ids) == maxRepairPassages {
+			if opened {
+				break
+			}
+			if tools.evidence[id].openedHit {
+				ids[len(ids)-1] = id
+				break
+			}
+			continue
+		}
+		ids = append(ids, id)
+		opened = opened || tools.evidence[id].openedHit
 	}
 	return ids
 }

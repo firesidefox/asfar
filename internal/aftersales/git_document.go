@@ -54,6 +54,7 @@ func (tools *turnTools) includePassage(ctx context.Context, q retrieval.Query, r
 		}
 		// compactGitHits keeps the first readable passage per document.
 		r.Evidence = append([]retrieval.Evidence{*row}, r.Evidence...)
+		r.Status = "ok"
 		tools.activity(stage, "matched")
 	})
 }

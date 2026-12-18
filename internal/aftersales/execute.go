@@ -191,7 +191,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if p.Previous != nil {
 		next.CaseID, next.Original = prior.CaseID, prior.Original
 		next.Facts = append(prior.Facts, m.Text)
-		if prior.Question != nil && len(next.Site) == 0 && versionAnswer.MatchString(strings.TrimSpace(m.Text)) && (len(prior.Site) == 1 || prior.PendingVersion != nil) && (prior.Question.Field == "version" || prior.Question.Field == "product_version") {
+		versionRequested := prior.ProbeRequest == accessVersionCheck || prior.Question != nil && (prior.Question.Field == "version" || prior.Question.Field == "product_version")
+		if versionRequested && len(next.Site) == 0 && versionAnswer.MatchString(strings.TrimSpace(m.Text)) && (len(prior.Site) == 1 || prior.PendingVersion != nil) {
 			var old catalog.Observation
 			if prior.PendingVersion != nil {
 				var err error
@@ -315,7 +316,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		} else if failure == "invalid_result" && len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
 			// A second malformed answer is still a failed turn. Only a fixed
 			// request for site details may survive, never a model decision.
-			if check := accessRequest(observations); check != "" {
+			if check := p.accessRequest(observations); check != "" {
 				next.ProbeRequest, next.AcceptedSeq = check, t.Seq
 				return output{Next: &next, Snapshot: s.cfg.Snapshot}, err
 			}
@@ -554,7 +555,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			next.ProbeRequest, next.AcceptedSeq = out.Body, t.Seq
 		}
 		if out.Body == "" {
-			access := accessRequest(observations)
+			access := p.accessRequest(observations)
 			wiring := wiringRequest(tools.question, m.Text, p.LastReply)
 			switch {
 			case commandFailure.MatchString(m.Text):
@@ -568,7 +569,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			default:
 				out.Body = "已找到相关文档，但还无法核实具体操作步骤。请说明当前所在页面或卡住的步骤。"
 			}
-			if siteChecks[out.Body] != nil && next.Question == nil && len(res.Escalations) == 0 && len(res.Images)+len(next.Pictures) == 0 {
+			if (siteChecks[out.Body] != nil || out.Body == accessVersionCheck) && next.Question == nil && len(res.Escalations) == 0 && len(res.Images)+len(next.Pictures) == 0 {
 				next.ProbeRequest, next.AcceptedSeq = out.Body, t.Seq
 			}
 		}

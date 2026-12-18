@@ -3,6 +3,7 @@ package aftersales
 import (
 	"context"
 	"errors"
+	"regexp"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
@@ -27,6 +28,11 @@ func (s *Service) sanitizeMessage(text string) string {
 	return privacy.Text(text)
 }
 
+// The credential filter treats 登录 immediately after 密码 or 口令 as a
+// possible value. Only normalize a standalone method or a complete final
+// clause. Every part of the message still goes through the usual filter.
+var passwordLoginMethod = regexp.MustCompile(`(^|[，,；;。])[ \t]*(?:使用|用)?(?:口令|密码)登录[。.]?[ \t]*$`)
+
 func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, error) {
 	b := s.cfg.Binding
 	if s.cfg.OnlyChatID != "" && m.ChatID != s.cfg.OnlyChatID {
@@ -40,6 +46,9 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 	}
 	if m.Command != "" && m.Command != "/new" && m.Command != "/clear" && m.Command != "/stop" {
 		return Receipt{}, ErrInput
+	}
+	if s.cfg.ComposeGuidance {
+		m.Text = passwordLoginMethod.ReplaceAllString(m.Text, "${1}用口令。")
 	}
 	m.Text = s.sanitizeMessage(m.Text)
 	m.QuotedText, m.QuotedImages = "", nil

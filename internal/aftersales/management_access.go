@@ -3,6 +3,8 @@ package aftersales
 import (
 	"regexp"
 	"strings"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 )
 
 const managementPage = `管理(?:台|端(?:页面)?|页面?|后台|面|入口|控制台)`
@@ -14,23 +16,76 @@ var (
 	accessPromise = regexp.MustCompile(`^(?:NSAG\s*)?(?:` + managementPage + `)?\s*(?:可以|能)(?:直接)?(?:发布|反代|反向代理|作为反向代理资源|[，。！])`)
 	accessMandate = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n]|UKey|证书)\s*(?:只能|必须)(?:改为|改用|采用|通过|使用|用|走)?\s*TCP\s*(?:反代|反向代理|透传)|` +
 		`(?:^|[，,。；;！？\n])\s*(?:请|建议)?(?:直接)?(?:将|把)?` + managementPage + `(?:直接)?(?:反代|发布|开放|暴露)(?:到|至|在|给)公网`)
-	accessMethod = regexp.MustCompile(`(?i)^(?:(?:管理员)?(?:是|用|使用)?\s*UKey\s*(?:登录)?|(?:用|使用)?(?:口令|密码))[。.]?$`)
-	keyOperation = regexp.MustCompile(`签名|选(?:择)?证书`)
+	accessMethod   = regexp.MustCompile(`(?i)^(?:(?:管理员)?(?:是|用|使用)?\s*UKey\s*(?:登录)?|(?:用|使用)?(?:口令|密码))[。.]?$`)
+	keyOperation   = regexp.MustCompile(`签名|选(?:择)?证书`)
+	keyTiming      = regexp.MustCompile(`打开页面前|进入登录页前`)
+	keyStage       = regexp.MustCompile(`(?i)^(?:是|在|到了|进入)?(?:登录页(?:面)?|打开页面前|进入登录页前|建连时|(?:TLS\s*)?握手时)(?:签名时)?(?:才|就|需要|要|会|弹出|用\s*UKey\s*){0,4}(?:签名|选(?:择)?证书|证书选择框|用\s*UKey)[。.]?$`)
+	scopeAnswer    = regexp.MustCompile(`^(?:只|是|从|在|仅|允许|给)*(?:外地|远程|异地|公网|内网|本地)(?:实施人员?|用户|临时|维护|运维|访问|接入|的|，|,| )*(?:本机|本台|这台|另一台|对端)的?` + managementPage + `[。.]?$`)
+	loginDenied    = regexp.MustCompile(`(?i)(?:不用|不使用|不是|没有|无需)\s*UKey`)
+	passwordMethod = regexp.MustCompile(`(?:^|[。，,；;\n\s])(?:管理员)?(?:使用|用)?(?:口令|密码)(?:登录)?(?:[。，,；;\n\s]|$)`)
+	accessRelease  = regexp.MustCompile(`^[vV]?\d+(?:\.\d+){3}$`)
 )
+
+const (
+	accessScopeCheck   = "请保留原有管理通道。需要从哪里访问，目标是本机还是另一台管理台？"
+	accessLoginCheck   = "请保留原有管理通道。管理员用 UKey 还是用口令？"
+	accessVersionCheck = "请保留原有管理通道。为核对接入方式，请补充这台 NSAG 当前安装的完整版本号。"
+)
+
+func accessScopeAnswer(s string) bool {
+	scope, method, ok := strings.Cut(strings.ReplaceAll(s, ",", "，"), "，")
+	return scopeAnswer.MatchString(s) || ok && scopeAnswer.MatchString(scope) && accessMethod.MatchString(strings.TrimSpace(method))
+}
+
+// Never infer the login stage from a question about alternatives.
+func reportedKeyStage(text string) bool {
+	for _, part := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；，,\n", r) }) {
+		if keyStage.MatchString(strings.TrimSpace(part)) {
+			return true
+		}
+	}
+	return false
+}
+
+func needsAccessVersion(site catalog.Observations) bool {
+	if len(site) != 1 {
+		return false
+	}
+	o := site[0]
+	return o.ProductID == "nsag" && o.ObjectRef == "nsag-1" && o.Source != "" && catalog.Role(o.Role) == "current" &&
+		o.Version == "" && o.VersionStatus != "conflict"
+}
+
+func accessPrompt(s string) bool {
+	switch s {
+	case accessCheck, keyCheck, accessScopeCheck, accessLoginCheck, accessVersionCheck:
+		return true
+	}
+	return false
+}
 
 // Only ask for missing facts. A description of the login stage is not
 // evidence that a specific proxy setup works at this site.
-func accessRequest(observations string) string {
+func (p *modelInput) accessRequest(observations string) string {
 	if !managementAccess.MatchString(observations) {
 		return ""
 	}
-	if strings.Contains(strings.ToLower(observations), "ukey") {
-		if !keyOperation.MatchString(observations) {
-			return keyCheck
-		}
-		return ""
+	scope := accessOrigin.MatchString(observations) && accessDestination.MatchString(observations)
+	key := strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(observations, "")), "ukey")
+	password := passwordMethod.MatchString(observations)
+	switch {
+	case key && !reportedKeyStage(observations):
+		return keyCheck
+	case !key && !password && !scope:
+		return accessCheck
+	case !scope:
+		return accessScopeCheck
+	case !key && !password:
+		return accessLoginCheck
+	case needsAccessVersion(p.Site):
+		return accessVersionCheck
 	}
-	return accessCheck
+	return ""
 }
 
 // Only a question in the delivered body may invite these short answers.
@@ -55,7 +110,7 @@ func accessFeedback(original, reply, answer string) bool {
 			}
 		}
 		if strings.Contains(sentence, "本机") && (strings.Contains(sentence, "另一台") || strings.Contains(sentence, "对端")) &&
-			accessOrigin.MatchString(answer) && accessDestination.MatchString(answer) {
+			accessScopeAnswer(answer) {
 			return true
 		}
 	}

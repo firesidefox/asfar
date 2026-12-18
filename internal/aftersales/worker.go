@@ -172,7 +172,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		}
 		next := out.Next
 		out = output{Body: "本轮未能完成排查，请稍后重试。"}
-		if failure == "invalid_model_result" && next != nil && (next.ProbeRequest == keyCheck || next.ProbeRequest == accessCheck) &&
+		if failure == "invalid_model_result" && next != nil && accessPrompt(next.ProbeRequest) &&
 			s.accepts(run, next.Snapshot) {
 			out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
 		}

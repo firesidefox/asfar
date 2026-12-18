@@ -1,0 +1,32 @@
+package aftersales
+
+import (
+	"regexp"
+	"strings"
+)
+
+// Using a token does not establish a TLS handshake. Network reachability
+// and proxy transport also do not establish administrator authentication.
+var (
+	managementInference = regexp.MustCompile(`(?i)UKey(?:证书)?(?:登录|认证)?[，,]?(?:就|即)?(?:一定|必然|肯定)?` +
+		`(?:是|等于|等同于|说明|代表|意味着)(?:已(?:经)?)?(?:启用|使用|采用)?(?:双向TLS|mTLS)|` +
+		`HTTPS(?:反代|反向代理)(?:默认|自动|就|会|直接|一定|可以|能|可){1,3}(?:透传|透明传递|转发)客户端证书|` +
+		`VPN(?:连通|连接成功|接通|已连接)(?:后)?[，,]?(?:就|即)?(?:等于|等同于|说明|代表|意味着)` +
+		`(?:已(?:经)?)?(?:通过|完成)?管理员(?:已(?:经)?)?(?:登录|认证)|` +
+		`(?:无需|无须|不必|不用)(?:再|单独|独立|再次)?(?:进行)?管理员(?:再|单独|独立|再次)?(?:登录|认证)`)
+	managementCaution  = regexp.MustCompile(`(?:不能|不要|不应|不可|并非|不代表|不意味着|不等于|避免|无法|是否|(?:若|如果|请)(?:经|已|先)?实测|请确认)[^，,。！？；;\n]{0,16}$`)
+	managementRebuttal = regexp.MustCompile(`^(?:[吗么]?[？?]|[”」"]?(?:这(?:一|种)?说法)?(?:并)?(?:不成立|不准确|有误|是错误的|没有依据))`)
+)
+
+func unverifiedManagementClaim(text string) bool {
+	plain := strings.ReplaceAll(text, " ", "")
+	for _, loc := range managementInference.FindAllStringIndex(plain, -1) {
+		// Limit a qualification to the claim it introduces. A warning
+		// earlier in the answer must not excuse a later assertion.
+		if managementCaution.MatchString(plain[:loc[0]]) || managementRebuttal.MatchString(plain[loc[1]:]) {
+			continue
+		}
+		return true
+	}
+	return false
+}

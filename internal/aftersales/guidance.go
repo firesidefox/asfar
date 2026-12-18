@@ -254,7 +254,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	case "build_inference":
 		p.RepairHint = "选段含相邻版本反例或源码分支的交付限制。省略自动校验和报错预测，只写进场前要逐台核对的字段和停止条件。"
 	case "management_access":
-		p.RepairHint = "先说明访问范围与受控运维路径，不先承诺能发布。已有条件沿用，不要求公开管理面。管理员认证仍须独立验证。UKey 先确认登录页签名还是握手选证书，不能据此限定唯一代理方案。"
+		p.RepairHint = "先说明访问范围与受控运维路径，不先承诺能发布。已有条件沿用，不要求公开管理面。VPN 连通后仍须独立验证管理员登录。区分登录页签名和握手选证书，不从 UKey 推断双向 TLS，不承诺 HTTPS 反代自动透传客户端证书，不限定唯一代理方案。"
 	case "mode_mismatch":
 		p.RepairHint = "只回答用户指定的热备模式。剔除通用接口表中属于自负载的职责。分别核对承载端和待命端的角色，不能把版本一致写成主备角色一致。逐项说明管理、业务和心跳接口的准备与验收。按原文用途区分浮动地址，不合并名称相近的字段。"
 	case "port_inference":
@@ -511,7 +511,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 
 	first := tools.evidence[item.EvidenceIDs[0]]
 	if first.product == "nsag" && managementAccess.MatchString(inputs) &&
-		(accessPromise.MatchString(plain) || accessMandate.MatchString(plain)) {
+		(accessPromise.MatchString(plain) || accessMandate.MatchString(plain) || unverifiedManagementClaim(plain)) {
 		return "", "management_access"
 	}
 	if first.product == "nsag" && strings.Contains(tools.question, "热备") &&

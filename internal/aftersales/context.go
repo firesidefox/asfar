@@ -277,7 +277,6 @@ var (
 	explicitBasis     = regexp.MustCompile(`[，,；;]\s*以(?:主机|备机|主节点|备节点)(?:的?配置)?为准[。.]?$`)
 	accessOrigin      = regexp.MustCompile(`外地|远程|异地|公网|内网|本地`)
 	accessDestination = regexp.MustCompile(`(?:本机|本台|这台|另一台|对端)(?:的)?` + managementPage)
-	keyStage          = regexp.MustCompile(`(?i)^(?:是|在|到了|进入)?(?:登录页(?:面)?|打开页面前|建连时|握手时)[^。？！?！\n]{0,16}(?:签名|选(?:择)?证书|用\s*UKey)[。.]?$`)
 )
 
 // Only these specific host questions can accept a short site description.
@@ -286,9 +285,11 @@ var siteChecks = map[string]func(string) bool{
 	wiringCheck:      siteLoad.MatchString,
 	wiringBasisCheck: siteBasis.MatchString,
 	accessCheck: func(s string) bool {
-		return accessMethod.MatchString(s) || accessOrigin.MatchString(s) && accessDestination.MatchString(s)
+		return accessMethod.MatchString(s) || accessScopeAnswer(s)
 	},
-	keyCheck: keyStage.MatchString,
+	accessScopeCheck: accessScopeAnswer,
+	accessLoginCheck: accessMethod.MatchString,
+	keyCheck:         keyStage.MatchString,
 }
 
 func deploymentLoad(original, answer string) bool {
@@ -327,6 +328,26 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		!prev.recentReply(m) ||
 		newTopic.MatchString(m.Text) || releaseUpdate.MatchString(m.Text) || p.differentProduct(prev.Site, p.Site, m.Text) {
 		return nil
+	}
+	if prev.ProbeRequest == accessVersionCheck {
+		text := strings.TrimSpace(m.Text)
+		if len(m.Images)+len(m.QuotedImages) != 0 || !needsAccessVersion(prev.Site) || !managementAccess.MatchString(prev.Original) {
+			return nil
+		}
+		if len(p.Site) == 1 {
+			o, parts := p.Site[0], namedVersionAnswer.FindStringSubmatch(text)
+			if parts == nil || p.exactProduct(parts[1]) != "nsag" || parts[2] != o.Version || o.Source != p.MessageRef ||
+				o.At != m.CreatedAt || o.ObjectRef != prev.Site[0].ObjectRef || o.ProductID != "nsag" || catalog.Role(o.Role) != "current" {
+				return nil
+			}
+			text = o.Version
+		} else if len(p.Site) != 0 {
+			return nil
+		}
+		if !accessRelease.MatchString(text) {
+			return nil
+		}
+		return &previousCase{Original: prev.Original, Facts: prev.Facts}
 	}
 	for _, o := range p.Site {
 		if o.Version != "" {

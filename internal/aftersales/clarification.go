@@ -57,6 +57,10 @@ func (p *modelInput) knownCurrentVersion(question, observations string) bool {
 func (p *modelInput) checkedClarification(item codex.AnswerItem, observations string) (codex.AnswerItem, string) {
 	q := inlineText(item.Question)
 	actions := clarificationProgress.ReplaceAllString(q, " ")
+	stageQuestion := managementAccess.MatchString(observations) && strings.Contains(strings.ToLower(q), "ukey") && keyOperation.MatchString(q)
+	if stageQuestion {
+		actions = keyTiming.ReplaceAllString(actions, " ")
+	}
 	version := item.Field == "version" || item.Field == "product_version"
 	known := (version || strings.Contains(q, "版本")) && p.knownCurrentVersion(q, observations)
 	reason := ""
@@ -64,7 +68,7 @@ func (p *modelInput) checkedClarification(item codex.AnswerItem, observations st
 	case clarificationMenu.MatchString(actions) || clarificationChange.MatchString(actions) ||
 		clarificationCommand.MatchString(item.Question) || clarificationCommand.MatchString(q):
 		reason = "instruction"
-	case !requestImage.MatchString(q) && (known || !deviceLabel.MatchString(q) && loginQuestion.MatchString(q) && loginGiven.MatchString(observations)):
+	case !requestImage.MatchString(q) && (known || stageQuestion && reportedKeyStage(observations) || !deviceLabel.MatchString(q) && loginQuestion.MatchString(q) && loginGiven.MatchString(observations)):
 		reason = "already_given"
 	default:
 		return item, ""
@@ -73,7 +77,9 @@ func (p *modelInput) checkedClarification(item codex.AnswerItem, observations st
 	// Replace the whole draft, including choices. Do not turn a standalone
 	// display label into a pending version slot for the next unrelated case.
 	safe := codex.AnswerItem{Kind: "clarify", Field: "affected_object", Question: "请补充当前现象的原始提示或脱敏截图。"}
-	if p.Previous == nil && displayReply.MatchString(strings.TrimSpace(p.Message)) {
+	if stageQuestion && p.accessRequest(observations) == accessVersionCheck {
+		safe.Field, safe.Question = "version", accessVersionCheck
+	} else if p.Previous == nil && displayReply.MatchString(strings.TrimSpace(p.Message)) {
 		safe.Question = "请说明想确认的功能或当前遇到的具体问题。"
 	} else if version && !known {
 		safe.Field, safe.Question = "version", "请补充设备当前安装的完整版本号。"

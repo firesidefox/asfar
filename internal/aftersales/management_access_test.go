@@ -7,10 +7,75 @@ import (
 	"time"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestManagementAccessFailureRetainsOnlyRequestedFacts(t *testing.T) {
+	const first = "NSAG 管理页面反代。异地临时维护本机管理台，用 UKey 登录，怎么接入？"
+	const stage = "登录页才用 UKey。"
+	const route = "远程运维优先受控管理通道，限定来源的内网访问再评估反代。"
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	c.Timeout = time.Minute
+	c.Products = []catalog.Product{{Code: "NSAG", Name: "网关", Enabled: true, Resources: []catalog.Resource{{Kind: "document", Ref: "docs", Purpose: "answer", Scope: catalog.Scope{All: true}}}}}
+	c.Groups = map[string][]string{"room": {"nsag"}}
+	all := retrieval.Scope{All: true}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []retrieval.Binding{{KBID: "docs", Scope: all, Items: []retrieval.Item{{
+		ID: "a", Title: "管理面", Content: route, Original: route, DocumentID: "d", GitPath: "ops.md", Revision: "1", Approved: true, Scope: all,
+	}}}}}})
+	require.NoError(t, err)
+	var repairs int
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			repairs++
+			require.Nil(t, in.MCP)
+			require.Contains(t, in.Prompt, route)
+			return codex.Result{}, codex.ErrResult
+		}
+		var p struct {
+			Message      string
+			Observations catalog.Observations
+			Ref          string `json:"message_ref"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		require.Empty(t, in.ThreadID)
+		require.Contains(t, in.Prompt, first)
+		require.Len(t, p.Observations, 1)
+		if p.Message == "7.0.29.2" {
+			require.Contains(t, in.Prompt, stage)
+			o := p.Observations[0]
+			require.Equal(t, p.Ref, o.Source)
+			require.Equal(t, "nsag-1", o.ObjectRef)
+			require.Equal(t, "7.0.29.2", o.Version)
+			return ask("purpose", "请确认维护时段。"), nil
+		}
+		require.Empty(t, p.Observations[0].Version)
+		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": first})
+		require.Contains(t, raw, route)
+		return codex.Result{}, codex.ErrResult
+	})
+	s := open(t, c)
+	for i, tc := range []struct{ id, text, want string }{{"first", first, "选证书"}, {"stage", stage, "完整版本号"}, {"release", "7.0.29.2", "维护时段"}} {
+		receive(t, s, message(tc.id, "m", tc.text, int64(1001+i)))
+		taken, err := s.Process(t.Context())
+		require.True(t, taken)
+		if i < 2 {
+			require.ErrorIs(t, err, codex.ErrResult)
+		} else {
+			require.NoError(t, err)
+		}
+		d := deliver(t, s, "sent")
+		require.Contains(t, d.Text, tc.want)
+		require.False(t, d.Composed)
+		require.Empty(t, d.AtUserIDs)
+	}
+	require.Equal(t, 2, repairs)
+}
 
 func TestManagementAccessRepairAndFeedback(t *testing.T) {
 	const original = "接着问 NSAG 管理页面反代。外地临时维护本机管理台，用 UKey 登录，应该优先用什么接入方式？"
