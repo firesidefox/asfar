@@ -88,6 +88,9 @@ func TestLibraryResolvesUniqueDocumentTitleOnlyWithCitedGrant(t *testing.T) {
 		count                      int
 	}{
 		{ref, "H1", "其他", 1},
+		{"有原始数据，请按《导出指南》操作。", "H1", "其他", 1},
+		{"资料清单\n- 《导出指南》", "H1", "其他", 1},
+		{"不要参考《导出指南》。", "H1", "其他", 0},
 		{ref + "\n[[L1]]", "H1", "其他", 1},
 		{ref, "H1", "导出指南", 0},
 		{ref, "H2", "其他", 0},
@@ -100,6 +103,15 @@ func TestLibraryResolvesUniqueDocumentTitleOnlyWithCitedGrant(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.count, strings.Count(got, url), tc)
 	}
+}
+
+func TestLibraryDocumentListRequiresEachCitedGrant(t *testing.T) {
+	book := Handbook{linkTitles: []string{"定位指南", "采集指南", "其他"}}
+	text := "可参考的图文：《定位指南》，先查状态；《采集指南》，按需采集。\n- 《其他》\n- 《定位指南》"
+	got := book.completeReference(text, []string{"定位 [[L1]]", "采集 [[L2]]"})
+	require.Equal(t, text+"\n《定位指南》 [[L1]]\n《采集指南》 [[L2]]", got)
+	require.Equal(t, got, book.completeReference(got, []string{"[[L3]]"}))
+	require.Equal(t, text, book.completeReference(text, nil))
 }
 
 func TestLibraryFormattingPreservesLinkAndReleaseChecks(t *testing.T) {

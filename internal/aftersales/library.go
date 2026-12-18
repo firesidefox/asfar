@@ -25,7 +25,7 @@ var resourceTag = regexp.MustCompile(`\[\[L([1-9][0-9]*)\]\]`)
 var formattedTag = regexp.MustCompile(`\x60(\[\[L[1-9][0-9]*\]\])\x60|\*\*(\[\[L[1-9][0-9]*\]\])\*\*`)
 var manualURL = regexp.MustCompile(`(?i)https?://[^\s，。；、<>"'\]\)）]+`)
 var fileLineNumber = regexp.MustCompile(`(?m)^[0-9]+ `)
-var documentReference = regexp.MustCompile(`(?m)^[ \t]*(?:入口文档|参考资料|资料入口|操作文档|参阅|详见)[ \t]*[：:]?[ \t]*《([^《》\r\n]+)》`)
+var documentReference = regexp.MustCompile(`(?m)(?:^|[。；，、])[ \t]*(?:[-*+] |\d+[.)] )?(?:(?:入口文档|资料入口|操作文档|对照资料|(?:可)?参考(?:资料|的图文)?|参阅|详见|请按|可对照)[ \t]*[：:]?[ \t]*)?《([^《》\r\n]+)》`)
 
 // WithLibrary takes a verified Git snapshot from the offline replay caller.
 // The model only ever sees redacted text. Only explicitly provisioned URLs
@@ -190,24 +190,28 @@ func documentHeading(lib *retrieval.Library, name string) string {
 	return title
 }
 
-// Recover an omitted marker only for a single, explicit document reference.
+// Recover omitted markers for explicit references and reading lists.
 // A title cannot grant a URL. The cited read_file span must contain the marker
 // and renderResources still validates it before expanding the destination.
 func (b *Handbook) completeReference(text string, evidence []string) string {
-	if len(evidence) == 0 || strings.Contains(text, "[[L") || strings.Count(text, "《") != 1 {
+	if len(evidence) == 0 || strings.Contains(text, "[[L") || !strings.Contains(text, "《") {
 		return text
 	}
-	match := documentReference.FindStringSubmatch(inlineText(text))
-	if match == nil {
-		return text
+	var links []string
+	for _, match := range documentReference.FindAllStringSubmatch(inlineText(text), -1) {
+		title := match[1]
+		i := slices.Index(b.linkTitles, title)
+		if i < 0 || slices.Contains(b.linkTitles[i+1:], title) {
+			continue
+		}
+		tag := fmt.Sprintf("[[L%d]]", i+1)
+		line := "《" + title + "》 " + tag
+		if !slices.Contains(links, line) && slices.ContainsFunc(evidence, func(span string) bool { return strings.Contains(span, tag) }) {
+			links = append(links, line)
+		}
 	}
-	i := slices.Index(b.linkTitles, match[1])
-	if i < 0 || slices.Contains(b.linkTitles[i+1:], match[1]) {
-		return text
-	}
-	tag := fmt.Sprintf("[[L%d]]", i+1)
-	if slices.ContainsFunc(evidence, func(span string) bool { return strings.Contains(span, tag) }) {
-		return text + "\n" + tag
+	if len(links) > 0 && len(links) <= 5 {
+		return text + "\n" + strings.Join(links, "\n")
 	}
 	return text
 }
