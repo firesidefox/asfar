@@ -184,10 +184,10 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	}
 	body, reason := tools.publishedGuidance(item)
 	if body != "" {
-		tools.activity("guidance", "accepted")
+		tools.citations("guidance", "accepted", time.Time{}, item.EvidenceIDs)
 		return body
 	}
-	tools.activity("guidance", reason)
+	tools.citations("guidance", reason, time.Time{}, item.EvidenceIDs)
 	if req.Repair {
 		return ""
 	}
@@ -236,7 +236,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if body != "" {
 		reason = "accepted"
 	}
-	tools.service.observe(tools.turn, start, Diagnostic{Stage: "repair", Outcome: reason})
+	tools.citations("repair", reason, start, res.AnswerItems[0].EvidenceIDs)
 	return body
 }
 

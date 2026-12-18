@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,15 +117,38 @@ func retrievalOutcome(r retrieval.Result, omitted int) string {
 	}
 }
 
+// Use the same digest before and after a turn-local handle is issued. This
+// identifies a published passage, not a claim about the text it supports.
+func sourceHash(e retrieval.Evidence) string {
+	ref := sha256.Sum256([]byte(e.DocumentID + "\x00" + e.ID))
+	return fmt.Sprintf("%x", ref[:8])
+}
+
 func (tools *turnTools) documentsRead(stage, status string, start time.Time, items []retrieval.Evidence, leads, omitted int) {
 	if tools.service.cfg.Observe == nil {
 		return
 	}
 	d := Diagnostic{Stage: stage, Outcome: status, Evidence: len(items), Leads: leads, Omitted: omitted}
 	for _, e := range items[:min(len(items), 12)] {
-		// Hash the stable source and passage identity before issuing turn-local IDs.
-		ref := sha256.Sum256([]byte(e.DocumentID + "\x00" + e.ID))
-		d.Sources = append(d.Sources, fmt.Sprintf("%x", ref[:8]))
+		d.Sources = append(d.Sources, sourceHash(e))
+	}
+	tools.service.observe(tools.turn, start, d)
+}
+
+// Only report grants already checked by composePublished. Never hash or
+// log an unknown ID supplied by the model.
+func (tools *turnTools) citations(stage, status string, start time.Time, ids []string) {
+	if tools.service.cfg.Observe == nil {
+		return
+	}
+	d := Diagnostic{Stage: stage, Outcome: status}
+	for _, id := range ids {
+		if ref := tools.evidence[id].sourceHash; ref != "" && !slices.Contains(d.Sources, ref) {
+			d.Sources = append(d.Sources, ref)
+			if len(d.Sources) == 12 {
+				break
+			}
+		}
 	}
 	tools.service.observe(tools.turn, start, d)
 }

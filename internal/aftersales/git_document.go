@@ -90,13 +90,14 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 			tools.evidenceRefs[key] = id
 		}
 	}
+	ref := sourceHash(*e)
 	e.ID = tools.evidenceRefs[key]
 	e.Excerpt = privacy.Text(e.Excerpt)
 	e.Title = privacy.Text(e.Title)
 	if e.Readable && e.DocumentID != "" {
 		tools.allowDocument(q, e.DocumentID)
 	}
-	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef}
+	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef, sourceHash: ref}
 }
 
 func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, id string, start int) (*mcp.CallToolResult, error) {

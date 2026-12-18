@@ -53,6 +53,7 @@ type citation struct {
 	product      string
 	item         retrieval.Evidence
 	role, object string
+	sourceHash   string
 }
 
 func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func(), error) {

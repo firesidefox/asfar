@@ -390,6 +390,15 @@ func TestPublishedGuidanceRecomposesSplitStepsOnce(t *testing.T) {
 func TestPublishedGuidanceRepairKeepsOnlyUsedRecoveryEvidence(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance = true
+	var draft, revised []string
+	c.Observe = func(d a.Diagnostic) {
+		switch d.Stage {
+		case "guidance":
+			draft = d.Sources
+		case "repair":
+			revised = d.Sources
+		}
+	}
 	all := retrieval.Scope{All: true}
 	var err error
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
@@ -433,6 +442,9 @@ func TestPublishedGuidanceRepairKeepsOnlyUsedRecoveryEvidence(t *testing.T) {
 	require.Contains(t, d.Text, "恢复记录的原值")
 	require.Contains(t, d.Text, "〔nsag · 配置验证〕")
 	require.NotContains(t, d.Text, "日志说明")
+	require.Len(t, draft, 2)
+	require.Equal(t, draft[1:], revised)
+	require.NotContains(t, revised, recoveryID)
 }
 
 func TestComposedGuidanceCannotMixReleaseRoles(t *testing.T) {

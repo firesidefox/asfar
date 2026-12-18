@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
@@ -14,6 +15,20 @@ import (
 
 func TestPublishedDocumentAndLinkedEvidenceInOneTurn(t *testing.T) {
 	c := setup(t)
+	var read [][]string
+	var cited []string
+	c.Observe = func(d a.Diagnostic) {
+		switch d.Stage {
+		case "read_document":
+			if d.Outcome == "ok" {
+				read = append(read, d.Sources)
+			}
+		case "guidance":
+			if d.Outcome == "accepted" {
+				cited = d.Sources
+			}
+		}
+	}
 	c.ComposeGuidance = true
 	c.Products = pair(t)
 	all := catalog.Scope{All: true}
@@ -102,6 +117,11 @@ func TestPublishedDocumentAndLinkedEvidenceInOneTurn(t *testing.T) {
 	msg := deliver(t, s, "sent")
 	require.True(t, msg.Composed)
 	require.True(t, strings.HasSuffix(msg.Text, "〔nsag · console.md、trp.md〕"), msg.Text)
+	require.Len(t, read, 3)
+	require.Equal(t, []string{read[0][1], read[2][0]}, cited, "trace only the two cited passages, not every page read")
+	for _, ref := range cited {
+		require.Regexp(t, "^[0-9a-f]{16}$", ref)
+	}
 	receive(t, s, message("next", "other", "NSAG 7.0.29.2 后续", 200))
 	process(t, s)
 	deliver(t, s, "sent")
