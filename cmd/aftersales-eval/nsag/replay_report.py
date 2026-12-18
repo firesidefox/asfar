@@ -14,6 +14,20 @@ from replay import SUITES, SUPPLEMENTAL
 KEYS = ("suite", "case_id", "turn_id", "turn_index", "input_fingerprint")
 FIELDS = {*KEYS, "snapshot", "simulated_reply", "composed", "execution_failed", "trace"}
 MISSING = {"delivery": "missing", "output": "missing"}
+# Never copy an unrecognized event or free-form model error into the report.
+REJECTIONS = frozenset("""
+    format private_or_invalid restricted_markup reserved unverified_claim unsupported_value
+    management_access mode_mismatch passage_not_used missing_argument unsupported_block
+    listener_inference port_inference menu_order unsafe_operation target_mismatch probe_change
+    probe_neighbor probe_protocol probe_inference response_body_inference handshake_inference
+""".split())
+VALIDATION = {
+    "guidance": REJECTIONS,
+    "repair": REJECTIONS | {"invalid_result", "invalid_citations", "runtime_error", "timeout", "canceled"},
+    "claim_check": {"ha_term", "intended_use", "availability", "support", "question",
+                    "compatibility", "login", "version", "release"},
+    "operation_check": {"service_state", "destructive", "force", "bypass", "command"},
+}
 
 
 def selection(suites, ids):
@@ -56,6 +70,23 @@ def citation_counts(events, accepted_by):
     return counts
 
 
+def fallback_evidence(events):
+    # Navigation leads, an unavailable read or the absence of a digest
+    # do not prove that a passage was read or that knowledge is missing.
+    stage = "unconfirmed"
+    for event in events:
+        if event["stage"] == "guidance" and event["outcome"] == "fallback":
+            break
+        size = event.get("evidence", 0)
+        if not event.get("sources") and not (type(size) is int and size > 0):
+            continue
+        if event["stage"] == "read_document" and event["outcome"] == "ok":
+            return "after_read"
+        if event["stage"] == "retrieval" and event["outcome"] in ("ok", "partial"):
+            stage = "after_search"
+    return stage
+
+
 def outcome(row):
     events = row["trace"]
     if not isinstance(events, list) or any(not isinstance(e, dict) or
@@ -89,6 +120,11 @@ def outcome(row):
             result.update(output="composed", accepted_by=accepted[0])
     else:
         result["output"] = "fallback" if fallback else action
+    if result["output"] == "fallback":
+        result["fallback_evidence"] = fallback_evidence(events)
+    checks = [f"{k}/{v}" for k, v in stages if v in VALIDATION.get(k, ())]
+    if checks:
+        result["validation"] = checks
     citations = citation_counts(events, result.get("accepted_by"))
     if citations:
         result["citations"] = citations
@@ -126,6 +162,8 @@ def read_run(path, refs, number):
         c["total"] += 1
         c["sent"] += status["delivery"] == "sent"
         c[status["output"]] += 1
+        if "fallback_evidence" in status:
+            c["fallback_" + status["fallback_evidence"]] += 1
         if status["delivery"] == "failed" and status["output"] != "failed":
             c["failed"] += 1
     evidence = dict(run=number, file_sha256=sha256(raw).hexdigest(),

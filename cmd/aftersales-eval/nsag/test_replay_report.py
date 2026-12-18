@@ -49,6 +49,45 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(result["accepted_by"], "version_check")
         self.assertEqual(result["citations"]["in_search"], 1)
 
+    def test_failed_checks_distinguish_read_search_and_unconfirmed_without_leaking_details(self):
+        rows = [self.row(i, "fallback") for i in range(3)] + [self.row(3, "repaired")]
+        rows[0]["trace"][:0] = [
+            dict(stage="retrieval", outcome="ok", evidence=4),
+            dict(stage="read_document", outcome="ok", evidence=19),
+            dict(stage="read_document", outcome="ok", sources=["c"*16]),
+            dict(stage="claim_check", outcome="support"),
+            dict(stage="guidance", outcome="unverified_claim"),
+            dict(stage="operation_check", outcome="service_state"),
+            dict(stage="repair", outcome="unsafe_operation"),
+        ]
+        rows[1]["trace"][:0] = [
+            dict(stage="retrieval", outcome="partial", sources=["a"*16]),
+            dict(stage="read_document", outcome="unavailable"),
+            dict(stage="guidance", outcome="private-draft"),
+            dict(stage="operation_check", outcome="private-command"),
+        ]
+        rows[2]["trace"][:0] = [
+            dict(stage="retrieval", outcome="leads_only", leads=1),
+            dict(stage="read_document", outcome="ok", evidence=0),
+        ]
+        rows[3]["trace"][:0] = [
+            dict(stage="read_document", outcome="ok", evidence=1),
+            dict(stage="guidance", outcome="missing_argument"),
+        ]
+        report = audit.report(self.refs, [self.write(rows)])
+        counts = report["runs"][0]["counts"]["synthetic-regression"]
+        self.assertEqual(counts["fallback"], 3)
+        for key in ["fallback_after_read", "fallback_after_search", "fallback_unconfirmed"]:
+            self.assertEqual(counts[key], 1)
+        states = [t["runs"][0] for t in report["turns"]]
+        self.assertEqual(states[0]["validation"], ["claim_check/support", "guidance/unverified_claim",
+                                                 "operation_check/service_state", "repair/unsafe_operation"])
+        self.assertNotIn("validation", states[1])
+        self.assertEqual(states[3]["validation"], ["guidance/missing_argument"])
+        self.assertEqual(states[3]["accepted_by"], "repair")
+        self.assertNotIn("private-", json.dumps(report))
+        self.assertNotIn("c"*16, json.dumps(report))
+
     def test_only_current_accepted_guidance_is_composed_even_if_all_replies_were_sent(self):
         path = self.write([self.row(i, k) for i, k in enumerate(["composed", "fallback", "reused", "timeout"])])
         report = audit.report(self.refs, [path])

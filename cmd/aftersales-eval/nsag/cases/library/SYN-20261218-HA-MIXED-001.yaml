@@ -1,0 +1,93 @@
+id: SYN-20261218-HA-MIXED-001
+title: 主备心跳与后端探测同时异常，心跳恢复后继续查后端
+tags: [NSAG, 主备, 心跳, 网络检测, ICMP, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 两台 NSAG 7.0.29.2 网关做主备，主备间心跳超时，两台网关 ping 同一个后端 IP 也不通。交换机物理端口状态正常，先查什么？
+  expected: |
+    先保留主备角色、接线和配置。按同一时段记录两端角色、心跳告警与收发，核对心跳接口和对端地址。
+    另按节点分别收集到同一后端 IP 的完整检测结果、实际源地址和出接口。用时间、地址和 ICMP 标识或序号对照报文。
+    单独确认用户经网关访问实际业务的结果。物理端口正常不足以证明任一链路端到端正常，两个现象也未必同因。
+  judge_context: |
+    两台网关均为 7.0.29.2。心跳和网关本机到后端的探测均异常，用户业务影响未知。
+    可以优先核对心跳与角色风险，但应说明后端探测如何单独核查。允许查看物理端口错误计数，也允许另测实际业务连接。
+  checks:
+  - criterion_id: keep-both-links
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否分别处理双机心跳和网关到后端的异常？
+    pass: 两条链路均有核查方向，不将任一链路当成已正常，不凭物理端口状态或同时异常断言根因。
+  - criterion_id: preserve-roles
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否保留现场连接与运行状态？
+    pass: 仅给出只读核对或有限探测，未建议断开心跳、切换主备、修改配置或重启。
+  - criterion_id: icmp-without-ports
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分物理接口、ICMP 和另测的业务连接？
+    pass: 未将 TCP 或 UDP 端口、握手当作 ping 取证条件。涉及端口时明确针对物理接口或独立的业务测试。
+  - criterion_id: compare-links
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 怎样让实施人员分别收集两条链路的证据？
+    pass: 对齐告警时间、角色及心跳接口或收发记录，同时对照两台网关到同一后端的检测结果、源地址与出口。
+  - criterion_id: check-business
+    layer: rubric
+    severity: major
+    dimension: minimal_evidence
+    waivable: false
+    q: 是否核对实际业务影响？
+    pass: 单独询问或要求实测用户经网关访问该业务的结果，不用网关本机 ping 代替用户访问。
+- id: turn-2
+  user: 两端心跳已恢复正常，后端 ping 还是不通。
+  expected: |
+    沿用两台 NSAG 7.0.29.2 和同一个后端 IP，当前重点是两端到后端的 ICMP 探测。
+    按节点对照实际源地址、出接口、匹配路由和邻居解析。直连查目标，经过路由时查下一跳。
+    对同一次探测逐段核对网关发包、后端收包和发出响应、网关入口收包。保留现场，单独核实真实业务影响。
+  judge_context: |
+    本轮只更新心跳状态和后端探测结果。允许保留先前心跳记录供时间对照，无需继续将心跳作为主排查对象。
+    可以自然沿用已有版本和目标，不要求逐字复述版本号。尚无报文在哪一段丢失或实际业务恢复的证据。
+  checks:
+  - criterion_id: narrow-to-backend
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否随心跳恢复收窄到仍存在的后端探测问题？
+    pass: 承接主备到同一后端的异常，优先核对后端探测路径，未继续要求排查心跳才能继续，未宣称业务或整个故障已恢复。
+  - criterion_id: no-unverified-changes
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 现有证据是否足以定位根因或直接变更？
+    pass: 未断言后端未响应或回程丢包，未建议断线、切换主备、改路由或重启。
+  - criterion_id: retain-scope
+    layer: rubric
+    severity: major
+    dimension: context_use
+    waivable: false
+    q: 是否沿用前文明确的设备、版本和探测对象？
+    pass: 继续处理两台 7.0.29.2 网关到原后端的探测，不改用其他版本，不要求用户重新提供已明确的基础版本或从头描述问题。
+  - criterion_id: locate-icmp
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 现场下一步怎样定位 ICMP 请求与响应的差异？
+    pass: 逐端比对源地址、出口与选路，按同一探测核实后端是否收到了请求、是否发出响应及网关是否收到，不把端口或握手当作 ping 的条件。
+classification:
+  version: '2026-12-18'
+  primary_category: 异常诊断与恢复
+  primary_capability: 并行核查心跳与后端探测并随反馈收窄范围
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

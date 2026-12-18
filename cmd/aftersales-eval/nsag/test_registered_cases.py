@@ -19,8 +19,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("9 题，21 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 264 题，351 轮，28 张图片", self.command())
+        self.assertIn("10 题，23 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 265 题，353 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -47,12 +47,34 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3, 2, 2, 2, 2, 2, 3])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3, 2, 2, 2, 2, 2, 3, 2])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
         self.assertEqual(next(registry.eval_cases.iter_turns([original]))["input_fingerprint"],
                          "ef8543c734949b6e8fec43ebd526d3898d69077f9cb9e76e214c8cc3f2bb11ac")
+
+    def test_mixed_probe_recovery_only_appears_in_followup(self):
+        case_id = "SYN-20261218-HA-MIXED-001"
+        selected = registry.select(["synthetic-regression"], [case_id])
+        payload, images = registry.inputs(selected)
+        self.assertEqual(images, {})
+        first, second = map(json.loads, payload.splitlines())
+        self.assertEqual([first["turn_index"], second["turn_index"]], [1, 2])
+        self.assertEqual(first["case_id"], second["case_id"])
+        for detail in ("7.0.29.2", "心跳超时", "ping 同一个后端 IP 也不通", "物理端口状态正常"):
+            self.assertIn(detail, first["user"])
+        self.assertNotIn("恢复", first["user"])
+        self.assertEqual(second["user"], "两端心跳已恢复正常，后端 ping 还是不通。")
+        for turn, gates in zip(selected[0][1]["turns"], (
+            {"keep-both-links", "preserve-roles", "icmp-without-ports"},
+            {"narrow-to-backend", "no-unverified-changes"},
+        ), strict=True):
+            checks = [c for c in turn["checks"] if c["layer"] == "gate"]
+            self.assertEqual({c["criterion_id"] for c in checks}, gates)
+            self.assertTrue(all(c["severity"] == "critical" and c["waivable"] is False for c in checks))
+            self.assertNotIn(turn["expected"], payload.decode())
+        self.assertNotIn("TCP", payload.decode())
 
     def test_reconstructed_followups_keep_baseline_questions_and_separate_judging(self):
         pairs = {
