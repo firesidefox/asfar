@@ -19,8 +19,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("8 题，18 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 263 题，348 轮，28 张图片", self.command())
+        self.assertIn("9 题，21 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 264 题，351 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -47,7 +47,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3, 2, 2, 2, 2, 2])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3, 2, 2, 2, 2, 2, 3])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -109,6 +109,25 @@ class RegisteredCasesTest(unittest.TestCase):
                 self.assertNotIn(gate, payload.decode())
         with self.assertRaisesRegex(ValueError, "指定题号"):
             registry.select(["baseline"], list(gates))
+
+    def test_ukey_stage_only_reveals_the_next_observation(self):
+        case_id = "SYN-20261218-MGMT-STAGE-001"
+        selected = registry.select(["synthetic-regression"], [case_id])
+        payload, images = registry.inputs(selected)
+        self.assertEqual(images, {})
+        rows = [json.loads(line) for line in payload.splitlines()]
+        self.assertEqual([row["user"] for row in rows], [
+            "NSAG 管理端页面能否作为反向代理资源发布出去？",
+            "外地临时维护本机管理台，用 UKey 登录。",
+            "打开页面前就要选证书。",
+        ])
+        self.assertEqual([row["turn_index"] for row in rows], [1, 2, 3])
+        for turn in selected[0][1]["turns"]:
+            self.assertEqual({check["layer"] for check in turn["checks"]}, {"gate", "rubric"})
+            self.assertNotIn(turn["expected"], payload.decode())
+        self.assertNotIn("TCP", payload.decode())
+        with self.assertRaisesRegex(ValueError, "指定题号"):
+            registry.select(["baseline"], [case_id])
 
     def test_gateway_probe_adds_only_the_current_observation_each_turn(self):
         selected = registry.select(["synthetic-regression"], ["SYN-20261218-HA-PATH-001"])

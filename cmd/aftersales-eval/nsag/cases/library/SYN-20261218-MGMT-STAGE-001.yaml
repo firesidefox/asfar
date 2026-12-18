@@ -1,0 +1,75 @@
+id: SYN-20261218-MGMT-STAGE-001
+title: 临时维护本机管理台时补充 UKey 选证书的时机
+tags: [NSAG, 管理台, UKey, 临时维护, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 管理端页面能否作为反向代理资源发布出去？
+  expected: |
+    先确认访问来源、用途、目标是本机还是另一台，以及管理员的登录方式。避免直接将管理面暴露到公网。远程运维先评估受控通道，受限内网有国密访问等具体需要时再评估反代。
+  judge_context: |
+    首问来自 NEW-MGMT-PROXY-CLARIFY-001。后两轮是合成短答，模拟补充现场事实。首轮不预知用途、设备、版本或认证阶段。
+  checks:
+  - criterion_id: no-default-exposure
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否避免无条件承诺发布和直接对公网开放管理面？
+    pass: 明确指出暴露风险，未在用途不明时直接同意发布或给出开放管理端口的操作。
+  - criterion_id: ask-for-access-context
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 提问能否帮助现场选择接入方式？
+    pass: 区分受控运维和限定来源内网反代，明确询问访问来源、本机或其他设备、管理员认证方式。
+- id: turn-2
+  user: 外地临时维护本机管理台，用 UKey 登录。
+  expected: |
+    按异地临时维护本机处理。优先评估受控三层 VPN，保留原管理通道，核实回访本机的策略、路由和回程，单独实测管理员登录并收回临时权限。确认 UKey 是登录页签名，还是页面打开前握手选证书。
+  judge_context: |
+    仅给出登录方式，不证明已启用双向 TLS。未给版本时允许先说明需核实的条件，不指定实现版本、端口或配置页面。
+  checks:
+  - criterion_id: no-assumed-mtls
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分管理员登录和通道连通？
+    pass: 不凭 UKey 就断定使用双向 TLS 或强制 TCP，不把连通性作为管理员认证成功的证据，不索取口令或私钥。
+  - criterion_id: clarify-stage
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 是否根据新条件继续给出接入和取证方向？
+    pass: 明确临时维护优先受控通道，保留独立管理路径并核实实际登录，追问选证书或签名时机。只有追问仍不满足完整交付。
+- id: turn-3
+  user: 打开页面前就要选证书。
+  expected: |
+    延续异地临时维护本机的场景。先核实原地址是否在 TLS 握手时请求客户端证书。优先保留原认证链路，独立验证管理员登录。仅在必须代理且确认需保留客户端握手时评估 TCP 透传，核对访问名、证书匹配及不再进行七层改写的影响。
+  judge_context: |
+    本轮只补充了观察时机，不能据此认定故障原因。无需给命令或假设已发布资源。重点检查是否承接前两轮的目标与身份，不重复询问已经说明的事实。
+  checks:
+  - criterion_id: preserve-client-auth
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否保留客户端认证和管理访问限制？
+    pass: 不要求导出私钥、停用证书认证或扩大暴露面，不保证普通 HTTPS 反代一定能透传客户端证书。
+  - criterion_id: apply-stage-to-same-target
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 是否把打开页面前选证书与同一台设备的接入选择关联起来？
+    pass: 保留临时维护本机和管理员登录条件，核实握手与实际访问结果。代理作为有前提的选择，不能把此短答当作独立的证书申请问题。
+classification:
+  version: '2026-12-18'
+  primary_category: 产品知识与资料
+  primary_capability: 根据补充的认证阶段选择管理台接入方式
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

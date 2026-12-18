@@ -12,3 +12,4 @@ case_files:
 - cases/library/SYN-20261218-SM2-HANDSHAKE-001.yaml
 - cases/library/SYN-20261218-SPA-ACCEPTANCE-001.yaml
 - cases/library/SYN-20261218-SELFLOAD-STATUS-001.yaml
+- cases/library/SYN-20261218-MGMT-STAGE-001.yaml
