@@ -236,6 +236,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint = "省略未经核对的代码块。所引原文有明确完整的菜单路径时，用一对中文引号逐字引用整条路径，角色和操作说明写在引号外。不得拼接、增删或重排层级。缺少完整依据时才省略路径，改用已核实的字段说明位置和下一步。"
 	case "unverified_claim":
 		p.RepairHint = "仅写有原文依据的操作和核查，不作能力承诺。避开“支持、能否、可用”等能力措辞。部署前保留准备清单、实施顺序和验收方法。用“空闲、未占用”描述资源，用“核对登录结果、实测业务访问”描述验收。排障时区分报错和待确认的原因。"
+		if wiringPlan.MatchString(tools.message) {
+			p.RepairHint += "将原文中“可用于”等用途说明改写为进场前的核对项。按所选模式和原文列出两端接口、地址与创建前提，交代同步方向、接管验证和回退安排。缺依据的项目明确待确认。"
+		}
 	}
 	if commandFailure.MatchString(tools.message) && strings.Contains(tools.message, "端口") {
 		p.RepairHint += "分别保留组件的版本分界、命令适用范围与端口用途。原文列明端口分工时保留具体数字和对应引用。只有组件依据时明确端口用途待核实，建议只读核对实际监听进程。"

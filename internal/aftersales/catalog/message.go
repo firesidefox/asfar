@@ -22,6 +22,12 @@ var buildPhrase = regexp.MustCompile(`(?i)^\s*(?:构建号?|build)\s*[:：]?\s*(
 // the whole expression to avoid treating package filenames as observations.
 const releaseNumber = `[vV]?(\d+(?:\.\d+){1,6})`
 
+// A shared release is a single scope for a joint question. Require an
+// explicit statement about both devices, with no second competing version.
+var devicePair = regexp.MustCompile(`^\s*(?:现场有?|客户现场|目前|这|我有)?\s*(?:两|2)\s*台\s*$`)
+var sharedRelease = regexp.MustCompile(`^\s*(?:网关|设备)?\s*(?:当前)?(?:版本号?)?\s*(?:都是|均为|均是|都为)\s*(?:版本号?)?\s*` + releaseNumber + `\s*(?:$|[，,。；;])`)
+var anotherRelease = regexp.MustCompile(releaseNumber)
+
 var transition = regexp.MustCompile(`^\s*(?:网关)?\s*(计划|准备|拟|打算|将)?\s*(?:从|由)\s*` + releaseNumber + `\s*(?:版本)?\s*(?:已)?升级(?:至|到)\s*` + releaseNumber + `\s*(?:版本)?\s*(成功后|完成后|之后|后)?`)
 var hypothetical = regexp.MustCompile(`(?:如果|若|假如|假设|计划|准备|拟|打算|将)\s*$`)
 var upgradeQuestion = regexp.MustCompile(`^[\s，,]*(?:是否|能否|会不会|需要|能不能|可否|如何|怎么)`)
@@ -81,6 +87,12 @@ func Observe(products []Product, text, src string, at int64) Observations {
 		}
 		found := false
 		ref := id + "-1"
+		if len(tokens) == 1 && devicePair.MatchString(text[:a]) {
+			if pair := sharedRelease.FindStringSubmatch(tail); pair != nil && !anotherRelease.MatchString(tail[len(pair[0]):]) {
+				out = append(out, Observation{ProductID: id, ObjectRef: ref, Version: pair[1], Role: "current", Source: src, At: at})
+				continue
+			}
+		}
 		if change := transition.FindStringSubmatch(tail); change != nil {
 			rest := tail[len(change[0]):]
 			if rest == "" || !asciiWord(rest[0]) && !strings.ContainsRune(".-+", rune(rest[0])) {

@@ -30,6 +30,37 @@ func TestObserveCompletedUpgradeDoesNotPromotePlans(t *testing.T) {
 	}
 }
 
+func TestObserveSameReleaseOnBothDevices(t *testing.T) {
+	products := []c.Product{{ID: "nsag", Name: "NSAG 网关", Enabled: true}}
+	for _, text := range []string{
+		"两台NSAG都是7.0.29.2，准备第一次做双机热备，现在还没开始配置，组建时要怎么连线、怎么安排步骤？",
+		"现场两台 NSAG 网关当前版本均为 v7.0.29.2。",
+		"2 台 NSAG 设备都是 7.0.29.2",
+	} {
+		site := c.Observe(products, text, "msg", 1)
+		require.Len(t, site, 1, text)
+		require.Equal(t, c.Observation{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current", Version: "7.0.29.2", Source: "msg", At: 1}, site[0], text)
+	}
+	for _, text := range []string{
+		"假设两台 NSAG 都是 7.0.29.2，该怎么做？",
+		"两台 NSAG 都是 7.0.29.2 吗？",
+		"两台 NSAG 计划升级到的版本都是 7.0.29.2",
+		"两台 NSAG 右上角显示的版本都是 7.0.29.2",
+		"两台 NSAG 都是 7.0.29.2-patch004.zip",
+		"两台 NSAG 都是 7.0.29.2，备机其实是 7.0.29.3",
+		"NSAG 和 CA 都是 7.0.29.2",
+	} {
+		site := c.Observe(products, text, "msg", 1)
+		require.Len(t, site, 1, text)
+		require.Empty(t, site[0].Version, text)
+	}
+	site := c.Observe(products, "两台 NSAG 主机 7.0.29.2，备机 7.0.29.3", "msg", 1)
+	require.Len(t, site, 2)
+	require.NotEqual(t, site[0].ObjectRef, site[1].ObjectRef)
+	require.Equal(t, "7.0.29.2", site[0].Version)
+	require.Equal(t, "7.0.29.3", site[1].Version)
+}
+
 func TestObserveRepeatedProductMentions(t *testing.T) {
 	products := []c.Product{{ID: "edge", Name: "边缘网关", Enabled: true}, {ID: "hub", Enabled: true}}
 	for _, text := range []string{
