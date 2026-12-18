@@ -1,0 +1,59 @@
+package aftersales
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+)
+
+// The NSAG version-verification guide separates 5/6/W gateways from
+// NSAG 7. Match the stated subject only. A bare release, IP address,
+// client version or another gateway's upstream is not a product identity.
+const (
+	legacySeries = "(?:[56w]系列?|v?[56]\\.(?:x|[0-9]+)(?:\\.[0-9]+)?(?:sp[0-9]+)?)"
+	gatewayNoun  = "(?:安全认证)?网关"
+)
+
+var (
+	gatewayStart      = regexp.MustCompile("^(?:请问|咨询一下|刚才说错了|更正一下|新问题)?[，,：:]?(?:实际是|现场是|我用的是)?")
+	gatewayCorrection = regexp.MustCompile("^(?:刚才说错了|更正一下|实际是|现场是|我用的是)")
+	gatewaySubject    = regexp.MustCompile("^(?:(" + legacySeries + ")(?:版本)?的?" + gatewayNoun +
+		"|" + gatewayNoun + "(?:当前)?(?:版本号?)?[是为：:]?(" + legacySeries + ")" +
+		"|(ssl-?[56w]|sag-w)(?:\\.[0-9]+){0,2}(?:sp[0-9]+)?(?:网关)?)")
+	otherEndpoint = regexp.MustCompile("客户端|sslclient|sslproxy|oneconnect|(?:作为|用作|是|做)后端|被代理|7\\.0\\.|升级到|迁移到")
+)
+
+func (p *modelInput) gatewayReferral(m ingress.Message, prior conversation) string {
+	text := strings.TrimSpace(p.Message)
+	if prior.ScopeNotice != "" && len(m.Images) == 0 && (stepQuestion.MatchString(text) || requestsHandoff(m) || quotedTransfer.MatchString(text) ||
+		text == "重复刚才的步骤" || text == "重复一下" || text == "再发一次") {
+		return prior.ScopeNotice
+	}
+	nsag := len(p.Products) == 1 && p.Products[0].ID == "nsag" || slices.Contains(p.Defaults, "nsag")
+	if !nsag || len(p.Site) != 0 {
+		return ""
+	}
+	text = gatewayStart.ReplaceAllString(strings.ToLower(strings.Join(strings.Fields(text), "")), "")
+	match := gatewaySubject.FindStringSubmatch(text)
+	if match == nil {
+		return ""
+	}
+	tail := text[len(match[0]):]
+	if otherEndpoint.MatchString(tail) || len(tail) > 0 && strings.ContainsRune("0123456789._-abcdefghijklmnopqrstuvwxyz", rune(tail[0])) {
+		return ""
+	}
+	id, name := "ssl-6", "6 系（W 系）网关"
+	series := strings.TrimPrefix(match[1]+match[2], "v")
+	if strings.HasPrefix(series, "5") || strings.HasSuffix(match[3], "5") {
+		id, name = "ssl-5", "5 系网关"
+	}
+	// A configured product can answer under its own publication. Never
+	// substitute the NSAG group's default when choosing the product guide.
+	if configured := p.exactProduct(id); configured != "" {
+		p.Defaults = []string{configured}
+		return ""
+	}
+	return "您咨询的是 " + name + "（" + strings.ToUpper(id) + "）。当前接入的 NSAG 7 系资料不适用于这台设备，请通过 " + strings.ToUpper(id) + " 支持渠道核对操作步骤。"
+}

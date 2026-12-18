@@ -71,6 +71,20 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 		}
 	}
+	if s.cfg.ComposeGuidance {
+		var recent conversation
+		if prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m) {
+			recent = prior
+		}
+		if referral := p.gatewayReferral(m, recent); referral != "" {
+			next.ScopeNotice, next.AcceptedSeq = referral, t.Seq
+			if recent.LastGuidance != "" && gatewayCorrection.MatchString(strings.TrimSpace(m.Text)) {
+				referral = "我撤回此前针对 NSAG 7 系的操作建议，请勿在这台设备上执行。\n\n" + referral
+			}
+			s.observe(t, time.Time{}, Diagnostic{Stage: "product_scope", Outcome: "redirect"})
+			return output{Body: referral, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+		}
+	}
 	var request codex.Input
 	if prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot {
 		// Repeat only previously accepted text-only guidance from the same
@@ -98,12 +112,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				// The optional product prefix is not another device.
 				p.Site = nil
 			}
-			if s.cfg.ComposeGuidance && prior.Question == nil && prior.LastComposed {
+			if s.cfg.ComposeGuidance && prior.Question == nil && (prior.LastComposed || prior.ProbeRequest != "") {
 				if p.Previous == nil {
 					p.Previous = p.continueGuidance(m, prior)
 				}
 				if p.Previous != nil {
 					last, _, _ := strings.Cut(prior.LastGuidance, "〔")
+					if prior.ProbeRequest != "" {
+						last = prior.ProbeRequest
+					}
 					p.LastReply = privacy.ManualText(last)
 				}
 			}
@@ -195,10 +212,16 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			// A missing or unidentified screenshot can continue the question,
 			// but cannot confirm the previous device or its version.
 			base = nil
-		} else if selected := p.Previous.Selected; selected != nil && selected.ImageNo > 0 && s.cfg.ImageOCR == nil {
+		} else if selected := p.Previous.Selected; selected != nil && selected.ImageNo > 0 {
 			base = nil
 			for _, o := range prior.Site {
 				if o.ObjectRef == selected.ObjectRef {
+					base = append(base, o)
+				} else if len(prior.Site) == 1 && o.Source == selected.MessageRef &&
+					o.Version == "" && s.sharedPictureProduct(prior.Original, o) {
+					// A product named for the whole question can anchor the
+					// user's next version reply. Never borrow another picture's label.
+					o.ObjectRef = selected.ObjectRef
 					base = append(base, o)
 				}
 			}
@@ -388,7 +411,21 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				}
 				c, ok := tools.evidence[id]
 				if !ok {
-					return tools.rejectOutput(tools.missingEvidenceReason(id), ErrUnverified)
+					reason := tools.missingEvidenceReason(id)
+					// Discard the entire draft, including any valid passages.
+					// A paired probe can still ask for observations using only
+					// the user's description. Never carry a model decision here.
+					if request.ComposeGuidance && tools.probe != unspecified && pairedProbe.MatchString(tools.question) &&
+						!compatibility && len(res.AnswerItems) == 1 && len(res.Escalations) == 0 && len(res.Images) == 0 &&
+						len(p.Missing) == 0 && len(next.Pictures) == 0 && len(tools.evidence) > 0 &&
+						len(tools.sources) == 0 && len(tools.issueNotices) == 0 && !requestsHandoff(m) {
+						tools.activity("verification", reason)
+						tools.activity("guidance", "fallback")
+						next.ProbeRequest = tools.probe.fallback(tools.question + "\n" + strings.Join(tools.answers, "\n"))
+						next.AcceptedSeq = t.Seq
+						return output{Body: next.ProbeRequest, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+					}
+					return tools.rejectOutput(reason, ErrUnverified)
 				}
 				if c.item.Excerpt == "" {
 					return tools.rejectOutput("empty_evidence", ErrUnverified)
@@ -482,6 +519,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if withheld && !out.Composed && out.Body == "" {
 		tools.activity("guidance", "fallback")
 		out.Body = tools.probe.fallback(tools.question + "\n" + strings.Join(tools.answers, "\n"))
+		if out.Body != "" && next.Question == nil && len(res.Escalations) == 0 && len(res.Images) == 0 {
+			next.ProbeRequest, next.AcceptedSeq = out.Body, t.Seq
+		}
 		if out.Body == "" {
 			out.Body = "已找到相关文档，但还无法核实具体操作步骤。请说明当前所在页面或卡住的步骤。"
 			if p.LastReply != "" {
@@ -513,7 +553,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 const symptom = `(?:无法登录|服务不可用)`
 
 var (
-	claimText = regexp.MustCompile(`(?i)兼容|支持|适配|可用|能否|已(?:经)?(?:修复|解决)|已知缺陷|compatib|support(ed|s)?\b` +
+	deviceLabel = regexp.MustCompile(`(?i)(?:图(?:片)?|设备|节点|网关)\s*[一二三四甲乙丙丁a-d1-4]|[一二三四1-4]\s*(?:台|张|号|个)|[主备](?:机|节点)|[左右上下](?:边|图|侧)`)
+	claimText   = regexp.MustCompile(`(?i)兼容|支持|适配|可用|能否|已(?:经)?(?:修复|解决)|已知缺陷|compatib|support(ed|s)?\b` +
 		`|(?:可以?|能够?|无法|允许|禁止)\s*(?:(?:使用|用|通过|以)[^，。；！？,;!?\n]+)?(?:正常|直接)?登录` +
 		`|版本号?(?:是|为)\s*v?\d+\.\d+`)
 	operationText = regexp.MustCompile(`点击|选择|打开|进入|导入|导出|查看|检查|核对|对比|下载|上传|填写|保存`)
@@ -542,6 +583,21 @@ func reviewedClaim(title, excerpt string) bool {
 		}
 	}
 	return claimText.MatchString(title) || claimText.MatchString(excerpt)
+}
+
+// A device label in a later clause ("NSAG 登录失败，想看其中一台的日志")
+// does not qualify the product in the opening clause. Conversely, never
+// transfer a product mentioned only alongside one particular device.
+func (s *Service) sharedPictureProduct(text string, o catalog.Observation) bool {
+	if !deviceLabel.MatchString(text) {
+		return true
+	}
+	i := strings.IndexAny(text, "，,。；;：:\n")
+	if i < 0 || deviceLabel.MatchString(text[:i]) {
+		return false
+	}
+	opening := catalog.Observe(s.cfg.Products, text[:i], o.Source, o.At)
+	return len(opening) == 1 && opening[0].ProductID == o.ProductID
 }
 
 func (s *Service) products() []retrieval.ProductInfo {

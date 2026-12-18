@@ -26,8 +26,12 @@ type conversation struct {
 	Facts                                                   []string
 	Recent                                                  []string `json:",omitempty"`
 	LastGuidance                                            string
-	LastComposed                                            bool
-	AcceptedSeq                                             int64
+	// A request for observations can anchor a reply, but cannot be
+	// repeated as reviewed guidance or resumed with the rejected draft.
+	ProbeRequest string `json:",omitempty"`
+	ScopeNotice  string `json:",omitempty"`
+	LastComposed bool
+	AcceptedSeq  int64
 }
 
 type previousCase struct {
@@ -76,7 +80,7 @@ func (p *modelInput) remember(m ingress.Message, prior conversation, next *conve
 
 var faultTime = regexp.MustCompile(`^(今天|昨天|前天|昨晚|[0-9]{1,2}月[0-9]{1,2}[号日])?(早上|上午|中午|下午|傍晚|晚上|凌晨)?([0-9]{1,2}|[一二三四五六七八九十]{1,3})(点(半|[0-9]{1,2}分)?|[:：][0-9]{2})(左右)?$`)
 var versionAnswer = regexp.MustCompile(`^[vV]?[0-9]+(\.[0-9]+){0,4}\.(?:[0-9]+|[xX])$`)
-var namedVersionAnswer = regexp.MustCompile(`(?i)^[a-z0-9_-]+\s*(?:主机|备机)?\s*(?:现场|当前|目标|升级前)?\s*(?:版本号?|版)?\s*(?:是|为|:|：)?\s*v?[0-9]+(\.[0-9]+){0,4}\.(?:[0-9]+|x)$`)
+var namedVersionAnswer = regexp.MustCompile(`(?i)^(.+?)\s*(?:主机|备机)?\s*(?:现场|当前|目标|升级前)?\s*(?:版本号?|版)?\s*(?:是|为|:|：)?\s*v?([0-9]+(?:\.[0-9]+){0,4}\.(?:[0-9]+|x))。?$`)
 
 // A failed step needs both an explicit reference and an outcome. Match the
 // whole response so a new question in the same message starts a fresh case.
@@ -135,11 +139,16 @@ var (
 	imageSelection = regexp.MustCompile(`^(?:选|选择|看|是)?\s*(?:图|第)\s*([1-4一二三四])\s*(?:张(?:截图|图片|图)?|台)?[。.!！]?$`)
 )
 
+func (prev conversation) recentReply(m ingress.Message) bool {
+	return m.CreatedAt > prev.AskedAt && m.CreatedAt-prev.AskedAt <= (10*time.Minute).Milliseconds() &&
+		(!m.Quoted || m.ReplyToBot && prev.ReplyID != "" && m.QuotedID == prev.ReplyID)
+}
+
 // Reuse only the authenticated, delivered reply in this user's session.
 // Never use quoted callback content or infer a version from a screenshot.
 func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *previousCase {
-	if prev.Question != nil || prev.LastGuidance == "" || len(prev.Facts) >= 8 || len(m.Images) > 0 || requestsHandoff(m) ||
-		m.CreatedAt <= prev.AskedAt || m.CreatedAt-prev.AskedAt > (10*time.Minute).Milliseconds() ||
+	if prev.Question != nil || (prev.LastGuidance == "" && prev.ProbeRequest == "") || len(prev.Facts) >= 8 || requestsHandoff(m) ||
+		!prev.recentReply(m) ||
 		newTopic.MatchString(m.Text) || releaseUpdate.MatchString(m.Text) || p.differentProduct(prev.Site, p.Site, m.Text) {
 		return nil
 	}
@@ -148,23 +157,35 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 			return nil
 		}
 	}
+	out := &previousCase{Original: prev.Original, Facts: prev.Facts}
 	if m.Quoted {
-		if !m.ReplyToBot || prev.ReplyID == "" || m.QuotedID != prev.ReplyID {
-			return nil
+		return out
+	}
+	text := strings.TrimSpace(m.Text)
+	if len(m.Images) > 0 {
+		// A bare image can be a different incident. Only the current
+		// attachment will be staged, never the prior device's pictures.
+		if linkedImage.MatchString(text) && (strings.Contains(text, "刚才") || requestImage.MatchString(prev.LastGuidance)) {
+			return out
 		}
-	} else if !stepQuestion.MatchString(strings.TrimSpace(m.Text)) {
+		return nil
+	}
+	if prev.ProbeRequest != "" && probeResult(prev.Original, text) {
+		return out
+	}
+	if !stepQuestion.MatchString(text) {
 		if !observedStep.MatchString(m.Text) {
 			return nil
 		}
 		// A result like "还是不行" has no object. Require a concrete
 		// shared term before joining an unquoted update to the old case.
-		context := strings.ToLower(prev.Original + " " + prev.LastGuidance)
+		context := strings.ToLower(prev.Original + " " + prev.LastGuidance + " " + prev.ProbeRequest)
 		related := slices.ContainsFunc(stepObject.FindAllString(m.Text, -1), func(term string) bool { return strings.Contains(context, strings.ToLower(term)) })
 		if !related {
 			return nil
 		}
 	}
-	return &previousCase{Original: prev.Original, Facts: prev.Facts}
+	return out
 }
 
 func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
@@ -190,11 +211,25 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 		}
 		return nil
 	}
-	if len(prev.Question.Options) > 0 {
-		var selectedNo int
-		if found := imageSelection.FindStringSubmatch(text); found != nil {
-			selectedNo = slices.Index([]string{"1", "2", "3", "4", "一", "二", "三", "四"}, found[1])%4 + 1
+	var selectedNo int
+	if found := imageSelection.FindStringSubmatch(text); found != nil {
+		selectedNo = slices.Index([]string{"1", "2", "3", "4", "一", "二", "三", "四"}, found[1])%4 + 1
+		// An explicit picture number is meaningful even when the model
+		// omitted the option IDs. A device number alone is not a picture.
+		if prev.Question.Field == "affected_object" && len(prev.Pictures) > 0 && strings.ContainsAny(text, "图张") {
+			if !prev.recentReply(m) {
+				return nil
+			}
+			for _, pic := range prev.Pictures {
+				if pic.Number == selectedNo {
+					out.Selected = &codex.Option{Label: text, ImageNo: selectedNo, ObjectRef: pic.ObjectRef, MessageRef: pic.MessageRef}
+					return out
+				}
+			}
+			return nil
 		}
+	}
+	if len(prev.Question.Options) > 0 {
 		for i, o := range prev.Question.Options {
 			if strings.EqualFold(text, o.Label) || selectedNo > 0 && o.ImageNo == selectedNo {
 				if out.Selected != nil {
@@ -221,11 +256,37 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 		if versionAnswer.MatchString(text) {
 			return out
 		}
-		if q := prev.PendingVersion; q != nil && len(p.Site) == 1 && namedVersionAnswer.MatchString(text) {
-			o := p.Site[0]
-			if o.ProductID == q.ProductID && o.Role == q.Role && o.ObjectRef == q.ObjectRef && o.Version != "" {
+		if len(p.Site) != 1 {
+			return nil
+		}
+		o := p.Site[0]
+		parts := namedVersionAnswer.FindStringSubmatch(text)
+		if parts == nil || o.ProductID == "" || p.exactProduct(parts[1]) != o.ProductID || !strings.EqualFold(parts[2], o.Version) ||
+			o.ObjectRef == "" || o.Source == "" || o.Source != p.MessageRef || o.At != m.CreatedAt {
+			return nil
+		}
+		// Compatibility checks name a precise slot. A plain version question
+		// can refine only a single previously observed device and role.
+		q := prev.PendingVersion
+		if q == nil {
+			if len(prev.Site) != 1 {
+				return nil
+			}
+			old := prev.Site[0]
+			if old.Source == "" || old.At <= 0 || old.At >= o.At || old.VersionStatus == "conflict" {
+				return nil
+			}
+			// A named version reply without a device label otherwise gets
+			// the catalog's default object instead of the one selected image.
+			if len(prev.Pictures) == 1 && prev.Pictures[0].ObjectRef == old.ObjectRef &&
+				o.ProductID == old.ProductID && catalog.Role(o.Role) == catalog.Role(old.Role) && !deviceLabel.MatchString(text) {
+				p.Site[0].ObjectRef = old.ObjectRef
 				return out
 			}
+			q = &catalog.Selection{ProductID: old.ProductID, Role: old.Role, ObjectRef: old.ObjectRef}
+		}
+		if o.ProductID == q.ProductID && catalog.Role(o.Role) == catalog.Role(q.Role) && o.ObjectRef == q.ObjectRef {
+			return out
 		}
 	case "purpose":
 		if (m.Quoted || text == "给用户登录用" || text == "证书登录" || text == "登录" || strings.EqualFold(text, "https")) && text != "" && len(text) < 120 {
@@ -258,10 +319,17 @@ func (p *modelInput) differentProduct(prior, rows catalog.Observations, label st
 	known := func(id string) bool {
 		return slices.ContainsFunc(prior, func(old catalog.Observation) bool { return old.ProductID == id })
 	}
-	// An isolated product label can rule out continuity even if it is
-	// insufficient for a trusted version observation.
+	// A product label can rule out continuity without creating an
+	// observation. For example, a bare "CA" is not a confirmed release.
 	if id := p.exactProduct(strings.TrimSpace(label)); id != "" && !known(id) {
 		return true
+	}
+	if len(rows) == 0 {
+		if fields := strings.Fields(label); len(fields) > 1 {
+			if id := p.exactProduct(fields[0]); id != "" && !known(id) {
+				return true
+			}
+		}
 	}
 	for _, row := range rows {
 		if !known(row.ProductID) {

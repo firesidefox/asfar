@@ -236,7 +236,7 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 			Composed bool           `json:"composed"`
 			Failed   bool           `json:"execution_failed"`
 			Trace    []a.Diagnostic `json:"trace"`
-		}{row.replayRef, c.Snapshot, d.Text, d.Composed, err != nil, events}))
+		}{row.replayRef, c.Snapshot + "/" + a.GuidanceRevision, d.Text, d.Composed, err != nil, events}))
 		if err != nil {
 			t.Errorf("execution failed at turn %d (%T)", i+1, err)
 		}

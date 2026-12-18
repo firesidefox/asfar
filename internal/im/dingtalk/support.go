@@ -125,16 +125,38 @@ func (body supportBody) parts(kind string) (string, []ingress.Image) {
 }
 
 func (in *supportCallback) readReply(m *ingress.Message) {
+	// A conflicting quote must stay quoted (no command or implicit follow-up).
+	// Publish the identity only after checking all copies of the reply.
+	var quotedID string
+	var selected supportReply
 	for _, source := range []supportReply{in.supportReply, in.Text.supportReply, in.Content.supportReply} {
-		reply := source.RepliedMsg
-		m.Quoted = m.Quoted || source.IsReplyMsg || source.OriginalMsgID != "" || reply != nil
-		m.QuotedID = cmp.Or(m.QuotedID, source.OriginalMsgID)
+		id, reply := source.OriginalMsgID, source.RepliedMsg
+		m.Quoted = m.Quoted || source.IsReplyMsg || id != "" || reply != nil
 		if reply != nil {
-			m.QuotedID = cmp.Or(m.QuotedID, reply.ID)
-			m.ReplyToBot = in.ChatbotUserId != "" && (reply.SenderID == in.ChatbotUserId || reply.StaffID == in.ChatbotUserId)
-			m.QuotedText, m.QuotedImages = reply.Content.parts(reply.Type)
+			if id != "" && reply.ID != "" && id != reply.ID {
+				return
+			}
+			id = cmp.Or(id, reply.ID)
+			if prev := selected.RepliedMsg; prev != nil && (prev.SenderID != reply.SenderID || prev.StaffID != reply.StaffID) {
+				return
+			}
+			selected = source
 		}
+		if quotedID != "" && id != "" && quotedID != id {
+			return
+		}
+		quotedID = cmp.Or(quotedID, id)
 	}
+	if reply := selected.RepliedMsg; reply != nil {
+		// A sender-only reply may address the bot, but must never borrow
+		// another envelope's ID to match a previous delivery.
+		if quotedID != "" && selected.OriginalMsgID == "" && reply.ID == "" && (reply.SenderID != "" || reply.StaffID != "") {
+			return
+		}
+		m.ReplyToBot = in.ChatbotUserId != "" && (reply.SenderID == in.ChatbotUserId || reply.StaffID == in.ChatbotUserId)
+		m.QuotedText, m.QuotedImages = reply.Content.parts(reply.Type)
+	}
+	m.QuotedID = quotedID
 }
 
 func (in *supportCallback) readMention(m *ingress.Message) {
@@ -146,17 +168,18 @@ func (in *supportCallback) readMention(m *ingress.Message) {
 			onlyBot = len(in.AtUsers) == 1
 		}
 	}
-	if !onlyBot || in.Msgtype != "text" {
+	if !onlyBot {
 		return
 	}
-	// A plain @name is not a mention. Strip at most one leading token,
-	// after verifying the channel's mention metadata.
+	// DingTalk may leave the visible bot name as the first rich-text
+	// element. Strip one verified address before matching a short reply.
 	if strings.HasPrefix(m.Text, "@") {
 		if i := strings.IndexFunc(m.Text, unicode.IsSpace); i > 1 {
 			m.Text = strings.TrimSpace(m.Text[i:])
 		}
 	}
-	if m.Quoted || len(in.Content.RichText) != 0 || in.Content.DownloadCode != "" ||
+	// Removing the visible address must not promote rich text to a command.
+	if in.Msgtype != "text" || m.Quoted || len(in.Content.RichText) != 0 || in.Content.DownloadCode != "" ||
 		in.Content.PictureDownloadCode != "" || in.Content.FileName != "" || in.Content.Text != "" {
 		return
 	}

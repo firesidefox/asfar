@@ -3,6 +3,7 @@ package aftersales
 import (
 	"crypto/sha256"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
@@ -53,6 +54,8 @@ func (tools *turnTools) rejectOutput(reason string, err error) (output, error) {
 	return output{}, err
 }
 
+var passageHandle = regexp.MustCompile(`^ev_[A-Z2-7]{16}$`)
+
 // Classify a missing grant only after the exact lookup has failed. Neither
 // a navigation handle nor a reformatted UUID can authorize an answer.
 func (tools *turnTools) missingEvidenceReason(id string) string {
@@ -63,6 +66,9 @@ func (tools *turnTools) missingEvidenceReason(id string) string {
 	}
 	if _, ok := tools.facts[id]; ok {
 		return "fact_as_evidence"
+	}
+	if passageHandle.MatchString(id) {
+		return "unknown_evidence"
 	}
 	if parsed, err := uuid.Parse(id); err != nil || parsed.String() != id {
 		return "evidence_format"

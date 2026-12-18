@@ -226,10 +226,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			}
 		}
 		for i := range result.Leads {
-			if result.Leads[i].Readable {
-				tools.allowDocument(q, result.Leads[i].DocumentID)
-			}
-			result.Leads[i].Title = privacy.Text(result.Leads[i].Title)
+			tools.retainLead(q, &result.Leads[i])
 		}
 		return toolJSON(struct {
 			retrieval.Result

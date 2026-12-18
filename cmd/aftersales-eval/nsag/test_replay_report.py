@@ -58,6 +58,15 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(report["turns"][2]["runs"][0]["output"], "clarify")
         self.assertEqual(report["turns"][3]["reply_variants"], 0)
 
+    def test_scope_redirect_is_not_a_composed_answer_or_evidence_fallback(self):
+        row = self.row(0, "recorded")
+        row["trace"].insert(0, dict(stage="product_scope", outcome="redirect"))
+        report = audit.report(self.refs, [self.write([row, self.row(1, "recorded")])])
+        counts = report["runs"][0]["counts"]["synthetic-regression"]
+        self.assertEqual((counts["sent"], counts["redirect"], counts["recorded"]), (2, 1, 1))
+        self.assertEqual((counts["composed"], counts["fallback"]), (0, 0))
+        self.assertEqual(report["semantic"], "unscored")
+
     def test_repair_and_delivery_are_independent(self):
         repaired = self.row(0, "repaired")
         repaired["trace"][-1]["outcome"] = "failed"

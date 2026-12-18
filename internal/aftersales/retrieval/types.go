@@ -103,7 +103,7 @@ type Query struct {
 }
 
 type Evidence struct {
-	ID             string   `json:"evidence_id"`
+	ID             string   `json:"evidence_id,omitempty"`
 	SourceType     string   `json:"source_type"`
 	Title          string   `json:"title"`
 	Excerpt        string   `json:"excerpt,omitempty"`

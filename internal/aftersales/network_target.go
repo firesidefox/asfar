@@ -73,6 +73,21 @@ func diagnosticTarget(question string) probeTarget {
 	}
 }
 
+// Accept a direct answer to the requested checks even when the user
+// replies with the result alone, without a phrase such as “查到了”.
+func probeResult(original, text string) bool {
+	if strings.ContainsAny(text, "？?") || checkAction.MatchString(text) {
+		return false
+	}
+	switch diagnosticTarget(original) {
+	case applicationEndpoint:
+		return !clusterLink.MatchString(text) && businessResult.MatchString(text) && !impactUnknown.MatchString(text)
+	case peerLink:
+		return clusterLink.MatchString(text) && pairedProbe.MatchString(text) && !backendEndpoint.MatchString(text)
+	}
+	return false
+}
+
 func (target probeTarget) conflicts(text string) bool {
 	if target == unspecified {
 		return false

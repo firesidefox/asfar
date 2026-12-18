@@ -41,6 +41,26 @@ func TestPublishedGuidanceChecksRequiredCommandArguments(t *testing.T) {
 	}
 }
 
+func TestHTTPHeadersDoNotEstablishBodyContents(t *testing.T) {
+	tools := turnTools{evidence: map[string]citation{
+		"A": {item: retrieval.Evidence{Title: "反向代理", Excerpt: "查看响应正文。"}},
+	}}
+	for _, tc := range []struct{ text, reason string }{
+		{"状态码和 Content-Type 只能说明反代这条链路没拿到 CSS、返回的是 HTML 正文。", "response_body_inference"},
+		{"响应头证明正文是验证码图片。", "response_body_inference"},
+		{"响应头不能证明正文是图片。", ""},
+		{"响应头只说明类型而不能证明正文是图片。", ""},
+		{"Content-Type 只说明声明的类型，正文可能是登录页。", ""},
+		{"响应头与实际正文均已核实。用户在预览中确认正文是登录页。", ""},
+		{"状态码说明请求失败，需检查正文是否为错误页。", ""},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{
+			Kind: "guidance", Text: "**查看响应正文。** " + tc.text, EvidenceIDs: []string{"A"},
+		})
+		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
 func TestProbeCollectsMissingContextAfterChange(t *testing.T) {
 	tools := turnTools{probe: applicationEndpoint, evidence: map[string]citation{
 		"A": {item: retrieval.Evidence{Title: "网络", Excerpt: "核对出接口和源地址。"}},

@@ -1,9 +1,12 @@
 package aftersales
 
 import (
+	"encoding/json"
+	"strings"
+	"testing"
+
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestNetworkDestinationIsIndependentOfRole(t *testing.T) {
@@ -47,6 +50,33 @@ func TestMismatchedProbeIsNotSearchEvidence(t *testing.T) {
 	r = retrieval.Result{Evidence: []retrieval.Evidence{e, good}}
 	compactGitHits(&r, diagnosticTarget("两个节点心跳网卡不通"))
 	require.Equal(t, e, r.Evidence[0])
+}
+
+func TestNavigationLeadsDoNotAdvertiseCitationIDs(t *testing.T) {
+	res := retrieval.Result{
+		Evidence: []retrieval.Evidence{
+			{ID: "granted", Readable: true, DocumentID: "d1", Excerpt: "正文"},
+			{ID: "over-budget", Readable: true, DocumentID: "d2", MatchStart: 11, Excerpt: strings.Repeat("a", 8193)},
+		},
+		Leads: []retrieval.Evidence{{ID: "navigation-only", Readable: true, DocumentID: "d3", MatchStart: 13}},
+	}
+	compactGitHits(&res, unspecified)
+	require.Len(t, res.Evidence, 1)
+	require.Equal(t, "granted", res.Evidence[0].ID)
+	require.Len(t, res.Leads, 2)
+	var tools turnTools
+	q := retrieval.Query{ProductID: "nsag"}
+	for i := range res.Leads {
+		tools.retainLead(q, &res.Leads[i])
+		require.True(t, tools.documents[documentGrant(q, res.Leads[i].DocumentID)])
+	}
+	require.Empty(t, tools.evidence)
+	require.Equal(t, "d2", res.Leads[0].DocumentID)
+	require.Equal(t, 13, res.Leads[1].MatchStart)
+	encoded, err := json.Marshal(res.Leads)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "evidence_id")
+	require.NotContains(t, string(encoded), "excerpt")
 }
 
 func TestRetrievalDiagnosticsDistinguishUnreadableResults(t *testing.T) {

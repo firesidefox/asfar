@@ -55,6 +55,8 @@ def outcome(row):
         result["output"] = "failed"
     elif not action or not row["simulated_reply"].strip() or row["composed"] != (action == "composed"):
         result["output"] = "incomplete"
+    elif action == "recorded" and ("product_scope", "redirect") in stages and not fallback and not accepted:
+        result["output"] = "redirect"
     elif row["composed"]:
         # Repeating a prior answer can carry its Composed flag without a new acceptance.
         result["output"] = "unconfirmed"

@@ -222,7 +222,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		if next := out.Next; next != nil {
 			saved := conversation{CaseID: next.CaseID, Original: next.Original, Facts: next.Facts, Site: next.Site,
 				Revision: next.Revision, Snapshot: next.Snapshot}
-			if prior.Revision == next.Revision && prior.Snapshot == next.Snapshot {
+			// A product correction invalidates the old steps even if the
+			// explanatory notice cannot be delivered.
+			if next.ScopeNotice == "" && prior.Revision == next.Revision && prior.Snapshot == next.Snapshot {
 				saved.LastGuidance, saved.AcceptedSeq, saved.AskedAt = prior.LastGuidance, prior.AcceptedSeq, prior.AskedAt
 				saved.LastComposed = prior.LastComposed
 			}

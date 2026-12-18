@@ -5,8 +5,71 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestNamedVersionReplyContinuesOnlyTheRequestedDevice(t *testing.T) {
+	products := []catalog.Product{
+		{ID: "nsag", Name: "NSAG 网关", Aliases: []string{"安全网关"}, Enabled: true},
+		{ID: "aisg", Name: "身份网关", Enabled: true},
+	}
+	visible := (&Service{cfg: Config{Products: products}}).products()
+	for _, tc := range []struct {
+		original, reply string
+		keep            bool
+	}{
+		{"NSAG 代理怎么配置？", "NSAG 现场版本是 7.0.29.2", true},
+		{"NSAG 7.x 配置入口在哪？", "NSAG 网关当前版本号：V7.0.29.2", true},
+		{"NSAG 备机网络不通", "安全网关备机 7.0.29.2", true},
+		{"NSAG 目标 7.x", "NSAG 目标 7.0.29.2", true},
+		{"NSAG 备机网络不通", "NSAG 主机 7.0.29.2", false},
+		{"NSAG 代理怎么配置？", "NSAG 目标 7.0.29.2", false},
+		{"NSAG 代理怎么配置？", "AISG 7.0.29.2", false},
+		{"NSAG 代理怎么配置？", "NSAG 7.0.29.2，怎么配置日志？", false},
+		{"NSAG 代理怎么配置？", "咨询 NSAG 7.0.29.2", false},
+		{"NSAG 代理怎么配置？", "NSAG 7.0.29.2 AISG 7.0.29.2", false},
+		{"NSAG、AISG 如何对接？", "NSAG 7.0.29.2", false},
+		{"NSAG 主机和 NSAG 备机不同步", "NSAG 备机 7.0.29.2", false},
+		{"代理怎么配置？", "NSAG 7.0.29.2", false},
+	} {
+		prev := conversation{Original: tc.original, AskedAt: 100, Site: catalog.Observe(products, tc.original, "first", 90),
+			Question: &codex.AnswerItem{Kind: "clarify", Field: "version", Question: "请补充版本。"}}
+		m := ingress.Message{Text: tc.reply, CreatedAt: 110}
+		p := modelInput{MessageRef: "reply", Products: visible, Site: catalog.Observe(products, m.Text, "reply", m.CreatedAt)}
+		got := p.match(m, prev)
+		require.Equal(t, tc.keep, got != nil, "%s → %s", tc.original, tc.reply)
+		if tc.keep {
+			require.Equal(t, tc.original, got.Original)
+			site := prev.Site.Merge(p.Site)
+			require.Len(t, site, 1)
+			require.Equal(t, "7.0.29.2", site[0].Version)
+			require.Equal(t, "reply", site[0].Source)
+		}
+	}
+}
+
+func TestNamedVersionReplyRequiresFreshMessageEvidence(t *testing.T) {
+	m := ingress.Message{Text: "NSAG 7.0.29.2", CreatedAt: 110}
+	old := catalog.Observation{ProductID: "nsag", Role: "current", ObjectRef: "nsag-1", Source: "first", At: 90}
+	prev := conversation{AskedAt: 100, Site: catalog.Observations{old}, Question: &codex.AnswerItem{Field: "product_version"}}
+	p := modelInput{MessageRef: "reply", Products: []retrieval.ProductInfo{{ID: "nsag"}},
+		Site: catalog.Observations{{ProductID: "nsag", Role: "current", ObjectRef: "nsag-1", Version: "7.0.29.2", Source: "reply", At: 110}}}
+	require.NotNil(t, p.match(m, prev))
+	for _, alter := range []func(*catalog.Observation, *catalog.Observation){
+		func(old, reply *catalog.Observation) { old.Source = "" },
+		func(old, reply *catalog.Observation) { old.At = reply.At },
+		func(old, reply *catalog.Observation) { reply.Source = "image" },
+		func(old, reply *catalog.Observation) { reply.At = old.At },
+		func(old, reply *catalog.Observation) { reply.Version = "7.0.28" },
+	} {
+		before, now := prev, p
+		before.Site, now.Site = catalog.Observations{old}, catalog.Observations{p.Site[0]}
+		alter(&before.Site[0], &now.Site[0])
+		require.Nil(t, now.match(m, before))
+	}
+}
 
 func TestHandoffSummaryNeverReplaysPrivateInputsOrInventsChecks(t *testing.T) {
 	for _, question := range []string{"账号: admin", "问题\n一段日志", "主机 10.0.0.2", "@其他人 请接手", "已通知研发", "这个版本支持此功能吗？"} {
@@ -63,6 +126,28 @@ func TestHandoffNamesOneRecentlyAnsweredProblem(t *testing.T) {
 		prev.Site = catalog.Observations{device, other}
 		require.False(t, prev.handoffRequest(m))
 	}
+}
+
+func TestExplicitImageNumberSurvivesOmittedOptions(t *testing.T) {
+	prev := conversation{AskedAt: 100, ReplyID: "reply", Question: &codex.AnswerItem{Field: "affected_object", Question: "请问要看哪张图？"},
+		Pictures: []picture{
+			{imageRef: imageRef{Number: 1, ObjectRef: "first", MessageRef: "message"}},
+			{imageRef: imageRef{Number: 3, ObjectRef: "third", MessageRef: "message"}},
+		}}
+	var p modelInput
+	m := ingress.Message{Text: "第三张", CreatedAt: 110}
+	reply := p.match(m, prev)
+	require.NotNil(t, reply)
+	require.Equal(t, &codex.Option{Label: "第三张", ImageNo: 3, ObjectRef: "third", MessageRef: "message"}, reply.Selected)
+	for _, text := range []string{"第二张", "第三台", "看一下", "3", "图三还是图一"} {
+		m.Text = text
+		require.Nil(t, p.match(m, prev), text)
+	}
+	m.Text = "图3"
+	prev.Question.Options = []codex.Option{{Label: "图3"}}
+	require.Equal(t, "third", p.match(m, prev).Selected.ObjectRef)
+	m.CreatedAt = 700000
+	require.Nil(t, p.match(m, prev))
 }
 
 func TestDeliveredStepsBoundAContinuation(t *testing.T) {

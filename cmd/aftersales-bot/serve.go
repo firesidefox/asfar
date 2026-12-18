@@ -136,7 +136,7 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 	if err := conn.Start(run); err != nil {
 		return errors.New("钉钉 Stream 连接失败")
 	}
-	log.Printf("售后频道已连接，开始处理持久化队列 bridge_sha256=%s", codex.BridgeRevision())
+	log.Printf("售后频道已连接，开始处理持久化队列 bridge_sha256=%s guidance=%s", codex.BridgeRevision(), aftersales.GuidanceRevision)
 	var workers sync.WaitGroup
 	// Stop taking jobs at shutdown. Give an in-flight webhook time to record
 	// the actual result. The sender never retries on a transport error.

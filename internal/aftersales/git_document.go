@@ -2,11 +2,11 @@ package aftersales
 
 import (
 	"context"
+	"crypto/rand"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
-	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -61,6 +61,16 @@ func (tools *turnTools) allowDocument(q retrieval.Query, id string) {
 	tools.documents[documentGrant(q, id)] = true
 }
 
+// A navigation lead grants access to the document, never a citation.
+// Hide the index fingerprint in both composed and extractive answers.
+func (tools *turnTools) retainLead(q retrieval.Query, e *retrieval.Evidence) {
+	if e.Readable && e.DocumentID != "" {
+		tools.allowDocument(q, e.DocumentID)
+	}
+	e.ID, e.Excerpt = "", ""
+	e.Title = privacy.Text(e.Title)
+}
+
 func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence) {
 	if tools.evidenceRefs == nil {
 		tools.evidenceRefs = make(map[string]string)
@@ -68,8 +78,13 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 	// The original passage may exclude overlapping lines from the search excerpt.
 	// Keep the two grants independent even if they came from the same chunk.
 	key := e.ID + "\x00" + e.Excerpt
-	if tools.evidenceRefs[key] == "" {
-		tools.evidenceRefs[key] = uuid.NewString()
+	// Short, turn-local handles distinguish passages from navigation UUIDs.
+	// They are labels within the exact grant map, not credentials.
+	for tools.evidenceRefs[key] == "" {
+		id := "ev_" + rand.Text()[:16]
+		if _, used := tools.evidence[id]; !used && id != e.DocumentID {
+			tools.evidenceRefs[key] = id
+		}
 	}
 	e.ID = tools.evidenceRefs[key]
 	e.Excerpt = privacy.Text(e.Excerpt)

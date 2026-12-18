@@ -116,6 +116,35 @@ func TestSDKResumesWithOrderedImagesAndTurnScopedTools(t *testing.T) {
 	require.Empty(t, remaining)
 }
 
+func TestSDKImageClarificationBindsOnlySuppliedImageNumbers(t *testing.T) {
+	rt, err := codex.New(fixture(t))
+	require.NoError(t, err)
+	input := func(options string) codex.Input {
+		return codex.Input{ComposeGuidance: true, Prompt: `{"test_image_options":[` + options + `],"images":[
+			{"object_ref":"a","message_ref":"m","image_no":1},{"object_ref":"c","message_ref":"m","image_no":3}]}`}
+	}
+	valid := input(`{"label":"图一","description":"不要采纳的草稿","object_ref":"a","image_no":1},{"label":"图三","image_no":3}`)
+	got, err := rt.Run(t.Context(), valid)
+	require.NoError(t, err)
+	require.Equal(t, []codex.Option{
+		{Label: "图一", ImageNo: 1, ObjectRef: "a", MessageRef: "m"},
+		{Label: "图三", ImageNo: 3, ObjectRef: "c", MessageRef: "m"},
+	}, got.AnswerItems[0].Options)
+	require.NotContains(t, fmt.Sprint(got), "草稿")
+	valid.ComposeGuidance = false
+	for _, in := range []codex.Input{
+		valid,
+		input(`{"label":"图二","image_no":2}`),
+		input(`{"label":"错图","object_ref":"a","image_no":3}`),
+		input(`{"label":"错消息","message_ref":"other","image_no":3,"description":"x"}`),
+		input(`{"label":"越界","image_no":1,"tool":"send"}`),
+		input(`{"label":"重复","image_no":1},{"label":"又一张","image_no":1}`),
+	} {
+		_, err = rt.Run(t.Context(), in)
+		require.ErrorIs(t, err, codex.ErrResult)
+	}
+}
+
 func TestSDKRejectsUntrustedTurnParameters(t *testing.T) {
 	cfg := fixture(t)
 	rt, err := codex.New(cfg)

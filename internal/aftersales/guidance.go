@@ -22,9 +22,13 @@ var (
 	quotedMenu       = regexp.MustCompile(`[“「][^”」\n\x60]{1,180}[”」]`)
 	riskyOperation   = regexp.MustCompile(`(?i)重启|停机|停服|删除|清空|禁用|绕过|重置|卸载|格式化|强制|降级|恢复出厂|\b(?:sudo|curl|wget|powershell|systemctl|chmod|shutdown|reboot)\b`)
 	diagnosticIssue  = regexp.MustCompile(`(?:页面|内容|其他)兼容性?问题`)
-	hypothesis       = regexp.MustCompile(`支持(\s*(?:该|这个|这一|上述|[A-Za-z0-9_-]+\s*(?:方向)?的)假设)`)
-	commandTemplate  = regexp.MustCompile(`\x60([\w./-]+(?:[ \t]+[\w./-]+)*)[ \t]+<[^<>\x60\n]+>`)
-	runCommand       = regexp.MustCompile(`(?:执行|运行)[ \t:：]*(?:\x60[^\x60\n]+\x60[ \t、，,和]+)*$`)
+	// Limit the check to explicit deductions from headers or status alone.
+	// A separate observation from a preview or body capture is valid.
+	bodyFromHeaders = regexp.MustCompile(`(?i)(?:Content-Type|响应头|状态码)\s*(?:只能|只|能|足以|直接|已经|已)?(?:说明|证明|表明|确认|断定)` +
+		`(?:[^，,。；;？?！!不未无\n]{0,36}、)?(?:实际|响应)?(?:(?:正文|响应体)(?:就是|为|是[^否])|返回的?是\s*(?:HTML|JSON|图片|验证码|登录页|错误页)\s*(?:正文|内容))`)
+	hypothesis      = regexp.MustCompile(`支持(\s*(?:该|这个|这一|上述|[A-Za-z0-9_-]+\s*(?:方向)?的)假设)`)
+	commandTemplate = regexp.MustCompile(`\x60([\w./-]+(?:[ \t]+[\w./-]+)*)[ \t]+<[^<>\x60\n]+>`)
+	runCommand      = regexp.MustCompile(`(?:执行|运行)[ \t:：]*(?:\x60[^\x60\n]+\x60[ \t、，,和]+)*$`)
 )
 
 // A diagnostic topic and evidence for a hypothesis are not release verdicts.
@@ -148,6 +152,8 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint = p.ProbeTarget
 	case "probe_inference":
 		p.RepairHint = "探测结果不同不能证明路径不同或回程异常。只说现场已观察到的现象，给出核实实际路径所需的只读对照。"
+	case "response_body_inference":
+		p.RepairHint = "只列可见的请求路径、状态码和响应头声明的类型。无法据此确定实际正文，请说明怎样查看正文并核对来源。"
 	case "unsafe_operation", "probe_change":
 		p.RepairHint = "只写本次现象需要的只读核对，保留运行状态，不列变更类动作。不要扩展到其他故障或版本。"
 		if tools.probe == unspecified {
@@ -224,6 +230,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 	if reason := tools.probe.rejection(plain); reason != "" {
 		return "", reason
+	}
+	if bodyFromHeaders.MatchString(plain) {
+		return "", "response_body_inference"
 	}
 	claims := diagnosticContent(claimContent(plain))
 	if tools.probe != unspecified {

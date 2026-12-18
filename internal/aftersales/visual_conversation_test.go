@@ -218,3 +218,95 @@ func TestOCRFailureDoesNotRenumberOrExposeScreens(t *testing.T) {
 	require.Contains(t, sent.Text, "文字")
 	require.NotContains(t, sent.Text, "unreadable")
 }
+
+func TestSelectedImageKeepsOnlyApplicableObservations(t *testing.T) {
+	cfg := setup(t)
+	cfg.Products, cfg.ComposeGuidance = pair(t), true
+	cfg.Clock = func() time.Time { return time.UnixMilli(1000) }
+	first, second := pngData(t, 1), pngData(t, 2)
+	cfg.Image = func(_ context.Context, code string) ([]byte, error) {
+		if code == "one" {
+			return first, nil
+		}
+		return second, nil
+	}
+	for _, mode := range []string{"direct", "ocr"} {
+		for _, tc := range []struct {
+			name, original, firstLabel, secondLabel string
+			wantProduct, wantVersion                string
+		}{
+			{"common", "NSAG 登录失败，看哪台的日志？", "", "", "nsag", ""},
+			{"common-named", "NSAG 登录失败，想看其中一台的日志。", "", "", "nsag", ""},
+			{"first-version", "第一台是 NSAG 7.0.28，第二台版本不清楚。", "", "", "", ""},
+			{"first-product", "图一是 NSAG，图二是什么？", "", "", "", ""},
+			{"first-product-with-intro", "您好，图一是 NSAG，图二是什么？", "", "", "", ""},
+			{"other-products", "NSAG 和 CA 7.0，哪台报错？", "", "", "", ""},
+			{"only-first-labelled", "哪台登录失败？", "NSAG 7.0.28", "", "", ""},
+			{"both-labelled", "哪台登录失败？", "NSAG 7.0.28", "CA 7.0.30", "ca", "7.0.30"},
+		} {
+			who := mode + "-" + tc.name
+			t.Run(who, func(t *testing.T) {
+				c := cfg
+				if mode == "ocr" {
+					c.ImageOCR = func(context.Context, []byte) (string, error) { return "NSAG 7.0.27", nil }
+				}
+				if tc.firstLabel != "" {
+					c.ImageText = func(_ context.Context, data []byte) (string, error) {
+						if bytes.Equal(data, first) {
+							return tc.firstLabel, nil
+						}
+						return tc.secondLabel, nil
+					}
+				}
+				var selected string
+				c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+					var p struct {
+						Message      string
+						Images       []codex.Option
+						Observations catalog.Observations
+					}
+					require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+					if p.Message == tc.original {
+						require.Len(t, p.Images, 2)
+						selected = p.Images[1].ObjectRef
+						p.Images[0].Label, p.Images[1].Label = "图一", "图二"
+						r := ask("affected_object", "请确认是图一还是图二？")
+						r.AnswerItems[0].Options = p.Images
+						return r, nil
+					}
+					require.Len(t, p.Images, 1)
+					require.Equal(t, selected, p.Images[0].ObjectRef)
+					if tc.wantProduct == "" {
+						require.Empty(t, p.Observations)
+					} else {
+						require.Len(t, p.Observations, 1)
+						o := p.Observations[0]
+						require.Equal(t, tc.wantProduct, o.ProductID)
+						require.Equal(t, selected, o.ObjectRef)
+						if p.Message == "第二张" {
+							require.Equal(t, tc.wantVersion, o.Version)
+						} else {
+							require.Equal(t, "7.0.29.2", o.Version)
+						}
+					}
+					return ask("version", "第二台现场版本是什么？"), nil
+				})
+				s := open(t, c)
+				send := func(id, text string, at int64, images ...ingress.Image) {
+					m := message(who+id, who, text, at)
+					m.Images = images
+					receive(t, s, m)
+					process(t, s)
+					deliver(t, s, "sent")
+				}
+				send("-ask", tc.original, 900, ingress.Image{Number: 1, Code: "one"}, ingress.Image{Number: 2, Code: "two"})
+				send("-select", "第二张", 1100)
+				if tc.name == "common" {
+					send("-version", "7.0.29.2", 1200)
+				} else if tc.name == "common-named" {
+					send("-version", "NSAG 现场版本是 7.0.29.2", 1200)
+				}
+			})
+		}
+	}
+}

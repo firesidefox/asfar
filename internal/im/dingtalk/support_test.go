@@ -47,6 +47,15 @@ func TestSupportStreamAckRequiresDurableReceipt(t *testing.T) {
 	require.Equal(t, "app", calls[1].RobotCode)
 	require.True(t, calls[1].ReplyToBot)
 
+	// Without an explicit mention a conflicting reply is not addressed to
+	// this bot. Acknowledge the callback without enqueueing the message.
+	frame.Data = string(supportRaw(`"msgtype":"text","originalMsgId":"p1","text":{"content":"第二台",
+		"repliedMsg":{"senderId":"bot","msgId":"p2"}}`))
+	ack, err = handle(t.Context(), frame)
+	require.NoError(t, err)
+	require.Equal(t, payload.DataFrameResponseStatusCodeKOK, ack.Code)
+	require.Len(t, calls, 2)
+
 	frame.Data = string(supportRaw(`"msgtype":"text","isInAtList":true,"robotCode":"wrong","text":{"content":"/clear"}`))
 	ack, err = handle(t.Context(), frame)
 	require.Error(t, err)
@@ -108,6 +117,26 @@ func TestParseSupportMessageRequiresStandaloneMentionedCommand(t *testing.T) {
 	}
 }
 
+func TestRichTextAddressDoesNotHideTheSelectedPicture(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, want string
+	}{
+		{"selection", `"msgtype":"richText","atUsers":[{"userId":"bot"}],"content":{"richText":[{"text":"@售后机器人"},{"text":"第二张"}]}`, "第二张"},
+		{"markdown", `"msgtype":"markdown","isInAtList":true,"text":{"content":"@售后机器人\n图二"}`, "图二"},
+		{"fields", `"msgtype":"richText","isInAtList":true,"richText":{"content":[{"text":"@售后机器人"},{"text":"5.2.4sp7网关"},{"type":"picture","downloadCode":"image"}]}`, "5.2.4sp7网关"},
+		{"not-a-command", `"msgtype":"richText","isInAtList":true,"richText":{"content":"@售后机器人\n/clear"}`, "/clear"},
+		{"unverified", `"msgtype":"richText","content":{"text":"@售后机器人\n第二张"}`, "@售后机器人\n第二张"},
+		{"several-mentions", `"msgtype":"richText","isInAtList":true,"atUsers":[{"userId":"bot"},{"userId":"other"}],"content":{"text":"@其他人\n第二张"}`, "@其他人\n第二张"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := ParseSupportMessage(supportRaw(tc.fields), "org")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, m.Text)
+			require.Empty(t, m.Command)
+		})
+	}
+}
+
 func TestParseSupportMessageOriginalPictureOrderAndQuote(t *testing.T) {
 	raw := supportRaw(`"msgtype":"richText","isInAtList":true,"originalMsgId":"old",
 		"sessionWebhook":"test-hook","sessionWebhookExpiredTime":1234,
@@ -132,6 +161,47 @@ func TestParseSupportMessageOriginalPictureOrderAndQuote(t *testing.T) {
 	require.NoError(t, err)
 	for _, secret := range []string{"first", "preview", "quoted-code", "test-hook", "fallback"} {
 		require.NotContains(t, string(body), secret)
+	}
+}
+
+func TestSupportReplyRejectsConflictingSources(t *testing.T) {
+	for _, tc := range []struct{ name, fields string }{
+		{"same layer", `"originalMsgId":"accepted","repliedMsg":{"msgId":"other","senderId":"bot"}`},
+		{"outer id", `"originalMsgId":"accepted","content":{"repliedMsg":{"msgId":"other","senderId":"bot"}}`},
+		{"split identity", `"originalMsgId":"accepted","content":{"repliedMsg":{"senderId":"bot"}}`},
+		{"late id", `"repliedMsg":{"msgId":"accepted","senderId":"bot"},"content":{"originalMsgId":"other"}`},
+		{"different senders", `"repliedMsg":{"msgId":"accepted","senderId":"user"},"content":{"repliedMsg":{"msgId":"accepted","senderId":"bot"}}`},
+		{"different staff", `"repliedMsg":{"msgId":"accepted","senderStaffId":"user"},"content":{"repliedMsg":{"msgId":"accepted","senderStaffId":"bot"}}`},
+		{"different sender fields", `"repliedMsg":{"msgId":"accepted","senderId":"user"},"content":{"repliedMsg":{"msgId":"accepted","senderStaffId":"bot"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := supportRaw(`"msgtype":"text","isInAtList":true,"text":{"content":"/clear"},` + tc.fields)
+			got, err := ParseSupportMessage(raw, "org")
+			require.NoError(t, err)
+			require.True(t, got.Quoted)
+			require.False(t, got.ReplyToBot)
+			require.Empty(t, got.QuotedID)
+			require.Empty(t, got.Command)
+			require.Equal(t, "/clear", got.Text)
+		})
+	}
+}
+
+func TestSupportReplyKeepsVerifiedMetadataTogether(t *testing.T) {
+	for _, tc := range []struct{ name, fields, id string }{
+		{"message", `"repliedMsg":{"msgId":"r1","senderId":"bot"}`, "r1"},
+		{"text", `"text":{"originalMsgId":"r1","repliedMsg":{"senderStaffId":"bot"}}`, "r1"},
+		{"separate namespaces", `"content":{"repliedMsg":{"msgId":"r1","senderId":"opaque-id","senderStaffId":"bot"}}`, "r1"},
+		{"matching copies", `"originalMsgId":"r1","text":{"repliedMsg":{"msgId":"r1","senderId":"bot"}},"content":{"repliedMsg":{"msgId":"r1","senderId":"bot"}}`, "r1"},
+		{"sender only", `"text":{"isReplyMsg":true,"repliedMsg":{"senderId":"bot"}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseSupportMessage(supportRaw(`"msgtype":"text",`+tc.fields), "org")
+			require.NoError(t, err)
+			require.True(t, got.Quoted)
+			require.True(t, got.ReplyToBot)
+			require.Equal(t, tc.id, got.QuotedID)
+		})
 	}
 }
 

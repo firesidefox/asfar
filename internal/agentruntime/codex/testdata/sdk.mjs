@@ -43,6 +43,10 @@ export class Codex {
           assert.match(item.text, /\n\n```\n[^\n]+\n```\n\n/)
           assert.doesNotMatch(policy, /text":"核查操作步骤/)
           assert.doesNotMatch(policy, /不要用 read_document 重读/)
+          assert.match(policy, /原问.*逐项.*请求路径/)
+          assert.match(policy, /请求路径.*不含.*查询串/)
+          assert.match(policy, /仅凭.*404.*不能.*路径错误/)
+          assert.match(policy, /ev_.*document_id/)
           for (const field of ["readable", "read_document", "related_documents", "next_start", "passages", "product_guide", "product_skills", "read_product_reference", "search_product_references", "reference_only"]) {
             assert.ok(policy.includes(field), field)
           }
@@ -126,6 +130,12 @@ export class Codex {
           "local-file": {answer_items: [answer], escalations: [], images:["/etc/passwd"]},
         }
         let text = JSON.stringify(canned[prompt] ?? {answer_items: [answer], escalations: []})
+        if (prompt.startsWith('{"test_image_options":')) {
+          text = JSON.stringify({
+            answer_items: [{kind:"clarify",field:"affected_object",question:"要排查图一还是图三？",options:JSON.parse(prompt).test_image_options}],
+            escalations: [],
+          })
+        }
         if (prompt === "malformed") text = "private-input"
         if (prompt === "read-guidance") text = "核对错误码。\nSOURCES: H2,H1"
         if (prompt === "read-link") text = "[资料] [[L1]]\nSOURCES: H1"

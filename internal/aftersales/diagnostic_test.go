@@ -3,6 +3,8 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -93,11 +95,13 @@ func TestVerificationDiagnosticsDoNotExposeRejectedValues(t *testing.T) {
 	image.Images = []string{secret}
 	tooMany := image
 	tooMany.Images = []string{"a", "b", "c", "d", secret}
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		reason string
 		answer codex.Result
 	}{
 		{"unknown_evidence", guide(unknown)},
+		{"unknown_evidence", guide("ev_ABCDEFGHIJKLMNOP")},
+		{"evidence_format", guide("ev_" + secret)},
 		{"evidence_format", guide("〔" + secret + "〕")},
 		{"unknown_fact", fact},
 		{"clarification_citation", ask("version", "请确认〔"+secret+"〕")},
@@ -107,7 +111,8 @@ func TestVerificationDiagnosticsDoNotExposeRejectedValues(t *testing.T) {
 		{"image_limit", tooMany},
 	} {
 		result, events = tc.answer, nil
-		receive(t, s, message(tc.reason, tc.reason, "用户输入"+secret, 100))
+		id := strconv.Itoa(i)
+		receive(t, s, message(id, id, "用户输入"+secret, 100))
 		_, err := s.Process(t.Context())
 		require.ErrorIs(t, err, a.ErrUnverified, tc.reason)
 		require.Len(t, events, 2, tc.reason)
@@ -143,19 +148,32 @@ func TestVerificationRejectsDocumentIDInsteadOfEvidence(t *testing.T) {
 	c.ComposeGuidance = true
 	c.Knowledge = diagnosticDocument(t)
 	rejections := verificationLog(&c)
+	var variant, oldID string
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		require.False(t, in.Repair)
 		hit := lookup(t, in)
 		require.NotEmpty(t, hit.DocumentID)
 		require.NotEqual(t, hit.DocumentID, hit.ID)
+		switch variant {
+		case "prefixed-doc":
+			return guide("ev_" + hit.DocumentID), nil
+		case "old-passage":
+			require.NotEmpty(t, oldID)
+			return guide(oldID), nil
+		case "unprefixed-passage":
+			return guide(strings.TrimPrefix(hit.ID, "ev_")), nil
+		}
+		oldID = hit.ID
 		return guide(hit.DocumentID), nil
 	})
 	s := open(t, c)
-	receive(t, s, message("doc", "one", "后端检测超时，请核对诊断日志。", 100))
-	_, err := s.Process(t.Context())
-	require.ErrorIs(t, err, a.ErrUnverified)
-	require.Equal(t, []string{"document_as_evidence"}, rejections())
-	require.Equal(t, "本轮未能完成排查，请稍后重试。", deliver(t, s, "sent").Text)
+	for _, variant = range []string{"doc", "prefixed-doc", "old-passage", "unprefixed-passage"} {
+		receive(t, s, message(variant, variant, "后端检测超时，请核对诊断日志。", 100))
+		_, err := s.Process(t.Context())
+		require.ErrorIs(t, err, a.ErrUnverified, variant)
+		require.Equal(t, "本轮未能完成排查，请稍后重试。", deliver(t, s, "sent").Text)
+	}
+	require.Equal(t, []string{"document_as_evidence", "evidence_format", "unknown_evidence", "evidence_format"}, rejections())
 }
 
 func TestProbeCannotRecommendPatchEvenDuringRepair(t *testing.T) {

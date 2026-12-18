@@ -44,6 +44,10 @@ type Binding struct {
 	Revision, Connection      int64
 }
 
+// GuidanceRevision identifies the host's routing and conversation rules.
+// Replays and live service snapshots must invalidate old guidance together.
+const GuidanceRevision = "guidance-v4"
+
 type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)
 }
@@ -129,7 +133,7 @@ func New(c Config) (*Service, error) {
 		if c.Handbook != nil {
 			return nil, ErrInput
 		}
-		c.Snapshot += "/guidance-v1"
+		c.Snapshot += "/" + GuidanceRevision
 	}
 	if c.Handbook != nil {
 		h := *c.Handbook
