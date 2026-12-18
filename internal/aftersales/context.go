@@ -26,6 +26,7 @@ type conversation struct {
 	Facts                                                   []string
 	Recent                                                  []string `json:",omitempty"`
 	LastGuidance                                            string
+	LastComposed                                            bool
 	AcceptedSeq                                             int64
 }
 

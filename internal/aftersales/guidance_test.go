@@ -1,0 +1,116 @@
+package aftersales_test
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPublishedGuidanceUsesOneScopedAnswerAndRepeatsIt(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Products = pair(t)
+	c.Clock = func() time.Time { return time.UnixMilli(150) }
+	all := catalog.Scope{All: true}
+	v := catalog.Scope{Include: []string{"7.0.29.2"}}
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: all}}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "manual", Scope: all, Items: []retrieval.Item{
+			{ID: "A", Title: "请求排查", Content: "请核对用户访问日志的命中资源和上游状态。", Approved: true, Revision: "1", Scope: all},
+			{ID: "B", Title: "参数入口", Content: "进入目标资源的“后端 HTTP 参数 → HTTP 请求 → 自定义 Host 字段”。", Approved: true, Revision: "1", Scope: v},
+		}}}}})
+	require.NoError(t, err)
+	const draft = "**直连返回图片，经代理返回 HTML，状态码 200 还不能证明图片正常。**\n\n1. 核对用户访问日志的命中资源和上游状态。\n2. 进入目标资源的“后端 HTTP 参数 → HTTP 请求 → 自定义 Host 字段”，对照直连请求的 Host。\n\n```text\norigin.example.test:6102\n```\n\n**还不能确认根因。** 请提供响应预览。"
+	calls := 0
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		require.True(t, in.ComposeGuidance)
+		require.False(t, in.Handbook)
+		ids := []string{}
+		for _, q := range []string{"上游状态", "自定义 Host 字段"} {
+			raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": q})
+			var result retrieval.Result
+			require.NoError(t, json.Unmarshal([]byte(raw), &result), raw)
+			require.NotEmpty(t, result.Evidence, raw)
+			ids = append(ids, result.Evidence[0].ID)
+		}
+		r := guide(ids[0])
+		r.AnswerItems[0].EvidenceIDs = append(ids, ids[0])
+		r.AnswerItems[0].Text = draft
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("q", "one", "NSAG 7.0.29.2，直连 origin.example.test:6102 正常，经代理验证码返回 200 HTML，如何排查？", 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.True(t, d.Composed)
+	require.Equal(t, draft+"〔nsag · 请求排查、参数入口〕", d.Text)
+	require.Empty(t, d.AtUserIDs)
+	receive(t, s, message("repeat", "one", "再发一次", 200))
+	process(t, s)
+	repeat := deliver(t, s, "sent")
+	require.True(t, repeat.Composed)
+	require.Equal(t, d.Text, repeat.Text)
+	require.Equal(t, 1, calls)
+}
+
+func TestUnsafePublishedDraftFallsBackToReviewedSteps(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Knowledge = fixture(t)
+	var draft string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = draft
+		return r, nil
+	})
+	s := open(t, c)
+	for i, bad := range []string{
+		"任意文字", "**进入未发布菜单。**", "**请查看诊断日志。** 已通知研发", "**诊断日志已支持版本。**",
+		"**先查看诊断日志。** 已**修复**", "**请导出诊断日志。**〔nsag · 其他出处〕",
+		"**导出诊断日志。** @all", "**查看诊断日志。** https://example.test", "**导出诊断日志。** 密码=foo",
+		"**导出诊断日志。** 从 192.168.12.23 获取。", "**导出诊断日志。**\n\n```\nfoo.example.test:8443\n```",
+		"**导出诊断日志。** 然后重启网关。", "**导出诊断日志。**\n\n```text\n参数", "**导出诊断日志。**\n**来源** 虚构说明",
+		"**导出诊断日志。** 进入“系统诊断页 → 未发布配置”。",
+		"**导出诊断日志。** 核对 origin.example.test:610。", "**导出诊断日志。** 建议改成 9.9.9.9。",
+	} {
+		draft = bad
+		receive(t, s, message(string(rune('a'+i)), "one", "origin.example.test:6102 怎么导出诊断日志？", int64(100+i)))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.False(t, d.Composed, bad)
+		require.Equal(t, "请在系统诊断页导出诊断日志。〔nsag · 诊断日志〕", d.Text, bad)
+	}
+}
+
+func TestComposedGuidanceCannotMixReleaseRoles(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Knowledge = fixture(t)
+	c.Products = pair(t)
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		r := guide(lookup(t, in).ID)
+		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "诊断日志", "version_role": "target"})
+		var hits retrieval.Result
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits), raw)
+		require.Len(t, hits.Evidence, 1)
+		require.NotEqual(t, r.AnswerItems[0].EvidenceIDs[0], hits.Evidence[0].ID)
+		r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, hits.Evidence[0].ID)
+		r.AnswerItems[0].Text = "**两个版本都在系统诊断页导出诊断日志。**"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("both", "one", "NSAG 7.0.28 目标 7.0.29.2，怎么导出诊断日志？", 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.False(t, d.Composed)
+	require.NotContains(t, d.Text, "两个版本")
+}

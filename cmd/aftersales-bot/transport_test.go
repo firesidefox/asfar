@@ -47,6 +47,63 @@ func TestApprovedOperationsPreserveOrderContextAndInlineTerms(t *testing.T) {
 	require.Contains(t, o.request(d).Text, "如果尚未备份，请先导出配置。")
 }
 
+func TestComposedMarkdownPreservesDiagnosisAndOneSource(t *testing.T) {
+	const lead = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。"
+	const answer = "**先核对响应内容。状态码 `200` 并不能说明返回的是图片。**\n\n" +
+		"1. 查看 `Content-Type` 和重定向记录。\n2. 核对同一次请求的响应开头。\n\n" +
+		"```text\nContent-Type: text/html\n  Cache-Control: no-cache\n\nX-Trace: A_B\n```\n\n" +
+		"**影响与回退** 只验证目标资源，无效时恢复原值。"
+	const source = "〔nsag · 代理排查.md、日志说明.MD〕"
+	o := options{maxBytes: 4096}
+	for _, prefix := range []string{"", lead + "\n"} {
+		d := aftersales.Delivery{Composed: true, Text: strings.ReplaceAll(prefix+answer+source, "\n", "\r\n"), Footer: "仅供核对"}
+		want := answer + "\n\n**来源** NSAG · 代理排查、日志说明\n\n**提示** 仅供核对"
+		if prefix != "" {
+			want = lead + "\n\n" + want
+		}
+		req := o.request(d)
+		require.Equal(t, want, req.Text)
+		require.Empty(t, req.AtUserIDs)
+		require.NoError(t, o.validateDelivery(d))
+		limited := options{maxBytes: len(req.Text)}
+		require.Error(t, limited.validateDelivery(d))
+	}
+}
+
+func TestComposedMarkdownOnlyEnablesSupportedFormatting(t *testing.T) {
+	const source = "〔nsag · 排查手册.md〕"
+	for _, fence := range []string{"```", "```text", "```plaintext"} {
+		body := "1. **检查** `proxy_set_header`\n\n" + fence + "\n  location /app {\n    proxy_buffering off;\n  }\n```"
+		got := groupMarkdown(aftersales.Delivery{Composed: true, Text: body + "\n" + source})
+		require.Equal(t, body+"\n\n**来源** NSAG · 排查手册", got)
+	}
+	for _, unsafe := range []string{
+		"**检查 @all** [外站](https://example.org) ![图片](https://example.org/x) <img src=x> &#64;all",
+		"`@all <img> https://example.org`",
+		"```text\n@all <img> https://example.org\n```",
+		"```sh\n@all <img> https://example.org\n```",
+		"```text\n@all <img> https://example.org",
+	} {
+		d := aftersales.Delivery{Composed: true, Text: unsafe + source, Footer: "@all"}
+		got := groupMarkdown(d)
+		for _, forbidden := range []string{"@", "&#64;", "<img", "](", "https://", "```sh"} {
+			require.NotContains(t, got, forbidden)
+		}
+		require.Equal(t, 0, strings.Count(got, "```")%2)
+		require.True(t, strings.HasSuffix(got, "**来源** NSAG · 排查手册\n\n**提示** ＠all"))
+	}
+}
+
+func TestComposedMarkdownNeedsOneVerifiedSource(t *testing.T) {
+	for _, body := range []string{"**未核实**", "**未核实**〔nsag · 未核实〕〔nsag · 手册.md〕"} {
+		got := groupMarkdown(aftersales.Delivery{Composed: true, Text: body})
+		require.NotContains(t, got, "**未核实**")
+		require.NotContains(t, got, "**来源**")
+	}
+	got := groupMarkdown(aftersales.Delivery{Text: "**普通文字**\n`参数`"})
+	require.Equal(t, "\\*\\*普通文字\\*\\*\n\n\\`参数\\`", got)
+}
+
 func TestLocationAndProgressKeepTheExactIdentifiers(t *testing.T) {
 	o := options{maxBytes: 4096}
 	location := "NSAG 7.0.29.2 · console · 提交 e6322dc576d0 · format.ts 第 246 行"

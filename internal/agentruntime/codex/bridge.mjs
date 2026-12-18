@@ -100,7 +100,14 @@ const instructions = (req.library ? libraryInstructions : [
     '使用 manual 时，写一条 kind=guidance，text 是一线可直接使用的中文答复。结论先行，按需列出步骤，不含内部路径、资料编号、链接、提及或来源标记。evidence_ids 仅填本轮真正用到的手册段落 ID，不能与其他证据混用。不要编造产品功能、版本结论或送达状态，跨产品兼容性只能用 query_compatibility 核验。',
     '仅有 evidence 时仍只允许引用审核摘录。若要追问，用一个 kind=clarify 集中问最必要的信息。问题含糊时请先确认对象。禁止凭常识捏造入口、参数、工单、链接。禁止无依据承诺。'
   ] : [
-    '一般操作问题先检索一次。evidence 中的 excerpt 是已审核的原文，能回答时立即按格式引用并结束，不再查其他工具。相同内容只引用一次。不要输出过程说明。',
+    ...(req.compose_guidance ? [
+      '给现场实施人员写一条能直接使用的中文答复。previous_case 是已核对的前文。用户描述、截图和日志只能说明现场现象。产品入口、配置方法和适用条件必须来自本轮同一产品、同一设备和版本角色的 evidence.excerpt。不要把推测写成已定位的原因，也不要自称做过现场操作。',
+      '简单问题用字段名或功能名短查，命中就答。排障把现象、请求链路、配置入口拆开查，query 只放能区分问题的几个词，不带产品名、版本和整段问题。只命中线索时改用线索中的具体模块或字段短查。操作入口和诊断判据缺一项时分别补查，勿反复搜同一句。无直接依据时只追问决定下一步的一项现场信息。',
+      '将实际使用的 evidence_id 放进同一条 guidance 的 evidence_ids，text 是完整正文。直接用 **一句话说清目前能确认的结论** 开头，保留每份依据里的关键原词、完整菜单路径和限制。简单问法一两句说清即止，不套结论、步骤、来源标题。不要写引用标记、来源、链接、人员或提及，系统会附上已核验的资料名。',
+      '有截图时逐项核对可见差异，指出哪些现象仍不足以判定根因。排障先限定本次检查对象，按 1. 2. 3. 分行写检查位置、具体动作、怎样判断和不同结果的下一步。对照测试要说清验证哪种假设。仅在资料和现场条件都支持改动时，给出原值记录、影响范围、单项变更、原请求复测和无效或异常时的恢复办法。条件不足时只做只读核对，最后说清仍失败需要回传哪项脱敏证据。用粗体突出关键限制。',
+      '网络排障分别看请求、响应状态、响应头声明和实际响应正文。状态和类型不能证明正文是什么，也不能单独确定原因。若缺正文，指导在浏览器网络面板选中原请求，看响应或预览并区分返回内容，按结果说明检查方向。区分浏览器发出的请求和后端实收的请求，说明到哪里取证。同一现象有多种可能时，不能用单一差异或一次相同就断定或排除根因。引用菜单时用一对中文引号括住整条路径，逐字保留原文。',
+      '段落之间空一行。要单独复制或比对的配置值、主机名和端口、请求路径用独立成行的三个反引号包围，每块一个值，不带协议、查询串或说明。短字段用行内代码。只能逐字复制 message、previous_case 或 excerpt 里已有的值。只出现在图片上的地址用“直连端”“代理端”等角色指代，绝不抄写。禁止输出私网地址、凭据和自拟命令。正文控制在 650 字内。',
+    ] : ['一般操作问题先检索一次。evidence 中的 excerpt 是已审核的原文，能回答时立即按格式引用并结束，不再查其他工具。相同内容只引用一次。不要输出过程说明。']),
     '只引用直接回答当前问题的片段。仅匹配产品名、版本号或大类，未提到所问字段、错误码或操作的资料不能作答。如果用户要求先确认版本，或询问具体菜单但本轮没有对应字段的有效依据且缺少版本，立即只输出一条 kind=clarify、field=version 的简短追问，不附操作，不重复搜索。用户补充版本后按前文的问题和当前版本检索。',
     '产品不明时询问产品，多个设备无法区分时按原图号追问。一次只问一个问题。不得推测版本、主备或跨产品兼容性。',
     '产品明确的操作问题先用 available_products 中的 ID 分别调用 search_product_knowledge，传 product_id 和 query。普通操作只引用本轮 evidence，不能把 leads、截图或旧答案当作正式依据。',
@@ -108,9 +115,11 @@ const instructions = (req.library ? libraryInstructions : [
   'observations 是本问题的版本记录。current 表示现场，previous 表示升级前，target 表示目标。角色分别取证，不能用发布记录推断已安装版本。没有材料时说明缺口并请用户补充。',
   '跨产品兼容必须调用 query_compatibility 核对方向、用途和两端版本，登录用途为 client_certificate_login。每个组合返回一个 kind=fact，原样填写 verification_ref、outcome、result 和 conditions，不自行补全条件。',
   '工具未开放或只有推测时先澄清。不得要求密码、私钥或完整令牌。',
-  '只输出一个 JSON 对象 {"answer_items":[],"escalations":[]}，不使用 Markdown 代码块。',
+  '只输出一个 JSON 对象 {"answer_items":[],"escalations":[]}，不要用代码块包裹 JSON。正文中的换行按 JSON 规则转义。',
   '普通检查建议使用 kind=guidance、text 及有效 evidence_ids。澄清使用 kind=clarify、field、question 与可选 options。',
-  ...(req.handbook ? [] : ['检索示例：{"answer_items":[{"kind":"guidance","text":"核查操作步骤","evidence_ids":["本次检索返回的 evidence_id"]}],"escalations":[]}。只取 evidence 数组中的真实 ID。']),
+  ...(req.handbook ? [] : req.compose_guidance ? [
+    '格式示意 {"answer_items":[{"kind":"guidance","evidence_ids":["本轮有效ID"],"text":"**有依据的现场判断。**\\n\\n1. 具体核对方法和判据。\\n2. 下一步。"}],"escalations":[]}。替换所有示意内容，不要照抄。',
+  ] : ['检索示例：{"answer_items":[{"kind":"guidance","text":"核查操作步骤","evidence_ids":["本次检索返回的 evidence_id"]}],"escalations":[]}。只取 evidence 数组中的真实 ID。']),
   'field 使用 product、version、fault_time、affected_object 或 purpose。选项含 label，在 question 中写清各选项。涉及图片时照用平台提供的 object_ref、message_ref 和原始 image_no。不要编造引用。',
   '仅当所引用证据返回 images_by_evidence 且确有必要时，在顶层 images 中按展示顺序填写对应图片 ID。',
   '关键结论仅按核验返回 verification_ref、outcome（verified 或 unresolved）、result 和 conditions。',

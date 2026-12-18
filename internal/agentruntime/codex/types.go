@@ -28,13 +28,14 @@ type Endpoint struct {
 }
 
 type Input struct {
-	Library  bool      `json:"library,omitempty"`
-	Handbook bool      `json:"handbook,omitempty"`
-	Repair   bool      `json:"repair,omitempty"`
-	Prompt   string    `json:"prompt"`
-	ThreadID string    `json:"thread_id,omitempty"`
-	Images   []string  `json:"images,omitempty"` // platform-owned paths, in input order
-	MCP      *Endpoint `json:"-"`
+	ComposeGuidance bool      `json:"compose_guidance,omitempty"`
+	Library         bool      `json:"library,omitempty"`
+	Handbook        bool      `json:"handbook,omitempty"`
+	Repair          bool      `json:"repair,omitempty"`
+	Prompt          string    `json:"prompt"`
+	ThreadID        string    `json:"thread_id,omitempty"`
+	Images          []string  `json:"images,omitempty"` // platform-owned paths, in input order
+	MCP             *Endpoint `json:"-"`
 }
 
 // Result is a candidate, not a committed answer. A model cannot supply the

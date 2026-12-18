@@ -10,7 +10,7 @@ import (
 )
 
 // Only the Session Webhook adapter adds real mentions from the verified
-// roster. Treat all case text, including labels and the footer, as plain text.
+// roster. Labels, case notices and the footer are always plain text.
 var plainText = strings.NewReplacer(
 	"@", "＠", "&", "&amp;", "<", "&lt;", ">", "&gt;",
 	"\\", "\\\\", "*", "\\*", "[", "\\[", "]", "\\]", "\x60", "\\\x60",
@@ -26,6 +26,96 @@ var (
 	location         = regexp.MustCompile("^([A-Z0-9_-]+ [0-9.]+ · [A-Za-z0-9_.:-]+) · 提交 ([a-fA-F0-9]{12}) · ([A-Za-z0-9_.-]+ 第 [1-9][0-9]* 行)$")
 	progressLine     = regexp.MustCompile("^([A-Z0-9_-]+) [^ ]+ · ([^〔〕]+)〔([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})〕$")
 )
+
+var (
+	composedLink = regexp.MustCompile(`!?\[([^\[\]\n]*)\]\([^()\n]*\)`)
+	composedURL  = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|www\.|mailto:|javascript:|data:(?:text|image)/)[^\s*\x60<>\[\]()，。！？；]*`)
+	composedSpan = regexp.MustCompile("\\*\\*[^*\\n]+\\*\\*|`[^`\\n]+`")
+	codeText     = strings.NewReplacer("@", "＠", "&", "&amp;", "<", "&lt;", ">", "&gt;")
+	extraMarkup  = strings.NewReplacer("_", "\\_", "~", "\\~", "|", "\\|", "#", "\\#")
+)
+
+func withoutLinks(s string) string {
+	return composedURL.ReplaceAllString(composedLink.ReplaceAllString(s, "$1"), "链接已省略")
+}
+
+func composedPlain(s string) string {
+	return extraMarkup.Replace(plainText.Replace(s))
+}
+
+// The service marks only a checked, single-product reply as composed. Preserve
+// balanced emphasis and inline terms, escaping the rest as literal Markdown.
+func composedLine(line string) string {
+	line = strings.TrimSpace(line)
+	if strings.Contains(line, "```") {
+		return composedPlain(line)
+	}
+	if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "+ ") || strings.HasPrefix(line, "---") || strings.HasPrefix(line, "===") {
+		return "\\" + composedInline(line, composedSpan)
+	}
+	return composedInline(line, composedSpan)
+}
+
+func composedInline(line string, allowed *regexp.Regexp) string {
+	var out strings.Builder
+	start := 0
+	for _, span := range allowed.FindAllStringIndex(line, -1) {
+		out.WriteString(composedPlain(line[start:span[0]]))
+		token := line[span[0]:span[1]]
+		if token[0] == '`' {
+			out.WriteString(codeText.Replace(token))
+		} else {
+			// A bold conclusion may include a status code. No further nesting.
+			out.WriteString("**" + composedInline(token[2:len(token)-2], inlineCode) + "**")
+		}
+		start = span[1]
+	}
+	out.WriteString(composedPlain(line[start:]))
+	return out.String()
+}
+
+func composedMarkdown(d aftersales.Delivery) string {
+	text := strings.ReplaceAll(d.Text, "\r\n", "\n")
+	match := citation.FindStringSubmatch(strings.TrimSpace(text))
+	if match == nil || verificationDate.MatchString(match[3]) {
+		return "" // Fail payload validation if the single server citation is missing.
+	}
+	const retry = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。"
+	body := withoutLinks(strings.TrimSpace(match[1]))
+	lines := strings.Split(body, "\n")
+	for i := 0; i < len(lines); i++ {
+		open := strings.TrimSpace(lines[i])
+		if i == 0 && open == retry && len(lines) > 1 && lines[1] != "" {
+			lines[i] = retry + "\n"
+			continue
+		}
+		if open == "```" || open == "```text" || open == "```plaintext" {
+			end := i + 1
+			for end < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[end]), "```") {
+				end++
+			}
+			if end < len(lines) && strings.TrimSpace(lines[end]) == "```" {
+				lines[i], lines[end] = open, "```"
+				for j := i + 1; j < end; j++ {
+					lines[j] = codeText.Replace(lines[j])
+				}
+				i = end
+				continue
+			}
+		}
+		lines[i] = composedLine(lines[i])
+	}
+	titles := strings.Split(match[3], "、")
+	for i, title := range titles {
+		titles[i] = documentExt.ReplaceAllString(strings.TrimSpace(title), "")
+	}
+	source := strings.ToUpper(match[2]) + " · " + composedPlain(withoutLinks(strings.Join(titles, "、")))
+	blocks := []string{strings.Join(lines, "\n"), "**来源** " + source}
+	if d.Footer != "" {
+		blocks = append(blocks, "**提示** "+composedPlain(withoutLinks(d.Footer)))
+	}
+	return strings.Join(blocks, "\n\n")
+}
 
 // Render only the server's verified excerpt. The model's proposed guidance
 // and any inferred menu actions are deliberately absent from this interface.
@@ -75,6 +165,9 @@ func knowledgeMarkdown(excerpt, product, title string) string {
 func groupMarkdown(d aftersales.Delivery) string {
 	if !utf8.ValidString(d.Text) {
 		return d.Text // The payload validator must still reject invalid UTF-8.
+	}
+	if d.Composed {
+		return composedMarkdown(d)
 	}
 	var blocks []string
 	for _, block := range strings.Split(strings.ReplaceAll(d.Text, "\r\n", "\n"), "\n\n") {

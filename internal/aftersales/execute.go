@@ -70,7 +70,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	var request codex.Input
 	if prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot {
-		// Repeat only a previously accepted text-only extract from the same
+		// Repeat only previously accepted text-only guidance from the same
 		// immutable publication. Never regenerate steps from SDK memory.
 		if prior.LastGuidance != "" && !m.Quoted && len(m.Images) == 0 && m.CreatedAt > prior.AskedAt {
 			switch strings.TrimSpace(m.Text) {
@@ -83,7 +83,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				if unknown > 0 {
 					body = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。\n" + body
 				}
-				return output{Body: body, Snapshot: s.cfg.Snapshot}, nil
+				return output{Body: body, Composed: prior.LastComposed, Snapshot: s.cfg.Snapshot}, nil
 			}
 		}
 		// A failed delivery may leave an older extract available for repeat.
@@ -212,6 +212,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 	}
 	request.Handbook = s.cfg.Handbook != nil
+	request.ComposeGuidance = s.cfg.ComposeGuidance
 	p.IssueLookup = request.Handbook && s.cfg.ReadIssues != nil
 	prompt, err := json.Marshal(p)
 	if err != nil {
@@ -378,11 +379,20 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		next.ThreadID = res.ThreadID
 	}
 	out := output{Body: strings.Join(lines, "\n\n"), Next: &next, Snapshot: s.cfg.Snapshot, Decisions: res.Escalations, proofs: maps.Clone(tools.facts), Joint: len(reported) > 0}
+	// Consider a draft only after every ID has passed the normal publication
+	// checks. Keep the reviewed excerpts intact as a fallback.
+	if request.ComposeGuidance && len(res.AnswerItems) == 1 && len(res.Escalations) == 0 && len(res.Images) == 0 &&
+		len(p.Missing) == 0 && !compatibility && !suppressed && !located && len(used) > 0 {
+		if body := tools.publishedGuidance(res.AnswerItems[0]); body != "" {
+			out.Body, out.Composed = body, true
+		}
+	}
 	if s.cfg.CorpID != "" && unsupportedNotice.MatchString(out.Body) {
 		return output{}, ErrUnverified
 	}
 	if next.Question == nil && len(p.Missing) == 0 && len(res.Images) == 0 && len(used) > 0 && !located && !suppressed && len(tools.facts) == 0 {
 		next.LastGuidance = out.Body
+		next.LastComposed = out.Composed
 		next.AcceptedSeq = t.Seq
 	}
 	for _, id := range res.Images {

@@ -45,8 +45,9 @@ type turnTools struct {
 	sourceCalls   int
 }
 type citation struct {
-	product string
-	item    retrieval.Evidence
+	product      string
+	item         retrieval.Evidence
+	role, object string
 }
 
 func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func(), error) {
@@ -213,7 +214,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			e.ID = tools.evidenceRefs[e.ID]
 			e.Excerpt = privacy.Text(e.Excerpt)
 			e.Title = privacy.Text(e.Title)
-			tools.evidence[e.ID] = citation{product, *e}
+			tools.evidence[e.ID] = citation{product: product, item: *e, role: q.VersionRole, object: q.ObjectRef}
 			for _, im := range s.cfg.ReplyImages {
 				if im.matches(tools.evidence[e.ID], s.cfg.Clock()) {
 					images[e.ID] = append(images[e.ID], im.ID)

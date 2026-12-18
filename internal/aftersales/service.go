@@ -63,6 +63,9 @@ type Config struct {
 	ResolveRuntime func(context.Context) (Runtime, string, error)
 	Knowledge      *retrieval.Engine
 	Handbook       *Handbook
+	// ComposeGuidance permits a scoped reply based on published excerpts.
+	// It does not grant access to unpublished documents or a full handbook.
+	ComposeGuidance bool
 	// ProductDB uses live tenant publications. Products + Knowledge provide
 	// the self-contained alternative for isolated, reproducible replays.
 	ProductDB   *gorm.DB
@@ -100,6 +103,12 @@ func New(c Config) (*Service, error) {
 	c.Key = append([]byte(nil), c.Key...)
 	if c.ProductDB != nil && (c.Knowledge != nil || len(c.Products) != 0) {
 		return nil, ErrInput
+	}
+	if c.ComposeGuidance {
+		if c.Handbook != nil {
+			return nil, ErrInput
+		}
+		c.Snapshot += "/guidance-v1"
 	}
 	if c.Handbook != nil {
 		h := *c.Handbook
@@ -209,6 +218,7 @@ type output struct {
 	Decisions []json.RawMessage `json:"-"`
 	Joint     bool
 	Body      string
+	Composed  bool
 	Next      *conversation
 	Snapshot  string
 	Images    []PublishedImage

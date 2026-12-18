@@ -214,6 +214,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 				Revision: next.Revision, Snapshot: next.Snapshot}
 			if prior.Revision == next.Revision && prior.Snapshot == next.Snapshot {
 				saved.LastGuidance, saved.AcceptedSeq, saved.AskedAt = prior.LastGuidance, prior.AcceptedSeq, prior.AskedAt
+				saved.LastComposed = prior.LastComposed
 			}
 			value, err := s.seal(saved)
 			if err != nil {

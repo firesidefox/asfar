@@ -19,6 +19,7 @@ type Delivery struct {
 	ChatID    string   `json:"chat_id"`
 	MessageID string   `json:"source_message_id"`
 	Text      string   `json:"text"`
+	Composed  bool     `json:"-"` // Set only for checked guidance, never model-supplied.
 	Footer    string   `json:"footer,omitempty"`
 	Images    [][]byte `json:"-"`
 	Webhook   string   `json:"-"`
@@ -220,6 +221,7 @@ func (s *Service) compose(tx *gorm.DB, d *dispatch, short bool) (Delivery, error
 	msg := Delivery{TurnID: t.ID, ChatID: t.ChatID, MessageID: t.SourceMessageID, Webhook: d.in.Webhook, Expiry: d.in.Expiry}
 	var lines []string
 	if d.WithReply {
+		msg.Composed = d.out.Composed && d.Kind != "escalation" && d.FallbackFor == ""
 		if d.out.Body != "" {
 			lines = append(lines, strings.ReplaceAll(d.out.Body, "@", "＠"))
 		}
