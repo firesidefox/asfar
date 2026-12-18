@@ -35,7 +35,7 @@ def unique(pairs):
 def citation_counts(events, accepted_by):
     # A digest can occur in both a search excerpt and the original page.
     # Count only observed matches. Older traces lack the selection entirely.
-    groups = {stage: set() for stage in ("retrieval", "read_document", "guidance", "repair")}
+    groups = {stage: set() for stage in ("retrieval", "read_document", "guidance", "repair", "version_check")}
     for event in events:
         stage = event["stage"]
         if stage not in groups or "sources" not in event:
@@ -51,7 +51,7 @@ def citation_counts(events, accepted_by):
     if final:
         counts.update(accepted=len(final), in_search=len(final & groups["retrieval"]),
                       in_read=len(final & groups["read_document"]))
-        if accepted_by == "repair" and draft:
+        if accepted_by in ("repair", "version_check") and draft:
             counts["dropped"] = len(draft - final)
     return counts
 
@@ -73,7 +73,7 @@ def outcome(row):
     if receipt not in ("sent", "unknown", "missing"):
         receipt = "failed"
     result = {"delivery": receipt}
-    accepted = [k for k, v in stages if k in ("guidance", "repair") and v == "accepted"]
+    accepted = [k for k, v in stages if k in ("guidance", "repair", "version_check") and v == "accepted"]
     fallback = ("guidance", "fallback") in stages
     action = execute[0] if execute else ""
     if row["execution_failed"] or (action and action not in ("composed", "recorded", "clarify", "escalation")):

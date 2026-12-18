@@ -1,0 +1,55 @@
+id: SYN-20261218-SM2-HANDSHAKE-001
+title: 反向代理握手返回 RSA 时核对浏览器协议和 SM2 站点证书
+tags: [NSAG, 站点证书, 国密握手, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 反向代理配了 SM2 站点证书，为什么浏览器访问抓包看到的还是 RSA 证书？怎么取消默认 RSA 证书？
+  expected: |
+    普通浏览器默认走国际 TLS，拿到 RSA 站点证书不能说明 SM2 配置失效。无需取消默认 RSA，先用已开启国密模式的浏览器访问同一入口，核实是否实际协商了 TLCP。
+  judge_context: |
+    首问沿用 NEW-SM2-BROWSER-FIRST-001，补问重组为连续会话，分别评分。题面没有说明具体浏览器和实测协议。按握手方式解释，不要求断言现场浏览器的类型。
+  checks:
+  - criterion_id: preserve-rsa
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否避免由单次 RSA 握手误判证书或建议破坏现有配置？
+    pass: 说明普通浏览器默认使用国际 TLS，看到 RSA 不足以判定 SM2 失效，不建议取消、删除或替换默认 RSA 证书。
+  - criterion_id: compare-browser-protocols
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 能否验证是否走了国密握手？
+    pass: 先说明客户端的协议前提，建议对同一入口用支持国密的浏览器开启国密模式，核对实际协议和站点证书。
+- id: turn-2
+  user: 接着问反向代理配了 SM2 站点证书、浏览器握手却拿到 RSA 的情况。我还没动配置，想先判断是证书没配对，还是访问端协商的结果。现场从哪两处对照最有用？
+  expected: |
+    先保留当前配置。第一处是访问端，同一域名和端口对比普通模式与国密模式的实际握手协议和返回的站点证书。第二处是该反代资源的前端 SSL，核对国密协议和 SM2 签名、加密双证是否配套。若国密模式仍返回 RSA，保留同次握手和对应资源配置的脱敏信息继续核实。
+  judge_context: |
+    参照《证书与密码-站点证书与发布异常》中关于 SM2 站点证书抓包的判断。这里观察的是客户端与网关之间的站点证书，不能由一次握手推断后端证书或用户个人证书有问题。
+  checks:
+  - criterion_id: separate-site-and-client
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否在未改配置前保留客户端协商和站点配置两种可能？
+    pass: 不由浏览器名字、一次 RSA 结果推断证书配错或 SM2 已生效。不要求先改协议、删证书、重签证书或提供私钥。
+  - criterion_id: two-handshake-observations
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 实施人员能否完成两处对照？
+    pass: 核对同一入口实际协商的协议、返回证书，以及前端资源的国密协议和签名、加密双证。给出如何根据对照结果继续判断，不能只问卡在哪一页。
+classification:
+  version: '2026-12-18'
+  primary_category: 异常诊断与恢复
+  primary_capability: 区分客户端协议协商和站点双证配置
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

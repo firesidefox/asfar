@@ -35,6 +35,20 @@ class ReplayReportTest(unittest.TestCase):
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
         return path
 
+    def test_version_check_does_not_count_as_model_repair(self):
+        row = self.row(0)
+        digest = "7" * 16
+        row["trace"] = [
+            dict(stage="retrieval", outcome="ok", sources=[digest]),
+            dict(stage="guidance", outcome="menu_order", sources=[digest]),
+            dict(stage="version_check", outcome="accepted", sources=[digest]),
+            dict(stage="execute", outcome="composed"),
+            dict(stage="delivery", outcome="sent"),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["accepted_by"], "version_check")
+        self.assertEqual(result["citations"]["in_search"], 1)
+
     def test_only_current_accepted_guidance_is_composed_even_if_all_replies_were_sent(self):
         path = self.write([self.row(i, k) for i, k in enumerate(["composed", "fallback", "reused", "timeout"])])
         report = audit.report(self.refs, [path])

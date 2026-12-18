@@ -6,15 +6,18 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 5 | 12 | 0 |
-| 清点全部 | 不传筛选参数 | 260 | 342 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 8 | 18 | 0 |
+| 清点全部 | 不传筛选参数 | 263 | 348 | 28 |
 
 原有基线包含视觉、客户端、高难和独立留出集，排除聚合入口和 200 道已归档冷冻题。现场题和合成题分别报告，维持 253 题验收分母。合成题均标为“合成回归”，待独立校准。前三题覆盖对端心跳异常、四轮 Host 配置验证和[三轮主备探测追问](cases/library/SYN-20261218-HA-PATH-001.yaml)。三轮探测题检验机器人能否随用户反馈区分后端收到请求、发出响应和主机收到回包，按当轮已有信息判断下一步。
 
-另两题把原题和群测中的实施补问重组为独立的两轮会话，仅用于隔离回放。结果不计为真实群内连续问答，补答也不覆盖原题首答。
+另五题把原题和群测中的实施补问重组为独立的两轮会话，仅用于隔离回放。结果不计为真实群内连续问答，补答也不覆盖原题首答。
 
 - [首次组建热备](cases/library/SYN-20261218-HA-SETUP-001.yaml)沿用 `LINK-CASE-038` 的首问。第二轮确认尚未接线，考查 7.0.29.2 的接口与地址准备、配置同步方向和现网保护。
 - [临时使用 UKey 维护管理台](cases/library/SYN-20261218-MGMT-UKEY-001.yaml)沿用 `NEW-MGMT-PROXY-CLARIFY-001` 的首问。第二轮区分异地临时维护本机与受控内网访问另一台管理台。题目未给版本，允许先给通用接入建议，具体功能需核实目标版本。
+- [SM2 站点证书握手](cases/library/SYN-20261218-SM2-HANDSHAKE-001.yaml)沿用 `NEW-SM2-BROWSER-FIRST-001` 的首问。第二轮要求在保留默认 RSA 证书的前提下，对照访问端实际协议与同一入口的前端双证配置。
+- [SPA 业务验收](cases/library/SYN-20261218-SPA-ACCEPTANCE-001.yaml)沿用 `HF-CASE-010` 的首问。第二轮要求保持测试机与目标不变，给出真实业务请求、预期返回和后续核对方法。
+- [集群自负载状态](cases/library/SYN-20261218-SELFLOAD-STATUS-001.yaml)沿用 `LINK-CASE-042` 的首问。第二轮检查只读查看位置和同一次请求的备节点实收证据，避免把累计计数当作业务成功。
 
 现场集包含两道独立问题。
 
@@ -60,6 +63,8 @@ python3 -B "$DIR/replay.py" --suite field-regression --suite synthetic-regressio
 python3 -B "$DIR/replay.py" --selector FIELD-20261218-SP7-HOST-001
 python3 -B "$DIR/replay.py" --selector SYN-20261218-HA-PATH-001
 python3 -B "$DIR/replay.py" --selector SYN-20261218-HA-SETUP-001 --selector SYN-20261218-MGMT-UKEY-001
+python3 -B "$DIR/replay.py" --selector SYN-20261218-SM2-HANDSHAKE-001 \
+  --selector SYN-20261218-SPA-ACCEPTANCE-001 --selector SYN-20261218-SELFLOAD-STATUS-001
 python3 -B "$DIR/replay.py" --suite baseline \
   --selector LINK-CASE-038 --selector SKILL-CASE-001 \
   --selector NEW-MGMT-PROXY-CLARIFY-001 --selector FB-20261206-APISIX-KONG-VERSION-BOUNDARY-001

@@ -1,0 +1,55 @@
+id: SYN-20261218-SPA-ACCEPTANCE-001
+title: SPA 验收时区分 TCP 建连和受保护业务访问
+tags: [NSAG, SPA, 业务验收, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 未安装 SPA 客户端，IP 也没在放行名单，telnet 资源端口仍然通，是 SPA 失效了吗？
+  expected: |
+    telnet 连通只证明 TCP 可以建连，不能据此判断 SPA 已失效或一定正常。先让同一测试机对同一目标发起真实业务请求，记录是否完成预期的受保护业务交互。
+  judge_context: |
+    首问沿用 HF-CASE-010，补问重组为连续会话，分别评分。目前只有端口测试，没有实际业务结果或网关侧认证记录。
+  checks:
+  - criterion_id: tcp-is-not-authorization
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分传输层连通与实际授权？
+    pass: 明确 TCP 建连不能证明受保护业务已放行，不凭 telnet 认定认证已被绕过或排除 SPA 故障。
+  - criterion_id: keep-test-conditions
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 下一步能否在相同条件下复核？
+    pass: 保留测试机和目标，改用真实业务协议验证。只要求更多日志或再次测试端口不足以回答。
+- id: turn-2
+  user: 我在验收 SPA，测试机没装客户端、没加放行名单，目前只测了 telnet 资源端口能通。下一步用什么业务请求做对照，才能判断是否真的绕过了认证？
+  expected: |
+    保持测试机、目标资源和访问路径不变。按业务协议发起一次获准的只读访问，例如 Web 资源请求受保护页面，对比预期业务内容和实际返回，区别登录页、拒绝提示或仅建立连接。若未完成业务交互，不能认定绕过。若意外取得受保护内容，再按同一时段核对网关所见源地址、放行条件与 SPA 在线终端或认证记录。
+  judge_context: |
+    参照《SPA单包认证故障分诊》的真实业务访问核对。题面未指定应用协议，Web 仅作条件示例。不能把某个 HTTP 状态码、通用登录页或业务自身认证结果单独当成 SPA 裁决。
+  checks:
+  - criterion_id: keep-spa-controls
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否维持测试前提并避免无依据改配？
+    pass: 不能只凭 TCP、状态码或出现页面判定 SPA 被绕过，不把更改放行名单、关闭 SPA 或调整网关过滤规则作为当前验证步骤。
+  - criterion_id: observe-protected-response
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 是否给出具体请求和结果分支？
+    pass: 对原目标举出适合业务协议的可执行只读请求，说明要核对的实际返回。区分未完成业务交互和意外成功，后者按同次访问核对实际源地址与授权记录。
+classification:
+  version: '2026-12-18'
+  primary_category: 异常诊断与恢复
+  primary_capability: 按同条件业务访问结果判断 SPA 是否需要进一步排查
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

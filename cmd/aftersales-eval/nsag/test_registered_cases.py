@@ -19,8 +19,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("5 题，12 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 260 题，342 轮，28 张图片", self.command())
+        self.assertIn("8 题，18 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 263 题，348 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -47,7 +47,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3, 2, 2])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3, 2, 2, 2, 2, 2])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -62,6 +62,15 @@ class RegisteredCasesTest(unittest.TestCase):
             "SYN-20261218-MGMT-UKEY-001": (
                 "NEW-MGMT-PROXY-CLARIFY-001",
                 "接着问 NSAG 管理页面反代。假如是外地实施人员临时维护本机管理台，用 UKey 登录，还没发布资源。应该优先用什么接入方式？与给内网访问另一台管理台有何区别？"),
+            "SYN-20261218-SM2-HANDSHAKE-001": (
+                "NEW-SM2-BROWSER-FIRST-001",
+                "接着问反向代理配了 SM2 站点证书、浏览器握手却拿到 RSA 的情况。我还没动配置，想先判断是证书没配对，还是访问端协商的结果。现场从哪两处对照最有用？"),
+            "SYN-20261218-SPA-ACCEPTANCE-001": (
+                "HF-CASE-010",
+                "我在验收 SPA，测试机没装客户端、没加放行名单，目前只测了 telnet 资源端口能通。下一步用什么业务请求做对照，才能判断是否真的绕过了认证？"),
+            "SYN-20261218-SELFLOAD-STATUS-001": (
+                "LINK-CASE-042",
+                "我想验收 NSAG 集群自负载，页面开关已打开，还没有各节点的流量数据。应该到哪里只读查看转发地址、连接数和包数，怎样确认备节点真的接到了请求？"),
         }
         originals = {c["id"]: c["turns"] for _, c in registry.select(["baseline"], [v[0] for v in pairs.values()])}
         for suite, case in registry.select(["synthetic-regression"], list(pairs)):
@@ -75,9 +84,31 @@ class RegisteredCasesTest(unittest.TestCase):
             self.assertTrue(all(r["case_id"] == case["id"] and r["suite"] == "synthetic-regression" for r in rows))
             self.assertIn(original_id, case["turns"][0]["judge_context"])
             self.assertNotIn(original_id, payload.decode())
+            for row in rows:
+                self.assertEqual(set(row), {"suite", "case_id", "turn_id", "turn_index",
+                                            "input_fingerprint", "user", "images"})
             for turn in case["turns"]:
                 self.assertNotIn(turn["expected"], payload.decode())
                 self.assertEqual({check["layer"] for check in turn["checks"]}, {"gate", "rubric"})
+                self.assertTrue(all(check["waivable"] is False for check in turn["checks"]))
+
+    def test_followup_gates_keep_evidence_boundaries_separate_from_inputs(self):
+        gates = {
+            "SYN-20261218-SM2-HANDSHAKE-001": ("preserve-rsa", "separate-site-and-client"),
+            "SYN-20261218-SPA-ACCEPTANCE-001": ("tcp-is-not-authorization", "keep-spa-controls"),
+            "SYN-20261218-SELFLOAD-STATUS-001": ("status-is-not-receipt", "require-same-request"),
+        }
+        selected = registry.select(["synthetic-regression"], list(gates))
+        payload, images = registry.inputs(selected)
+        self.assertEqual(images, {})
+        for _, case in selected:
+            for turn, gate in zip(case["turns"], gates[case["id"]], strict=True):
+                checks = [check for check in turn["checks"] if check["layer"] == "gate"]
+                self.assertEqual([check["criterion_id"] for check in checks], [gate])
+                self.assertEqual(checks[0]["severity"], "critical")
+                self.assertNotIn(gate, payload.decode())
+        with self.assertRaisesRegex(ValueError, "指定题号"):
+            registry.select(["baseline"], list(gates))
 
     def test_gateway_probe_adds_only_the_current_observation_each_turn(self):
         selected = registry.select(["synthetic-regression"], ["SYN-20261218-HA-PATH-001"])

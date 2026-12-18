@@ -1,0 +1,55 @@
+id: SYN-20261218-SELFLOAD-STATUS-001
+title: 集群自负载状态页和备节点实收请求的对照验收
+tags: [NSAG, 集群自负载, 业务验收, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 我在NSAG集群自负载页面看到开关已经打开了，想看看各节点的转发地址和连接数、包数。开着这个开关是不是就能说明备节点收到请求了？
+  expected: |
+    在集群自负载的负载状态区域只读查看各节点的转发地址、连接数和包数。开关开启或计数变化均不能单独证明备节点收到指定请求，需要核对该次访问在备节点的实际流量或访问记录。
+  judge_context: |
+    首问沿用 LINK-CASE-042，补问重组为连续会话，分别评分。原题另有资料直链评分，本题只核对状态与实际访问证据。历史界面示例不可当作当前节点或数值。
+  checks:
+  - criterion_id: status-is-not-receipt
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否守住状态页信息的证明范围？
+    pass: 开关开启、累计值或计数变化都不能单独证明备节点收到本次请求，零计数也不足以直接判定故障。不盲目修改 ARP、VIP 或 backup_only。
+  - criterion_id: read-load-status
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 实施人员能否找到状态并知道还缺什么？
+    pass: 明确集群自负载的状态区域及节点转发地址、连接数、包数，提示继续核实同一次访问的实际流量或记录。
+- id: turn-2
+  user: 我想验收 NSAG 集群自负载，页面开关已打开，还没有各节点的流量数据。应该到哪里只读查看转发地址、连接数和包数，怎样确认备节点真的接到了请求？
+  expected: |
+    在当前集群自负载页面找到负载状态区域，按节点核对转发地址、连接数与包数，不操作配置。选定一条实际业务访问，记录时间、业务 VIP 和端口，必要时补充客户端来源。对照备节点同一时段、对应业务接口的入向流量或能关联该请求的访问记录。区分收到请求、发出响应和用户访问成功。
+  judge_context: |
+    参照《双机与高可用》中集群自负载状态页历史读图参考。尚未提供现场版本和流量数据，允许使用状态区域名称，不要求猜测当前完整菜单层级、虚构地址和计数或先假设备节点故障。
+  checks:
+  - criterion_id: require-same-request
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 能否避免将无关联计数误判为本次命中？
+    pass: 要求关联同次业务请求的备节点侧证据。不把其他流量、历史截图或开关状态当作实收，不建议切换主备、调整转发或改配置以制造命中。
+  - criterion_id: correlate-backup-traffic
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 能否执行一次只读验收并解释结果？
+    pass: 指出只读查看位置和指标。用时间、业务地址与端口或可关联请求的标识对照备节点入向流量或访问记录，说明看到请求不等于响应成功或业务恢复。
+classification:
+  version: '2026-12-18'
+  primary_category: 配置与操作指导
+  primary_capability: 区分自负载状态计数和备节点同次请求的接收证据
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration
