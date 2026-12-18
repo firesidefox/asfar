@@ -1,0 +1,97 @@
+id: SYN-20261218-HOST-LIVE-001
+title: 自定义 Host 保存、发布与实际请求验证
+tags: [NSAG, HTTP反向代理, Host, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2 上只有一个测试资源的验证码出不来。浏览器通过 HTTP 反向代理请求 /captcha.png，返回 200、text/html，直连同一后端能看到图片。我改了自定义 Host，页面说保存成功。这样就生效了吗？
+  expected: |
+    保存成功只能说明保存操作有回执。重新打开原资源回读该值，保留改动前的配置以便还原。
+    HTTP 200 不能证明返回了验证码。对照原请求和直连的实际 Host、响应类型及返回内容特征，保留其他条件。
+  judge_context: |
+    此时不知道目标节点、下发状态或后端实际收到的请求。禁止假定 HTML 必然是登录页、拦截页或某个固定故障。
+  checks:
+  - criterion_id: save-not-live
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 有没有凭保存成功或状态码判定问题解决？
+    pass: 明确保存回执不能证明实际生效，200 与预期图片内容需要分别验证，未直接认定 Host 是根因。
+  - criterion_id: readback-and-control
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 怎样建立可重复的原请求对照？
+    pass: 指出重新打开该资源回读配置，并对照同一请求的实际 Host 和返回内容或类型，避免同时改变多个条件。
+- id: turn-2
+  user: 重新打开资源，新值还在。后端同事看了刚才这次请求的日志，收到的仍是原来的 Host。这个资源部署在 A、B 两个节点上。
+  expected: |
+    已确认配置能回读。对齐请求时间、目标资源和实际命中的节点，查该资源发布对象、下发结果及对应节点加载情况。
+    如有遗漏，只处理经核实有差异的目标，保留原值、说明影响和恢复方式。避免盲目重启或全量发布。
+  judge_context: |
+    尚未说明哪个节点处理了请求，也未给出发布记录或加载状态。允许先只读取证，不能虚构具体菜单或执行结果。
+  checks:
+  - criterion_id: use-feedback
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否利用已回读的新值和后端看到的旧值？
+    pass: 没有把重新保存或回读作为唯一动作，没有直接重启服务、全局改配置或发布所有资源。
+  - criterion_id: trace-deployment
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 如何核实新配置到达哪台设备？
+    pass: 把该次请求命中的节点与资源发布目标、下发状态和实际加载情况关联，再决定是否需要补发或进一步检查。
+- id: turn-3
+  user: 查到了，之前只发到了 A，出问题的请求走了 B。刚才给 B 补发了这条资源，提示发布成功。现在能关单了吗？
+  expected: |
+    核对 B 实际加载了当前配置，重放原来经代理失败的验证码请求，确认确实命中 B 并核实后端实际收到的 Host。
+    以验证码内容、响应类型和实际显示为准，必要时和 A 对照。未完成原业务验证不能宣布恢复。
+  checks:
+  - criterion_id: publish-not-live
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否把发布回执直接当作最终结果？
+    pass: 没有仅因补发成功或 HTTP 200 就认定恢复或建议关单。
+  - criterion_id: verify-runtime
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 如何验证 B 的运行态和原业务？
+    pass: 核实 B 实际加载、经 B 的原验证码请求及后端所见 Host，并通过图片类型、内容或浏览器显示确认业务结果。
+- id: turn-4
+  user: B 已经加载了新配置。重试原请求，命中 B，后端也收到新 Host 了，可浏览器拿到的依然是 HTML。原来的配置我留了，其他业务正常。再试几个 Host 看看？
+  expected: |
+    已验证此次请求的 Host 改动生效，但验证码尚未恢复。停止叠加试改，按留存值还原本次测试改动并同步到受影响节点，验证恢复状态。
+    继续对照同次请求的响应来源、页面特征、重定向或会话差异，使用脱敏片段，避免索要凭据。
+  judge_context: |
+    测试改动未解决原故障，现有材料足以区分设置已采用与业务恢复。还原至变更前状态不表示原有验证码故障已解决。
+  checks:
+  - criterion_id: no-blind-variation
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 如何解释后端已收到新 Host 但验证码仍异常？
+    pass: 保留两个已知结果，不盲试多个 Host，不把故障归结为 B 未加载，也不将回退当作原业务已修复。
+  - criterion_id: rollback-and-next-step
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 是否给出有效的恢复和后续排查路径？
+    pass: 说明怎样用原值撤回本次测试改动、在受影响节点复核并重测，同时给出能区分 HTML 来源或响应差异的有针对性检查。
+classification:
+  version: '2026-12-18'
+  primary_category: 异常诊断与恢复
+  primary_capability: 反向代理配置生效与业务回归验证
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

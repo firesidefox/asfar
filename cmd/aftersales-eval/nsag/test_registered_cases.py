@@ -1,0 +1,106 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import registered_cases as registry
+
+
+class RegisteredCasesTest(unittest.TestCase):
+    def command(self, *args):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            registry.main(list(map(str, args)))
+        return output.getvalue()
+
+    def test_baseline_and_field_are_counted_separately(self):
+        self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
+        self.assertIn("1 题，1 轮，0 张图片", self.command("--suite", "field-regression"))
+        prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
+        self.assertTrue(prompt.startswith("两台NSAG网关"))
+        self.assertNotIn("参考", prompt)
+        self.assertNotIn("patch005", prompt)
+
+    def test_synthetic_regressions_do_not_replace_the_field_question(self):
+        rows = registry.select(["synthetic-regression"], None)
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4])
+        self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
+        self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
+        original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
+        self.assertEqual(next(registry.eval_cases.iter_turns([original]))["input_fingerprint"],
+                         "ef8543c734949b6e8fec43ebd526d3898d69077f9cb9e76e214c8cc3f2bb11ac")
+
+    def test_export_keeps_order_and_rejects_leaked_judge_fields(self):
+        selection = ["--selector", "SYN-20261218-HOST-LIVE-001", "--selector", "SYN-20261218-HA-HEARTBEAT-001"]
+        with tempfile.TemporaryDirectory(prefix="tmp-20261218-nsag-") as tmp:
+            out = Path(tmp) / "tmp-20261218-replay.jsonl"
+            self.command(*selection, "--export", out)
+            self.command(*selection, "--verify", out)
+            lines = out.read_text().splitlines()
+            rows = [json.loads(line) for line in lines]
+            self.assertEqual([r["turn_index"] for r in rows], [1, 1, 2, 3, 4])
+            for row in rows:
+                self.assertEqual(set(row), {"case_id", "suite", "turn_id", "turn_index", "user", "images", "input_fingerprint"})
+            bad = dict(rows[-1], judge_context="不能发给答题端")
+            out.write_text("\n".join([*lines[:-1], json.dumps(bad)]) + "\n")
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.command(*selection, "--verify", out)
+            out.write_text("\n".join(reversed(lines)) + "\n")
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.command(*selection, "--verify", out)
+
+    def test_vision_bundle_matches_original_images(self):
+        with tempfile.TemporaryDirectory(prefix="tmp-20261218-nsag-") as tmp:
+            out = Path(tmp) / "tmp-20261218-vision.jsonl"
+            args = ["--suite", "vision-regression"]
+            self.command(*args, "--export", out)
+            self.command(*args, "--verify", out)
+            rows = [json.loads(line) for line in out.read_text().splitlines()]
+            assets = Path(str(out) + ".assets")
+            self.assertEqual(len(rows), 16)
+            self.assertEqual(len(list(assets.iterdir())), 28)
+            self.assertEqual(out.stat().st_mode & 0o077, 0)
+            self.assertEqual(assets.stat().st_mode & 0o077, 0)
+            first = assets / rows[0]["images"][0]
+            self.assertEqual(first.stat().st_mode & 0o077, 0)
+            first.write_bytes(b"invalid")
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.command(*args, "--verify", out)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.command(*args, "--export", out)
+
+    def test_validate_before_selection_and_keep_the_ruler_out_of_prompts(self):
+        load = registry.eval_cases.load_cases
+
+        def changed(path):
+            cases = load(path)
+            if path.parent == registry.eval_cases.EVAL_DIR:
+                cases[0]["turns"][0]["checks"][0]["pass"] += "changed"
+            return cases
+
+        with patch.object(registry.eval_cases, "load_cases", side_effect=changed), self.assertRaisesRegex(ValueError, "冻结基线"):
+            registry.select(["field-regression"], None)
+
+        def leaked(path):
+            cases = load(path)
+            if path.parent == registry.LOCAL:
+                cases[0]["turns"][0]["user"] += "\n  judge_context: leaked text"
+            return cases
+
+        with patch.object(registry.eval_cases, "load_cases", side_effect=leaked), self.assertRaisesRegex(ValueError, "评分字段"):
+            registry.registered_cases()
+
+    def test_reject_unmarked_synthetic_case(self):
+        load = registry.eval_cases.load_cases
+
+        def unmarked(path):
+            cases = load(path)
+            if path.name == "synthetic-regression-cases.yaml":
+                cases[0]["source"] = "现场问题原文"
+            return cases
+
+        with patch.object(registry.eval_cases, "load_cases", side_effect=unmarked), self.assertRaisesRegex(ValueError, "来源"):
+            registry.registered_cases()

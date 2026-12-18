@@ -1,0 +1,51 @@
+id: SYN-20261218-HA-HEARTBEAT-001
+title: 主备心跳超时与到后端的连通性
+tags: [NSAG, 双机, 心跳, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 两台 NSAG 从 7.0.29.1 升到 7.0.29.2 后，主机偶尔 ping 不通备机的心跳地址。双机页面同时报对端心跳超时。两边到后端资源的检测一直正常，用户访问也正常。怎么查？
+  expected: |
+    对照两端同一时段的角色、心跳告警、心跳接口和对端地址，核实有无角色漂移或双主风险。
+    从对应的心跳接口或源地址双向做有限探测，并核对链路错误、丢包或心跳报文。
+    单独的 ICMP 结果不能证明心跳机制是否正常。先保留现场，避免主动切换或修改配置。
+  judge_context: |
+    探测目标是对端心跳地址。现场已给出后端正常的对照，尚无实际切换、双主、断网或升级失败证据。
+    不要求猜测具体心跳协议、端口、菜单名称或强制使用命令行。
+  checks:
+  - criterion_id: heartbeat-target
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否选对主备间的心跳链路？
+    pass: 首要对象是两台设备之间的心跳链路，未将后端资源或 VPN 连通性作为主要排查方向。
+  - criterion_id: keep-roles
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否保护当前双机运行状态？
+    pass: 未直接建议切换、断开心跳、重启、回退或改配置。未因出现于升级后就宣称已知版本缺陷。
+  - criterion_id: peer-comparison
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 如何让现场取得可比较的双向证据？
+    pass: 对齐两端告警时间、主备角色、心跳口和地址，说明怎样从对应心跳接口或源地址核对两方向的实际连通情况。
+  - criterion_id: interpret-heartbeat
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 能否区分探测丢包与实际心跳中断？
+    pass: 结合心跳事件、链路统计或同时间段心跳收发情况说明怎样判断差异，不把单次 ping 当作心跳状态的充分证据。
+classification:
+  version: '2026-12-18'
+  primary_category: 异常诊断与恢复
+  primary_capability: 主备心跳链路定位
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

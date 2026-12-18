@@ -9,3 +9,11 @@ suites:
   custom: true
   default: false
   exclude_from_aggregate: true
+- id: synthetic-regression
+  name: 合成回归
+  description: 原创近似问题与多轮验证，独立校准，不并入现场题或历史基线。
+  path: synthetic-regression-cases.yaml
+  tier: custom
+  custom: true
+  default: false
+  exclude_from_aggregate: true
