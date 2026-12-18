@@ -321,6 +321,9 @@ func (tools *turnTools) manualAnswer(item codex.AnswerItem) (string, error) {
 			names = append(names, title)
 		}
 	}
+	if tools.libraryReady {
+		text = tools.service.cfg.Handbook.completeReference(text, linkEvidence)
+	}
 	if directoryOnly {
 		// A directory can substantiate a title and a link, not instructions.
 		return tools.service.cfg.Handbook.directoryAnswer(text, linkEvidence)

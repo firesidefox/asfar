@@ -25,6 +25,7 @@ var resourceTag = regexp.MustCompile(`\[\[L([1-9][0-9]*)\]\]`)
 var formattedTag = regexp.MustCompile(`\x60(\[\[L[1-9][0-9]*\]\])\x60|\*\*(\[\[L[1-9][0-9]*\]\])\*\*`)
 var manualURL = regexp.MustCompile(`(?i)https?://[^\s，。；、<>"'\]\)）]+`)
 var fileLineNumber = regexp.MustCompile(`(?m)^[0-9]+ `)
+var documentReference = regexp.MustCompile(`(?m)^[ \t]*(?:入口文档|参考资料|资料入口|操作文档|参阅|详见)[ \t]*[：:]?[ \t]*《([^《》\r\n]+)》`)
 
 // WithLibrary takes a verified Git snapshot from the offline replay caller.
 // The model only ever sees redacted text. Only explicitly provisioned URLs
@@ -187,6 +188,28 @@ func documentHeading(lib *retrieval.Library, name string) string {
 		return ""
 	}
 	return title
+}
+
+// Recover an omitted marker only for a single, explicit document reference.
+// A title cannot grant a URL. The cited read_file span must contain the marker
+// and renderResources still validates it before expanding the destination.
+func (b *Handbook) completeReference(text string, evidence []string) string {
+	if len(evidence) == 0 || strings.Contains(text, "[[L") || strings.Count(text, "《") != 1 {
+		return text
+	}
+	match := documentReference.FindStringSubmatch(inlineText(text))
+	if match == nil {
+		return text
+	}
+	i := slices.Index(b.linkTitles, match[1])
+	if i < 0 || slices.Contains(b.linkTitles[i+1:], match[1]) {
+		return text
+	}
+	tag := fmt.Sprintf("[[L%d]]", i+1)
+	if slices.ContainsFunc(evidence, func(span string) bool { return strings.Contains(span, tag) }) {
+		return text + "\n" + tag
+	}
+	return text
 }
 
 func (b *Handbook) renderResources(text string, evidence []string) (string, error) {

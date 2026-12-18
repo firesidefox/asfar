@@ -73,6 +73,35 @@ func TestLibraryLookupOnlyGrantsLinksFromFiles(t *testing.T) {
 	require.Len(t, tools.manualSearch(q), 1)
 }
 
+func TestLibraryResolvesUniqueDocumentTitleOnlyWithCitedGrant(t *testing.T) {
+	const url = "https://docs.example.org/guide"
+	book := &Handbook{ProductID: "gw", links: map[string]string{"link:0": url, "link:1": "https://docs.example.org/other"}}
+	tools := turnTools{service: &Service{cfg: Config{Handbook: book}}, libraryReady: true,
+		manualRefs: map[string]manualSection{
+			"file:00_产品事实/指南.md:1:100": {ID: "H1", Title: "操作", Text: "导出指南 [[L1]]"},
+			"file:00_产品事实/指南.md:101:5": {ID: "H2", Title: "操作", Text: "导出指南"},
+			"search":                   {ID: "H3", Title: "检索", Text: "导出指南 [[L1]]"},
+		}}
+	const ref = "**入口文档**：《导出指南》，请按原文操作。"
+	for _, tc := range []struct {
+		text, citation, otherTitle string
+		count                      int
+	}{
+		{ref, "H1", "其他", 1},
+		{ref + "\n[[L1]]", "H1", "其他", 1},
+		{ref, "H1", "导出指南", 0},
+		{ref, "H2", "其他", 0},
+		{ref, "H3", "其他", 0},
+		{"入口文档：《导出》", "H1", "其他", 0},
+		{"不适用《导出指南》。", "H1", "其他", 0},
+	} {
+		book.linkTitles = []string{"导出指南", tc.otherTitle}
+		got, err := tools.manualAnswer(codex.AnswerItem{EvidenceIDs: []string{tc.citation}, Text: tc.text})
+		require.NoError(t, err)
+		require.Equal(t, tc.count, strings.Count(got, url), tc)
+	}
+}
+
 func TestLibraryFormattingPreservesLinkAndReleaseChecks(t *testing.T) {
 	b := Handbook{links: map[string]string{"link:0": "https://docs.example.org/setup"}, linkTitles: []string{"配置"}}
 	for _, text := range []string{"《配置》[[L1]]（第二章）", "详见 **[[L1]]**。", "链接 `[[L1]]`。"} {
