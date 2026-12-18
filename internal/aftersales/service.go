@@ -72,6 +72,7 @@ type Config struct {
 	// the self-contained alternative for isolated, reproducible replays.
 	ProductDB       *gorm.DB
 	ReadSource      func(context.Context, catalog.Module, string) ([]source.Location, error)
+	ProductSource   func(context.Context, string, catalog.Resource, catalog.Module, string) (string, []source.Location, error)
 	ReadIssues      func(context.Context, IssueQuery) ([]Issue, error)
 	ClientKnowledge ClientKnowledge
 	ClientSource    func(context.Context, string, string) ([]clientsource.Hit, error)

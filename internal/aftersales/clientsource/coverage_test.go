@@ -19,6 +19,10 @@ func TestCoverageSeparatesPrimaryProductAndSharedMirrors(t *testing.T) {
 	require.NoError(t, err)
 	data, err := json.Marshal(report)
 	require.NoError(t, err)
+	require.Equal(t, "companion", report.Scope("PMEngine"))
+	require.Equal(t, "shared", report.Scope("cmake-base"))
+	require.Empty(t, report.Scope("sslclient"))
+	require.Empty(t, report.Scope("nsag-client-desktop-v2"))
 	require.JSONEq(t, `{
 		"primary":"sslclient", "primary_missing":true, "available":["PMEngine"],
 		"missing":["sslclient","PM_USBkey","net_blocker"], "shared":["cmake-base"], "shared_only":false
@@ -33,6 +37,8 @@ func TestCoverageSeparatesPrimaryProductAndSharedMirrors(t *testing.T) {
 	one, err := reader.Coverage("oneconnect")
 	require.NoError(t, err)
 	require.Equal(t, "nsag-client-desktop-v2", one.Primary)
+	require.Equal(t, "main", one.Scope(one.Primary))
+	require.Equal(t, "shared", one.Scope("cmake-base"))
 	require.False(t, one.PrimaryMissing)
 	require.Equal(t, []string{"nsag-client-desktop-v2"}, one.Available)
 }
@@ -47,6 +53,7 @@ func TestCoverageDistinguishesSharedOnlyFromNoCoverage(t *testing.T) {
 		c, err := reader.Coverage(product)
 		require.NoError(t, err)
 		require.True(t, c.SharedOnly)
+		require.Empty(t, c.Scope("cmake-base"))
 		require.Equal(t, "SSLProxy", c.Primary)
 		require.True(t, c.PrimaryMissing)
 		require.Equal(t, []string{}, c.Available)

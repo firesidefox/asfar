@@ -41,10 +41,13 @@ type Module struct {
 	CommitSHA     string `json:"commit_sha"`
 }
 type Resource struct {
-	Kind    string `json:"kind"`
-	Ref     string `json:"ref"`
-	Purpose string `json:"purpose"`
-	Scope   Scope  `json:"scope"`
+	Kind           string `json:"kind"`
+	Ref            string `json:"ref"`
+	Purpose        string `json:"purpose"`
+	Scope          Scope  `json:"scope"`
+	GitURL         string `json:"git_url,omitempty"`
+	GitRef         string `json:"git_ref,omitempty"`
+	SourceDisabled bool   `json:"source_disabled,omitempty"`
 }
 type Signature struct {
 	Kind        string `json:"kind"`

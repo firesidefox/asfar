@@ -49,13 +49,15 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 		readOpts = append(readOpts, mcp.WithString("direction", mcp.Enum("previous", "next")))
 	}
 	add("read_document", readDesc, readOpts...)
+	releaseSource, clientSource, moduleSource := tools.sourceTools()
+	const location = " 命中只证明关键词位置，按 evidence_id 引用。无命中时以 status_evidence_id 作为 guidance 的唯一引用。"
 	if tools.service.cfg.ComposeGuidance && tools.service.cfg.Knowledge != nil {
-		if tools.service.cfg.ModuleSource != nil && tools.sourceRequested() {
-			add("query_module_source", "仅用户明确查网关辅助模块快照源码时定位其原文关键词。与发行版本无关联，严禁代替 query_source 查询现场版。", version, mcp.WithString("module", mcp.Required(), mcp.Enum("apisix", "pps", "vpn", "spa")), mcp.WithString("query", mcp.Required()))
+		if tools.service.cfg.ModuleSource != nil && moduleSource {
+			add("query_module_source", "仅用户明确查 NSAG 辅助模块快照源码时定位原文关键词。与发行版本无关联，严禁代替 query_source 查询现场版。"+location, version, mcp.WithString("module", mcp.Required(), mcp.Enum("apisix", "pps", "vpn", "spa")), mcp.WithString("query", mcp.Required()))
 		}
 		if tools.service.cfg.ClientKnowledge != nil {
-			if tools.service.cfg.ClientSource != nil && tools.sourceRequested() {
-				add("query_client_source", "明确要求客户端源码时，在关联客户端已镜像的提交中定位原文关键词。仅可说明位置，不能证明发行版本、安装状态或原因。", version, mcp.WithString("client", mcp.Required(), mcp.Enum("sslclient", "oneconnect", "sslproxy", "scp")), mcp.WithString("query", mcp.Required()))
+			if tools.service.cfg.ClientSource != nil && clientSource {
+				add("query_client_source", "明确要求 NSAG 客户端源码时，在关联客户端已镜像的提交中定位原文关键词。不能证明发行版本、安装状态或原因。"+location, version, mcp.WithString("client", mcp.Required(), mcp.Enum("sslclient", "oneconnect", "sslproxy", "scp")), mcp.WithString("query", mcp.Required()))
 			}
 			client := mcp.Enum("sslclient", "oneconnect", "sslproxy", "scp", "tbsg")
 			add("search_client_knowledge", "在 NSAG 关联客户端库按故障、错误码或字段检索。可省略 client 消歧，结果只是线索。", version, mcp.WithString("client", client), mcp.WithString("query", mcp.Required()))
@@ -69,8 +71,13 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 		add("search_issues", "按单号或完整补丁号查询。NSAG 离线索引仅收录范围和部分补丁目录，不含工单正文。start 从 1 开始，每次最多 20 条，NSAG 补丁目录最多 50 条。", version, mcp.WithString("query", mcp.Required()), mcp.WithNumber("start"))
 		add("get_issue", "使用检索返回的 issue_id 查项目内记录。verified=false 不能证明正文或附件。若返回 evidence_id，查询状态时单独用 guidance 引用该 ID，服务会回显实际查到的范围和状态。", version, mcp.WithString("issue_id", mcp.Required()))
 	}
-	if tools.service.cfg.ReadSource != nil && tools.sourceRequested() {
-		add("query_source", "仅按唯一现场版本与已登记模块定位用户原文中的关键词。仅返回文件和行号，用 guidance 引用 evidence_id。", mcp.WithString("version", mcp.Required()), mcp.WithString("module_id", mcp.Required()), mcp.WithString("query", mcp.Required()))
+	if releaseSource {
+		add("query_source", "仅按唯一现场版本与已登记模块定位用户原文中的关键词。source_reader_configured 只表示配置了读取器，不能证明提交可读。"+location, mcp.WithString("version", mcp.Required()), mcp.WithString("module_id", mcp.Required()), mcp.WithString("query", mcp.Required()))
+	}
+	if slices.ContainsFunc(tools.service.cfg.Products, func(p catalog.Product) bool { return len(tools.sourceRepositories(p)) > 0 }) {
+		srv.AddTool(mcp.NewTool("query_repository", readOnly, product,
+			mcp.WithDescription("仅明确请求源码且未指定版本时，按 get_product 返回的 repositories 名称定位提问中的原文。仓库快照未关联发布版。"+location),
+			mcp.WithString("repository_ref", mcp.Required()), mcp.WithString("query", mcp.Required())), tools.call)
 	}
 	add("query_compatibility", "按产品方向、用途和各自角色核验。两个版本角色省略时分别使用现场版本。", version,
 		mcp.WithString("related_product_id", mcp.Required()), mcp.WithString("usage", mcp.Required()),
@@ -92,7 +99,7 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 	}
 	switch req.Params.Name {
 	case "query_module_source", "query_client_source":
-		return tools.snapshotSource(ctx, req)
+		return tools.snapshotSource(ctx, req, product)
 	case "search_client_knowledge", "read_client_document":
 		return tools.clientTool(ctx, req)
 	case "search_product_references", "read_product_reference":
@@ -118,13 +125,28 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 			if r.Status == "draft" || v != "" && r.Version != v {
 				continue
 			}
+			release := map[string]any{"id": r.ID, "release_version": r.Version, "series": r.Series, "model": r.Model, "build": r.Build, "status": r.Status, "released_at": r.ReleasedAt, "changes": r.Changes, "evidence_ref": r.EvidenceRef}
 			var modules []string
 			for _, m := range r.Modules {
-				modules = append(modules, m.ModuleID)
+				if tools.releaseReader(product, m.RepositoryRef, r.Version) {
+					modules = append(modules, m.ModuleID)
+				}
 			}
-			releases = append(releases, map[string]any{"id": r.ID, "release_version": r.Version, "series": r.Series, "model": r.Model, "build": r.Build, "status": r.Status, "released_at": r.ReleasedAt, "changes": r.Changes, "module_ids": modules, "evidence_ref": r.EvidenceRef, "snapshot_ready": len(modules) > 0 && cfg.ReadSource != nil})
+			if len(modules) > 0 {
+				release["module_ids"], release["source_reader_configured"] = modules, true
+			}
+			releases = append(releases, release)
 		}
 		info := map[string]any{"id": product.ID, "name": product.Name, "description": product.Description, "aliases": product.Aliases, "models": product.Models, "signatures": product.Signatures, "releases": releases}
+		if req.Params.Name == "get_product" {
+			var refs []string
+			for _, repo := range tools.sourceRepositories(product) {
+				refs = append(refs, repo.Ref)
+			}
+			if len(refs) > 0 {
+				info["repositories"] = refs
+			}
+		}
 		if req.Params.Name == "get_product" && cfg.ComposeGuidance && cfg.Knowledge != nil {
 			if o, err := tools.site.Resolve(q); err == nil {
 				if guide, skills := cfg.Knowledge.GitGuide(tools.knowledgeQuery(o, "answer", "")); guide != "" || len(skills) > 0 {
@@ -135,6 +157,8 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 		return toolJSON(info)
 	case "query_source":
 		return tools.querySource(ctx, req, product, q)
+	case "query_repository":
+		return tools.queryRepository(ctx, req, product)
 	case "query_compatibility":
 		related := selection(req, "related_")
 		a, err := tools.site.Resolve(q)

@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/center"
 	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/application/repository"
@@ -162,6 +163,33 @@ func TestCompatibilityRequiresLocalCounterpart(t *testing.T) {
 	a.call(t, "PUT", "/nsag", `{"code":"nsag","name":"网关","revision":1}`, 400)
 	withdrawn := strings.Replace(created, "published", "withdrawn", 1)
 	a.call(t, "PUT", "/nsag", withdrawn, 200)
+}
+
+func TestOnlySyncCanEstablishUndatedIndexRelease(t *testing.T) {
+	db := testDB(t)
+	c := api(db, 1)
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(1))
+	const product = `{"code":"NSAG","name":"网关","versions":[{"version":"7.0.29.2","series":"7.0.x","status":"active","evidence_ref":"git:release-component-index:7.0.29.2"}]}`
+	c.call(t, "POST", "", product, 400)
+	c.call(t, "POST", "", strings.Replace(product, "active", "retired", 1), 400)
+
+	// Even a genuine indexed draft is not proof of a release.
+	var p catalog.Product
+	require.NoError(t, json.Unmarshal([]byte(product), &p))
+	p.Versions[0].Status = "draft"
+	require.NoError(t, center.Create(ctx, db, &p))
+	draft := c.call(t, "GET", "/nsag", "", 200)
+	c.call(t, "PUT", "/nsag", strings.Replace(draft, "draft", "active", 1), 400)
+	c.call(t, "PUT", "/nsag", strings.Replace(draft, "draft", "retired", 1), 400)
+
+	p.Versions[0].Status = "active"
+	require.NoError(t, center.Update(ctx, db, &p))
+	synced := c.call(t, "GET", "/nsag", "", 200)
+	edited := c.call(t, "PUT", "/nsag", strings.Replace(synced, "网关", "新名称", 1), 200)
+	retired := c.call(t, "PUT", "/nsag", strings.Replace(edited, "active", "retired", 1), 200)
+	dated := c.call(t, "PUT", "/nsag", strings.Replace(retired, `"released_at":""`, `"released_at":"2026-11-12"`, 1), 200)
+	c.call(t, "PUT", "/nsag", strings.Replace(dated, "2026-11-12", "", 1), 400)
+	require.JSONEq(t, dated, c.call(t, "GET", "/nsag", "", 200))
 }
 
 func TestRebindingKBDoesNotRestoreApprovals(t *testing.T) {

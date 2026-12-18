@@ -173,6 +173,51 @@ func TestPublishedGuidanceRecomposesSplitStepsOnce(t *testing.T) {
 	require.NotContains(t, result.Text, "分段草稿")
 }
 
+func TestPublishedGuidanceRepairKeepsOnlyUsedRecoveryEvidence(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	all := retrieval.Scope{All: true}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "manual", Scope: all, Items: []retrieval.Item{
+			{ID: "A", Title: "日志说明", Content: "请在系统诊断页导出诊断日志。", Approved: true, Revision: "1", Scope: all},
+			{ID: "B", Title: "配置验证", Content: "恢复记录的原值，保存并发布到测试节点。复测同一请求。", Approved: true, Revision: "1", Scope: all},
+		}}}}})
+	require.NoError(t, err)
+	var recoveryID string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			require.Nil(t, in.MCP)
+			require.NotContains(t, in.Prompt, "清空配置")
+			var prompt struct {
+				Hint string `json:"repair_hint"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+			require.Contains(t, prompt.Hint, "原值")
+			r := guide(recoveryID)
+			r.AnswerItems[0].Text = "**测试没有改善原故障。** 恢复记录的原值，保存并发布到测试节点。复测同一请求。"
+			return r, nil
+		}
+		r := guide(lookup(t, in).ID)
+		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "测试节点"})
+		var hits retrieval.Result
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		require.Len(t, hits.Evidence, 1)
+		recoveryID = hits.Evidence[0].ID
+		r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, recoveryID)
+		r.AnswerItems[0].Text = "**请导出诊断日志。** 清空配置后再复测同一请求。"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("test", "one", "测试节点已加载临时值，原故障不变，其他业务正常，原值已记录。接下来怎么做？", 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.True(t, d.Composed)
+	require.Contains(t, d.Text, "恢复记录的原值")
+	require.Contains(t, d.Text, "〔nsag · 配置验证〕")
+	require.NotContains(t, d.Text, "日志说明")
+}
+
 func TestComposedGuidanceCannotMixReleaseRoles(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance = true

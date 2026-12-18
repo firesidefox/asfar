@@ -255,15 +255,191 @@ func TestBrowseNeedsBoundCurrentProductAndWikiParent(t *testing.T) {
 	process(t, s)
 }
 
-func TestSourceCitationsStayWithinTheExplicitQuestionAndTurn(t *testing.T) {
-	c := setup(t)
-	c.Products = pair(t)
-	p := &c.Products[0]
-	p.Resources = []catalog.Resource{{Kind: "repository", Ref: "console", Scope: catalog.Scope{All: true}}}
+func bindReleaseSource(p *catalog.Product) {
+	p.Resources = append(p.Resources, catalog.Resource{Kind: "repository", Ref: "console", Scope: catalog.Scope{All: true}})
 	p.Versions = []catalog.Version{{ID: "r1", Version: "7.0.28", Series: "7.x", Status: "active",
 		ReleasedAt: "2026-02-01", EvidenceRef: "release", Modules: []catalog.Module{{
 			ModuleID: "admin", RepositoryRef: "console", Ref: "release", CommitSHA: strings.Repeat("a", 40),
 		}}}}
+}
+
+func TestQueryRepositoryStaysOnTheObservedProduct(t *testing.T) {
+	c := setup(t)
+	c.Products = pair(t)
+	repo := catalog.Resource{Kind: "repository", Ref: "web", GitURL: "https://git.example.test/product/web.git", GitRef: "refs/heads/dev", Scope: catalog.Scope{All: true}}
+	c.Products[0].Resources = []catalog.Resource{
+		repo,
+		{Kind: "repository", Ref: "local", Scope: catalog.Scope{All: true}},
+		{Kind: "repository", Ref: "retired", GitURL: repo.GitURL, SourceDisabled: true, Scope: catalog.Scope{All: true}},
+		{Kind: "repository", Ref: "versioned", GitURL: repo.GitURL, Scope: catalog.Scope{Include: []string{"7.0.28"}}},
+	}
+	c.Products[1].Resources = []catalog.Resource{repo}
+	const pin = "0123456789abcdef0123456789abcdef01234567"
+	c.ProductSource = func(_ context.Context, id string, r catalog.Resource, m catalog.Module, query string) (string, []source.Location, error) {
+		require.Equal(t, "nsag", id)
+		require.Equal(t, "web", r.Ref)
+		require.Equal(t, repo.GitURL, r.GitURL)
+		require.Equal(t, repo.GitRef, r.GitRef)
+		require.Equal(t, catalog.Module{RepositoryRef: "web"}, m)
+		if query == "BAD_HASH" {
+			return "xyz", nil, nil
+		}
+		require.Equal(t, "LoginCheck", query)
+		return pin, []source.Location{{File: "session.ts", Line: 24}}, nil
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		info := toolResult(t, in, "get_product", map[string]any{"product_id": "nsag"})
+		require.Contains(t, info, `"repositories":["web"]`)
+		require.NotContains(t, toolResult(t, in, "get_product", map[string]any{"product_id": "ca"}), "repositories")
+		args := map[string]any{"product_id": "nsag", "repository_ref": "web", "query": "LoginCheck"}
+		for _, bad := range []map[string]any{
+			{"product_id": "ca"}, {"repository_ref": "local"}, {"repository_ref": "retired"}, {"repository_ref": "versioned"},
+			{"query": "Invented"}, {"version": "7.0.28"}, {"version_role": "current"}, {"commit_sha": "HEAD"}, {"query": "BAD_HASH"},
+		} {
+			input := maps.Clone(args)
+			maps.Copy(input, bad)
+			require.Equal(t, "error", toolResult(t, in, "query_repository", input))
+		}
+		raw := toolResult(t, in, "query_repository", args)
+		for _, sensitive := range []string{"git.example.test", "refs/heads/", pin[:13]} {
+			require.NotContains(t, info+raw, sensitive)
+		}
+		require.Contains(t, raw, `"scope":"branch"`)
+		var result struct {
+			Evidence []struct {
+				ID string `json:"evidence_id"`
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &result))
+		require.Len(t, result.Evidence, 1)
+		return guide(result.Evidence[0].ID), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("q", "alice", "NSAG 源码中定位 LoginCheck 和 BAD_HASH", 100))
+	process(t, s)
+	body := deliver(t, s, "sent").Text
+	require.Contains(t, body, "NSAG 仓库快照（未关联发布版） · web · 提交 "+pin[:12]+" · session.ts 第 24 行")
+	require.NotContains(t, body, "git.example.test")
+}
+
+func TestQueryRepositoryHiddenWithoutAnUnversionedBinding(t *testing.T) {
+	for _, tc := range []string{"ordinary", "current", "target", "ambiguous", "disabled", "no-reader", "restricted", "other-product"} {
+		t.Run(tc, func(t *testing.T) {
+			c := setup(t)
+			c.Products = pair(t)
+			repo := catalog.Resource{Kind: "repository", Ref: "web", GitURL: "https://git.example.test/product/web.git", Scope: catalog.Scope{All: true}}
+			question := "NSAG 源码中定位 LoginCheck"
+			p := &c.Products[0]
+			switch tc {
+			case "ordinary":
+				question = "NSAG LoginCheck 返回失败"
+			case "current":
+				question = "NSAG 7.0.28 源码中定位 LoginCheck"
+			case "target":
+				question = "NSAG 目标 7.0.28 源码中定位 LoginCheck"
+			case "ambiguous":
+				question = "NSAG 7.0.28 和 NSAG 7.0.29.2 源码中定位 LoginCheck"
+			case "disabled":
+				repo.SourceDisabled = true
+			case "restricted":
+				repo.Scope = catalog.Scope{Include: []string{"7.0.28"}}
+			case "other-product":
+				p = &c.Products[1]
+			}
+			p.Resources = []catalog.Resource{repo}
+			if tc != "no-reader" {
+				c.ProductSource = func(context.Context, string, catalog.Resource, catalog.Module, string) (string, []source.Location, error) {
+					t.Error("reader should not run")
+					return "", nil, nil
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				require.NotContains(t, toolResult(t, in, "get_product", map[string]any{"product_id": "nsag"}), "repositories")
+				raw, _ := callTool(t, in.MCP, in.MCP.Token, "query_repository", map[string]any{"product_id": "nsag", "repository_ref": "web", "query": "LoginCheck"})
+				require.Contains(t, raw, "tool not found")
+				return ask("time", "何时发生？"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("q", "alice", question, 100))
+			process(t, s)
+		})
+	}
+}
+
+func TestReleaseSourceUsesEnabledProductRepositoryOnly(t *testing.T) {
+	for _, tc := range []string{"online", "disabled", "missing-reader", "disabled-module"} {
+		t.Run(tc, func(t *testing.T) {
+			c := setup(t)
+			c.Products = pair(t)
+			p := &c.Products[0]
+			bindReleaseSource(p)
+			p.Resources[0].GitURL = "https://git.example.test/gateway/console.git"
+			p.Resources[0].SourceDisabled = tc == "disabled" || tc == "disabled-module"
+			if tc == "disabled-module" {
+				p.Resources = append(p.Resources, catalog.Resource{Kind: "repository", Ref: "gateway", Scope: catalog.Scope{All: true}})
+				p.Versions[0].Modules = append(p.Versions[0].Modules, catalog.Module{ModuleID: "gateway", RepositoryRef: "gateway", Ref: "release", CommitSHA: strings.Repeat("b", 40)})
+			}
+			c.ReadSource = func(context.Context, catalog.Module, string) ([]source.Location, error) {
+				t.Error("unexpected local fallback")
+				return nil, nil
+			}
+			if tc != "missing-reader" {
+				c.ProductSource = func(_ context.Context, id string, r catalog.Resource, m catalog.Module, query string) (string, []source.Location, error) {
+					require.Equal(t, "online", tc)
+					require.Equal(t, "nsag", id)
+					require.Equal(t, p.Resources[0].GitURL, r.GitURL)
+					require.Equal(t, strings.Repeat("a", 40), m.CommitSHA)
+					if query == "DifferentHead" {
+						return strings.Repeat("b", 40), []source.Location{{File: "wrong.go", Line: 17}}, nil
+					}
+					require.Equal(t, "LoginCheck", query)
+					return m.CommitSHA, nil, nil
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				raw := toolResult(t, in, "get_product", map[string]any{"product_id": "nsag"})
+				require.NotContains(t, raw, "git.example.test")
+				args := map[string]any{"product_id": "nsag", "version": "7.0.28", "module_id": "admin", "query": "LoginCheck"}
+				if tc != "online" {
+					require.NotContains(t, raw, "admin")
+					if tc == "disabled-module" {
+						require.Contains(t, raw, `"module_ids":["gateway"]`)
+						require.Equal(t, "error", toolResult(t, in, "query_source", args))
+					} else {
+						require.NotContains(t, raw, "source_reader_configured")
+						body, _ := callTool(t, in.MCP, in.MCP.Token, "query_source", args)
+						require.Contains(t, body, "tool not found")
+					}
+					return ask("time", "何时发生？"), nil
+				}
+				var noMatch struct {
+					Status string
+					ID     string `json:"status_evidence_id"`
+				}
+				args["query"] = "DifferentHead"
+				require.Equal(t, "error", toolResult(t, in, "query_source", args))
+				args["query"] = "LoginCheck"
+				require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, "query_source", args)), &noMatch))
+				require.Equal(t, "no_match", noMatch.Status)
+				return guide(noMatch.ID), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("q", "alice", "NSAG 7.0.28，定位 admin 模块 LoginCheck 和 DifferentHead 源码", 100))
+			process(t, s)
+			if tc == "online" {
+				body := deliver(t, s, "sent").Text
+				require.Contains(t, body, "NSAG 7.0.28 · admin")
+				require.Contains(t, body, "未找到可显示的匹配位置")
+				require.NotContains(t, body, "关键词命中")
+			}
+		})
+	}
+}
+
+func TestSourceCitationsStayWithinTheExplicitQuestionAndTurn(t *testing.T) {
+	c := setup(t)
+	c.Products = pair(t)
+	bindReleaseSource(&c.Products[0])
 	c.ReadSource = func(_ context.Context, m catalog.Module, query string) ([]source.Location, error) {
 		require.Equal(t, "console", m.RepositoryRef)
 		require.Equal(t, "LoginCheck", query)
@@ -287,6 +463,11 @@ func TestSourceCitationsStayWithinTheExplicitQuestionAndTurn(t *testing.T) {
 		case 2:
 			return result(prior), nil
 		}
+		version := toolResult(t, in, "get_version", map[string]any{"product_id": "nsag", "version": "7.0.28"})
+		require.Contains(t, version, `"module_ids":["admin"]`)
+		require.Contains(t, version, `"source_reader_configured":true`)
+		require.NotContains(t, version, "snapshot_ready")
+		require.NotContains(t, version, "console")
 		for key, bad := range map[string]string{"query": "HiddenFunction", "version": "7.0.29", "module_id": "", "version_role": "target", "commit_sha": "HEAD"} {
 			old, exists := args[key]
 			args[key] = bad
@@ -297,6 +478,8 @@ func TestSourceCitationsStayWithinTheExplicitQuestionAndTurn(t *testing.T) {
 			}
 		}
 		raw := toolResult(t, in, "query_source", args)
+		require.Contains(t, raw, `"status":"matched"`)
+		require.Contains(t, raw, `"scope":"release"`)
 		for _, sensitive := range []string{"console", "home", "secrets", strings.Repeat("a", 13)} {
 			require.NotContains(t, raw, sensitive)
 		}

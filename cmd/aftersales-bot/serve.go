@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/source"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
@@ -88,6 +89,9 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 			return err
 		}
 		cfg.ReadSource = reader.Read
+		cfg.ProductSource = func(ctx context.Context, id string, repo catalog.Resource, module catalog.Module, query string) (string, []source.Location, error) {
+			return reader.ReadProduct(ctx, b.TenantID, id, repo, module, query)
+		}
 		cfg.Snapshot += fmt.Sprintf("/source/%x", sha256.Sum256([]byte(o.sourceRoot)))
 	}
 	svc, err := aftersales.New(cfg)

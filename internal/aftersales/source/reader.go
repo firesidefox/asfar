@@ -43,6 +43,9 @@ var (
 	sensitive    = regexp.MustCompile(`(?i)password|passwd|secret|credential|private[_-]?key|api[_-]?key|access[_-]?token|[a-f0-9]{24,}|[0-9]{10,}`)
 )
 
+// ValidCommit accepts complete Git object IDs, never refs or abbreviations.
+func ValidCommit(sha string) bool { return commit.MatchString(sha) }
+
 func New(root string) (*Reader, error) {
 	git, err := exec.LookPath("git")
 	if err != nil || !filepath.IsAbs(root) || !directory(root) {
@@ -77,7 +80,7 @@ func (r *Reader) ReadPinnedSnapshot(ctx context.Context, name, sha, query string
 
 func (r *Reader) read(ctx context.Context, repoName, sha, query string, legacy bool) ([]Location, error) {
 	n := utf8.RuneCountInString(query)
-	if !commit.MatchString(sha) ||
+	if !ValidCommit(sha) ||
 		n < 2 || n > 128 || strings.TrimSpace(query) != query || strings.IndexFunc(query, unicode.IsControl) >= 0 || privacy.Text(query) != query {
 		return nil, unavailable
 	}

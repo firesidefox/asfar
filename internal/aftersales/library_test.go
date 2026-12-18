@@ -220,6 +220,7 @@ func TestLibraryRepairsReadOnlyAnswersWithNoToolReplay(t *testing.T) {
 			question := "NSAG 怎么排查？"
 			if name == "query_source" {
 				question = "请查 NSAG 源码定位 E4102"
+				bindReleaseSource(&c.Products[0])
 				c.ReadSource = func(context.Context, catalog.Module, string) ([]source.Location, error) {
 					return nil, nil
 				}

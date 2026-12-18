@@ -1,11 +1,11 @@
-"""Fetch only registered NSAG release tags and the knowledge main branch."""
+"""Fetch knowledge main and only explicitly selected local NSAG mirrors."""
+import argparse
 import concurrent.futures
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 
 HOST = "git@git.koal.com:"
 KB = HOST + "gw-cloud/gw-public-kits/agents/nsag-agent-kernel.git"
@@ -83,21 +83,28 @@ def sync_source(root, index, module):
     print(module, "cached", len(refs), "tags", flush=True)
 
 
-def fetch(root):
+def fetch(root, modules=()):
     os.umask(0o077)
     os.environ.update(GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND=(
         "ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no"))
-    (root / "sources").mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
     kb = root / "knowledge.git"
     prepare(kb)
     git(kb, "fetch", "-q", "--depth=1", "--no-tags", "--no-recurse-submodules", KB,
         "+refs/heads/main:refs/heads/main")
     sha = git(kb, "rev-parse", "refs/heads/main")
-    index = json.loads(git(kb, "show", sha + ":" + INDEX))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        list(pool.map(lambda m: sync_source(root, index, m), SOURCES))
+    if modules:
+        (root / "sources").mkdir(exist_ok=True)
+        index = json.loads(git(kb, "show", sha + ":" + INDEX))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(lambda m: sync_source(root, index, m), dict.fromkeys(modules)))
     print("knowledge", sha, flush=True)
 
 
 if __name__ == "__main__":
-    fetch(Path(sys.argv[1]).resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--module", action="append", choices=SOURCES, default=[],
+                        help="Local mirror to update. Repeat per module. Default: knowledge only.")
+    args = parser.parse_args()
+    fetch(args.root.resolve(), args.module)

@@ -84,7 +84,7 @@ func TestClientGuidanceRequiresScopedRead(t *testing.T) {
 }
 
 func TestSourceSnapshotsNeverSubstituteForARelease(t *testing.T) {
-	c := scopedClient(t)
+	c := scopedClientSources(t)
 	c.ClientCoverage = func(name string) (clientsource.Coverage, error) {
 		return clientsource.Coverage{Available: []string{"PMEngine"}, PrimaryMissing: true}, nil
 	}
@@ -105,12 +105,16 @@ func TestSourceSnapshotsNeverSubstituteForARelease(t *testing.T) {
 		require.Equal(t, "error", query("sslclient", "GENERATED_TERM"))
 		require.Equal(t, "error", toolResult(t, in, "query_module_source", map[string]any{"product_id": "nsag", "module": "vpn", "query": "ERR_SSL_RUN"}))
 		var result struct {
+			Status   string
 			Evidence []struct {
-				ID string `json:"evidence_id"`
+				ID    string `json:"evidence_id"`
+				Scope string
 			}
 		}
 		require.NoError(t, json.Unmarshal([]byte(query("sslclient", "ERR_SSL_RUN")), &result))
+		require.Equal(t, "matched", result.Status)
 		require.Len(t, result.Evidence, 1)
+		require.Equal(t, "companion", result.Evidence[0].Scope)
 		return guide(result.Evidence[0].ID), nil
 	})
 	s := open(t, c)
@@ -118,7 +122,152 @@ func TestSourceSnapshotsNeverSubstituteForARelease(t *testing.T) {
 	process(t, s)
 	text := deliver(t, s, "sent").Text
 	require.Contains(t, text, "helper.cpp")
-	require.Contains(t, text, "缺少主仓")
+	require.Contains(t, text, "专属组件快照")
+	require.NotContains(t, text, "缺少主仓")
 	require.Contains(t, text, "未关联发布版")
 	require.NotContains(t, text, "7.0.29.2")
+}
+
+func scopedClientSources(t *testing.T) a.Config {
+	t.Helper()
+	c := scopedClient(t)
+	for _, ref := range []string{"nsag-client-sources", "nsag-module-sources"} {
+		c.Products[0].Resources = append(c.Products[0].Resources, catalog.Resource{Kind: "repository", Ref: ref, Scope: catalog.Scope{All: true}})
+	}
+	return c
+}
+
+func TestConfiguredSourcesRequireTheMatchingProductBinding(t *testing.T) {
+	for _, tc := range []string{"not-configured", "disabled", "other-product", "unrelated-repository", "wrong-version"} {
+		t.Run(tc, func(t *testing.T) {
+			c := scopedClientSources(t)
+			p := &c.Products[0]
+			switch tc {
+			case "not-configured":
+				p.Resources = p.Resources[:1]
+			case "disabled":
+				p.Resources[1].SourceDisabled = true
+				p.Resources[2].SourceDisabled = true
+			case "other-product":
+				c.Products[1].Resources = p.Resources[1:]
+				p.Resources = p.Resources[:1]
+			case "unrelated-repository":
+				p.Resources[1].Ref = "console"
+				p.Resources = p.Resources[:2]
+			case "wrong-version":
+				p.Resources[1].Scope = catalog.Scope{Include: []string{"7.0.28"}}
+				p.Resources[2].Scope = p.Resources[1].Scope
+			}
+			c.ClientSource = func(context.Context, string, string) ([]clientsource.Hit, error) {
+				t.Error("unbound reader reached")
+				return nil, nil
+			}
+			c.ModuleSource = c.ClientSource
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				for tool, args := range map[string]map[string]any{
+					"query_client_source": {"product_id": "nsag", "client": "sslclient", "query": "ERR_RUN"},
+					"query_module_source": {"product_id": "nsag", "module": "vpn", "query": "ERR_RUN"},
+				} {
+					raw, status := callTool(t, in.MCP, in.MCP.Token, tool, args)
+					require.Equal(t, 200, status)
+					require.Contains(t, raw, "tool not found")
+				}
+				return ask("time", "何时发生？"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("q", "one", "NSAG 7.0.29.2，在 SSLClient 和 VPN 源码快照中定位 ERR_RUN", 100))
+			process(t, s)
+		})
+	}
+}
+
+func TestClientSourceScopeFollowsHitNotInventory(t *testing.T) {
+	for _, tc := range []struct{ repo, scope, label string }{
+		{"sslclient", "main", "主仓快照"},
+		{"PMEngine", "companion", "专属组件快照"},
+		{"cmake-base", "shared", "共用组件快照"},
+	} {
+		t.Run(tc.scope, func(t *testing.T) {
+			c := scopedClientSources(t)
+			c.ClientCoverage = func(string) (clientsource.Coverage, error) {
+				return clientsource.Coverage{Primary: "sslclient", Available: []string{"sslclient", "PMEngine"}, Shared: []string{"cmake-base"}}, nil
+			}
+			c.ClientSource = func(context.Context, string, string) ([]clientsource.Hit, error) {
+				return []clientsource.Hit{{Repo: tc.repo, File: "client.cpp", Line: 7, Commit: "abc123def456"}}, nil
+			}
+			c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
+				raw := toolResult(t, in, "query_client_source", map[string]any{"product_id": "nsag", "client": "sslclient", "query": "ERR_RUN"})
+				var result struct {
+					Evidence []struct {
+						ID    string `json:"evidence_id"`
+						Scope string
+					}
+				}
+				require.NoError(t, json.Unmarshal([]byte(raw), &result))
+				require.NotContains(t, raw, "status_evidence_id")
+				require.Len(t, result.Evidence, 1)
+				require.Equal(t, tc.scope, result.Evidence[0].Scope)
+				return guide(result.Evidence[0].ID), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("source", "one", "NSAG 7.0.29.2，请在 SSLClient 源码定位 ERR_RUN", 100))
+			process(t, s)
+			text := deliver(t, s, "sent").Text
+			require.Contains(t, text, tc.label)
+			require.Contains(t, text, "未关联发布版")
+			require.NotContains(t, text, "缺少主仓")
+		})
+	}
+}
+
+func TestClientSourceMissingAndNoMatchAreSeparate(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		available, shared   []string
+		status, explanation string
+	}{
+		{"none", nil, nil, "missing_snapshot", "当前配置没有可查的专属源码快照"},
+		{"shared-only", nil, []string{"cmake-base"}, "missing_snapshot", "仅有共用组件"},
+		{"partial", []string{"PMEngine"}, nil, "no_match", "未找到可显示的匹配位置"},
+		{"main", []string{"sslclient"}, nil, "no_match", "未找到可显示的匹配位置"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := scopedClientSources(t)
+			c.ClientCoverage = func(string) (clientsource.Coverage, error) {
+				return clientsource.Coverage{Primary: "sslclient", PrimaryMissing: tc.name != "main", Missing: []string{"unconfigured"}, Available: tc.available, Shared: tc.shared, SharedOnly: tc.name == "shared-only"}, nil
+			}
+			queried := false
+			c.ClientSource = func(context.Context, string, string) ([]clientsource.Hit, error) {
+				queried = true
+				return nil, nil
+			}
+			c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
+				raw := toolResult(t, in, "query_client_source", map[string]any{"product_id": "nsag", "client": "sslclient", "query": "ERR_RUN"})
+				var result struct {
+					Status   string
+					StatusID string `json:"status_evidence_id"`
+					Evidence []json.RawMessage
+				}
+				require.NoError(t, json.Unmarshal([]byte(raw), &result))
+				require.NotContains(t, raw, "unconfigured")
+				require.NotContains(t, raw, "primary_missing")
+				require.Equal(t, tc.status, result.Status)
+				require.Empty(t, result.Evidence)
+				require.NotEmpty(t, result.StatusID)
+				r := guide(result.StatusID)
+				r.AnswerItems[0].Text = "源码证实故障原因。"
+				return r, nil
+			})
+			s := open(t, c)
+			receive(t, s, message("q", "one", "NSAG 7.0.29.2，定位 SSLClient 源码 ERR_RUN", 100))
+			process(t, s)
+			text := deliver(t, s, "sent").Text
+			require.Equal(t, tc.status == "no_match", queried)
+			require.Contains(t, text, "SSLCLIENT")
+			require.Contains(t, text, tc.explanation)
+			for _, bad := range []string{"提交", "关键词命中", "源码证实", "7.0.29.2", "缺少主仓"} {
+				require.NotContains(t, text, bad)
+			}
+		})
+	}
 }

@@ -40,6 +40,9 @@ func TestSyncExistingTenant(t *testing.T) {
 		{Kind: "document", Ref: o.template, Purpose: "answer", Scope: catalog.Scope{All: true}},
 	}}
 	require.NoError(t, center.Create(ctx, db, &p))
+	var selected bytes.Buffer
+	require.NoError(t, listSourceModules(ctx, o, &selected))
+	require.JSONEq(t, "[]", selected.String())
 	git := func(repo, stdin string, args ...string) string {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir=" + filepath.Join(root, repo+".git")}, args...)...)
@@ -78,7 +81,10 @@ func TestSyncExistingTenant(t *testing.T) {
 	current, err = product(ctx, db, o.tenant)
 	require.NoError(t, err)
 	require.Len(t, current.Versions, 1)
-	require.Equal(t, sha, current.Versions[0].Modules[0].CommitSHA)
+	require.Empty(t, current.Versions[0].Modules)
+	require.Equal(t, "active", current.Versions[0].Status)
+	require.Empty(t, current.Versions[0].ReleasedAt)
+	require.Len(t, current.Resources, 2)
 	var kb types.KnowledgeBase
 	require.NoError(t, db.Take(&kb, "id=?", o.kb).Error)
 	require.Equal(t, "owner", kb.CreatorID)
@@ -90,6 +96,28 @@ func TestSyncExistingTenant(t *testing.T) {
 	again, err := product(ctx, db, o.tenant)
 	require.NoError(t, err)
 	require.Equal(t, current, again)
+	t.Run("only explicitly bound local modules use the release mirror", func(t *testing.T) {
+		current.Resources = append(current.Resources,
+			catalog.Resource{Kind: "repository", Ref: "nsag", Scope: catalog.Scope{All: true}},
+			catalog.Resource{Kind: "repository", Ref: "console", Scope: catalog.Scope{All: true}, GitURL: "https://git.example.com/org/console.git"},
+			catalog.Resource{Kind: "repository", Ref: "vpn", Scope: catalog.Scope{All: true}, SourceDisabled: true},
+			catalog.Resource{Kind: "repository", Ref: "other", Scope: catalog.Scope{All: true}},
+		)
+		require.NoError(t, center.Update(ctx, db, &current))
+		selected.Reset()
+		require.NoError(t, listSourceModules(ctx, o, &selected))
+		require.JSONEq(t, `["nsag"]`, selected.String())
+		require.NoError(t, run(ctx, o))
+		bound, err := product(ctx, db, o.tenant)
+		require.NoError(t, err)
+		require.Equal(t, current.Revision+1, bound.Revision)
+		require.Len(t, bound.Versions[0].Modules, 1)
+		require.Equal(t, sha, bound.Versions[0].Modules[0].CommitSHA)
+		require.NoError(t, run(ctx, o))
+		current, err = product(ctx, db, o.tenant)
+		require.NoError(t, err)
+		require.Equal(t, bound, current)
+	})
 	t.Run("explicit issue binding persists once", func(t *testing.T) {
 		opt := o
 		opt.bindIssues = true

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -28,6 +29,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 	"github.com/mattn/go-sqlite3"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	gormlog "gorm.io/gorm/logger"
 )
@@ -39,6 +41,7 @@ type options struct {
 	tenant                   uint64
 	publishFull              bool
 	bindIssues               bool
+	listSources              bool
 }
 
 func main() {
@@ -51,6 +54,7 @@ func main() {
 	flag.StringVar(&o.template, "create-from", "", "First run only: bound NSAG document KB to copy storage and model settings from")
 	flag.BoolVar(&o.publishFull, "publish-full", false, "Publish all tracked NSAG Git documents for answers, including previously excerpt-only documents")
 	flag.BoolVar(&o.bindIssues, "bind-issue-index", false, "Bind the local nsag-redmine scope and patch index once")
+	flag.BoolVar(&o.listSources, "list-source-modules", false, "Print the enabled local NSAG mirror names as JSON and exit (requires -db and -tenant)")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
@@ -70,7 +74,31 @@ func readGit(ctx context.Context, repo string, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
+func listSourceModules(ctx context.Context, o options, out io.Writer) error {
+	if o.path == "" || o.tenant == 0 {
+		return errors.New("请指定 -db 和 -tenant")
+	}
+	path, err := filepath.Abs(o.path)
+	if err != nil {
+		return err
+	}
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
+	db, err := gorm.Open(sqlite.Open(database.BuildSQLiteReadDSN(u.String())), &gorm.Config{Logger: gormlog.Discard})
+	if err != nil {
+		return err
+	}
+	defer database.CloseDB(db)
+	p, err := product(ctx, db, o.tenant)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(gitreleases.LocalModules(p))
+}
+
 func run(ctx context.Context, o options) error {
+	if o.listSources {
+		return listSourceModules(ctx, o, os.Stdout)
+	}
 	id, err := uuid.Parse(o.kb)
 	if err != nil || id == uuid.Nil || id.String() != o.kb || o.kb == o.template || o.path == "" || o.tenant == 0 || !filepath.IsAbs(o.root) {
 		return errors.New("请指定 -db、-root 绝对路径、-tenant 和独立的 -kb UUID")

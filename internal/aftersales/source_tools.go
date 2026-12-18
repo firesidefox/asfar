@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
@@ -15,16 +16,78 @@ import (
 )
 
 type sourceEvidence struct {
-	ID      string `json:"evidence_id"`
-	Product string `json:"product_id"`
-	Version string `json:"version"`
-	Module  string `json:"module_id"`
-	Commit  string `json:"commit"`
+	ID         string `json:"evidence_id"`
+	Product    string `json:"product_id"`
+	Version    string `json:"version"`
+	Module     string `json:"module_id"`
+	Commit     string `json:"commit"`
+	Scope      string `json:"scope"`
+	statusText string
 	source.Location
 }
 
 func (e sourceEvidence) label() string {
+	if e.statusText != "" {
+		return e.statusText
+	}
 	return fmt.Sprintf("%s %s · %s · 提交 %s · %s 第 %d 行", strings.ToUpper(e.Product), e.Version, e.Module, e.Commit, e.File, e.Line)
+}
+
+const (
+	clientSnapshots = "nsag-client-sources"
+	moduleSnapshots = "nsag-module-sources"
+)
+
+// These two local readers are bound to NSAG's supplemental snapshots.
+// An unrelated Git repository must not enable either reader.
+func snapshotBinding(p catalog.Product, ref, version string) bool {
+	return p.ID == "nsag" && slices.ContainsFunc(p.Resources, func(r catalog.Resource) bool {
+		return r.Kind == "repository" && !r.SourceDisabled && r.GitURL == "" && r.Ref == ref && r.Scope.Covers(version)
+	})
+}
+
+func (tools *turnTools) releaseReader(p catalog.Product, ref, version string) bool {
+	cfg := tools.service.cfg
+	return slices.ContainsFunc(p.Resources, func(r catalog.Resource) bool {
+		if r.Kind != "repository" || r.SourceDisabled || r.Ref != ref || !r.Scope.Covers(version) {
+			return false
+		}
+		if r.GitURL != "" {
+			return cfg.ProductSource != nil
+		}
+		return ref != clientSnapshots && ref != moduleSnapshots && cfg.ReadSource != nil
+	})
+}
+
+func (tools *turnTools) sourceTools() (release, client, module bool) {
+	if !tools.sourceRequested() {
+		return
+	}
+	for _, p := range tools.service.cfg.Products {
+		if !p.Enabled || len(tools.site) > 0 && !slices.ContainsFunc(tools.site, func(o catalog.Observation) bool { return o.ProductID == p.ID }) {
+			continue
+		}
+		for _, v := range p.Versions {
+			if v.Status != "draft" && slices.ContainsFunc(v.Modules, func(m catalog.Module) bool {
+				return tools.releaseReader(p, m.RepositoryRef, v.Version)
+			}) {
+				release = true
+				break
+			}
+		}
+		if p.ID == "nsag" {
+			inScope := func(ref string) bool {
+				if len(tools.site) == 0 {
+					return snapshotBinding(p, ref, "")
+				}
+				return slices.ContainsFunc(tools.site, func(o catalog.Observation) bool {
+					return o.ProductID == p.ID && snapshotBinding(p, ref, o.Version)
+				})
+			}
+			client, module = inScope(clientSnapshots), inScope(moduleSnapshots)
+		}
+	}
+	return
 }
 
 var sourceRequest = regexp.MustCompile(`(?i)源码|源代码|代码(?:里|中|位置|定位|行号|文件|仓库|路径)|(?:查找|定位|查询|检索)代码|\bsource code\b`)
@@ -41,25 +104,24 @@ func (tools *turnTools) querySource(ctx context.Context, req mcp.CallToolRequest
 			return mcp.NewToolResultError("不支持的源码查询字段"), nil
 		}
 	}
-	read := tools.service.cfg.ReadSource
 	module := req.GetString("module_id", "")
 	m, err := tools.site.Source(product, q, module)
-	if read == nil || !tools.sourceRequested() || err != nil || q.Version == "" || module == "" {
+	if !tools.sourceRequested() || err != nil || q.Version == "" || module == "" || !tools.releaseReader(product, m.RepositoryRef, q.Version) {
 		return mcp.NewToolResultError("没有可读取的唯一现场源码快照"), nil
 	}
 	query, failure := tools.sourceTerm(req)
 	if failure != nil {
 		return failure, nil
 	}
-	locations, err := read(ctx, m, query)
+	locations, err := tools.readProductSource(ctx, product, m, query)
 	if err != nil || tools.service.current(ctx, tools.turn) != nil {
 		return mcp.NewToolResultError("源码不可用"), nil
 	}
 	var hits []sourceEvidence
 	for _, loc := range locations {
-		hits = append(hits, sourceEvidence{Product: product.ID, Version: q.Version, Module: m.ModuleID, Commit: m.CommitSHA[:12], Location: loc})
+		hits = append(hits, sourceEvidence{Product: product.ID, Version: q.Version, Module: m.ModuleID, Commit: m.CommitSHA[:12], Scope: "release", Location: loc})
 	}
-	return tools.sourceLocations(hits, nil)
+	return tools.sourceLocations(hits, nil, strings.ToUpper(product.ID)+" "+q.Version+" · "+m.ModuleID)
 }
 
 func (tools *turnTools) sourceTerm(req mcp.CallToolRequest) (string, *mcp.CallToolResult) {
@@ -77,7 +139,7 @@ func (tools *turnTools) sourceTerm(req mcp.CallToolRequest) (string, *mcp.CallTo
 	return query, nil
 }
 
-func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequest, product catalog.Product) (*mcp.CallToolResult, error) {
 	cfg := tools.service.cfg
 	o, err := tools.site.Resolve(selection(req, ""))
 	if err != nil || !cfg.ComposeGuidance || cfg.Knowledge == nil || !tools.sourceRequested() {
@@ -86,22 +148,23 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 	if _, err := cfg.Knowledge.GitReferences(tools.knowledgeQuery(o, "answer", "")); err != nil {
 		return mcp.NewToolResultError("没有可用的关联快照"), nil
 	}
-	read, name := cfg.ClientSource, req.GetString("client", "")
+	read, name, binding := cfg.ClientSource, req.GetString("client", ""), clientSnapshots
 	inventory := cfg.ClientCoverage
 	if req.Params.Name == "query_module_source" {
-		read, name = cfg.ModuleSource, req.GetString("module", "")
+		read, name, binding = cfg.ModuleSource, req.GetString("module", ""), moduleSnapshots
 		inventory = cfg.ModuleCoverage
 		if o.Version != "" && !strings.Contains(tools.question, "快照") {
 			return mcp.NewToolResultError("指定版本请查该发布版登记的模块"), nil
 		}
 	}
-	if read == nil || name == "" || !strings.Contains(strings.ToLower(tools.question+" "+strings.Join(tools.answers, " ")), name) {
+	if read == nil || !snapshotBinding(product, binding, o.Version) || name == "" || !strings.Contains(strings.ToLower(tools.question+" "+strings.Join(tools.answers, " ")), name) {
 		return mcp.NewToolResultError("请明确要定位源码的模块或客户端名称"), nil
 	}
 	term, failure := tools.sourceTerm(req)
 	if failure != nil {
 		return failure, nil
 	}
+	subject := strings.ToUpper(name)
 	var coverage *clientsource.Coverage
 	if inventory != nil {
 		info, err := inventory(name)
@@ -110,28 +173,36 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 		}
 		coverage = &info
 		if len(info.Available) == 0 {
-			tools.activity("source", "missing_snapshot")
-			return tools.sourceLocations(nil, coverage)
+			return tools.sourceLocations(nil, coverage, subject)
 		}
 	}
 	hits, err := read(ctx, name, term)
 	if err != nil {
 		return mcp.NewToolResultError("未取得该源码快照"), nil
 	}
-	label := "源码快照（未关联发布版）"
-	if coverage != nil && coverage.PrimaryMissing {
-		label = "部分组件快照（缺少主仓，未关联发布版）"
-	}
 	var entries []sourceEvidence
 	for _, h := range hits {
-		entries = append(entries, sourceEvidence{Product: name, Version: label, Module: h.Repo, Commit: h.Commit, Location: source.Location{File: h.File, Line: h.Line}})
+		scope, label := "snapshot", "源码"
+		if coverage != nil {
+			scope = coverage.Scope(h.Repo)
+			switch scope {
+			case "main":
+				label = "主仓"
+			case "companion":
+				label = "专属组件"
+			case "shared":
+				label = "共用组件"
+			default:
+				continue
+			}
+		}
+		entries = append(entries, sourceEvidence{Product: name, Version: label + "快照（未关联发布版）", Scope: scope, Module: h.Repo, Commit: h.Commit, Location: source.Location{File: h.File, Line: h.Line}})
 	}
-	return tools.sourceLocations(entries, coverage)
+	return tools.sourceLocations(entries, coverage, subject)
 }
 
-func (tools *turnTools) sourceLocations(hits []sourceEvidence, coverage *clientsource.Coverage) (*mcp.CallToolResult, error) {
+func (tools *turnTools) sourceLocations(hits []sourceEvidence, coverage *clientsource.Coverage, subject string) (*mcp.CallToolResult, error) {
 	tools.mu.Lock()
-	defer tools.mu.Unlock()
 	if tools.sources == nil {
 		tools.sources = make(map[string]sourceEvidence)
 	}
@@ -144,8 +215,29 @@ func (tools *turnTools) sourceLocations(hits []sourceEvidence, coverage *clients
 		tools.sources[e.ID] = e
 		evidence = append(evidence, e)
 	}
-	return toolJSON(struct {
-		Evidence []sourceEvidence       `json:"evidence"`
-		Coverage *clientsource.Coverage `json:"coverage,omitempty"`
-	}{evidence, coverage})
+	status := "matched"
+	result := map[string]any{"evidence": evidence}
+	if coverage != nil {
+		// Preset family lists describe possible repositories, not mandatory
+		// product configuration. Publish only the configured inventory.
+		result["coverage"] = map[string]any{"available": coverage.Available, "shared": coverage.Shared}
+	}
+	if len(evidence) == 0 {
+		status = "no_match"
+		note := subject + " 在已查源码中未找到可显示的匹配位置。请核对模块和关键词，不能据此判断功能是否存在。"
+		if coverage != nil && len(coverage.Available) == 0 {
+			status = "missing_snapshot"
+			note = subject + " 当前配置没有可查的专属源码快照。"
+			if coverage.SharedOnly {
+				note += "仅有共用组件，无法据此定位该产品的实现。"
+			}
+		}
+		id := uuid.NewString()
+		tools.sources[id] = sourceEvidence{statusText: note}
+		result["status_evidence_id"] = id
+	}
+	tools.mu.Unlock()
+	result["status"] = status
+	tools.activity("source", status)
+	return toolJSON(result)
 }

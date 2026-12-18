@@ -159,7 +159,7 @@ func (site Observations) Source(p Product, q Selection, moduleID string) (Module
 			continue
 		}
 		for _, r := range p.Resources {
-			if r.Kind == "repository" && r.Ref == m.RepositoryRef && r.Scope.Covers(v.Version) && shaPattern.MatchString(m.CommitSHA) {
+			if r.Kind == "repository" && !r.SourceDisabled && r.Ref == m.RepositoryRef && r.Scope.Covers(v.Version) && shaPattern.MatchString(m.CommitSHA) {
 				return m, nil
 			}
 		}

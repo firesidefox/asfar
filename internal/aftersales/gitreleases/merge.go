@@ -7,14 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 )
 
-// Report counts entries in the index, including previously imported mappings.
+// Mappings counts in-scope bindings, including previous imports. Repositories
+// counts only the local mirrors verified during this run.
 type Report struct {
 	Versions     int `json:"versions"`
 	Released     int `json:"released"`
@@ -25,10 +25,30 @@ type Report struct {
 	Missing      int `json:"missing"`
 }
 
-var (
-	repositories = []string{"nsag", "console", "trp", "vpn", "rms", "pps", "kms", "netman", "dms", "tunnel-proxy", "ipsecvpn"}
-	versionRE    = regexp.MustCompile(`^7\.0\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})$`)
-)
+var repositories = []string{"nsag", "console", "trp", "vpn", "rms", "pps", "kms", "netman", "dms", "tunnel-proxy", "ipsecvpn"}
+
+func bindings(p catalog.Product) map[string]catalog.Resource {
+	result := map[string]catalog.Resource{}
+	for _, r := range p.Resources {
+		if r.Kind == "repository" && !r.SourceDisabled && slices.Contains(repositories, r.Ref) {
+			result[r.Ref] = r
+		}
+	}
+	return result
+}
+
+// LocalModules selects the fixed mirrors for the fetch step. Product-managed
+// remotes are fetched separately by an explicit admin action.
+func LocalModules(p catalog.Product) []string {
+	modules := []string{}
+	for name, r := range bindings(p) {
+		if r.GitURL == "" {
+			modules = append(modules, name)
+		}
+	}
+	slices.Sort(modules)
+	return modules
+}
 
 type indexFile struct {
 	Schema     int `json:"schema_version"`
@@ -53,20 +73,31 @@ type release struct {
 // Merge never changes p on failure. New versions have no ID until center
 // checks existing children and assigns IDs as part of the save.
 func Merge(ctx context.Context, p *catalog.Product, index []byte, sourceRoot string) (Report, error) {
-	if p == nil || !strings.EqualFold(p.Code, "NSAG") || p.ID != "" && p.ID != "nsag" || sourceRoot == "" {
-		return Report{}, errors.New("需要 NSAG 产品及本地源码根目录")
+	if p == nil || !strings.EqualFold(p.Code, "NSAG") || p.ID != "" && p.ID != "nsag" {
+		return Report{}, errors.New("需要 NSAG 产品")
 	}
 	var file indexFile
 	if json.Unmarshal(index, &file) != nil || file.Schema != 1 || file.Deployment.Repository != "NSAG" || len(file.Releases) == 0 {
 		return Report{}, errors.New("无效的 NSAG 版本清单")
 	}
-	versions, resources := slices.Clone(p.Versions), slices.Clone(p.Resources)
+	versions, resources := slices.Clone(p.Versions), bindings(*p)
 	checks := map[string][]catalog.Module{}
+	// A remote pull must be able to verify every version of a tag against one
+	// commit. Do not publish a new immutable mapping that would prevent a pull.
+	remotePins := map[[2]string]string{}
+	for _, v := range versions {
+		for _, pin := range v.Modules {
+			if resources[pin.RepositoryRef].GitURL != "" {
+				remotePins[[2]string{pin.RepositoryRef, pin.Ref}] = pin.CommitSHA
+			}
+		}
+	}
 	report := Report{Versions: len(file.Releases)}
 	for _, number := range slices.Sorted(maps.Keys(file.Releases)) {
 		r := file.Releases[number]
-		if !versionRE.MatchString(number) || r.Ref != "refs/tags/"+number {
-			return Report{}, errors.New("无效的 NSAG 部署版本或标签")
+		indexRef := catalog.NSAGIndexRef(number)
+		if indexRef == "" || r.Ref != "refs/tags/"+number || !shaRE.MatchString(r.SHA) {
+			return Report{}, errors.New("无效的 NSAG 部署版本、标签或提交")
 		}
 		for name := range r.Components {
 			if !slices.Contains(repositories[1:], name) {
@@ -84,7 +115,6 @@ func Merge(ctx context.Context, p *catalog.Product, index []byte, sourceRoot str
 		if v.Series == "" {
 			v.Series = "7.0.x"
 		}
-		indexRef := "git:release-component-index:" + number
 		if v.EvidenceRef == "" {
 			v.EvidenceRef = indexRef
 		}
@@ -110,6 +140,10 @@ func Merge(ctx context.Context, p *catalog.Product, index []byte, sourceRoot str
 		}
 		v.Modules = slices.Clone(v.Modules)
 		for _, name := range repositories {
+			binding, ok := resources[name]
+			if !ok || !binding.Scope.Covers(number) {
+				continue
+			}
 			ref, sha := r.Ref, r.SHA
 			if name != "nsag" {
 				c, present := r.Components[name]
@@ -127,46 +161,42 @@ func Merge(ctx context.Context, p *catalog.Product, index []byte, sourceRoot str
 				}
 			}
 			m := catalog.Module{ModuleID: name, RepositoryRef: name, Ref: ref, CommitSHA: sha}
-			if err := mergeModule(v, &resources, m); err != nil {
-				return Report{}, err
+			prior := slices.IndexFunc(v.Modules, func(pin catalog.Module) bool { return pin.ModuleID == name })
+			if prior >= 0 && v.Modules[prior].RepositoryRef != name {
+				continue // A manually mapped module belongs to a different repository.
 			}
-			checks[name] = append(checks[name], m)
+			if binding.GitURL == "" {
+				if prior >= 0 && !strings.EqualFold(v.Modules[prior].CommitSHA, sha) {
+					return Report{}, fmt.Errorf("%s 的 %s 源码快照冲突，拒绝替换", number, name)
+				}
+				checks[name] = append(checks[name], m)
+			} else if prior < 0 {
+				key := [2]string{name, ref}
+				if existing := remotePins[key]; existing != "" && !strings.EqualFold(existing, sha) {
+					return Report{}, fmt.Errorf("%s 的 %s 远程标签与已登记提交冲突", number, name)
+				}
+				remotePins[key] = sha
+			}
+			if prior < 0 {
+				if !tagRE.MatchString(ref) || !catalog.ValidGitRef(ref) || !shaRE.MatchString(sha) {
+					return Report{}, fmt.Errorf("%s 包含无效标签或提交 SHA", name)
+				}
+				v.Modules = append(v.Modules, m)
+			}
 			report.Mappings++
 		}
 	}
 	for _, name := range repositories {
 		if pins := checks[name]; len(pins) != 0 {
+			if sourceRoot == "" {
+				return Report{}, errors.New("请指定已绑定仓库的本地源码根目录")
+			}
 			if err := verify(ctx, sourceRoot, name, pins); err != nil {
 				return Report{}, err
 			}
 			report.Repositories++
 		}
 	}
-	p.Versions, p.Resources = versions, resources
+	p.Versions = versions
 	return report, nil
-}
-
-func mergeModule(v *catalog.Version, resources *[]catalog.Resource, m catalog.Module) error {
-	i := slices.IndexFunc(v.Modules, func(pin catalog.Module) bool { return pin.ModuleID == m.ModuleID })
-	if i < 0 {
-		v.Modules = append(v.Modules, m)
-	} else if prior := v.Modules[i]; prior.RepositoryRef != m.RepositoryRef || !strings.EqualFold(prior.CommitSHA, m.CommitSHA) {
-		return fmt.Errorf("%s 的 %s 源码快照冲突，拒绝替换", v.Version, m.ModuleID)
-	}
-	for i := range *resources {
-		r := &(*resources)[i]
-		if r.Kind != "repository" || r.Ref != m.RepositoryRef {
-			continue
-		}
-		if !r.Scope.Covers(v.Version) {
-			r.Scope.Include = append(slices.Clone(r.Scope.Include), v.Version)
-			if !r.Scope.Covers(v.Version) {
-				return fmt.Errorf("%s 已明确排除版本 %s", r.Ref, v.Version)
-			}
-		}
-		return nil
-	}
-	*resources = append(*resources, catalog.Resource{Kind: "repository", Ref: m.RepositoryRef, Purpose: "answer",
-		Scope: catalog.Scope{Include: []string{v.Version}}})
-	return nil
 }

@@ -1,6 +1,9 @@
 package clientsource
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Coverage describes the installed inventory, independently of any search
 // hits. It conveys neither a release claim nor the contents of a repository.
@@ -11,6 +14,22 @@ type Coverage struct {
 	Missing        []string `json:"missing"`
 	Shared         []string `json:"shared"`
 	SharedOnly     bool     `json:"shared_only"`
+}
+
+// Scope classifies the actual hit. An installed primary cannot turn a
+// shared dependency's match into evidence from the main implementation.
+func (c Coverage) Scope(repo string) string {
+	switch {
+	case slices.Contains(c.Available, repo):
+		if repo == c.Primary {
+			return "main"
+		}
+		return "companion"
+	case len(c.Available) > 0 && slices.Contains(c.Shared, repo):
+		return "shared"
+	default:
+		return ""
+	}
 }
 
 // nsag-client-support/SKILL.md lines 18 and 37–40 identify the main client

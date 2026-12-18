@@ -23,6 +23,8 @@ var (
 	riskyOperation   = regexp.MustCompile(`(?i)重启|停机|停服|删除|清空|禁用|绕过|重置|卸载|格式化|强制|降级|恢复出厂|\b(?:sudo|curl|wget|powershell|systemctl|chmod|shutdown|reboot)\b`)
 	diagnosticIssue  = regexp.MustCompile(`(?:页面|内容|其他)兼容性?问题`)
 	hypothesis       = regexp.MustCompile(`支持(\s*(?:该|这个|这一|上述|[A-Za-z0-9_-]+\s*(?:方向)?的)假设)`)
+	commandTemplate  = regexp.MustCompile(`\x60([\w./-]+(?:[ \t]+[\w./-]+)*)[ \t]+<[^<>\x60\n]+>`)
+	runCommand       = regexp.MustCompile(`(?:执行|运行)[ \t:：]*(?:\x60[^\x60\n]+\x60[ \t、，,和]+)*$`)
 )
 
 // A diagnostic topic and evidence for a hypothesis are not release verdicts.
@@ -70,9 +72,40 @@ func checkedBlocks(text, inputs, reviewed string) bool {
 	return !inside
 }
 
+// A prefix of a documented command can pass the substring check above.
+// Only flag explicit mandatory arguments in runnable examples, not field
+// names, optional arguments, or a separately documented standalone form.
+func missingCommandArgument(text, markdown string) bool {
+	for _, match := range commandTemplate.FindAllStringSubmatch(markdown, -1) {
+		command := "`" + match[1] + "`"
+		if strings.Contains(markdown, command) {
+			continue
+		}
+		for _, line := range strings.Split(text, "\n") {
+			before, _, found := strings.Cut(line, command)
+			if strings.TrimSpace(line) == match[1] || found && runCommand.MatchString(before) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A repair can drop unused citations. Keep the order and reject new or
+// repeated IDs, even if the original draft listed a passage twice.
+func keptCitations(ids, original []string) bool {
+	for i, id := range ids {
+		at := slices.Index(original, id)
+		if at < 0 || slices.Contains(ids[:i], id) {
+			return false
+		}
+		original = original[at+1:]
+	}
+	return len(ids) > 0
+}
+
 // No tool server is running here. Give one fresh turn the same scoped,
-// approved passages and original question, never the rejected draft. The
-// correction can only replace prose; it cannot alter citations or actions.
+// approved passages and original question, never the rejected draft.
 func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req codex.Input, items []codex.AnswerItem) string {
 	// Split guidance has no single validated draft. Recompose once using
 	// only the original scoped citations. Never fold in questions or facts.
@@ -115,6 +148,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint = p.ProbeTarget
 	case "unsafe_operation", "probe_change":
 		p.RepairHint = "只写本次现象需要的只读核对，保留运行状态，不列变更类动作。不要扩展到其他故障或版本。"
+		if tools.probe == unspecified {
+			p.RepairHint = "不新增试改。仅当用户确认单项临时改动已生效、故障未改善、其他业务正常、原值已记录且资料明确恢复方法时，说明如何在原范围恢复原值并复测。否则只做只读核对。"
+		}
+	case "missing_argument":
+		p.RepairHint = "命令缺少原文要求的参数。省略命令，说明应核对的实际参数、结果和判断依据，不猜参数值。"
 	case "menu_order":
 		p.RepairHint = "菜单层级未能核准。省略菜单路径，只用原文中已核实的字段说明位置、实际结果和下一步。"
 	}
@@ -146,7 +184,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return ""
 	}
 	corrected := res.AnswerItems[0]
-	if corrected.Kind != "guidance" || !slices.Equal(corrected.EvidenceIDs, item.EvidenceIDs) {
+	if corrected.Kind != "guidance" || !keptCitations(corrected.EvidenceIDs, item.EvidenceIDs) {
 		tools.activity("guidance", "repair_failed")
 		return ""
 	}
@@ -187,6 +225,11 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		return "", "probe_change"
 	}
 	claims := diagnosticContent(claimContent(plain))
+	if tools.probe != unspecified {
+		// A request to check availability is not a product verdict. Keep
+		// any separate version or capability assertion in the same reply.
+		claims = probeCheck.ReplaceAllString(claims, "")
+	}
 	if reviewedClaim("", claims) || releaseClaim.MatchString(claims) {
 		return "", "unverified_claim"
 	}
@@ -206,9 +249,13 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		if !slices.Contains(titles, c.item.Title) {
 			titles = append(titles, c.item.Title)
 		}
-		passages = append(passages, inlineText(c.item.Excerpt))
+		passages = append(passages, c.item.Excerpt)
 	}
-	reviewed := strings.Join(passages, "\n")
+	markdown := strings.Join(passages, "\n")
+	if missingCommandArgument(text, markdown) {
+		return "", "missing_argument"
+	}
+	reviewed := inlineText(markdown)
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
 	if !checkedBlocks(text, inputs, reviewed) {
 		return "", "unsupported_block"
@@ -230,10 +277,11 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 			}
 		}
 	}
-	for _, op := range riskyOperation.FindAllString(plain, -1) {
+	for _, op := range riskyOperation.FindAllString(tools.probe.actions(plain), -1) {
 		if !strings.Contains(reviewed, op) {
 			return "", "unsafe_operation"
 		}
 	}
+	text = tools.probe.afterChange(inputs, text)
 	return text + "〔" + first.product + " · " + strings.Join(titles, "、") + "〕", ""
 }

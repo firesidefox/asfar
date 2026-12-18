@@ -21,20 +21,44 @@ test ! -e "$DATA/git-kb" && python3 -c 'import uuid; print(uuid.uuid4())' > "$DA
 
 默认需要在产品中心进入 NSAG 的知识库审核，选择适用版本和允许引用的原文段落。摘录必须完整落在同一分块内，不超过 4096 字节。只有审核通过的内容进入售后检索。源文档发生变更后，原有批准自动失效。通用 WeKnora 文档库仍包含未审核资料，请限制访问和分享范围。
 
-## 后续同步
+## 可选的源码仓库
 
-使用定时器串行运行下列两步。试点使用 macOS 用户 LaunchAgent，每小时一次。定时运行不再传入 `-create-from`。
+默认只拉取 NSAG 知识库，照常导入版本和发布依据。未配置源码时不创建仓库关联，也不要求准备源码镜像。已有的本地仓库和历史模块快照会保留。
+
+在「产品中心 → NSAG → 工单与源码」添加或编辑源码仓库。适用版本由产品中心维护，同步不会扩大范围。若要持续覆盖未来的 7.0 版本，请选择 `7.0.x` 系列。关闭源码查询会停止导入该仓库的新快照，并保留历史映射。
+
+- 使用本地镜像时，Git 地址留空。先用以下命令查看参与定时拉取的仓库标识，再为每个标识传一次 `--module`。脚本只接受固定清单中的仓库。
+- 填写 Git 地址后，使用产品中心的「在线拉取」更新该仓库。版本清单只登记适用版本的标签和预期提交。需要在线拉取并验证新提交后，才能按版本查询。定时脚本不会再拉取同名本地仓库。
 
 ```sh
-python3 cmd/aftersales-sync/fetch_nsag.py "$DATA/git" &&
-  "$DATA/bin/aftersales-sync" -db "$DB" -tenant "$TENANT" -root "$DATA/git" -kb "$(cat "$DATA/git-kb")"
+"$DATA/bin/aftersales-sync" -db "$DB" -tenant "$TENANT" -list-source-modules
+# 仅当输出为 ["console","nsag"] 时使用此示例
+python3 -B cmd/aftersales-sync/fetch_nsag.py "$DATA/git" --module console --module nsag
 ```
 
-- 从固定的 GitLab 地址更新知识库 main，依据同一提交内的 release-component-index.json 拉取本地缺少的标签。以清单和本地提交为准，不跟随远端移动已有标签。源码镜像仅包含所需版本的浅历史。
-- 校验部署与组件的标签、提交和文件树。未确认发布的新增版本保留为草稿。组件缺项、未解析或索引未收录的标签不补猜。保留人工内容及既有历史版本，清单缩减不会自动删除已登记的版本。
+## 后续同步
+
+使用定时器串行运行下列两步。试点使用 macOS 用户 LaunchAgent，每小时一次。定时运行不再传入 `-create-from`。旧任务需升级同步程序并按当前绑定传递 `--module`，否则只会更新知识库镜像。
+
+```sh
+python3 -B - "$DATA" "$DB" "$TENANT" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+data, db, tenant = sys.argv[1:]
+sync = [data + "/bin/aftersales-sync", "-db", db, "-tenant", tenant]
+modules = json.loads(subprocess.check_output([*sync, "-list-source-modules"]))
+args = [arg for name in modules for arg in ("--module", name)]
+subprocess.run([sys.executable, "-B", "cmd/aftersales-sync/fetch_nsag.py", data + "/git", *args], check=True)
+kb = (Path(data) / "git-kb").read_text().strip()
+subprocess.run([*sync, "-root", data + "/git", "-kb", kb], check=True)
+PY
+```
+
+- 从固定的 GitLab 地址更新知识库 main，按同一提交内的 release-component-index.json 给指定的本地仓库补齐缺失标签。以清单和本地提交为准，不跟随远端移动已有标签。源码镜像仅包含所需版本的浅历史。
+- 仅对启用且适用的本地仓库校验标签、提交和文件树。未确认发布的新增版本保留为草稿。组件缺项、未解析或索引未收录的标签不补猜。保留人工内容及既有历史版本，清单缩减不会自动删除已登记的版本。
 - 逐路径比对 blob 和本机文档指纹。新增和修改才分块并更新全文索引，删除撤除源文档与旧索引，重命名按删旧增新处理。未改动的文件保留上次写入的提交。不要直接在知识库编辑受 Git 管理的文档。
 - 导入事务包含产品修订、知识库、分块、来源记录和全文索引。检测到人工冲突、空目录或源码校验失败，会停止本轮导入，保留上次成功的数据。修复源仓库、清单或人工冲突后重跑。不要为解决冲突强制改写标签。
-- 输出 JSON 中的 added、updated、removed、unchanged 为本轮文档计数。releases 统计本次清单。重复运行相同快照时，前三项为 0，revision 不变。
+- 输出 JSON 中的 added、updated、removed、unchanged 为本轮文档计数。releases.repositories 统计已校验的本地仓库，releases.mappings 统计适用的本地和远程映射。missing 和 unresolved 只统计已启用且适用的组件。重复运行相同快照时，前三项为 0，revision 不变。
 
 ## 可选的 Git 全文发布
 
@@ -59,7 +83,7 @@ python3 cmd/aftersales-sync/fetch_nsag.py "$DATA/git" &&
 
 启用售后答复后，`search_product_knowledge` 对已全文发布且当前版本适用的 Git 文档返回 `readable`、`document_id` 和命中段号 `match_start`。同一文档只返回排名最高的片段，超出摘要预算的文档列为可读线索。使用 `read_document` 从第一页或指定的 `start` 开始阅读，按 `next_start` 继续。使用 `related_documents` 中的编号和可选章节位置读取同库关联文档。引用使用实际段落的 `evidence_id`，文档编号、链接和线索本身不能作为依据。文档授权只在本轮相同产品、对象和版本范围内有效。
 
-为 `aftersales-bot -mode serve` 增加 `-source-root "$DATA/git/sources"`。机器人使用产品中心的现场版本和已登记模块定位只读提交。用户需明确提出源码定位并提供产品、完整现场版本、模块和原文关键词。文件名、行号和短提交号可作为定位结果，源码正文不会发送到模型或群里。仅查到关键词不足以确认功能、兼容性或故障根因。
+源码查询可选。为 `aftersales-bot -mode serve` 增加 `-source-root "$DATA/git/sources"` 后，机器人按产品中心配置读取快照。指定现场版本时须核对模块及其登记提交，未指定版本时可定位通用仓库快照。参见[在线拉取与查询范围](../aftersales-bot/README.md#在线拉取)。仅查到关键词不足以确认功能、兼容性或故障根因。
 
 ## 独立的 NSAG 资料
 
@@ -88,8 +112,8 @@ python3 -B cmd/aftersales-sync/fetch_client_sources.py "$DATA/git/gateway-source
 | 参数 | 用途 |
 | --- | --- |
 | `-nsag-client-kb "$DATA/state/client/knowledge.sqlite"` | 客户端产品范围和现场方法须先查再读。实现卡和历史统计仅作线索 |
-| `-nsag-client-sources "$DATA/git/client-sources"` | 绑定客户端库后，可定位用户要求查询的命名客户端源码快照 |
-| `-nsag-module-sources "$DATA/git/gateway-sources"` | APISIX、PPS、VPN、SPA 补充仓库，不能替代发布版本 |
+| `-nsag-client-sources "$DATA/git/client-sources"` | 绑定客户端库及产品资源 `nsag-client-sources` 后，可定位指定客户端源码快照 |
+| `-nsag-module-sources "$DATA/git/gateway-sources"` | 配合产品资源 `nsag-module-sources` 查询 APISIX、PPS、VPN、SPA 补充仓库，不能替代发布版本 |
 | `-nsag-issue-index "$DATA/issueindex/nsag-redmine.json"` | 按工单号或完整补丁名查范围，结果不能证明正文和附件 |
 | `-nsag-kws <KWS 可执行文件绝对路径>` | 可选。使用本机身份，限原问题明确指定且在范围内的项目和工单，逐单核实实时状态。失败后保留离线索引 |
 | `-nsag-kws-evidence` | 默认关闭。要求显式设置 KWS 与单群 `-chat`。使用有相应读取权限的服务身份，按本条消息明确要求核对单个工单的正文或具名小型文本附件。无权、未读、未核实和已取证分开记录 |

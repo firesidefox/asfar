@@ -158,19 +158,34 @@
           <p v-if="tab === 'knowledge' && !libraries.length">
             {{ kbError || t('productCenter.noKB') }} <router-link to="/platform/knowledge-bases">{{ t('common.knowledgeBase') }} ↗</router-link>
           </p>
-          <article v-for="{ item, index } in resources" :key="item.kind + item.purpose + item.ref" class="record">
+          <article v-for="{ item, index, pull } in resources" :key="item.kind + item.purpose + item.ref" class="record">
             <div class="line">
               <t-tag size="small">{{ t(`productCenter.${item.kind}`) }}</t-tag>
               <router-link v-if="isKnowledge(item)" :to="kbLink(item)">{{ libraryName(item) }} ↗</router-link>
               <strong v-else>{{ item.ref }}</strong>
+              <t-tag v-if="item.kind === 'repository' && item.source_disabled" size="small">{{ t('productCenter.sourceDisabled') }}</t-tag>
               <span class="push" />
+              <t-button v-if="canPull(item)" size="small" variant="outline" :loading="pull?.loading"
+                :disabled="saving || pull?.loading" @click="pullSource(item)">{{ t('productCenter.pullSource') }}</t-button>
               <t-button v-if="isKnowledge(item)" variant="text" size="small" @click="reviewing = item">{{ t('productCenter.review') }}</t-button>
               <t-button variant="text" size="small" @click="openEditor(tab, index)">{{ t('common.edit') }}</t-button>
-              <t-popconfirm :content="t('productCenter.unbindConfirm')" @confirm="remove('resources', index)">
+              <t-popconfirm v-if="!repositoryPinned(item)" :content="t('productCenter.unbindConfirm')" @confirm="remove('resources', index)">
                 <t-button variant="text" theme="danger" size="small" :disabled="saving">{{ t('productCenter.unbind') }}</t-button>
               </t-popconfirm>
             </div>
             <p><span v-if="isKnowledge(item)">{{ t(`productCenter.${item.purpose}`) }} · </span>{{ describe(item.scope) }}</p>
+            <template v-if="item.kind === 'repository'">
+              <p v-if="item.git_url"><code>{{ item.git_url }} · {{ item.git_ref || 'HEAD' }}</code></p>
+              <p v-else>{{ t('productCenter.localSource') }}</p>
+              <div aria-live="polite">
+                <p v-if="pull?.loading">{{ t('productCenter.pullingSource') }}</p>
+                <p v-else-if="pull?.result">
+                  {{ t('productCenter.pulledSource', { count: pull.result.verified_modules }) }}
+                  <code>{{ pull.result.git_ref }} · {{ pull.result.commit }}</code>
+                </p>
+                <t-alert v-else-if="pull?.error" theme="error" :message="pull.error" />
+              </div>
+            </template>
           </article>
         </template>
         <EmptyState v-if="tab !== 'overview' && !counts[tab] && !(tab === 'knowledge' && !libraries.length)"
@@ -185,13 +200,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useAuthStore } from '@/stores/auth'
 import { listKnowledgeBases } from '@/api/knowledge-base'
-import { listProducts, saveProduct, type Product, type Resource, type Scope, type Version } from '@/api/products'
+import { listProducts, pullProductSource, saveProduct, type Product, type Resource, type Scope, type SourcePullResult, type Version } from '@/api/products'
 import EmptyState from '@/components/EmptyState.vue'
 import ProductEditor from './ProductEditor.vue'
 import ProductReview from './ProductReview.vue'
@@ -231,8 +246,19 @@ const counts = computed(() => {
     projects: (p?.resources.length ?? 0) - knowledge, compatibilities: relations.value.length,
   }
 })
-const resources = computed(() => product.value?.resources.map((item, index) => ({ item, index }))
-  .filter(({ item }) => isKnowledge(item) === (tab.value === 'knowledge')) ?? [])
+type PullState = { loading: boolean; result?: SourcePullResult; error?: string }
+const pulls = reactive(new Map<string, PullState>())
+const pullKey = (p: Product, item: Resource) => JSON.stringify([p.id, p.revision, item.ref])
+const canPull = (item: Resource) => !!product.value?.enabled && item.kind === 'repository' && !!item.git_url && !item.source_disabled
+const pinnedRepositories = computed(() => new Set(product.value?.versions
+  .filter(v => v.status !== 'draft').flatMap(v => v.modules.map(m => m.repository_ref))))
+const repositoryPinned = (item: Resource) => item.kind === 'repository' && pinnedRepositories.value.has(item.ref)
+const resources = computed(() => {
+  const p = product.value
+  if (!p) return []
+  return p.resources.map((item, index) => ({ item, index, pull: pulls.get(pullKey(p, item)) }))
+    .filter(({ item }) => isKnowledge(item) === (tab.value === 'knowledge'))
+})
 const bound = (v: Version) => product.value?.resources.filter(r => isKnowledge(r) && appliesToRelease(r.scope, v.version)) ?? []
 const related = (v: Version) => relations.value.filter(({ source, item }) => item.status === 'published' &&
   appliesToRelease(source.id === id.value ? item.scope : item.related_scope, v.version))
@@ -269,8 +295,29 @@ async function load() {
     if (request === generation) loading.value = false
   }
 }
-watch([() => auth.effectiveTenantId, () => auth.hasRole('admin')], load, { immediate: true })
+watch([() => auth.effectiveTenantId, () => auth.hasRole('admin')], () => {
+  pulls.clear()
+  load()
+}, { immediate: true })
 watch([id, tab], close)
+
+async function pullSource(item: Resource) {
+  const p = product.value
+  if (!p || saving.value || !p.resources.includes(item) || !canPull(item)) return
+  const key = pullKey(p, item)
+  if (pulls.get(key)?.loading) return
+  // Only update the captured state, even if the operator navigates to a different product or workspace.
+  const state = reactive<PullState>({ loading: true })
+  pulls.set(key, state)
+  try {
+    state.result = await pullProductSource(p.id, p.revision, item.ref)
+  } catch (e) {
+    const failure = e as { status?: number; message?: string }
+    state.error = failure.status === 409 ? t('productCenter.stale') : failure.message || t('common.operationFailed')
+  } finally {
+    state.loading = false
+  }
+}
 
 function openEditor(section: Section, index?: number) {
   editor.value = { section, index }
@@ -287,6 +334,7 @@ function onSaved(saved: Product) {
 async function remove(key: 'signatures' | 'resources', index: number) {
   const p = product.value
   if (!p || saving.value) return
+  if (key === 'resources' && repositoryPinned(p.resources[index])) return
   const request = generation
   saving.value = true
   const next = { ...p }

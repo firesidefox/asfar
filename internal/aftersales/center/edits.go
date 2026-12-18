@@ -10,16 +10,24 @@ import (
 
 // Run before Normalize assigns UUIDs. A non-empty child ID must already
 // belong to this product, and removal is represented by a status change.
-func checkChildren(old, next *catalog.Product) error {
+func checkChildren(old, next *catalog.Product, origin saveOrigin) error {
 	releases := map[string]catalog.Version{}
 	for _, v := range old.Versions {
 		releases[v.ID] = v
 	}
 	for _, v := range next.Versions {
+		prior, ok := releases[v.ID]
+		// Only the importer can establish distribution without a date.
+		// Editing a previously imported release must preserve that evidence.
+		if origin == manualEdit && (v.Status == "active" || v.Status == "retired") &&
+			v.ReleasedAt == "" && v.EvidenceRef != "" && v.EvidenceRef == catalog.NSAGIndexRef(v.Version) {
+			if !ok || prior.Status == "draft" || prior.ReleasedAt != "" || prior.EvidenceRef != v.EvidenceRef {
+				return invalid("手工发布请填写发布日期，只有同步已发布版本时可凭版本索引省略日期")
+			}
+		}
 		if v.ID == "" {
 			continue
 		}
-		prior, ok := releases[v.ID]
 		if !ok {
 			return invalid("版本标识重复或不属于此产品")
 		}

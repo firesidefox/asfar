@@ -23,6 +23,13 @@ type invalid string
 
 func (e invalid) Error() string { return string(e) }
 
+type saveOrigin uint8
+
+const (
+	manualEdit saveOrigin = iota
+	internalWrite
+)
+
 // List reads the current versions of every product in one SQL statement so
 // compatibility lookups never join records from different points in time.
 func List(ctx context.Context, db *gorm.DB, tenantID uint64) ([]catalog.Product, error) {
@@ -61,7 +68,7 @@ func Create(ctx context.Context, db *gorm.DB, p *catalog.Product) error {
 	if !ok || tenant == 0 || p == nil {
 		return invalid("缺少租户或产品")
 	}
-	return save(ctx, db, tenant, "", p)
+	return save(ctx, db, tenant, "", p, internalWrite)
 }
 
 // Update applies the same revision and immutable release checks as the editor.
@@ -70,10 +77,10 @@ func Update(ctx context.Context, db *gorm.DB, p *catalog.Product) error {
 	if !ok || tenant == 0 || p == nil || p.ID == "" {
 		return invalid("缺少租户或产品")
 	}
-	return save(ctx, db, tenant, p.ID, p)
+	return save(ctx, db, tenant, p.ID, p, internalWrite)
 }
 
-func save(ctx context.Context, db *gorm.DB, tenant uint64, id string, p *catalog.Product) error {
+func save(ctx context.Context, db *gorm.DB, tenant uint64, id string, p *catalog.Product, origin saveOrigin) error {
 	if id == "" && p.Revision != 0 {
 		return invalid("首次创建时不能指定修订号")
 	}
@@ -90,7 +97,7 @@ func save(ctx context.Context, db *gorm.DB, tenant uint64, id string, p *catalog
 			return errConflict
 		}
 	}
-	if err := checkChildren(&old, p); err != nil {
+	if err := checkChildren(&old, p, origin); err != nil {
 		return err
 	}
 	if err := catalog.Normalize(p); err != nil {

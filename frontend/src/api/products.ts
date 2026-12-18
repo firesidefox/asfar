@@ -35,6 +35,16 @@ export interface Resource {
   ref: string
   purpose: 'answer' | 'identify'
   scope: Scope
+  git_url?: string
+  git_ref?: string
+  source_disabled?: boolean
+}
+
+export interface SourcePullResult {
+  ref: string
+  git_ref: string
+  commit: string
+  verified_modules: number
 }
 
 export interface Signature {
@@ -102,4 +112,11 @@ export async function saveProduct(product: Product): Promise<Product> {
     ? await put<Response<Product>>(`${url}/${encodeURIComponent(product.id)}`, product)
     : await post<Response<Product>>(url, product)
   return normalize(read(response))
+}
+
+export async function pullProductSource(id: string, revision: number, ref: string): Promise<SourcePullResult> {
+  // Allow the server's three-minute Git operation to finish.
+  return read(await post<Response<SourcePullResult>>(
+    `${url}/${encodeURIComponent(id)}/sources/pull`, { revision, ref }, { timeout: 200_000 },
+  ))
 }

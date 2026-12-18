@@ -16,7 +16,16 @@ var (
 	codePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 	refPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
 	shaPattern  = regexp.MustCompile(`^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$`)
+	nsagVersion = regexp.MustCompile(`^7\.0\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})$`)
 )
+
+// NSAGIndexRef identifies a standard release in the NSAG distribution manifest.
+func NSAGIndexRef(version string) string {
+	if !nsagVersion.MatchString(version) {
+		return ""
+	}
+	return "git:release-component-index:" + version
+}
 
 func dateOK(s string) bool     { _, err := time.Parse(time.DateOnly, s); return err == nil }
 func ValidUsage(s string) bool { return refPattern.MatchString(s) }
@@ -83,6 +92,9 @@ func Normalize(p *Product) error {
 	repos := map[string]Scope{}
 	for i := range p.Resources {
 		r := &p.Resources[i]
+		if !r.ValidRepository() {
+			return fmt.Errorf("第 %d 条资源的 Git 地址或引用无效，请使用不含凭据的 HTTPS 或 git@ 地址，以及 HEAD、refs/heads/… 或 refs/tags/…", i+1)
+		}
 		if r.Purpose == "" {
 			r.Purpose = "answer"
 		}
@@ -147,12 +159,14 @@ func validateVersion(v *Version, repos map[string]Scope, productID string) error
 			return errors.New("系列与版本不匹配")
 		}
 	}
-	// A release index can attest distribution and pin the deployment without
-	// a delivery date. Git commit and tag timestamps are not release dates.
+	// The NSAG release index can attest distribution without a date or a source binding.
+	// Git commit and tag timestamps are not release dates.
+	indexed := productID == "nsag" && v.Model == "" && v.Branch == "" && v.Build == "" &&
+		v.EvidenceRef != "" && v.EvidenceRef == NSAGIndexRef(v.Version)
 	pinnedDeployment := slices.ContainsFunc(v.Modules, func(m Module) bool {
 		return m.ModuleID == productID && m.RepositoryRef == productID && m.Ref == "refs/tags/"+v.Version
 	})
-	needsDate := v.ReleasedAt != "" || v.Status != "draft" && !pinnedDeployment
+	needsDate := v.ReleasedAt != "" || v.Status != "draft" && !pinnedDeployment && !indexed
 	if needsDate && !dateOK(v.ReleasedAt) || (v.Status != "draft" || v.EvidenceRef != "") && !refPattern.MatchString(v.EvidenceRef) {
 		return errors.New("发布日期或依据标识无效")
 	}

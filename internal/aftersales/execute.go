@@ -281,7 +281,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	used := make(map[string]bool)
 	reported := make(map[string]bool)
 	usages := make(map[string]bool)
-	var suppressed, located, withheld, ticketStatus bool
+	var suppressed, located, matchedSource, withheld, ticketStatus bool
 	checkClaims := len(s.cfg.Products) > 0
 	compatibility := len(tools.facts) > 0 || strings.Contains(diagnosticContent(next.Original), "兼容")
 	// A general search hit is not a safe instruction while the model is
@@ -342,6 +342,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 					if !used[id] {
 						lines = append(lines, hit.label())
 						used[id], located = true, true
+						matchedSource = matchedSource || hit.statusText == ""
 					}
 					continue
 				}
@@ -391,7 +392,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		next.Question = &item
 		lines = append(lines, item.Question)
 	}
-	if located {
+	if matchedSource {
 		lines = append(lines, "以上仅为关键词命中的源码位置，无法据此确认功能或故障原因。")
 	}
 	if len(usages) == 1 {
@@ -424,12 +425,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if withheld && !out.Composed && out.Body == "" {
 		tools.activity("guidance", "fallback")
-		switch tools.probe {
-		case applicationEndpoint:
-			out.Body = "暂时无法确定到后端的故障位置。请保留现场，提供同一时间、同一目标的完整探测结果，以及实际用户访问该资源的结果。"
-		case peerLink:
-			out.Body = "暂时无法判断设备之间的链路状态。请保留现场，提供两端同一时段的角色、心跳告警原文和对应接口的收发情况。"
-		default:
+		out.Body = tools.probe.fallback(tools.question + "\n" + strings.Join(tools.answers, "\n"))
+		if out.Body == "" {
 			out.Body = "已找到相关文档，但还无法核实具体操作步骤。请说明当前所在页面或卡住的步骤。"
 			if p.LastReply != "" {
 				out.Body = "目前还无法核实下一步。请先保留现场，补充本次操作对应的时间和脱敏记录。"

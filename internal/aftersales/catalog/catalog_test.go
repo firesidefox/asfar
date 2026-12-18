@@ -35,6 +35,27 @@ func TestProductPublication(t *testing.T) {
 	}
 }
 
+func TestReleaseIndexEvidenceIsBoundToExactStandardNSAGVersion(t *testing.T) {
+	base := c.Version{Version: "7.0.29.2", Series: "7.0.x", Status: "active", EvidenceRef: "git:release-component-index:7.0.29.2"}
+	check := func(code string, version c.Version) error {
+		return c.Normalize(&c.Product{Code: code, Name: "测试", Versions: []c.Version{version}})
+	}
+	require.NoError(t, check("nsag", base))
+	require.Error(t, check("aisg", base))
+	for _, change := range []func(*c.Version){
+		func(v *c.Version) { v.EvidenceRef += "0" },
+		func(v *c.Version) { v.ReleasedAt = "unknown" },
+		func(v *c.Version) { v.Build = "custom" },
+		func(v *c.Version) { v.Model = "OEM" },
+		func(v *c.Version) { v.Branch = "project" },
+		func(v *c.Version) { v.Version = "7.0.29"; v.EvidenceRef = "git:release-component-index:7.0.29" },
+	} {
+		v := base
+		change(&v)
+		require.Error(t, check("nsag", v))
+	}
+}
+
 func TestCompatibilityIsDirectionalAndIncludesPatchExceptions(t *testing.T) {
 	p := gateway()
 	p.Compatibilities = []c.Compatibility{

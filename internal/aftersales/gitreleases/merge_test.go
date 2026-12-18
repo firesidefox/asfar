@@ -55,15 +55,102 @@ func setup(t *testing.T) (string, string, string) {
 	return root, index, sha
 }
 
+func localProduct() catalog.Product {
+	return catalog.Product{Code: "NSAG", Name: "网关", Enabled: true, Resources: []catalog.Resource{
+		{Kind: "repository", Ref: "nsag", Scope: catalog.Scope{All: true}},
+		{Kind: "repository", Ref: "console", Scope: catalog.Scope{Include: []string{"7.0.21.1"}}},
+	}}
+}
+
+func TestMergeWithoutBindingsOnlyImportsVersions(t *testing.T) {
+	_, index, _ := setup(t)
+	p := catalog.Product{Code: "NSAG", Name: "网关"}
+	report, err := gitreleases.Merge(t.Context(), &p, []byte(index), "")
+	require.NoError(t, err)
+	require.Zero(t, report.Mappings)
+	require.Zero(t, report.Repositories)
+	require.Zero(t, report.Missing)
+	require.Zero(t, report.Unresolved)
+	require.Empty(t, p.Resources)
+	require.NoError(t, catalog.Normalize(&p))
+	require.Equal(t, "active", p.Versions[0].Status)
+	require.Empty(t, p.Versions[0].ReleasedAt)
+	require.Equal(t, "git:release-component-index:7.0.21.1", p.Versions[0].EvidenceRef)
+	require.Equal(t, "draft", p.Versions[1].Status)
+	for _, v := range p.Versions {
+		require.Empty(t, v.Modules)
+	}
+	for _, bad := range []string{strings.Replace(index, "baseline", "", 1), strings.Replace(index, "product_commit", "wrong", 1)} {
+		_, err = gitreleases.Merge(t.Context(), &p, []byte(bad), "")
+		require.Error(t, err)
+	}
+}
+
+func TestMergeRetainsBindingsAndHistoryAfterRemoteSwitchOrDisable(t *testing.T) {
+	root, index, _ := setup(t)
+	p := localProduct()
+	_, err := gitreleases.Merge(t.Context(), &p, []byte(index), root)
+	require.NoError(t, err)
+	require.NoError(t, catalog.Normalize(&p))
+	p.Resources[0].GitURL = "git@git.example.com:group/nsag.git"
+	p.Resources[0].GitRef = "refs/heads/main"
+	p.Resources[0].Scope = catalog.Scope{Include: []string{"7.0.21.1", "7.0.21.2"}}
+	p.Resources[1].SourceDisabled = true
+	p.Resources = append(p.Resources, catalog.Resource{Kind: "repository", Ref: "custom", Scope: catalog.Scope{All: true}})
+	require.Empty(t, gitreleases.LocalModules(p))
+	before, err := json.Marshal(p)
+	require.NoError(t, err)
+	report, err := gitreleases.Merge(t.Context(), &p, []byte(index), "")
+	require.NoError(t, err)
+	require.Zero(t, report.Repositories)
+	after, err := json.Marshal(p)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	next := strings.ReplaceAll(index, "7.0.21.1", "7.0.21.3")
+	_, err = gitreleases.Merge(t.Context(), &p, []byte(next), "")
+	require.NoError(t, err)
+	require.NoError(t, catalog.Normalize(&p))
+	require.Empty(t, p.Versions[2].Modules)
+	require.False(t, p.Resources[0].Scope.Covers("7.0.21.3"))
+	require.False(t, p.Resources[1].Scope.Covers("7.0.21.3"))
+}
+
+func TestMergeRemotePinsOnlyWithinScopeWithoutLocalGit(t *testing.T) {
+	_, index, sha := setup(t)
+	p := localProduct()
+	p.Resources[0].GitURL = "https://git.example.com/g/nsag.git"
+	p.Resources[1].SourceDisabled = true
+	report, err := gitreleases.Merge(t.Context(), &p, []byte(index), "")
+	require.NoError(t, err)
+	require.Zero(t, report.Repositories)
+	require.Equal(t, 2, report.Mappings)
+	require.NoError(t, catalog.Normalize(&p))
+	require.Len(t, p.Versions[0].Modules, 1)
+	require.Equal(t, sha, p.Versions[0].Modules[0].CommitSHA)
+	require.Equal(t, "refs/tags/7.0.21.1", p.Versions[0].Modules[0].Ref)
+}
+
+func TestMergeDoesNotCreateConflictingRemotePins(t *testing.T) {
+	_, index, _ := setup(t)
+	p := catalog.Product{Code: "NSAG", Name: "网关", Resources: []catalog.Resource{{
+		Kind: "repository", Ref: "console", Scope: catalog.Scope{All: true}, GitURL: "https://git.example.com/g/console.git",
+	}}}
+	conflict := strings.Replace(index, `"components":{}`, `"components":{"console":{"status":"resolved","source_ref":"refs/tags/NSAG-7.0.21","source_commit":"`+strings.Repeat("c", 40)+`"}}`, 1)
+	_, err := gitreleases.Merge(t.Context(), &p, []byte(conflict), "")
+	require.ErrorContains(t, err, "冲突")
+	require.Empty(t, p.Versions)
+}
+
 func TestMergePreservesManualRecordsAndDoesNotInventRelease(t *testing.T) {
 	root, index, _ := setup(t)
 	p := catalog.Product{Code: "NSAG", Name: "网关", Description: "维护说明",
 		Resources: []catalog.Resource{{Kind: "document", Ref: "faq", Scope: catalog.Scope{All: true}}},
 		Versions: []catalog.Version{{Version: "7.0.21.1", Build: "custom", Status: "draft"},
 			{Version: "7.0.21.1", ID: "original", Changes: "人工变更说明", Status: "draft"}}}
+	p.Resources = append(p.Resources, localProduct().Resources...)
 	report, err := gitreleases.Merge(t.Context(), &p, []byte(index), root)
 	require.NoError(t, err)
-	require.Equal(t, gitreleases.Report{Versions: 2, Released: 1, Drafts: 1, Repositories: 2, Mappings: 3, Unresolved: 1, Missing: 18}, report)
+	require.Equal(t, gitreleases.Report{Versions: 2, Released: 1, Drafts: 1, Repositories: 2, Mappings: 3}, report)
 	require.Equal(t, "维护说明", p.Description)
 	require.Len(t, p.Resources, 3)
 	require.Equal(t, "faq", p.Resources[0].Ref)
@@ -97,7 +184,7 @@ func TestNonStandardDistributionNeverPublishesATag(t *testing.T) {
 	root, index, _ := setup(t)
 	for _, status := range []string{"project_branch", "undelivered"} {
 		t.Run(status, func(t *testing.T) {
-			p := catalog.Product{Code: "NSAG"}
+			p := localProduct()
 			_, err := gitreleases.Merge(t.Context(), &p, []byte(index), root)
 			require.NoError(t, err)
 			require.Equal(t, "active", p.Versions[0].Status)
@@ -105,7 +192,7 @@ func TestNonStandardDistributionNeverPublishesATag(t *testing.T) {
 			_, err = gitreleases.Merge(t.Context(), &p, []byte(current), root)
 			require.ErrorContains(t, err, "冲突")
 			require.Equal(t, "active", p.Versions[0].Status)
-			p = catalog.Product{Code: "NSAG"}
+			p = localProduct()
 			for range 2 {
 				report, err := gitreleases.Merge(t.Context(), &p, []byte(current), root)
 				require.NoError(t, err)
@@ -129,24 +216,25 @@ func TestMergeRequiresReadableTreesAndRespectsScopeExclusions(t *testing.T) {
 	root, index, sha := setup(t)
 	p := catalog.Product{Code: "NSAG", Resources: []catalog.Resource{{Kind: "repository", Ref: "nsag",
 		Scope: catalog.Scope{Include: []string{"7.0.21.1"}, Exclude: []string{"7.0.21.2"}}}}}
-	_, err := gitreleases.Merge(t.Context(), &p, []byte(index), root)
-	require.ErrorContains(t, err, "已明确排除")
-	require.Empty(t, p.Versions)
+	report, err := gitreleases.Merge(t.Context(), &p, []byte(index), root)
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Mappings)
+	require.Empty(t, p.Versions[1].Modules)
 	require.Len(t, p.Resources, 1)
 	require.Equal(t, []string{"7.0.21.1"}, p.Resources[0].Scope.Include)
 
-	p.Resources = nil
+	p = localProduct()
 	tree := git(t, root, "nsag", "rev-parse", sha+"^{tree}")
 	object := filepath.Join(root, "nsag.git", "objects", tree[:2], tree[2:])
 	require.NoError(t, os.Rename(object, object+".missing"))
 	_, err = gitreleases.Merge(t.Context(), &p, []byte(index), root)
 	require.Error(t, err)
-	require.Equal(t, catalog.Product{Code: "NSAG"}, p)
+	require.Equal(t, localProduct(), p)
 }
 
 func TestMergeRejectsMovedTagEvenIfIndexAlsoChanged(t *testing.T) {
 	root, index, sha := setup(t)
-	p := catalog.Product{ID: "nsag", Code: "NSAG", Name: "网关"}
+	p := localProduct()
 	_, err := gitreleases.Merge(t.Context(), &p, []byte(index), root)
 	require.NoError(t, err)
 	require.NoError(t, catalog.Normalize(&p))
@@ -165,14 +253,14 @@ func TestMergeRejectsMovedTagEvenIfIndexAlsoChanged(t *testing.T) {
 
 func TestMergeRejectsInvalidOrUnreadableIndex(t *testing.T) {
 	root, index, sha := setup(t)
-	p := catalog.Product{Code: "NSAG"}
+	p := localProduct()
 	for from, to := range map[string]string{
 		"baseline": "", "refs/tags/7.0.21.2": "refs/tags/7.0.21.1", "refs/tags/NSAG-7.0.21": "HEAD",
 		"console": "../console", sha: sha[:10], "resolved": "bad", "NSAG-7.0.21": "missing-tag", "unknown": "unknown_new_state",
 	} {
 		_, err := gitreleases.Merge(t.Context(), &p, []byte(strings.Replace(index, from, to, 1)), root)
 		require.Error(t, err, from)
-		require.Equal(t, catalog.Product{Code: "NSAG"}, p)
+		require.Equal(t, localProduct(), p)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -183,5 +271,5 @@ func TestMergeRejectsInvalidOrUnreadableIndex(t *testing.T) {
 	require.NoError(t, os.Symlink(dir+".other", dir))
 	_, err = gitreleases.Merge(t.Context(), &p, []byte(index), root)
 	require.Error(t, err)
-	require.Equal(t, catalog.Product{Code: "NSAG"}, p)
+	require.Equal(t, localProduct(), p)
 }

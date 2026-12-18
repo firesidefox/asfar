@@ -34,11 +34,11 @@
         <label>{{ t('productCenter.status') }}
           <t-select v-model="version.status" :options="choices(locked ? ['active', 'retired'] : ['draft', 'active', 'retired'])" />
         </label>
-        <label>{{ t('productCenter.releasedAt') }} {{ version.status !== 'draft' ? '*' : '' }}
+        <label>{{ t('productCenter.releasedAt') }} {{ dateRequired ? '*' : '' }}
           <t-date-picker v-model="version.released_at" format="YYYY-MM-DD" value-type="YYYY-MM-DD" :allow-input="true" />
         </label>
         <label>{{ t('productCenter.evidenceRef') }} {{ version.status !== 'draft' ? '*' : '' }}
-          <t-input v-model="version.evidence_ref" placeholder="release-2026-12" />
+          <t-input v-model="version.evidence_ref" :readonly="indexedRelease" placeholder="release-2026-12" />
         </label>
         <label class="full">{{ t('productCenter.changes') }}
           <t-textarea v-model="version.changes" :autosize="{ minRows: 2, maxRows: 6 }" />
@@ -76,9 +76,21 @@
         </template>
         <template v-else>
           <label>{{ t('productCenter.kind') }}
-            <t-select v-model="resource.kind" :options="choices(['repository', 'issue'])" />
+            <t-select v-model="resource.kind" :disabled="repositoryPinned" :options="choices(['repository', 'issue'])" />
           </label>
-          <label>{{ t('productCenter.resourceRef') }} *<t-input v-model="resource.ref" placeholder="nsag-admin" /></label>
+          <label>{{ t('productCenter.resourceRef') }} *<t-input v-model="resource.ref" :disabled="repositoryPinned" placeholder="nsag-admin" /></label>
+          <p v-if="repositoryPinned" class="full">{{ t('productCenter.releaseLocked') }}</p>
+          <template v-if="resource.kind === 'repository'">
+            <label class="full">{{ t('productCenter.gitURL') }}
+              <t-input v-model="resource.git_url" placeholder="git@host:group/repo.git" clearable />
+            </label>
+            <p class="full">{{ t('productCenter.gitHint') }}</p>
+            <label>{{ t('productCenter.gitRef') }}
+              <t-input v-model="resource.git_ref" :disabled="!resource.git_url?.trim()" placeholder="HEAD" clearable />
+            </label>
+            <label>{{ t('productCenter.sourceQuery') }}<t-switch v-model="sourceEnabled" /></label>
+            <p class="full">{{ t('productCenter.sourceHint') }}</p>
+          </template>
         </template>
         <ScopeFields class="full" v-model="resource.scope" :label="t('productCenter.scope')" />
       </template>
@@ -120,7 +132,7 @@
           <t-input v-model="relation.evidence_ref" placeholder="test-2026-12" />
         </label>
       </template>
-      <p v-if="section !== 'overview'" class="full">{{ t('productCenter.referenceHint') }}</p>
+      <p v-if="section !== 'overview' && !(section === 'projects' && resource.kind === 'repository')" class="full">{{ t('productCenter.referenceHint') }}</p>
     </div>
     <t-alert v-if="error" theme="error" :message="error" style="margin-top: 10px" />
   </t-dialog>
@@ -162,8 +174,25 @@ const version = reactive<Version>(draft.versions[row] ?? {
 })
 const locked = props.section === 'versions' && !!version.id && version.status !== 'draft'
 const pinnedCount = locked ? version.modules.length : 0
+// Only a release already imported by the server may keep an unknown date.
+const prior = props.product?.versions[row]
+const indexPrefix = 'git:release-component-index:'
+const indexedRelease = locked && draft.id === 'nsag' && !version.branch && !version.model && !version.build
+  && /^7\.0\.(0|[1-9]\d{0,9})\.(0|[1-9]\d{0,9})$/.test(version.version)
+  && version.evidence_ref === indexPrefix + version.version
+const dateRequired = computed(() => {
+  if (version.status === 'draft') return false
+  if (version.evidence_ref?.startsWith(indexPrefix)) return !indexedRelease || !!prior?.released_at
+  return !version.modules.some(m => m.module_id === draft.id && m.repository_ref === draft.id && m.ref === 'refs/tags/' + version.version)
+})
 const resource = reactive<Resource>(draft.resources[row] ?? {
   kind: props.section === 'knowledge' ? 'document' : 'repository', ref: '', purpose: 'answer', scope: { all: true },
+})
+const repositoryPinned = props.section === 'projects' && resource.kind === 'repository'
+  && draft.versions.some(v => v.status !== 'draft' && v.modules.some(m => m.repository_ref === resource.ref))
+const sourceEnabled = computed({
+  get: () => !resource.source_disabled,
+  set: (enabled: boolean) => { resource.source_disabled = !enabled },
 })
 const signature = reactive<Signature>(draft.signatures[row] ?? { kind: 'menu', pattern: '', evidence_ref: '', scope: { all: true } })
 const relation = reactive<Compatibility>(draft.compatibilities[row] ?? {
@@ -191,20 +220,51 @@ function addModule() {
   version.modules.push({ module_id: '', repository_ref: '', ref: '', commit_sha: '' })
 }
 
+function validGitPath(path: string) {
+  return path.length <= 512 && !path.includes('..') && path.split('/').every(part =>
+    /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part) && !part.endsWith('.') && !part.endsWith('.lock'))
+}
+
+function projectResource(): Resource {
+  if (repositoryPinned && (resource.kind !== 'repository' || resource.ref !== props.product?.resources[row].ref)) {
+    throw new Error(t('productCenter.releaseLocked'))
+  }
+  const { git_url, git_ref, source_disabled, ...base } = resource
+  if (resource.kind !== 'repository') return base
+  const item = source_disabled ? { ...base, source_disabled } : base
+  const url = git_url?.trim()
+  const ref = git_ref?.trim()
+  if (!url) return item
+  const path = /^(?:https:\/\/[a-zA-Z0-9][a-zA-Z0-9.-]*\/|git@[a-zA-Z0-9][a-zA-Z0-9.-]*:)(.+\/.+)$/.exec(url)?.[1]
+  if (url.length > 768 || !path || !validGitPath(path)) throw new Error(t('productCenter.invalidGitURL'))
+  if (ref && ref !== 'HEAD' && (!/^refs\/(heads|tags)\//.test(ref) || !validGitPath(ref))) {
+    throw new Error(t('productCenter.invalidGitRef'))
+  }
+  return { ...item, git_url: url, ...(ref && { git_ref: ref }) }
+}
+
 async function submit() {
   if (saving.value) return
   const next = { ...draft }
   const upsert = <T,>(items: T[], item: T) => row < 0 ? [...items, item] : items.map((v, i) => i === row ? item : v)
-  switch (props.section) {
-    case 'versions': next.versions = upsert(draft.versions, version); break
-    case 'signatures': next.signatures = upsert(draft.signatures, signature); break
-    case 'projects':
-    case 'knowledge': next.resources = upsert(draft.resources, resource); break
-    case 'compatibilities': next.compatibilities = upsert(draft.compatibilities, relation); break
-  }
   saving.value = true
   error.value = ''
   try {
+    switch (props.section) {
+      case 'versions':
+        if ((indexedRelease || version.evidence_ref?.startsWith(indexPrefix)) && version.evidence_ref !== prior?.evidence_ref) {
+          throw new Error(`${t('productCenter.evidenceRef')} · git:release-component-index · ${t('organization.share.permissionReadonly')}`)
+        }
+        if (dateRequired.value && !version.released_at) {
+          throw new Error(`${t('productCenter.releasedAt')} · ${t('mcpMetadata.required')}`)
+        }
+        next.versions = upsert(draft.versions, version)
+        break
+      case 'signatures': next.signatures = upsert(draft.signatures, signature); break
+      case 'projects': next.resources = upsert(draft.resources, projectResource()); break
+      case 'knowledge': next.resources = upsert(draft.resources, resource); break
+      case 'compatibilities': next.compatibilities = upsert(draft.compatibilities, relation); break
+    }
     const saved = await saveProduct(next)
     MessagePlugin.success(t('common.saveSuccess'))
     emit('saved', saved)

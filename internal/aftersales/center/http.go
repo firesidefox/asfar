@@ -33,13 +33,14 @@ func Register(group *gin.RouterGroup, db *gorm.DB) {
 		if decoder.Decode(&product) != nil || decoder.Decode(new(any)) != io.EOF {
 			return nil, invalid("产品字段不正确或请求超过 1 MiB")
 		}
-		err := save(c.Request.Context(), db, tenant, c.Param("id"), &product)
+		err := save(c.Request.Context(), db, tenant, c.Param("id"), &product, manualEdit)
 		return product, err
 	}
 	group.GET("", endpoint(list))
 	group.GET("/:id", endpoint(list))
 	group.POST("", endpoint(edit))
 	group.PUT("/:id", endpoint(edit))
+	group.POST("/:id/sources/pull", endpoint(pullSource(db)))
 }
 
 func endpoint(run func(*gin.Context, uint64) (any, error)) gin.HandlerFunc {
@@ -64,6 +65,10 @@ func endpoint(run func(*gin.Context, uint64) (any, error)) gin.HandlerFunc {
 			status = http.StatusConflict
 		case errors.Is(err, errMissing):
 			status = http.StatusNotFound
+		case errors.Is(err, errPullDenied):
+			status, message = http.StatusForbidden, errPullDenied.Error()
+		case errors.Is(err, errPullUnavailable):
+			status, message = http.StatusServiceUnavailable, errPullUnavailable.Error()
 		default:
 			message = "产品中心暂不可用"
 		}

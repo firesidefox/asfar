@@ -4,9 +4,22 @@
 
 试点默认 `-configured-groups-only=true`，只服务该频道下已配置且启用的群。若要按 V1.7 同时支持未配置的综合群，在启动时显式传 `-configured-groups-only=false`。未配置群没有默认产品，可普通答复，不能提及研发。显式停用的群在两种模式下都拒绝服务。
 
-## NSAG 知识与源码
+## 产品知识与可选源码
 
-现有 SQLite 试点可用 [aftersales-sync](../aftersales-sync/README.md) 同步 NSAG 的 Git 文档、版本及组件提交。在产品中心审核后，新问题可引用已发布的摘录。启动时指定 `-source-root /absolute/path/to/git/sources` 后，机器人可以根据明确的产品、现场版本、模块和原文关键词查找源码位置。群里只显示提交号、文件名和行号。
+SQLite 试点可用 [aftersales-sync](../aftersales-sync/README.md) 同步 NSAG 的 Git 文档与版本。源码属于产品的可选资源。未配置时仍可以发布版本、检索知识和转研。存在历史版本映射时可以关闭源码查询，保留已发布版本的记录。
+
+### 在线拉取
+
+1. 管理服务设置 `WEKNORA_SUPPORT_SOURCE_TENANT` 为试点租户的数字 ID，`WEKNORA_SUPPORT_SOURCE_ROOT` 为仅服务账号可写的绝对目录，`WEKNORA_SUPPORT_GIT_HOSTS` 为逗号分隔的 Git 主机名。主机未登记时无法拉取。机器人的 `-source-root` 指向同一目录，机器人只需读权限。
+2. 在「产品中心 → 选择产品 → 工单与源码」添加源码仓库，填写仓库标识、适用版本和 Git 地址。可用 `git@git.example.org:group/project.git` 或无凭据的 HTTPS 地址。SSH 使用管理进程已有的只读身份和已核实的主机密钥。无需给模型或群成员分发凭据。
+3. 引用留空将使用 `HEAD`。也可填写 `refs/heads/main` 或 `refs/tags/v1`。保存后点击「在线拉取」。服务将该引用和此仓库登记的版本引用一起拉取，校验完整提交号后切换。失败保留同一配置的上次成功快照。更换地址或引用后须重新拉取。
+4. 管理员也可调用 `POST /api/v1/support/products/{id}/sources/pull`，请求体示例为 `{"revision":4,"ref":"gateway"}`。修订号不匹配时先刷新产品。这里的 `ref` 是产品中的仓库标识，Git 地址与分支均从已保存的配置读取。
+
+### 查询范围
+
+仅在用户明确要求定位源码时开放相关工具。已有现场版本用 `query_source` 按该版模块和已验证提交查找。没有版本时，只有适用全部版本且未排除任何版本的在线仓库可通过 `query_repository` 检索最近拉取的快照。结果标注其未关联发布版。模型只获得仓库标识和匹配位置，不接收 Git 地址或代码正文。查询不会主动联网，也不从分支推断现场版本。
+
+NSAG 本地组件镜像沿用已绑定的固定标识。额外客户端和辅助模块快照需在 NSAG 中分别添加不带 Git 地址的本地资源 `nsag-client-sources`、`nsag-module-sources`，再设置对应的启动参数。独立清单用来盘点可用范围，未配置的仓库不影响普通问答。
 
 ## 群内答复
 

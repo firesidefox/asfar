@@ -1,0 +1,173 @@
+package source
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+)
+
+type PullResult struct {
+	Ref             string `json:"ref"`
+	GitRef          string `json:"git_ref"`
+	Commit          string `json:"commit"`
+	VerifiedModules int    `json:"verified_modules"`
+}
+
+var pulling sync.Map
+
+func remoteName(tenant uint64, productID string, b catalog.Resource) string {
+	// Changing the remote or ref cannot silently reuse another binding's last pull.
+	return fmt.Sprintf("product-%x", sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%s", tenant, productID, b.Ref, b.GitURL, remoteRef(b)))))
+}
+
+func remoteRef(b catalog.Resource) string {
+	if b.GitRef == "" {
+		return "HEAD"
+	}
+	return b.GitRef
+}
+
+func online(b catalog.Resource) bool {
+	return b.Kind == "repository" && !b.SourceDisabled && b.Ref != "" && b.GitURL != "" && b.ValidRepository()
+}
+
+func (r *Reader) remoteGit(ctx context.Context, repo, input string, args ...string) (string, error) {
+	options := []string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.ssh.allow=always", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false", "--git-dir=" + repo}
+	cmd := exec.CommandContext(ctx, r.git, append(options, args...)...)
+	cmd.Dir = r.root
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "SSH_AUTH_SOCK=" + os.Getenv("SSH_AUTH_SOCK"),
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1",
+		"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=12"}
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Stdin = strings.NewReader(input)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", unavailable
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// Pull is an explicit admin action. It never checks out files or executes
+// repository scripts. Readers only see refs that passed the entire pin check.
+func (r *Reader) Pull(ctx context.Context, tenant uint64, p catalog.Product, b catalog.Resource, hosts []string) (PullResult, error) {
+	var result PullResult
+	if tenant == 0 || !p.Enabled || p.ID == "" || !online(b) || !slices.ContainsFunc(hosts, func(h string) bool { return strings.EqualFold(strings.TrimSpace(h), b.GitHost()) }) {
+		return result, errors.New("未配置可拉取的仓库或 Git 主机未启用")
+	}
+	repo := filepath.Join(r.root, remoteName(tenant, p.ID, b)+".git")
+	if _, busy := pulling.LoadOrStore(repo, true); busy {
+		return result, errors.New("该仓库正在拉取")
+	}
+	defer pulling.Delete(repo)
+	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	defer cancel()
+	git := func(args ...string) (string, error) { return r.remoteGit(ctx, repo, "", args...) }
+	pins := map[string]string{}
+	count := 0
+	for _, v := range p.Versions {
+		for _, m := range v.Modules {
+			if m.RepositoryRef != b.Ref {
+				continue
+			}
+			sha := strings.ToLower(m.CommitSHA)
+			if !catalog.ValidGitRef(m.Ref) || !commit.MatchString(sha) || pins[m.Ref] != "" && pins[m.Ref] != sha {
+				return result, errors.New("版本模块须登记完整且一致的 Git 标签或分支及提交")
+			}
+			pins[m.Ref] = sha
+			count++
+		}
+	}
+	if _, err := os.Lstat(repo); os.IsNotExist(err) {
+		if _, err = git("init", "--quiet", "--bare", "--template="); err != nil {
+			return result, unavailable
+		}
+	}
+	if !directory(repo) || !directory(filepath.Join(repo, "objects")) {
+		return result, unavailable
+	}
+	if info, err := os.Lstat(filepath.Join(repo, "config")); err != nil || !info.Mode().IsRegular() {
+		return result, unavailable
+	}
+	args := []string{"fetch", "--quiet", "--atomic", "--depth=1", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance", b.GitURL}
+	refs := []string{remoteRef(b)}
+	for ref := range pins {
+		if ref != refs[0] {
+			refs = append(refs, ref)
+		}
+	}
+	slices.Sort(refs[1:])
+	var check strings.Builder
+	for i, ref := range refs {
+		stage := fmt.Sprintf("refs/incoming/%d", i)
+		args = append(args, "+"+ref+":"+stage)
+		fmt.Fprintln(&check, stage+"^{commit}")
+	}
+	if _, err := git(args...); err != nil {
+		return result, errors.New("Git 拉取失败，请检查仓库权限、网络和引用")
+	}
+	output, err := r.remoteGit(ctx, repo, check.String(), "cat-file", "--batch-check=%(objectname)")
+	shas := strings.Split(output, "\n")
+	if err != nil || len(shas) != len(refs) {
+		return result, unavailable
+	}
+	var publish strings.Builder
+	verified := make(map[string]bool)
+	for i, sha := range shas {
+		if !commit.MatchString(sha) {
+			return result, unavailable
+		}
+		if expected, ok := pins[refs[i]]; ok {
+			if sha != expected {
+				return result, errors.New("远端提交与版本登记不符，已保留原快照")
+			}
+			if !verified[sha] {
+				fmt.Fprintf(&publish, "update refs/verified/%s %s\n", sha, sha)
+				verified[sha] = true
+			}
+		}
+	}
+	fmt.Fprintf(&publish, "update refs/published/current %s\n", shas[0])
+	if _, err := r.remoteGit(ctx, repo, publish.String(), "update-ref", "--stdin"); err != nil {
+		return result, unavailable
+	}
+	return PullResult{Ref: b.Ref, GitRef: refs[0], Commit: shas[0], VerifiedModules: count}, nil
+}
+
+// ReadProduct never contacts the remote. An empty SHA explicitly requests
+// the configured branch/tag snapshot, never a fallback for a missing release.
+func (r *Reader) ReadProduct(ctx context.Context, tenant uint64, productID string, b catalog.Resource, m catalog.Module, query string) (string, []Location, error) {
+	if tenant == 0 || productID == "" || !online(b) || m.RepositoryRef != b.Ref {
+		return "", nil, unavailable
+	}
+	name := remoteName(tenant, productID, b)
+	repo := filepath.Join(r.root, name+".git")
+	if !directory(repo) {
+		return "", nil, unavailable
+	}
+	ref := "refs/published/current"
+	pin := strings.ToLower(m.CommitSHA)
+	if pin != "" {
+		if !commit.MatchString(pin) {
+			return "", nil, unavailable
+		}
+		ref = "refs/verified/" + pin
+	} else if !b.Scope.Covers("") {
+		return "", nil, unavailable
+	}
+	sha, err := r.remoteGit(ctx, repo, "", "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil || !commit.MatchString(sha) || pin != "" && sha != pin {
+		return "", nil, unavailable
+	}
+	rows, err := r.read(ctx, name, sha, query, false)
+	return sha, rows, err
+}
