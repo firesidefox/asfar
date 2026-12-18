@@ -1,0 +1,158 @@
+package roster
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/publication"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+// RegisterPublication exposes a read-only view of the configured publication.
+// This reads no agent credentials and does not probe or reload the bot.
+func RegisterPublication(group *gin.RouterGroup, db *gorm.DB) {
+	// Validate the live inputs on every request, but avoid rebuilding
+	// the complete search index when the publication is unchanged.
+	var publications publication.Cache
+	group.GET("/publication", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		ctx := c.Request.Context()
+		tenant, ok := types.TenantIDFromContext(ctx)
+		if !ok || tenant == 0 {
+			c.JSON(http.StatusUnauthorized, gin.H{"success": false, "message": "缺少有效租户"})
+			return
+		}
+		if !types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
+			c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "需要租户管理员权限"})
+			return
+		}
+		params := c.Request.URL.Query()
+		id := params.Get("channel_id")
+		if id == "" || len(params) != 1 || len(params["channel_id"]) != 1 {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请指定一个售后频道"})
+			return
+		}
+		var channel Channel
+		err := channels(db.WithContext(ctx), tenant).Where("id=?", id).Take(&channel).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "售后频道不存在"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "售后频道暂不可用"})
+			return
+		}
+		// Match the D publication used by the DingTalk service. Never include
+		// the runtime binding digest, which also depends on model credentials.
+		data := gin.H{"enabled": channel.Enabled, "snapshot": readSnapshot(tenant, channel.ID)}
+		if pub, err := publications.Load(ctx, db, tenant, "D"); err == nil {
+			data["publication"] = gin.H{"version": pub.ID[:12], "group": pub.Engine.Group(), "git": pub.Engine.GitPublication()}
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
+	})
+}
+
+type snapshotStatus struct {
+	State          string     `json:"state"`
+	Version        string     `json:"version,omitempty"`
+	LoadedVersion  string     `json:"loaded_version,omitempty"`
+	LastSuccessAt  *time.Time `json:"last_success_at,omitempty"`
+	LoadedAt       *time.Time `json:"loaded_at,omitempty"`
+	AttemptedAt    *time.Time `json:"attempted_at,omitempty"`
+	ErrorSource    string     `json:"error_source,omitempty"`
+	NeedsReload    bool       `json:"needs_reload"`
+	MissingMirrors *int       `json:"missing_mirrors,omitempty"`
+}
+
+var snapshotDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// The private snapshot directory is deployment-wide, never selected by the
+// request. Both bindings must match before even checking filesystem state.
+func readSnapshot(tenant uint64, channel string) snapshotStatus {
+	root := os.Getenv("WEKNORA_SUPPORT_SNAPSHOT_ROOT")
+	if root == "" || os.Getenv("WEKNORA_SUPPORT_SNAPSHOT_TENANT") != strconv.FormatUint(tenant, 10) ||
+		os.Getenv("WEKNORA_SUPPORT_SNAPSHOT_CHANNEL") != channel {
+		return snapshotStatus{State: "unbound"}
+	}
+	bad := snapshotStatus{State: "unavailable"}
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		return bad
+	}
+	dir, err := os.Lstat(root)
+	if err != nil || !dir.IsDir() || dir.Mode().Perm()&0077 != 0 {
+		return bad
+	}
+	name := filepath.Join(root, "status.json")
+	const limit = 64 << 10
+	info, err := os.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > limit {
+		return bad
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return bad
+	}
+	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return bad
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	var file struct {
+		snapshotStatus
+		Versions   map[string]string `json:"versions"`
+		SourceGaps []string          `json:"source_gaps"`
+	}
+	if err != nil || len(raw) > limit || json.Unmarshal(raw, &file) != nil || file.AttemptedAt == nil {
+		return bad
+	}
+	s := file.snapshotStatus
+	s.State, s.MissingMirrors, s.NeedsReload = "ready", nil, false
+	switch s.ErrorSource {
+	case "":
+	case "scope", "client", "gateway_sources", "client_sources", "storage":
+		s.State = "failed"
+	default:
+		return bad
+	}
+	if s.Version == "" {
+		if s.State != "failed" || s.LoadedVersion != "" || s.LoadedAt != nil || s.LastSuccessAt != nil {
+			return bad
+		}
+		return s
+	}
+	// refresh_snapshots.py hashes compact, key-sorted JSON. Compare full
+	// digests for reload decisions and expose short display prefixes only.
+	for _, key := range []string{"scope", "client", "gateway_sources", "client_sources"} {
+		if !snapshotDigest.MatchString(file.Versions[key]) {
+			return bad
+		}
+	}
+	versions, _ := json.Marshal(file.Versions)
+	if len(file.Versions) != 4 || fmt.Sprintf("%x", sha256.Sum256(versions)) != s.Version || s.LastSuccessAt == nil {
+		return bad
+	}
+	if (s.LoadedVersion != "" || s.LoadedAt != nil) && (!snapshotDigest.MatchString(s.LoadedVersion) || s.LoadedAt == nil) {
+		return bad
+	}
+	s.NeedsReload = s.Version != s.LoadedVersion
+	s.Version = s.Version[:12]
+	if s.LoadedVersion != "" {
+		s.LoadedVersion = s.LoadedVersion[:12]
+	}
+	if file.SourceGaps != nil && s.State == "ready" {
+		count := len(file.SourceGaps)
+		s.MissingMirrors = &count
+	}
+	return s
+}

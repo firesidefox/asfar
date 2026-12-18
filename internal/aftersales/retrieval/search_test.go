@@ -41,3 +41,19 @@ func TestProductBounds(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+func TestScopeWithoutCandidatesIsDistinctFromNoMatch(t *testing.T) {
+	q := r.Query{ProductID: "nsag", Query: "unrelatedterm"}
+	for _, approved := range []bool{false, true} {
+		item := manual("manual")
+		item.Approved = approved
+		got, err := catalog(t, []r.Item{item}).Search(context.Background(), q)
+		require.NoError(t, err)
+		if approved {
+			require.Equal(t, "empty", got.Status)
+		} else {
+			require.Equal(t, "unavailable", got.Status)
+		}
+		require.Equal(t, !approved, got.NoEligibleSources)
+	}
+}

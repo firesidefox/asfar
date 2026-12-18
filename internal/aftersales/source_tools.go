@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/clientsource"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/source"
 	"github.com/google/uuid"
@@ -58,7 +59,7 @@ func (tools *turnTools) querySource(ctx context.Context, req mcp.CallToolRequest
 	for _, loc := range locations {
 		hits = append(hits, sourceEvidence{Product: product.ID, Version: q.Version, Module: m.ModuleID, Commit: m.CommitSHA[:12], Location: loc})
 	}
-	return tools.sourceLocations(hits)
+	return tools.sourceLocations(hits, nil)
 }
 
 func (tools *turnTools) sourceTerm(req mcp.CallToolRequest) (string, *mcp.CallToolResult) {
@@ -86,8 +87,10 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 		return mcp.NewToolResultError("没有可用的关联快照"), nil
 	}
 	read, name := cfg.ClientSource, req.GetString("client", "")
+	inventory := cfg.ClientCoverage
 	if req.Params.Name == "query_module_source" {
 		read, name = cfg.ModuleSource, req.GetString("module", "")
+		inventory = cfg.ModuleCoverage
 		if o.Version != "" && !strings.Contains(tools.question, "快照") {
 			return mcp.NewToolResultError("指定版本请查该发布版登记的模块"), nil
 		}
@@ -99,18 +102,34 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 	if failure != nil {
 		return failure, nil
 	}
+	var coverage *clientsource.Coverage
+	if inventory != nil {
+		info, err := inventory(name)
+		if err != nil {
+			return mcp.NewToolResultError("未识别该快照范围"), nil
+		}
+		coverage = &info
+		if len(info.Available) == 0 {
+			tools.activity("source", "missing_snapshot")
+			return tools.sourceLocations(nil, coverage)
+		}
+	}
 	hits, err := read(ctx, name, term)
 	if err != nil {
 		return mcp.NewToolResultError("未取得该源码快照"), nil
 	}
+	label := "源码快照（未关联发布版）"
+	if coverage != nil && coverage.PrimaryMissing {
+		label = "部分组件快照（缺少主仓，未关联发布版）"
+	}
 	var entries []sourceEvidence
 	for _, h := range hits {
-		entries = append(entries, sourceEvidence{Product: name, Version: "源码快照（未关联发布版）", Module: h.Repo, Commit: h.Commit, Location: source.Location{File: h.File, Line: h.Line}})
+		entries = append(entries, sourceEvidence{Product: name, Version: label, Module: h.Repo, Commit: h.Commit, Location: source.Location{File: h.File, Line: h.Line}})
 	}
-	return tools.sourceLocations(entries)
+	return tools.sourceLocations(entries, coverage)
 }
 
-func (tools *turnTools) sourceLocations(hits []sourceEvidence) (*mcp.CallToolResult, error) {
+func (tools *turnTools) sourceLocations(hits []sourceEvidence, coverage *clientsource.Coverage) (*mcp.CallToolResult, error) {
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
 	if tools.sources == nil {
@@ -125,5 +144,8 @@ func (tools *turnTools) sourceLocations(hits []sourceEvidence) (*mcp.CallToolRes
 		tools.sources[e.ID] = e
 		evidence = append(evidence, e)
 	}
-	return toolJSON(map[string]any{"evidence": evidence})
+	return toolJSON(struct {
+		Evidence []sourceEvidence       `json:"evidence"`
+		Coverage *clientsource.Coverage `json:"coverage,omitempty"`
+	}{evidence, coverage})
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/duty"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 
 	"gorm.io/gorm"
 )
@@ -135,6 +136,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		return true, errors.Join(ErrInput, r.Error)
 	}
 	var out output
+	started := time.Now()
 	view, runErr := s.executionView(run)
 	if runErr == nil {
 		out, runErr = view.execute(run, t, in, prior)
@@ -151,8 +153,12 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		switch {
 		case errors.Is(runErr, ErrAgent):
 			failure = "agent_unavailable"
-		case errors.Is(runErr, ErrRuntime):
+		case errors.Is(runErr, ErrRuntime), errors.Is(runErr, codex.ErrSDK), errors.Is(runErr, codex.ErrConfiguration):
 			failure = "runtime_unavailable"
+		case errors.Is(runErr, codex.ErrTurn):
+			failure = "sdk_turn_failed"
+		case errors.Is(runErr, codex.ErrResult):
+			failure = "invalid_model_result"
 		case errors.Is(runErr, ErrUnverified):
 			failure = "unverified_output"
 		case errors.Is(runErr, context.DeadlineExceeded):
@@ -230,7 +236,23 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		return enqueue(tx, t)
 	})
 	if err != nil {
+		s.observe(t, started, Diagnostic{Stage: "execute", Outcome: "commit_failed"})
 		return true, err
 	}
+	if failure == "" {
+		switch {
+		case runErr != nil:
+			failure = "unverified_output"
+		case out.Composed:
+			failure = "composed"
+		case out.Next != nil && out.Next.Question != nil:
+			failure = "clarify"
+		case len(out.Events) > 0:
+			failure = "escalation"
+		default:
+			failure = "recorded"
+		}
+	}
+	s.observe(t, started, Diagnostic{Stage: "execute", Outcome: failure})
 	return true, runErr
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -75,6 +76,12 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 	cfg.ResolveRuntime, cfg.ValidateDelivery, cfg.Image = resolve, o.validateDelivery, o.imageResolver()
 	cfg.ConfiguredGroupsOnly, cfg.OnlyChatID = o.configuredGroupsOnly || o.chat != "", o.chat
 	cfg.ComposeGuidance = true
+	cfg.Observe = func(d aftersales.Diagnostic) {
+		record, err := json.Marshal(d)
+		if err == nil {
+			log.Printf("support_trace %s", record)
+		}
+	}
 	if o.sourceRoot != "" {
 		reader, err := source.New(o.sourceRoot)
 		if err != nil {

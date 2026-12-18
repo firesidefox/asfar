@@ -259,10 +259,13 @@ def install(raw, target):
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: python3 -B fetch_client.py USER@HOST")
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("usage: python3 -B fetch_client.py USER@HOST [ABSOLUTE_OUTPUT_FILE]")
     os.umask(0o077)
-    target = Path(__file__).resolve().parents[3] / ".weknora-service/state/client/knowledge.sqlite"
+    target = (Path(sys.argv[2]) if len(sys.argv) == 3 else
+              Path(__file__).resolve().parents[3] / ".weknora-service/state/client/knowledge.sqlite")
+    if not target.is_absolute() or ".." in target.parts or target.is_symlink():
+        raise SystemExit("客户端快照需使用绝对文件路径")
     remote = inspect.getsource(project) + "\nproject()\n"
     result = subprocess.run([
         "ssh", "-p", "22", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",

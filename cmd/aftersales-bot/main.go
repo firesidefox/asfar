@@ -29,6 +29,7 @@ type options struct {
 	mode, path, bot, corp, agent, channel, chat, sdk, home, secret string
 	sourceRoot, gatewayRoot                                        string
 	clientKB, clientSourceRoot, issueIndex, kws                    string
+	issueEvidence                                                  bool
 	pg, images, configuredGroupsOnly                               bool
 	key                                                            []byte
 	tenant                                                         uint64
@@ -54,6 +55,7 @@ func (o *options) parse(args []string) error {
 	flags.StringVar(&o.gatewayRoot, "nsag-module-sources", "", "Auxiliary module snapshots outside the gateway release index")
 	flags.StringVar(&o.issueIndex, "nsag-issue-index", "", "Private Redmine scope and patch index")
 	flags.StringVar(&o.kws, "nsag-kws", "", "Optional KWS executable for explicitly named, indexed ticket status")
+	flags.BoolVar(&o.issueEvidence, "nsag-kws-evidence", false, "Enable explicit single-ticket body and named text attachment checks on the configured channel")
 	flags.IntVar(&o.maxBytes, "max-bytes", 0, "Verified encoded Session Webhook body limit")
 	flags.IntVar(&o.maxMentions, "max-mentions", 0, "Verified per-message @ limit")
 	flags.BoolVar(&o.images, "trusted-redacted-images", false, "Only for groups restricted to pre-redacted screenshots")
@@ -96,6 +98,9 @@ func (o *options) parse(args []string) error {
 		if path != "" && !filepath.IsAbs(path) {
 			return errors.New("NSAG 关联资料必须提供绝对路径")
 		}
+	}
+	if o.issueEvidence && (o.kws == "" || o.chat == "") {
+		return errors.New("工单证据读取需指定 KWS 和唯一服务群")
 	}
 	if o.kws != "" && o.issueIndex == "" || o.clientSourceRoot != "" && o.clientKB == "" {
 		return errors.New("KWS 需配套工单索引，客户端源码需配套客户端知识库")

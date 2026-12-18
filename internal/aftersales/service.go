@@ -67,6 +67,7 @@ type Config struct {
 	// ComposeGuidance permits a scoped reply based on published excerpts.
 	// It does not grant access to unpublished documents or a full handbook.
 	ComposeGuidance bool
+	Observe         func(Diagnostic)
 	// ProductDB uses live tenant publications. Products + Knowledge provide
 	// the self-contained alternative for isolated, reproducible replays.
 	ProductDB       *gorm.DB
@@ -75,6 +76,8 @@ type Config struct {
 	ClientKnowledge ClientKnowledge
 	ClientSource    func(context.Context, string, string) ([]clientsource.Hit, error)
 	ModuleSource    func(context.Context, string, string) ([]clientsource.Hit, error)
+	ClientCoverage  func(string) (clientsource.Coverage, error)
+	ModuleCoverage  func(string) (clientsource.Coverage, error)
 	TrialGroup      string
 	Products        []catalog.Product
 	ReplyImages     []PublishedImage

@@ -19,6 +19,18 @@ import (
 // Scope membership alone never authorizes a live query. The caller sets
 // Explicit only for an ID present in the original user's message.
 func (idx *Index) WithKWS(path string) (func(context.Context, a.IssueQuery) ([]a.Issue, error), error) {
+	return idx.withKWS(path, nil)
+}
+
+// WithEvidenceKWS must be configured separately from status-only access.
+// Both ReadBody and Attachment come only from the user's original request.
+func (idx *Index) WithEvidenceKWS(path string) (func(context.Context, a.IssueQuery) ([]a.Issue, error), error) {
+	return idx.withKWS(path, readAttachment)
+}
+
+type attachmentReader func(context.Context, string, string, int, int, string) (string, string)
+
+func (idx *Index) withKWS(path string, attachment attachmentReader) (func(context.Context, a.IssueQuery) ([]a.Issue, error), error) {
 	st, err := os.Lstat(path)
 	if err != nil || !filepath.IsAbs(path) || !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 || st.Mode().Perm()&0022 != 0 {
 		return nil, errors.New("expected an absolute path to a trusted local KWS executable")
@@ -32,6 +44,13 @@ func (idx *Index) WithKWS(path string) (func(context.Context, a.IssueQuery) ([]a
 		if err != nil || len(items) != 1 || !q.Explicit || q.ID == "" {
 			return items, err
 		}
+		evidence := attachment != nil && (q.ReadBody || q.Attachment != "")
+		if evidence {
+			items[0].BodyState, items[0].AttachmentState = "not_read", "not_read"
+			if !q.ReadBody && !validLogName(q.Attachment) {
+				return items, nil
+			}
+		}
 		id, _ := strconv.Atoi(q.ID) // Read already checked the canonical decimal ID.
 		var project int
 		for _, r := range idx.rows[id] {
@@ -43,7 +62,12 @@ func (idx *Index) WithKWS(path string) (func(context.Context, a.IssueQuery) ([]a
 			}
 		}
 		if project != 0 {
-			if status := readStatus(ctx, path, home, id, project); status != "" {
+			data, state := readIssue(ctx, path, home, id, project)
+			if evidence {
+				describeEvidence(&items[0], q, data, state, func() (string, string) {
+					return attachment(ctx, path, home, id, project, q.Attachment)
+				})
+			} else if status := knownStatus(data.Status.Name); status != "" {
 				items[0].Summary += "。本次仅核对了 Redmine 工单状态「" + status + "」。"
 				items[0].Details = "通过 KWS 核对了 dev 实例的单号、项目归属和状态。未核验正文、评论或附件，状态不能说明现场问题已解决或补丁已交付。"
 			}
@@ -52,40 +76,65 @@ func (idx *Index) WithKWS(path string) (func(context.Context, a.IssueQuery) ([]a
 	}, nil
 }
 
-// KWS includes journals even without downloads. Never log its stdout, stderr
-// or errors, and decode only fields needed to bind and label the status.
-func readStatus(ctx context.Context, path, home string, id, project int) string {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	number := strconv.Itoa(id)
-	cmd := exec.CommandContext(ctx, path, "redmine", "issue", "get", number,
-		"--instance", "dev", "--no-include-images", "--no-include-files", "--json")
+func kwsCommand(ctx context.Context, home, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = "/"
 	cmd.Env = []string{
 		"HOME=" + home, "PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:" + filepath.Join(home, ".local/bin"),
-		"UV_OFFLINE=1", "PYTHONDONTWRITEBYTECODE=1", "SKILL_TELEMETRY_ENABLED=false", "SKILL_TELEMETRY_AUTO_EXPORT=false",
+		"UV_OFFLINE=1", "UV_PYTHON_DOWNLOADS=never", "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1",
+		"KWS_SELF_UPDATE=false", "SKILL_TELEMETRY_ENABLED=false", "SKILL_TELEMETRY_AUTO_EXPORT=false",
 	}
 	cmd.WaitDelay = time.Second
-	var out boundedOutput
-	cmd.Stdout = &out
+	return cmd
+}
+
+type issueData struct {
+	ID          int                   `json:"id"`
+	URL         string                `json:"url"`
+	Private     bool                  `json:"is_private"`
+	Project     struct{ ID int }      `json:"project"`
+	Status      struct{ Name string } `json:"status"`
+	Description json.RawMessage       `json:"description"`
+	Journals    json.RawMessage       `json:"journals"`
+}
+
+// KWS includes journals even without downloads. Never log stdout, stderr,
+// or errors. Decode free-text fields only on explicit body requests.
+func readIssue(ctx context.Context, path, home string, id, project int) (issueData, string) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	number := strconv.Itoa(id)
+	cmd := kwsCommand(ctx, home, path, "redmine", "issue", "get", number,
+		"--instance", "dev", "--no-include-images", "--no-include-files", "--json")
+	var out, stderr boundedOutput
+	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if cmd.Run() != nil || ctx.Err() != nil {
-		return ""
+		var failure struct {
+			Error struct {
+				Status int `json:"status_code"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(stderr.buf.Bytes(), &failure) == nil && (failure.Error.Status == 401 || failure.Error.Status == 403) {
+			return issueData{}, "forbidden"
+		}
+		return issueData{}, "unavailable"
 	}
 	var reply struct {
-		OK   bool `json:"ok"`
-		Data struct {
-			ID      int                   `json:"id"`
-			URL     string                `json:"url"`
-			Private bool                  `json:"is_private"`
-			Project struct{ ID int }      `json:"project"`
-			Status  struct{ Name string } `json:"status"`
-		} `json:"data"`
+		OK   bool      `json:"ok"`
+		Data issueData `json:"data"`
 	}
-	if json.Unmarshal(out.buf.Bytes(), &reply) != nil || !reply.OK || reply.Data.Private ||
+	if json.Unmarshal(out.buf.Bytes(), &reply) != nil || !reply.OK ||
 		reply.Data.ID != id || reply.Data.Project.ID != project || reply.Data.URL != "https://dev.koal.com/issues/"+number {
-		return ""
+		return issueData{}, "unavailable"
 	}
-	switch name := reply.Data.Status.Name; name {
+	if reply.Data.Private {
+		return issueData{}, "forbidden"
+	}
+	return reply.Data, "read"
+}
+
+func knownStatus(name string) string {
+	switch name {
 	case "新建", "已分配", "待处理", "处理中", "进行中", "已确认", "已反馈", "待验证", "已验证", "已解决", "已关闭", "已拒绝", "已重开", "已取消", "已完成",
 		"New", "Assigned", "In Progress", "Resolved", "Feedback", "Closed", "Rejected", "Reopened":
 		return name

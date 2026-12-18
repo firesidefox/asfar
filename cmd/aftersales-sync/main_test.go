@@ -152,7 +152,16 @@ func TestSyncExistingTenant(t *testing.T) {
 		require.Equal(t, "reviewedalpha", manual[0].Excerpt)
 		require.Empty(t, search("hiddenbeta", ""))
 		require.Empty(t, search("unreviewedgamma", ""))
-		publish(false, 1)
+		// A routine no-op must be able to finish while another connection
+		// holds the WAL writer slot for background work.
+		require.NoError(t, db.Exec("CREATE TABLE queue_probe (id INTEGER)").Error)
+		func() {
+			writer := db.Begin()
+			require.NoError(t, writer.Error)
+			defer writer.Rollback()
+			require.NoError(t, writer.Exec("INSERT INTO queue_probe VALUES (1)").Error)
+			publish(false, 1)
+		}()
 
 		// A guide-only update must invalidate the live snapshot without
 		// re-approving or re-indexing an unchanged answer document.
@@ -209,6 +218,22 @@ func TestSyncExistingTenant(t *testing.T) {
 		require.Equal(t, "replacementreference", refs()["AGENTS.md"])
 		require.Len(t, search("replacementtext", "7.0.21.1"), 1)
 		require.Empty(t, search("replacementtext", ""))
+
+		// No Git changes: changing only the binding invalidates approval
+		// hashes. Republish the tracked document, never the manual approval.
+		edited, err := product(ctx, db, opt.tenant)
+		require.NoError(t, err)
+		for i, r := range edited.Resources {
+			if r.Ref == opt.kb {
+				edited.Resources[i].Scope = catalog.Scope{Include: []string{"7.0.21.1"}}
+			}
+		}
+		require.NoError(t, center.Update(ctx, db, &edited))
+		require.Empty(t, search("replacementtext", "7.0.21.1"))
+		publish(true, 1)
+		require.Len(t, search("replacementtext", "7.0.21.1"), 1)
+		require.Empty(t, search("reviewedalpha", "7.0.21.1"))
+		publish(false, 1)
 	})
 	o.kb = p.Resources[0].Ref
 	o.publishFull = true

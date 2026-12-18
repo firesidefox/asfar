@@ -2,6 +2,7 @@ package aftersales
 
 import (
 	"context"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
@@ -11,14 +12,21 @@ import (
 
 // Keep the best hit for each readable document. Titles beyond the excerpt
 // budget are still navigable, but do not authorize citations until read.
-func compactGitHits(result *retrieval.Result) {
+func compactGitHits(result *retrieval.Result, target probeTarget) int {
 	seen := map[string]bool{}
+	omitted := 0
 	remaining := 8 << 10
 	evidence := result.Evidence[:0]
 	links := make([]retrieval.Evidence, 0, len(result.Leads))
 	for i, hits := range [][]retrieval.Evidence{result.Evidence, result.Leads} {
 		for _, e := range hits {
 			if e.Readable {
+				if target != unspecified && target.unrelatedPassage(e.Title+"\n"+e.Excerpt) {
+					// Skip this hit before reserving the document. A different
+					// passage from the same source can still match.
+					omitted++
+					continue
+				}
 				if seen[e.DocumentID] {
 					continue
 				}
@@ -34,6 +42,10 @@ func compactGitHits(result *retrieval.Result) {
 		}
 	}
 	result.Evidence, result.Leads = evidence, links
+	if omitted > 0 && len(evidence) == 0 && result.Status == "ok" {
+		result.Status = "empty"
+	}
+	return omitted
 }
 
 func documentGrant(q retrieval.Query, id string) wikiGrant {
@@ -69,10 +81,13 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 }
 
 func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, id string, start int) (*mcp.CallToolResult, error) {
+	begin := time.Now()
 	page, err := tools.service.cfg.Knowledge.ReadGitDocument(ctx, q, id, start)
 	if err != nil {
+		tools.activity("read_document", "unavailable")
 		return mcp.NewToolResultError("当前版本或分页没有可读原文"), nil
 	}
+	tools.documentsRead("read_document", "ok", begin, page.Passages, 0, 0)
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
 	type passage struct {

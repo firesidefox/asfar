@@ -28,6 +28,7 @@ type Report struct {
 }
 
 var ErrConflict = errors.New("Git 资料已在知识库中修改或移除，请核对后再同步")
+var ErrNeedsWrite = errors.New("Git 同步需要写事务")
 
 // The native custom metadata is visible and editable. Keep the authoritative
 // ownership and last imported content fingerprint separately.
@@ -46,6 +47,16 @@ func (source) TableName() string { return "support_git_documents" }
 // Return the error to the transaction owner so all changes (including native
 // FTS and any publication updates made by the caller) roll back together.
 func Sync(ctx context.Context, db *gorm.DB, kbID, repo, commit string) (Report, error) {
+	return syncDocuments(ctx, db, kbID, repo, commit, false)
+}
+
+// Check verifies the same fingerprints and paths as Sync on a read snapshot.
+// On ErrNeedsWrite the caller must run Sync again inside its write transaction.
+func Check(ctx context.Context, db *gorm.DB, kbID, repo, commit string) (Report, error) {
+	return syncDocuments(ctx, db, kbID, repo, commit, true)
+}
+
+func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, checkOnly bool) (Report, error) {
 	tenant, ok := types.TenantIDFromContext(ctx)
 	if !ok || tenant == 0 || kbID == "" || db == nil || db.Dialector.Name() != "sqlite" {
 		return Report{}, errors.New("tenant and SQLite knowledge base required")
@@ -63,6 +74,9 @@ func Sync(ctx context.Context, db *gorm.DB, kbID, repo, commit string) (Report, 
 		return Report{}, err
 	}
 	if !db.Migrator().HasTable(&source{}) {
+		if checkOnly {
+			return Report{}, ErrNeedsWrite
+		}
 		if err := db.Migrator().CreateTable(&source{}); err != nil {
 			return Report{}, err
 		}
@@ -95,6 +109,16 @@ func Sync(ctx context.Context, db *gorm.DB, kbID, repo, commit string) (Report, 
 	}
 	if len(prior) == 0 && len(pending) == 0 {
 		return result, nil
+	}
+	if checkOnly {
+		if len(prior) > 0 {
+			return Report{}, ErrNeedsWrite
+		}
+		// New paths may be skipped (e.g. binary or LFS). Apply the usual
+		// filters before asking for a writer or initializing the FTS index.
+		return result, readChanges(ctx, repo, pending, func(file, []byte, string) error {
+			return ErrNeedsWrite
+		})
 	}
 	index := sqlite.NewSQLiteRetrieveEngineRepository(db)
 	err = readChanges(ctx, repo, pending, func(f file, raw []byte, body string) error {

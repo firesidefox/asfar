@@ -273,6 +273,7 @@ func NewRouter(params RouterParams) *gin.Engine {
 		if params.DB != nil {
 			support := v1.Group("/support", rbacGuards.Admin())
 			roster.Register(support, params.DB)
+			roster.RegisterPublication(support, params.DB)
 			aftersales.RegisterDeliveries(support, params.DB)
 			products := support.Group("/products")
 			center.Register(products, params.DB)

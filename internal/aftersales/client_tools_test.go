@@ -85,10 +85,13 @@ func TestClientGuidanceRequiresScopedRead(t *testing.T) {
 
 func TestSourceSnapshotsNeverSubstituteForARelease(t *testing.T) {
 	c := scopedClient(t)
+	c.ClientCoverage = func(name string) (clientsource.Coverage, error) {
+		return clientsource.Coverage{Available: []string{"PMEngine"}, PrimaryMissing: true}, nil
+	}
 	c.ClientSource = func(ctx context.Context, name, term string) ([]clientsource.Hit, error) {
 		require.Equal(t, "sslclient", name)
 		require.Equal(t, "ERR_SSL_RUN", term)
-		return []clientsource.Hit{{Repo: "sslclient", File: "helper.cpp", Line: 9, Commit: "abc123def456"}}, nil
+		return []clientsource.Hit{{Repo: "PMEngine", File: "helper.cpp", Line: 9, Commit: "abc123def456"}}, nil
 	}
 	c.ModuleSource = func(ctx context.Context, module, term string) ([]clientsource.Hit, error) {
 		t.Fatal("versioned request should not reach auxiliary gateway sources")
@@ -115,6 +118,7 @@ func TestSourceSnapshotsNeverSubstituteForARelease(t *testing.T) {
 	process(t, s)
 	text := deliver(t, s, "sent").Text
 	require.Contains(t, text, "helper.cpp")
+	require.Contains(t, text, "缺少主仓")
 	require.Contains(t, text, "未关联发布版")
 	require.NotContains(t, text, "7.0.29.2")
 }

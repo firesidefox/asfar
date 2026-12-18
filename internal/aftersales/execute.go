@@ -90,21 +90,33 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		// Only the immediately preceding accepted guidance can take feedback.
 		if prior.Question != nil || prior.AcceptedSeq == t.Seq-1 {
 			p.Previous = p.match(m, prior)
+			if s.cfg.ComposeGuidance && prior.Question == nil && prior.LastComposed {
+				if p.Previous == nil {
+					p.Previous = p.continueGuidance(m, prior)
+				}
+				if p.Previous != nil {
+					last, _, _ := strings.Cut(prior.LastGuidance, "〔")
+					p.LastReply = privacy.ManualText(last)
+				}
+			}
 		}
 	}
 	if s.cfg.Runtime == nil {
 		return output{}, ErrRuntime
 	}
 	if p.Previous != nil && prior.Question != nil && len(m.Images) == 0 {
-		if prior.Instance == s.instance {
+		// Keep replay's SDK resume contract. Free-form guidance must not
+		// inherit the other devices' screenshots from the original thread.
+		choice := p.Previous.Selected
+		if prior.Instance == s.instance && (!s.cfg.ComposeGuidance || choice == nil || choice.ImageNo == 0) {
 			request.ThreadID = prior.ThreadID
 		}
 		for _, pic := range prior.Pictures {
+			if choice != nil && choice.ImageNo != 0 && choice.ObjectRef != pic.ObjectRef {
+				continue
+			}
 			if pic.Expires <= s.now() {
 				return output{Body: "原图已失效，请补发对应设备的脱敏截图。", Snapshot: s.cfg.Snapshot}, nil
-			}
-			if choice := p.Previous.Selected; choice != nil && choice.ImageNo != 0 && choice.ObjectRef != pic.ObjectRef {
-				continue
 			}
 			next.Pictures = append(next.Pictures, pic)
 		}
@@ -175,7 +187,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		} else if selected := p.Previous.Selected; selected != nil && selected.ImageNo > 0 {
 			base = nil
 			for _, o := range prior.Site {
-				if o.Source != o.ObjectRef || o.ObjectRef == selected.ObjectRef {
+				if o.ObjectRef == selected.ObjectRef {
 					base = append(base, o)
 				}
 			}
@@ -185,6 +197,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	next.Site.Annotate(s.cfg.Products)
 	p.Site = next.Site
 	tools := turnTools{caseID: next.CaseID, renew: renew, imageText: imageText, site: next.Site, answers: next.Facts, previousUsage: p.PreviousUsage, facts: make(map[string]fact), service: s, turn: t, question: next.Original, evidence: make(map[string]citation)}
+	tools.message = m.Text
 	// Only prefetch for a single, unambiguous product in its own service group.
 	if h := s.cfg.Handbook; h != nil && len(p.Products) == 1 && p.Products[0].ID == h.ProductID && slices.Contains(p.Defaults, h.ProductID) {
 		// Never bring a previous thread's H identifiers into a new retrieval.
@@ -214,6 +227,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	request.Handbook = s.cfg.Handbook != nil
 	request.ComposeGuidance = s.cfg.ComposeGuidance
 	if request.ComposeGuidance {
+		tools.probe = diagnosticTarget(tools.question + "\n" + strings.Join(tools.answers, "\n"))
+		p.ProbeTarget = tools.probe.hint()
 		tools.attachGuide(&p)
 	}
 	p.IssueLookup = (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil
@@ -408,7 +423,18 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 	}
 	if withheld && !out.Composed && out.Body == "" {
-		out.Body = "已找到相关文档，但还无法核实具体操作步骤。请说明当前所在页面或卡住的步骤。"
+		tools.activity("guidance", "fallback")
+		switch tools.probe {
+		case applicationEndpoint:
+			out.Body = "暂时无法确定到后端的故障位置。请保留现场，提供同一时间、同一目标的完整探测结果，以及实际用户访问该资源的结果。"
+		case peerLink:
+			out.Body = "暂时无法判断设备之间的链路状态。请保留现场，提供两端同一时段的角色、心跳告警原文和对应接口的收发情况。"
+		default:
+			out.Body = "已找到相关文档，但还无法核实具体操作步骤。请说明当前所在页面或卡住的步骤。"
+			if p.LastReply != "" {
+				out.Body = "目前还无法核实下一步。请先保留现场，补充本次操作对应的时间和脱敏记录。"
+			}
+		}
 	}
 	if s.cfg.CorpID != "" && unsupportedNotice.MatchString(out.Body) {
 		return output{}, ErrUnverified

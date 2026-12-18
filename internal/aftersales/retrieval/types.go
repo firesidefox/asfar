@@ -135,13 +135,16 @@ type GroupAudit struct {
 }
 
 type Result struct {
-	Groups       []GroupAudit      `json:"-"`
-	Status       string            `json:"status"`
-	ProductID    string            `json:"product_id"`
-	Version      string            `json:"version"`
-	VersionRole  string            `json:"version_role"`
-	Routes       map[string]string `json:"routes"`
-	Verification string            `json:"verification"`
+	// Scope and route filters can exclude every source before ranking.
+	// This is diagnostic only, not a claim that the product has no documents.
+	NoEligibleSources bool              `json:"-"`
+	Groups            []GroupAudit      `json:"-"`
+	Status            string            `json:"status"`
+	ProductID         string            `json:"product_id"`
+	Version           string            `json:"version"`
+	VersionRole       string            `json:"version_role"`
+	Routes            map[string]string `json:"routes"`
+	Verification      string            `json:"verification"`
 	// Ordinary retrieval never mints authoritative fact references. These
 	// arrays are empty until the caller has independently verified a claim.
 	Facts    []json.RawMessage `json:"facts"`

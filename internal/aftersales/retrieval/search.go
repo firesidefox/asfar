@@ -178,7 +178,9 @@ func (e *Engine) Search(ctx context.Context, q Query) (Result, error) {
 		Routes: map[string]string{}, Verification: "clear", Rerank: "skipped",
 		Facts: []json.RawMessage{}, MustKeep: []Evidence{}, Evidence: []Evidence{}, Leads: []Evidence{}, Gaps: []string{},
 	}
-	byRoute := e.collect(ctx, q, e.candidates(product, q), &result)
+	pool := e.candidates(product, q)
+	result.NoEligibleSources = len(pool) == 0
+	byRoute := e.collect(ctx, q, pool, &result)
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}

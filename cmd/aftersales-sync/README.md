@@ -92,6 +92,39 @@ python3 -B cmd/aftersales-sync/fetch_client_sources.py "$DATA/git/gateway-source
 | `-nsag-module-sources "$DATA/git/gateway-sources"` | APISIX、PPS、VPN、SPA 补充仓库，不能替代发布版本 |
 | `-nsag-issue-index "$DATA/issueindex/nsag-redmine.json"` | 按工单号或完整补丁名查范围，结果不能证明正文和附件 |
 | `-nsag-kws <KWS 可执行文件绝对路径>` | 可选。使用本机身份，限原问题明确指定且在范围内的项目和工单，逐单核实实时状态。失败后保留离线索引 |
+| `-nsag-kws-evidence` | 默认关闭。要求显式设置 KWS 与单群 `-chat`。使用有相应读取权限的服务身份，按本条消息明确要求核对单个工单的正文或具名小型文本附件。无权、未读、未核实和已取证分开记录 |
+
+## 独立资料成组刷新
+
+已有源码镜像后，可以用以下方式代替分别替换两个资料文件。主库 Git 增量任务保持独立。仅在需要刷新时从可读上游投影客户端和工单索引，源码只核对本地清单及提交，不从线上机器人拷贝工作区或登录信息。
+
+```sh
+umask 077
+DATA="$(cd ../.weknora-service && pwd)"
+ROOT="$DATA/state/snapshots"
+python3 -B cmd/aftersales-sync/refresh_snapshots.py --root "$ROOT" \
+  --vm "${NSAG_VM:?指定只读 SSH 目标}" \
+  --client-sources "$DATA/git/client-sources" --gateway-sources "$DATA/git/gateway-sources"
+python3 -B cmd/aftersales-sync/refresh_snapshots.py --root "$ROOT" --status
+CURRENT="$(cd "$ROOT/current" && pwd -P)"
+```
+
+一次解析 `current`，将 `$CURRENT/knowledge.sqlite` 与 `$CURRENT/nsag-redmine.json` 分别交给同一机器人进程。刷新失败保留上个可用版本，查看 `error_source`。若 `needs_reload` 为假且启动配置未变，无需打断服务。若为真，在无处理中消息时使用上述路径执行预检并重载。确认服务已连接、两份投影与两份源码清单均匹配实际加载的版本后，执行以下命令。传入重载时记录的完整版本，避免刷新期间误确认新版本。
+
+```sh
+python3 -B cmd/aftersales-sync/refresh_snapshots.py --root "$ROOT" --ack-loaded "${LOADED_VERSION:?填入已核实版本}"
+```
+
+管理服务设置 `WEKNORA_SUPPORT_SNAPSHOT_ROOT`、`WEKNORA_SUPPORT_SNAPSHOT_TENANT` 和 `WEKNORA_SUPPORT_SNAPSHOT_CHANNEL` 后，匹配频道的管理员可在「售后中心 → 发布与来源」查看快照刷新与重载记录。未绑定时不读私有状态。确认记录不代表实时在线。
+
+## 查证失败定位
+
+按机器人日志中 `support_trace` 的 `turn` 关联同轮事件。只记录阶段、结果、计数、耗时及段落摘要标识。不要把原始问题、凭据或全文放进日志。按以下顺序排查。
+
+1. 查看发布状态和范围。正式文档总数与未指定版本可检索数分别统计。`no_eligible_sources` 表示当前产品、版本、用途和路由下没有候选，不能据此判定整个库没有资料。
+2. 比较 `empty`、`leads_only`、`off_target` 及 `partial`，再检查有没有读取原文或客户端页面。检索摘录已有依据时可以直接回答。
+3. 核对 `guidance`、`repair`、`execute`。提示对象不符或无依据时最多按原证据修订一次。`sdk_turn_failed` 表示 SDK 未完成，`invalid_model_result` 表示返回结构无效。
+4. 核对 `delivery` 与转研登记记录。发送成功不代表研发已处理。回执未知时先查状态，避免重复通知。
 
 ## 验证
 

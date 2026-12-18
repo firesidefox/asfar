@@ -1,0 +1,166 @@
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import fetch_client
+import refresh_snapshots as refresh
+
+
+class RefreshTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory(prefix="tmp-20261218-refresh-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.target = self.root / "snapshots"
+        self.vm = "fixture@vm.invalid"
+        self.client = self.root / "client-sources"
+        self.gateway = self.root / "gateway-sources"
+        for directory, name in [(self.client, "SSLProxy"), (self.gateway, "apisix")]:
+            directory.mkdir()
+            (directory / "manifest.json").write_text(json.dumps({name: "f" * 40}))
+        self.generation = 1
+        self.verify = self.enterContext(patch.object(refresh.mirrors, "verify"))
+        self.fetch = self.enterContext(patch.object(refresh, "fetch", side_effect=self.fixture))
+        self.enterContext(patch("subprocess.run", side_effect=AssertionError("no network")))
+
+    def fixture(self, source, vm, stage):
+        self.assertEqual(vm, self.vm)
+        if source == "client":
+            rows = [json.dumps([str(i) * 24, "sslclient", kind, kind, str(self.generation)])
+                    for i, kind in enumerate(("catalog", "support", "card", "history"))]
+            fetch_client.install("\n".join(rows), stage / "knowledge.sqlite")
+        else:
+            rows = [{"id": self.generation, "role": "support", "project": 2},
+                    {"id": self.generation, "version": "7.0.29.2-patch005", "kind": "fix"}]
+            raw = json.dumps(rows, separators=(",", ":"))
+            digest = hashlib.sha256(raw.encode()).hexdigest()
+            path = stage / "nsag-redmine.json"
+            path.write_text('{"sha256":"' + digest + '","rows":' + raw + '}\n')
+            path.chmod(0o600)
+
+    def run_refresh(self):
+        return refresh.run(self.target, self.vm, self.client, self.gateway)
+
+    def test_publish_and_acknowledge_only_exact_loaded_revision(self):
+        first = self.run_refresh()
+        self.assertTrue(first["needs_reload"])
+        self.assertFalse(first["error_source"])
+        self.assertTrue(first["source_gaps"])
+        active = self.target / "current"
+        initial = active.lstat().st_ino
+        self.assertTrue((active / "knowledge.sqlite").is_file())
+        self.assertTrue((active / "nsag-redmine.json").is_file())
+        self.assertEqual(self.run_refresh()["version"], first["version"])
+        self.assertEqual(active.lstat().st_ino, initial)
+        self.assertTrue(refresh.run(self.target)["needs_reload"])
+        loaded = refresh.run(self.target, ack_loaded=first["version"])
+        self.assertFalse(loaded["needs_reload"])
+        self.assertFalse(self.run_refresh()["needs_reload"])
+        self.generation = 2
+        new = self.run_refresh()
+        self.assertNotEqual(new["version"], first["version"])
+        self.assertTrue(new["needs_reload"])
+        with self.assertRaises(ValueError):
+            refresh.run(self.target, ack_loaded=first["version"])
+        self.assertTrue(refresh.run(self.target)["needs_reload"])
+
+    def test_retain_the_previous_pair_on_either_export_failure(self):
+        initial = self.run_refresh()
+        active = self.target / "current"
+        previous = active.resolve()
+        self.generation = 2
+        for failed in ("client", "scope"):
+            with self.subTest(failed=failed):
+                def fail(source, vm, stage):
+                    if source == failed:
+                        raise OSError("do not reveal fixture detail")
+                    self.fixture(source, vm, stage)
+
+                self.fetch.side_effect = fail
+                state = self.run_refresh()
+                self.assertEqual(state["error_source"], failed)
+                self.assertEqual(state["last_success_at"], initial["last_success_at"])
+                self.assertEqual(state["version"], initial["version"])
+                self.assertEqual(active.resolve(), previous)
+                self.assertFalse(list(self.target.glob("tmp-*")))
+                record = (self.target / "status.json").read_text()
+                for value in [self.vm, "fixture detail", str(self.root)]:
+                    self.assertNotIn(value, record)
+
+    def test_half_written_scope_and_damaged_mirrors_are_not_published(self):
+        previous = self.run_refresh()["version"]
+        self.generation = 2
+
+        def corrupt(source, vm, stage):
+            self.fixture(source, vm, stage)
+            if source == "scope":
+                (stage / "nsag-redmine.json").write_text('{"rows":[]}')
+
+        self.fetch.side_effect = corrupt
+        state = self.run_refresh()
+        self.assertEqual(state["version"], previous)
+        self.assertEqual(state["error_source"], "scope")
+        self.fetch.side_effect = self.fixture
+        self.verify.side_effect = ValueError("fixture mirror offline")
+        state = self.run_refresh()
+        self.assertEqual(state["version"], previous)
+        self.assertEqual(state["error_source"], "client_sources")
+        self.assertIn("SSLProxy", state["source_gaps"])
+
+    def test_only_local_inventory_changes_require_reload_without_replacing_data(self):
+        first = self.run_refresh()
+        refresh.run(self.target, ack_loaded=first["version"])
+        active = (self.target / "current").lstat().st_ino
+        (self.gateway / "manifest.json").write_text(json.dumps({"apisix": "e" * 40}))
+        updated = self.run_refresh()
+        self.assertTrue(updated["needs_reload"])
+        self.assertNotEqual(first["versions"]["gateway_sources"], updated["versions"]["gateway_sources"])
+        self.assertEqual(first["versions"]["client"], updated["versions"]["client"])
+        self.assertEqual(active, (self.target / "current").lstat().st_ino)
+
+    def test_concurrent_or_unsafe_runs_stop_before_export(self):
+        self.target.mkdir(mode=0o700)
+        fd = os.open(self.target, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                self.run_refresh()
+        finally:
+            os.close(fd)
+        with self.assertRaises(ValueError):
+            refresh.run(Path("relative"), self.vm, self.client, self.gateway)
+        with self.assertRaises(ValueError):
+            refresh.run(self.target, self.vm, Path("relative"), self.gateway)
+        with self.assertRaises(ValueError):
+            refresh.run(self.target, "-oSomething", self.client, self.gateway)
+        self.fetch.assert_not_called()
+
+    def test_status_write_failure_restores_previous_generation(self):
+        previous = self.run_refresh()
+        active = self.target / "current"
+        old = active.resolve()
+        self.generation = 2
+        save = refresh.save
+
+        def fail_once(directory, state):
+            if state.get("error_source") == "":
+                raise OSError("fixture disk failure")
+            return save(directory, state)
+
+        with patch.object(refresh, "save", side_effect=fail_once):
+            state = self.run_refresh()
+        self.assertEqual(state["error_source"], "storage")
+        self.assertEqual(state["version"], previous["version"])
+        self.assertEqual(active.resolve(), old)
+        self.assertFalse(list(self.target.glob("tmp-*")))
+
+    def test_missing_current_is_not_a_loaded_generation(self):
+        state = self.run_refresh()
+        (self.target / "current").unlink()
+        with self.assertRaises(ValueError):
+            refresh.run(self.target, ack_loaded=state["version"])

@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -26,6 +27,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
+	"github.com/mattn/go-sqlite3"
 	"gorm.io/gorm"
 	gormlog "gorm.io/gorm/logger"
 )
@@ -110,7 +112,8 @@ func run(ctx context.Context, o options) error {
 	var docs gitknowledge.Report
 	var publicationChanged bool
 	var referenceCount int
-	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	checkOnly := o.template == ""
+	syncOnce := func(tx *gorm.DB) error {
 		current, err := product(ctx, tx, o.tenant)
 		if err != nil {
 			return err
@@ -137,6 +140,9 @@ func run(ctx context.Context, o options) error {
 			return err
 		}
 		if !bytes.Equal(before, after) {
+			if checkOnly {
+				return gitknowledge.ErrNeedsWrite
+			}
 			if err := center.Update(ctx, tx, &p); err != nil {
 				return fmt.Errorf("保存产品版本: %w", err)
 			}
@@ -150,7 +156,11 @@ func run(ctx context.Context, o options) error {
 				return err
 			}
 		}
-		docs, err = gitknowledge.Sync(ctx, tx, o.kb, repo, sha)
+		syncDocs := gitknowledge.Sync
+		if checkOnly {
+			syncDocs = gitknowledge.Check
+		}
+		docs, err = syncDocs(ctx, tx, o.kb, repo, sha)
 		if err != nil {
 			return fmt.Errorf("写入知识库: %w", err)
 		}
@@ -169,7 +179,23 @@ func run(ctx context.Context, o options) error {
 		}
 		_, err = publication.Load(ctx, tx, o.tenant, "D")
 		return err
-	})
+	}
+	// The default SQLite transaction takes the WAL writer slot immediately.
+	// On recurring runs verify everything on a consistent read-only snapshot.
+	// A product/document change or a write to references/approvals requires
+	// a fresh atomic recheck. Never retry conflicts or validation errors.
+	db = db.WithContext(ctx)
+	if checkOnly {
+		err = db.Transaction(syncOnce, &sql.TxOptions{ReadOnly: true})
+		var sqliteErr sqlite3.Error
+		if errors.Is(err, gitknowledge.ErrNeedsWrite) ||
+			(errors.As(err, &sqliteErr) && sqliteErr.Code == sqlite3.ErrReadonly) {
+			checkOnly = false
+		}
+	}
+	if !checkOnly {
+		err = db.Transaction(syncOnce)
+	}
 	if err != nil {
 		return err
 	}

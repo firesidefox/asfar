@@ -104,8 +104,19 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			return ""
 		}
 	}
-	if body := tools.publishedGuidance(item); body != "" {
+	body, reason := tools.publishedGuidance(item)
+	if body != "" {
+		tools.activity("guidance", "accepted")
 		return body
+	}
+	tools.activity("guidance", reason)
+	switch reason {
+	case "target_mismatch":
+		p.RepairHint = p.ProbeTarget
+	case "unsafe_operation", "probe_change":
+		p.RepairHint = "只写本次现象需要的只读核对，保留运行状态，不列变更类动作。不要扩展到其他故障或版本。"
+	case "menu_order":
+		p.RepairHint = "菜单层级未能核准。省略菜单路径，只用原文中已核实的字段说明位置、实际结果和下一步。"
 	}
 	if len(item.EvidenceIDs) > 6 || ctx.Err() != nil {
 		return ""
@@ -126,20 +137,28 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return ""
 	}
 	req.Prompt, req.ThreadID, req.MCP, req.Repair = string(prompt), "", nil, true
+	start := time.Now()
 	retry, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	res, err := tools.service.cfg.Runtime.Run(retry, req)
 	if err != nil || res.Validate() != nil || len(res.AnswerItems) != 1 || len(res.Escalations) != 0 || len(res.Images) != 0 {
+		tools.activity("guidance", "repair_failed")
 		return ""
 	}
 	corrected := res.AnswerItems[0]
 	if corrected.Kind != "guidance" || !slices.Equal(corrected.EvidenceIDs, item.EvidenceIDs) {
+		tools.activity("guidance", "repair_failed")
 		return ""
 	}
-	return tools.publishedGuidance(corrected)
+	body, reason = tools.publishedGuidance(corrected)
+	if body != "" {
+		reason = "accepted"
+	}
+	tools.service.observe(tools.turn, start, Diagnostic{Stage: "repair", Outcome: reason})
+	return body
 }
 
-func (tools *turnTools) publishedGuidance(item codex.AnswerItem) string {
+func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string) {
 	text := strings.TrimSpace(strings.ReplaceAll(item.Text, "\r\n", "\n"))
 	// Some manuals use an ASCII arrow. Normalize quoted paths only, then
 	// apply the same source ordering check to both spellings.
@@ -147,23 +166,29 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) string {
 		text = quotedMenu.ReplaceAllStringFunc(text, func(s string) string { return strings.ReplaceAll(s, "->", "→") })
 	}
 	if len(text) > 3000 || !guidanceOpening.MatchString(text) {
-		return ""
+		return "", "format"
 	}
 	plain := inlineText(text)
 	for _, s := range []string{text, plain} {
 		if privacy.Text(s) != s || privacy.HasPrivateAddress(s) || strings.Contains(s, types.RedactedMemoryPlaceholder) ||
 			fabricatedReceipt.MatchString(s) || unsupportedNotice.MatchString(s) || strings.ContainsAny(s, "[]<>") {
-			return ""
+			return "", "private_or_invalid"
 		}
 	}
 	for _, line := range strings.Split(plain, "\n") {
 		if reservedGuidance.MatchString(manualSentence(line)) {
-			return ""
+			return "", "reserved"
 		}
+	}
+	if tools.probe.conflicts(plain) {
+		return "", "target_mismatch"
+	}
+	if tools.probe.proposesChange(plain) {
+		return "", "probe_change"
 	}
 	claims := diagnosticContent(claimContent(plain))
 	if reviewedClaim("", claims) || releaseClaim.MatchString(claims) {
-		return ""
+		return "", "unverified_claim"
 	}
 
 	first := tools.evidence[item.EvidenceIDs[0]]
@@ -176,7 +201,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) string {
 		seen[id] = true
 		c := tools.evidence[id]
 		if !mentionsExcerpt(plain, c.item.Excerpt) {
-			return ""
+			return "", "passage_not_used"
 		}
 		if !slices.Contains(titles, c.item.Title) {
 			titles = append(titles, c.item.Title)
@@ -186,12 +211,12 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) string {
 	reviewed := strings.Join(passages, "\n")
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
 	if !checkedBlocks(text, inputs, reviewed) {
-		return ""
+		return "", "unsupported_block"
 	}
 	values := concreteValue.FindAllString(inputs+"\n"+reviewed, -1)
 	for _, literal := range concreteValue.FindAllString(plain, -1) {
 		if !slices.Contains(values, literal) {
-			return ""
+			return "", "unsupported_value"
 		}
 	}
 	// An answer may explain a menu path, but cannot add or reorder levels.
@@ -201,14 +226,14 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) string {
 			return strings.ContainsRune("“”「」。，、：；！？\n", r)
 		}) {
 			if strings.Contains(part, "→") && !strings.Contains(menus, part) {
-				return ""
+				return "", "menu_order"
 			}
 		}
 	}
 	for _, op := range riskyOperation.FindAllString(plain, -1) {
 		if !strings.Contains(reviewed, op) {
-			return ""
+			return "", "unsafe_operation"
 		}
 	}
-	return text + "〔" + first.product + " · " + strings.Join(titles, "、") + "〕"
+	return text + "〔" + first.product + " · " + strings.Join(titles, "、") + "〕", ""
 }

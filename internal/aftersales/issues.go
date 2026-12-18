@@ -17,25 +17,49 @@ type IssueQuery struct {
 	ProductID, Project, Version string
 	Query, ID                   string
 	Explicit                    bool // The user named this ticket, independent of model/tool output.
+	ReadBody                    bool
+	Attachment                  string
 }
 
 type Issue struct {
-	ID       string `json:"issue_id"`
-	Summary  string `json:"summary"`
-	Details  string `json:"details,omitempty"`
-	Verified bool   `json:"verified"`
+	ID              string `json:"issue_id"`
+	Summary         string `json:"summary"`
+	Details         string `json:"details,omitempty"`
+	Verified        bool   `json:"verified"`
+	BodyState       string `json:"body_state,omitempty"`
+	AttachmentState string `json:"attachment_state,omitempty"`
 }
 
 var issueID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$`)
-var ticketMention = regexp.MustCompile(`(?i)(?:工单(?:号)?[：:]?\s*|redmine\s*|/issues/|[#＃]\s*)([1-9][0-9]{0,8})(?:[^0-9a-z_.-]|$)`)
 
-func explicitTicket(question, id string) bool {
-	for _, match := range ticketMention.FindAllStringSubmatch(question, -1) {
-		if match[1] == id {
-			return true
-		}
+// Capture an invalid suffix instead of consuming a valid separator. The
+// separator itself may introduce another ticket, as in "#12#34".
+var ticketMention = regexp.MustCompile(`(?i)(?:工单(?:号)?[：:]?\s*|redmine\s*|/issues/|[#＃]\s*)([1-9][0-9]{0,8})([0-9a-z_.-]?)`)
+
+const sameClause = `[^。？！?!，,；;\n]{0,36}`
+
+var (
+	doNotQuery = regexp.MustCompile(`(?i)(?:不用|不要|不必|不需要|别|勿|禁止|无需|无须|不)\s*(?:再|去)?` +
+		`(?:(?:查询|查看|访问|读取|查)?\s*(?:工单|redmine|[#＃]|/issues/)|(?:查询|访问|查)了?\s*(?:[，,。？！?!；;]|$))`)
+	doNotRead   = regexp.MustCompile(`不用|不要|不必|不许|不需|不能|勿|禁止|无需|无须|(?:不|别)\s*(?:再|去)?(?:看|读|查|下载|访问|分析|核对|打开)|(?:只|仅)` + sameClause + `(?:状态|进度)|(?:状态|进度)(?:即可|就行|就好)`)
+	bodyRequest = regexp.MustCompile(`(?:查看|读|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `(?:正文|处理记录|工单内容|处理经过|工单详情|公开备注)`)
+	fileRequest = regexp.MustCompile(`(?:查看|读取|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `附件[\s：:「“]*([a-zA-Z0-9\p{Han}][a-zA-Z0-9\p{Han}_.-]{0,75}\.(?:log|txt))(?:[\s」”，。？！、,?!]|$)`)
+	textFiles   = regexp.MustCompile(`(?i)\.(?:log|txt)\b`)
+)
+
+// Tool parameters cannot request body or attachment access. Use only the
+// current user's message, never an earlier turn, quote or model instruction.
+func (q *IssueQuery) request(message string) {
+	q.ReadBody, q.Attachment = false, ""
+	matches := ticketMention.FindAllStringSubmatch(message, 2)
+	q.Explicit = len(matches) == 1 && matches[0][1] == q.ID && matches[0][2] == "" && !doNotQuery.MatchString(message)
+	if !q.Explicit || doNotRead.MatchString(message) {
+		return
 	}
-	return false
+	q.ReadBody = bodyRequest.MatchString(message)
+	if match := fileRequest.FindStringSubmatch(message); match != nil && len(textFiles.FindAllString(message, 2)) == 1 && !strings.Contains(match[1], "..") {
+		q.Attachment = match[1]
+	}
 }
 
 func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, product catalog.Product) (*mcp.CallToolResult, error) {
@@ -55,7 +79,7 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 		if project == "" || !issueID.MatchString(q.ID) {
 			return mcp.NewToolResultError("工单标识无效"), nil
 		}
-		q.Explicit = explicitTicket(tools.question, q.ID)
+		q.request(tools.message)
 	} else {
 		q.Query = sanitize(strings.TrimSpace(req.GetString("query", "")))
 		if q.Query == "" || len(q.Query) > 4096 {

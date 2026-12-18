@@ -33,6 +33,31 @@ export async function getRoster(channel?: string) {
   return read(await get<Response<Roster>>(`${api}/roster`, { params: { channel_id: channel } }))
 }
 
+export interface PublicationStatus {
+  enabled: boolean
+  publication?: {
+    group: string
+    version: string
+    git: { documents: number; published_documents: number; references: number; guide: string; skills: string[] }
+  }
+  snapshot: {
+    state: 'unbound' | 'unavailable' | 'ready' | 'failed'
+    version?: string
+    loaded_version?: string
+    needs_reload: boolean
+    last_success_at?: string
+    loaded_at?: string
+    attempted_at?: string
+    missing_mirrors?: number
+    error_source?: 'client' | 'scope' | 'client_sources' | 'gateway_sources' | 'storage'
+  }
+}
+
+export async function getPublicationStatus(channel: string) {
+  // A cold publication verifies every approved chunk before caching the result.
+  return read(await get<Response<PublicationStatus>>(`${api}/publication`, { params: { channel_id: channel }, timeout: 90_000 }))
+}
+
 export async function saveRoster({ channel_id, revision, groups, shifts, staff }: Roster) {
   return read(await put<Response<Roster>>(`${api}/roster`, { channel_id, revision, groups, shifts, staff }))
 }

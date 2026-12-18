@@ -1,0 +1,80 @@
+package aftersales
+
+import (
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/stretchr/testify/require"
+	"testing"
+)
+
+func TestNetworkDestinationIsIndependentOfRole(t *testing.T) {
+	const backend = "两节点检测到后端资源的网络，只有一台无法 ping"
+	const cluster = "对端心跳网卡丢包，集群同步端口不通"
+	const advice = "先对相同目标核对实际出口、地址和选路。"
+	for _, question := range []string{backend, "访问应用服务器时链路不通", "网关探测上游服务超时"} {
+		target := diagnosticTarget(question)
+		require.True(t, target.conflicts(cluster), question)
+		require.True(t, target.conflicts("对比心跳 IP 的路由和物理接口"), question)
+		require.False(t, target.conflicts(advice))
+		require.False(t, target.conflicts("分别看主机和备机的后端连接结果。"))
+	}
+	for _, question := range []string{cluster, "主备网络怎么检查", "后端 ping 异常，同时心跳 IP 丢包", "怎么配置后端 HTTP 参数", "前端接口异常"} {
+		require.False(t, diagnosticTarget(question).conflicts(cluster), question)
+	}
+	require.True(t, diagnosticTarget(cluster).conflicts("检查连接应用服务器的超时设置"))
+	require.False(t, diagnosticTarget(cluster).conflicts("后端检测正常、用户访问正常，不能证明心跳正常。先查心跳口的丢包。"))
+	require.False(t, diagnosticTarget(backend).conflicts("即使心跳正常，也要查看到后端的路由。"))
+	require.True(t, diagnosticTarget(cluster).conflicts("心跳超时。首先查看后端的访问日志。"))
+	require.True(t, diagnosticTarget(backend).conflicts("先查后端，再核对心跳口是否正常。"))
+	require.True(t, diagnosticTarget(backend).conflicts("后端无法访问。建议确认心跳正常。"))
+	require.Equal(t, peerLink, diagnosticTarget("心跳口间歇性丢包。到后端的检测一直正常，用户访问也正常。"))
+	require.Equal(t, applicationEndpoint, diagnosticTarget("心跳正常，但探测应用服务器超时。"))
+	require.Equal(t, unspecified, diagnosticTarget("心跳不正常，同时后端 ping 不通"))
+	require.Equal(t, unspecified, diagnosticTarget("业务地址能访问，但同时也报错，对端心跳异常，两个目标怎么验证？"))
+	require.Equal(t, unspecified, diagnosticTarget("后端正常吗？心跳口不通。"))
+	require.False(t, diagnosticTarget(backend).unrelatedPassage("后端和心跳有不同的故障表现"))
+	require.False(t, diagnosticTarget(backend).conflicts("无需主备切换，检查两端网络"))
+}
+
+func TestMismatchedProbeIsNotSearchEvidence(t *testing.T) {
+	e := retrieval.Evidence{ID: "first", Readable: true, DocumentID: "ha", Title: "双机", Excerpt: "请确认对端心跳接口可达。"}
+	good := retrieval.Evidence{ID: "second", Readable: true, DocumentID: "net", Title: "网络诊断", Excerpt: "在业务出口查看发包方向。"}
+	mixed := good
+	mixed.DocumentID = "ha"
+	mixed.ID = "third"
+	r := retrieval.Result{Evidence: []retrieval.Evidence{e, good, mixed}}
+	compactGitHits(&r, diagnosticTarget("主备对后端资源进行网络检测时超时"))
+	require.Equal(t, []retrieval.Evidence{good, mixed}, r.Evidence)
+	r = retrieval.Result{Evidence: []retrieval.Evidence{e, good}}
+	compactGitHits(&r, diagnosticTarget("两个节点心跳网卡不通"))
+	require.Equal(t, e, r.Evidence[0])
+}
+
+func TestRetrievalDiagnosticsDistinguishUnreadableResults(t *testing.T) {
+	r := retrieval.Result{Status: "empty", NoEligibleSources: true}
+	require.Equal(t, "no_eligible_sources", retrievalOutcome(r, 0))
+	r.NoEligibleSources = false
+	require.Equal(t, "empty", retrievalOutcome(r, 0))
+	require.Equal(t, "off_target", retrievalOutcome(r, 2))
+	r.Leads = []retrieval.Evidence{{ID: "lead"}}
+	require.Equal(t, "leads_only", retrievalOutcome(r, 2))
+	r.Status = "partial"
+	require.Equal(t, "partial", retrievalOutcome(r, 2))
+}
+
+func TestConnectivityInvestigationDoesNotAuthorizeChanges(t *testing.T) {
+	for _, instruction := range []string{
+		"两台都要查看成功记录，需在各自管理地址逐台串行安装。",
+		"建议直接切换主备后复测。", "可以重启网关试试。", "请修改默认路由再测。",
+		"先安装对应补丁。", "需要回退到升级前的版本。", "按发布记录更换路由。",
+	} {
+		require.True(t, applicationEndpoint.proposesChange(instruction), instruction)
+		require.True(t, peerLink.proposesChange(instruction), instruction)
+		require.False(t, unspecified.proposesChange(instruction), instruction)
+	}
+	for _, text := range []string{
+		"核对两台设备各自安装记录、安装包名称、补丁号。", "先不切换主备，不改路由。",
+		"检查是否发生过重启。", "请确认已安装补丁号，保留现状。", "不要安装补丁。先看后端是否收包。",
+	} {
+		require.False(t, applicationEndpoint.proposesChange(text), text)
+	}
+}

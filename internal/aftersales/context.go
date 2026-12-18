@@ -52,6 +52,7 @@ type modelInput struct {
 	Previous      *previousCase           `json:"previous_case,omitempty"`
 	Manual        []manualSection         `json:"manual,omitempty"`
 	RepairHint    string                  `json:"repair_hint,omitempty"`
+	ProbeTarget   string                  `json:"probe_target,omitempty"`
 	Recent        []string                `json:"recent_messages,omitempty"`
 	IssueLookup   bool                    `json:"issue_lookup,omitempty"`
 	History       []Issue                 `json:"checked_history,omitempty"`
@@ -84,8 +85,49 @@ var stepFeedback = regexp.MustCompile(`^(?:我)?(?:已(?:经)?)?(?:按(?:照)?|�
 var requestImage = regexp.MustCompile(`(?:发|提供|补|上传|贴).{0,16}(?:截图|截屏|图片|照片)`)
 var linkedImage = regexp.MustCompile(`^(?:(?:按(?:照)?(?:刚才|你|上面)?的?要求)?补(?:充|发)?|这是刚才的)(?:脱敏)?(?:报错|故障|现场|界面)?(?:截图|截屏|图片|照片|图)(?:如下)?[。.!！]?$`)
 
+var (
+	newTopic = regexp.MustCompile(`另(?:外)?(?:一|有)?(?:个|台|款)?(?:问题|产品|设备|网关|客户)|换(?:个|一台)(?:话题|问题|产品|设备)|(?:换|切)到(?:主机|备机|另|其他)|另外[，, ]|新问题`)
+	// A release mentioned without a product cannot confirm a new version,
+	// but it rules out reusing the old one. Bare IPs and HTTP codes do not.
+	releaseUpdate = regexp.MustCompile(`(?:版本号?\s*(?:是|为|[:：]|改为)?|[升降]级(?:到|至|为)了?)\s*[vV]?[0-9]+\.(?:[0-9]+|[xX])`)
+	observedStep  = regexp.MustCompile(`刚才|查到了|仍然?|还是|依然|重新打开|重试|复测|再试|成功|已经|依旧|无效|未生效|没生效`)
+	stepObject    = regexp.MustCompile(`(?i)保存|发布|配置|回退|复测|证书|登录|网关地址|接口|路由|资源|后端|请求|节点|代理|日志|客户端|host|http|vpn|dns`)
+)
+
+// Reuse only the authenticated, delivered reply in this user's session.
+// Never use quoted callback content or infer a version from a screenshot.
+func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *previousCase {
+	if prev.Question != nil || prev.LastGuidance == "" || len(prev.Facts) >= 8 || len(m.Images) > 0 ||
+		m.CreatedAt <= prev.AskedAt || m.CreatedAt-prev.AskedAt > (10*time.Minute).Milliseconds() ||
+		newTopic.MatchString(m.Text) || releaseUpdate.MatchString(m.Text) || p.differentProduct(prev.Site, p.Site, m.Text) {
+		return nil
+	}
+	for _, o := range p.Site {
+		if o.Version != "" {
+			return nil
+		}
+	}
+	if m.Quoted {
+		if !m.ReplyToBot || prev.ReplyID == "" || m.QuotedID != prev.ReplyID {
+			return nil
+		}
+	} else {
+		if !observedStep.MatchString(m.Text) {
+			return nil
+		}
+		// A result like "还是不行" has no object. Require a concrete
+		// shared term before joining an unquoted update to the old case.
+		context := strings.ToLower(prev.Original + " " + prev.LastGuidance)
+		related := slices.ContainsFunc(stepObject.FindAllString(m.Text, -1), func(term string) bool { return strings.Contains(context, strings.ToLower(term)) })
+		if !related {
+			return nil
+		}
+	}
+	return &previousCase{Original: prev.Original, Facts: prev.Facts}
+}
+
 func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
-	if m.CreatedAt <= prev.AskedAt || len(prev.Facts) >= 8 {
+	if m.CreatedAt <= prev.AskedAt || len(prev.Facts) >= 8 || newTopic.MatchString(m.Text) {
 		return nil
 	}
 	if m.Quoted && (!m.ReplyToBot || m.QuotedID == "" || m.QuotedID != prev.ReplyID) {
@@ -94,7 +136,7 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 	text := strings.TrimSpace(m.Text)
 	out := &previousCase{Original: prev.Original, Question: prev.Question, Facts: prev.Facts}
 	if prev.Question == nil {
-		if prev.LastGuidance != "" && len(m.Images) == 0 && stepFeedback.MatchString(text) {
+		if prev.LastGuidance != "" && len(m.Images) == 0 && m.CreatedAt-prev.AskedAt <= (10*time.Minute).Milliseconds() && stepFeedback.MatchString(text) {
 			return out
 		}
 		return nil

@@ -32,8 +32,10 @@ type turnTools struct {
 	previousUsage string
 	facts         map[string]fact
 	service       *Service
+	probe         probeTarget
 	turn          turn
 	question      string
+	message       string
 	mu            sync.Mutex
 	called        bool
 	otherCall     bool
@@ -164,6 +166,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			}
 		}
 		if engine == nil {
+			tools.activity("retrieval", "unconfigured")
 			return mcp.NewToolResultError("无可用知识库"), nil
 		}
 		if len(s.cfg.Products) > 0 {
@@ -196,13 +199,17 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			return mcp.NewToolResultError("请指定检索内容"), nil
 		}
 		q := tools.knowledgeQuery(observed, req.GetString("purpose", "answer"), query)
+		start := time.Now()
 		result, err := engine.Search(ctx, q)
 		if err != nil || s.current(ctx, tools.turn) != nil {
+			tools.activity("retrieval", "unavailable")
 			return mcp.NewToolResultError("产品或资料不可用"), nil
 		}
+		var omitted int
 		if s.cfg.ComposeGuidance {
-			compactGitHits(&result)
+			omitted = compactGitHits(&result, tools.probe)
 		}
+		tools.documentsRead("retrieval", retrievalOutcome(result, omitted), start, result.Evidence, len(result.Leads), omitted)
 		tools.mu.Lock()
 		defer tools.mu.Unlock()
 		images := map[string][]string{}

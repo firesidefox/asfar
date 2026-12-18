@@ -3,6 +3,7 @@ package aftersales
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -30,7 +31,14 @@ func splitReply(tx *gorm.DB, d *dispatch, receipt Confirmation) error {
 	return tx.Model(&task{}).Where("id=?", d.ID).Update("with_reply", false).Error
 }
 
-func (s *Service) finishDelivery(ctx context.Context, d *dispatch, c Confirmation) error {
+func (s *Service) finishDelivery(ctx context.Context, d *dispatch, c Confirmation) (err error) {
+	defer func() {
+		status := c.Status
+		if err != nil {
+			status = "commit_failed"
+		}
+		s.observe(d.turn, time.Time{}, Diagnostic{Stage: "delivery", Outcome: status})
+	}()
 	return s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Keep the same order as intake, roster edits and channel disable.
 		bindingErr := s.check(tx, false)

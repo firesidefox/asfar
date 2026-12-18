@@ -23,7 +23,12 @@ func (o options) supplements() (aftersales.Config, func(), error) {
 		c.ReadIssues = index.Read
 		c.Snapshot += "/issues/" + index.Revision()
 		if o.kws != "" {
-			c.ReadIssues, err = index.WithKWS(o.kws)
+			if o.issueEvidence {
+				c.ReadIssues, err = index.WithEvidenceKWS(o.kws)
+				c.Snapshot += "/explicit-evidence"
+			} else {
+				c.ReadIssues, err = index.WithKWS(o.kws)
+			}
 			if err != nil {
 				return c, nil, err
 			}
@@ -36,6 +41,7 @@ func (o options) supplements() (aftersales.Config, func(), error) {
 			return c, nil, err
 		}
 		c.ModuleSource = reader.Lookup
+		c.ModuleCoverage = reader.Coverage
 		c.Snapshot += "/module-source/" + reader.Revision()
 	}
 	if o.clientSourceRoot != "" {
@@ -44,6 +50,7 @@ func (o options) supplements() (aftersales.Config, func(), error) {
 			return c, nil, err
 		}
 		c.ClientSource = reader.Lookup
+		c.ClientCoverage = reader.Coverage
 		c.Snapshot += "/client-source/" + reader.Revision()
 	}
 	if o.clientKB != "" {

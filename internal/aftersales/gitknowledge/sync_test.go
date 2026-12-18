@@ -52,8 +52,10 @@ func (f *fixture) git(args ...string) string {
 		cmd.Env = cmd.Env[:2]
 	}
 	cmd.Dir = f.work
-	out, err := cmd.CombinedOutput()
-	require.NoError(f.t, err, string(out))
+	var diagnostics strings.Builder
+	cmd.Stderr = &diagnostics
+	out, err := cmd.Output()
+	require.NoError(f.t, err, "%s", diagnostics.String())
 	return strings.TrimSpace(string(out))
 }
 
@@ -99,6 +101,9 @@ func TestIncrementalSync(t *testing.T) {
 	require.NoError(t, os.Symlink("../20_研发工作/private.md", filepath.Join(f.work, "10_现场支持/link.md")))
 	sha := f.commit()
 	f.write(manual, "新版本已改为导出日志")
+	_, err := Check(f.ctx, f.db, "kb", f.repo, sha)
+	require.ErrorIs(t, err, ErrNeedsWrite)
+	require.False(t, f.db.Migrator().HasTable(&source{}))
 	first, err := f.sync(sha)
 	require.NoError(t, err)
 	require.Equal(t, 2, first.Added)
@@ -139,12 +144,19 @@ func TestIncrementalSync(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, again.Unchanged)
 	require.Equal(t, first.Paths, again.Paths)
+	checked, err := Check(f.ctx, f.db, "kb", f.repo, sha)
+	require.NoError(t, err, "ignored binary and empty files must not require a writer")
+	require.Equal(t, again, checked)
 	require.Equal(t, before, load())
 	require.Equal(t, doc.UpdatedAt, f.document(id).UpdatedAt)
 
 	const renamed = "10_现场支持/新名.md"
 	require.NoError(t, os.Rename(filepath.Join(f.work, support), filepath.Join(f.work, renamed)))
-	next, err := f.sync(f.commit())
+	changed := f.commit()
+	_, err = Check(f.ctx, f.db, "kb", f.repo, changed)
+	require.ErrorIs(t, err, ErrNeedsWrite)
+	require.Equal(t, before, load())
+	next, err := f.sync(changed)
 	require.NoError(t, err)
 	require.Equal(t, 1, next.Added)
 	require.Equal(t, 1, next.Removed)
@@ -270,6 +282,8 @@ func TestEditConflictsAndInvalidInputs(t *testing.T) {
 	require.NoError(t, err)
 	id := initial.Paths[manual]
 	require.NoError(t, f.db.Model(&types.Chunk{}).Where("knowledge_id=?", id).Update("content", "保留人工修改").Error)
+	_, err = Check(f.ctx, f.db, "kb", f.repo, sha)
+	require.ErrorIs(t, err, ErrConflict, "even the same commit must check for native edits")
 	f.write(manual, "上游更新")
 	out, err := f.sync(f.commit())
 	require.ErrorIs(t, err, ErrConflict)
