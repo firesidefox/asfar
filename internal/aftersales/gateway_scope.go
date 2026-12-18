@@ -31,6 +31,9 @@ var (
 )
 
 var haModes = map[string]string{"热备": "HOTSPARE", "自负载": "ADAPTIVELOAD", "外部负载": "EXTERNALLOAD"}
+
+// The console labels the heartbeat NIC separately from the business NIC.
+var clusterAsHeartbeat = regexp.MustCompile(`(?i)(?:^|[，,。；;、\n])\s*(?:心跳线或)?集群浮动\s*IP\s*(?:地址)?(?:用于|属于|对应|是)心跳`)
 var buildCaveat = regexp.MustCompile(`相邻版本反例|正式交付(?:状)?态未知`)
 var uiPrediction = regexp.MustCompile(`(?:会(?:自动|直接)?|自动|必然|一定)(?:弹出|提示|拦截|校验|阻止保存|报错)`)
 var qualifiedPrediction = regexp.MustCompile(`不(?:会|一定|能|保证)|无法|是否|可能|部分(?:版本|构建|补丁)|某些(?:版本|构建|补丁)`)

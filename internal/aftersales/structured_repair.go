@@ -2,6 +2,8 @@ package aftersales
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"time"
 
@@ -19,6 +21,7 @@ func (tools *turnTools) recoveryCitations() []string {
 	}
 	var first citation
 	var passages []retrieval.Passage
+	byRank := make(map[string]string, len(tools.evidence))
 	for id, c := range tools.evidence {
 		e := c.item
 		if !e.Readable || e.ReviewStatus != "approved" || e.SourceType != "document" || e.Excerpt == "" {
@@ -30,7 +33,12 @@ func (tools *turnTools) recoveryCitations() []string {
 		if c.product != first.product || c.role != first.role || c.object != first.object || e.ApplicableTo != first.item.ApplicableTo {
 			return nil
 		}
-		passages = append(passages, retrieval.Passage{ID: id, Title: e.Title, Text: e.Excerpt})
+		// PassageIndex uses the ID to break equal scores. Prefer an opened
+		// search hit, then stable source and excerpt digests. Keep the exact
+		// local handle for identity, never grant a citation by digest.
+		key := fmt.Sprintf("%t:%s:%x:%s", !c.openedHit, c.sourceHash, sha256.Sum256([]byte(e.Excerpt)), id)
+		byRank[key] = id
+		passages = append(passages, retrieval.Passage{ID: key, Title: e.Title, Text: e.Excerpt})
 	}
 	for _, o := range tools.site {
 		if o.VersionStatus == "conflict" || o.ProductID != first.product ||
@@ -40,8 +48,8 @@ func (tools *turnTools) recoveryCitations() []string {
 	}
 	queries := []string{tools.message, tools.question, strings.Join(tools.answers, " ")}
 	var ids []string
-	for _, hit := range retrieval.NewPassageIndex(passages).Search(queries, 6) {
-		ids = append(ids, hit.ID)
+	for _, hit := range retrieval.NewPassageIndex(passages).Search(queries, maxRepairPassages) {
+		ids = append(ids, byRank[hit.ID])
 	}
 	return ids
 }

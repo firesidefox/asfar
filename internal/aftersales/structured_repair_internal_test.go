@@ -9,6 +9,41 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRecoveryCitationsIgnoreEphemeralHandlesOnTies(t *testing.T) {
+	// Seven equally relevant passages compete for six positions. The one
+	// explicitly opened after retrieval should survive every relabelling.
+	var expected []string
+	for offset := range 7 {
+		tools := turnTools{message: "UKey", evidence: map[string]citation{}, evidenceRefs: map[string]string{}}
+		q := retrieval.Query{ProductID: "nsag", VersionRole: "current", Purpose: "answer"}
+		for i := range 7 {
+			e := retrieval.Evidence{ID: fmt.Sprintf("part-%d", i), DocumentID: fmt.Sprintf("doc-%d", i),
+				Title: fmt.Sprintf("文档%d", i), Readable: true, ApplicableTo: "all", ReviewStatus: "approved",
+				SourceType: "document", Excerpt: "请核对 UKey 证书。", MatchedBy: []string{"keyword"}}
+			tools.evidenceRefs[e.ID+"\x00"+e.Excerpt] = fmt.Sprintf("ev_%015d", (i+offset)%7)
+			hit := e
+			tools.retainEvidence(q, &hit)
+			if i == 6 {
+				e.MatchedBy = nil
+				tools.retainEvidence(q, &e)
+				require.Equal(t, hit.ID, e.ID)
+			}
+		}
+		var selected []string
+		for _, id := range tools.recoveryCitations() {
+			selected = append(selected, tools.evidence[id].item.DocumentID)
+		}
+		require.Len(t, selected, 6)
+		require.Equal(t, "doc-6", selected[0])
+		if offset == 0 {
+			expected = selected
+		}
+		require.Equal(t, expected, selected)
+		tools.message = "许可到期"
+		require.Empty(t, tools.recoveryCitations(), "opening a passage cannot make it relevant")
+	}
+}
+
 func TestRecoveryCitationsStayWithinOneReviewedScope(t *testing.T) {
 	base := citation{product: "a", role: "current", object: "gateway", item: retrieval.Evidence{
 		Readable: true, SourceType: "document", ReviewStatus: "approved", ApplicableTo: "2.x",

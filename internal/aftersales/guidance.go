@@ -250,7 +250,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	case "management_access":
 		p.RepairHint = "先说明访问范围与受控运维路径，不先承诺能发布。已有条件沿用，不要求公开管理面。管理员认证仍须独立验证。UKey 先确认登录页签名还是握手选证书，不能据此限定唯一代理方案。"
 	case "mode_mismatch":
-		p.RepairHint = "只回答用户指定的热备模式。剔除通用接口表中属于自负载的职责。分别核对承载端和待命端的角色，不能把版本一致写成主备角色一致。逐项说明管理、业务和心跳接口的准备与验收。"
+		p.RepairHint = "只回答用户指定的热备模式。剔除通用接口表中属于自负载的职责。分别核对承载端和待命端的角色，不能把版本一致写成主备角色一致。逐项说明管理、业务和心跳接口的准备与验收。按原文用途区分浮动地址，不合并名称相近的字段。"
 	case "port_inference":
 		p.RepairHint = "保留原文明确的组件和版本分界。去掉未核实的端口排除结论，说明应独立核对现场监听进程。"
 	case "listener_inference":
@@ -502,7 +502,8 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 	if first.product == "nsag" && strings.Contains(tools.question, "热备") &&
 		!strings.Contains(tools.question, "自负载") && (standbyLVS.MatchString(plain) ||
-		(wiringPlan.MatchString(tools.question) || strings.Contains(tools.question, "首次组建")) && identicalRoles.MatchString(plain)) {
+		(wiringPlan.MatchString(tools.question) || strings.Contains(tools.question, "首次组建")) &&
+			(identicalRoles.MatchString(plain) || clusterAsHeartbeat.MatchString(plain))) {
 		return "", "mode_mismatch"
 	}
 	var titles, passages []string

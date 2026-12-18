@@ -143,7 +143,11 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 	if e.Readable && e.DocumentID != "" {
 		tools.allowDocument(q, e.DocumentID)
 	}
-	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef, sourceHash: ref}
+	// Only an identical search hit and original share a handle. Opening
+	// another page or a different overlapping excerpt must not boost it.
+	prev := tools.evidence[e.ID]
+	opened := prev.openedHit || e.Readable && len(e.MatchedBy) == 0 && len(prev.item.MatchedBy) != 0
+	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef, sourceHash: ref, openedHit: opened}
 }
 
 func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, id string, start int) (*mcp.CallToolResult, error) {
