@@ -5,6 +5,7 @@ from collections import Counter
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 
 import registered_cases as registry
 from replay import SUITES, SUPPLEMENTAL
@@ -29,6 +30,30 @@ def unique(pairs):
     if len(row) != len(pairs):
         raise ValueError("重复字段")
     return row
+
+
+def citation_counts(events, accepted_by):
+    # A digest can occur in both a search excerpt and the original page.
+    # Count only observed matches. Older traces lack the selection entirely.
+    groups = {stage: set() for stage in ("retrieval", "read_document", "guidance", "repair")}
+    for event in events:
+        stage = event["stage"]
+        if stage not in groups or "sources" not in event:
+            continue
+        values = event["sources"]
+        if not isinstance(values, list) or len(values) > 12 or any(
+                not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{16}", v) for v in values):
+            raise ValueError("无效来源摘要")
+        groups[stage].update(values)
+    draft = groups["guidance"]
+    counts = {"draft": len(draft)} if draft else {}
+    final = groups.get(accepted_by)
+    if final:
+        counts.update(accepted=len(final), in_search=len(final & groups["retrieval"]),
+                      in_read=len(final & groups["read_document"]))
+        if accepted_by == "repair" and draft:
+            counts["dropped"] = len(draft - final)
+    return counts
 
 
 def outcome(row):
@@ -64,6 +89,9 @@ def outcome(row):
             result.update(output="composed", accepted_by=accepted[0])
     else:
         result["output"] = "fallback" if fallback else action
+    citations = citation_counts(events, result.get("accepted_by"))
+    if citations:
+        result["citations"] = citations
     return result
 
 
@@ -113,7 +141,8 @@ def report(refs, files):
     for i, ref in enumerate(refs):
         states = [result.get(i, MISSING) for _, result, _ in records]
         variants = {replies[i] for _, _, replies in records if i in replies}
-        turns.append(dict(ref, runs=states, status_changed=any(s != states[0] for s in states),
+        statuses = {(s["delivery"], s["output"], s.get("accepted_by")) for s in states}
+        turns.append(dict(ref, runs=states, status_changed=len(statuses) > 1,
                           reply_variants=len(variants)))
     return dict(mode="isolated_replay", semantic="unscored", runs=runs, turns=turns,
                 snapshot_changed=len(snapshots) > 1)

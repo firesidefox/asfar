@@ -77,6 +77,34 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(report["turns"][0]["runs"][0]["accepted_by"], "repair")
         self.assertEqual(report["turns"][1]["runs"][0]["output"], "incomplete")
 
+    def test_correlates_checked_citations_with_retrieval_without_exposing_ids(self):
+        a, b, c = "a" * 16, "b" * 16, "c" * 16
+        row = self.row(0, "repaired")
+        row["trace"][0]["sources"] = [b]
+        row["trace"][:0] = [
+            dict(stage="retrieval", outcome="ok", sources=[a, b]),
+            dict(stage="read_document", outcome="ok", sources=[b, c]),
+            dict(stage="read_document", outcome="ok", sources=[c]),
+            dict(stage="guidance", outcome="restricted_markup", sources=[a, b]),
+        ]
+        report = audit.report(self.refs, [self.write([row, self.row(1)])])
+        first, old = [turn["runs"][0] for turn in report["turns"][:2]]
+        self.assertEqual(first["citations"], {"draft": 2, "accepted": 1,
+                                              "in_search": 1, "in_read": 1, "dropped": 1})
+        self.assertNotIn("citations", old)
+        self.assertNotIn(a, json.dumps(report))
+        self.assertNotIn(b, json.dumps(report))
+        row["trace"][3].update(sources=["private-invalid"])
+        with self.assertRaises(ValueError) as caught:
+            audit.report(self.refs, [self.write([row])])
+        self.assertNotIn("private-invalid", str(caught.exception))
+
+    def test_no_accepted_citations_for_fallback_or_failed_execution(self):
+        for kind in ("fallback", "timeout", "reused"):
+            row = self.row(0, kind)
+            row["trace"].insert(0, dict(stage="guidance", outcome="menu_order", sources=["d" * 16]))
+            self.assertEqual(audit.outcome(row)["citations"], {"draft": 1})
+
     def test_rejects_duplicate_foreign_misordered_or_changed_input_without_disclosing_data(self):
         row = self.row(0)
         invalid = [[row, row], [self.row(1), row], [dict(row, checks=["private-rubric"])],

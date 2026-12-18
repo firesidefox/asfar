@@ -83,6 +83,8 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 
 结果 JSONL 按输入指纹关联每轮的 `snapshot`、`simulated_reply`、`trace`、`composed` 和 `execution_failed`。成文、投递与业务答对分别核验。运行失败时结果可能只包含部分轮次，独立判分前需检查轮次完整性。
 
+带段落摘要的回放会在 `replay_report.py` 每轮结果中附上 `citations` 计数。`draft` 是初答引用的不同段落数，`accepted` 是通过校验的引用数，`dropped` 是修订后未保留的初答引用数。`in_search` 和 `in_read` 分别计算通过校验的引用中有多少能与检索、原文阶段的记录对应。同一段可以同时命中两项，每次调用最多记录 12 个摘要。旧记录没有选段信息时省略相应字段。计数只说明段落被引用，仍须核对正文是否使用了正确的事实。
+
 ## 图文专项回放
 
 `visual_cases.py` 默认离线清点在用套件中含图的题目，保留每题全部轮次。当前有 16 题、28 张图，其中单图 6 题、双图 8 题、三图 2 题。图片按输入顺序和摘要核对，不混入评分材料。
