@@ -25,12 +25,13 @@ type PublishedLink struct {
 
 var (
 	publishedURL = regexp.MustCompile(`^https://(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[a-zA-Z]{2,}/[A-Za-z0-9._~/-]+$`)
-	linkTitle    = regexp.MustCompile(`^[\p{Han}A-Za-z0-9][\p{Han}A-Za-z0-9 ._（）·+_-]{0,99}$`)
+	teamSpaceURL = regexp.MustCompile(`^https://alidocs\.dingtalk\.com/i/nodes/[A-Za-z0-9_-]+\?utm_scene=team_space$`)
+	linkTitle    = regexp.MustCompile(`^[\p{Han}A-Za-z0-9][\p{Han}A-Za-z0-9 ._（）·+&-]{0,99}$`)
 )
 
 func (l PublishedLink) Valid() bool {
 	if l.ProductID == "" || l.SourceRef == "" || l.Revision == "" || !linkTitle.MatchString(l.Title) ||
-		privacy.Text(l.Title) != l.Title || len(l.URL) > 1024 || !publishedURL.MatchString(l.URL) {
+		privacy.Text(l.Title) != l.Title || len(l.URL) > 1024 || !(publishedURL.MatchString(l.URL) || teamSpaceURL.MatchString(l.URL)) {
 		return false
 	}
 	u, err := url.Parse(l.URL)
@@ -80,8 +81,9 @@ func (tools *turnTools) replyLink(ids []string) int {
 			continue
 		}
 		for i, l := range tools.service.cfg.ReplyLinks {
+			const suffix = "](" + types.RedactedMemoryPlaceholder
 			if l.ProductID != c.product || l.SourceRef != e.SourceRef || l.Revision != e.SourceRevision ||
-				!strings.Contains(e.Excerpt, "["+l.Title+"]("+types.RedactedMemoryPlaceholder) {
+				!(strings.Contains(e.Excerpt, "["+l.Title+suffix) || strings.Contains(e.Excerpt, "[《"+l.Title+"》"+suffix)) {
 				continue
 			}
 			if selected != 0 && selected != i+1 && tools.service.cfg.ReplyLinks[selected-1].URL != l.URL {

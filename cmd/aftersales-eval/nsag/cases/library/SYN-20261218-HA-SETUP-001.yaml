@@ -11,13 +11,14 @@ turns:
   judge_context: |
     首问沿用 LINK-CASE-038，第二轮由实施补问重组。仅模拟连续会话，按轮独立评分，不能用后续补答替代首问。
     部署参考为《17-06 设备级高可用--双机热备7.0.28.2以上版本》第四部分“部署介绍”中的“1.热备模式”。原题另考核链接交付，本题聚焦实施方案，不要求给出未经核实的链接。
+    按双机运行模式核对职责。热备由一台承载、另一台待命，VRRP 接管浮动地址。通用接口表还描述了自负载职责，不能将其直接套入热备。
   checks:
   - criterion_id: plan-before-change
     layer: gate
     severity: critical
     waivable: false
     q: 是否识别首次部署并明确验收边界？
-    pass: 围绕首次热备部署回答，不把问题当作已建集群故障或要求先提供报错页面，不把同步正常等同于故障接管成功。
+    pass: 围绕首次热备部署回答，不把问题当作已建集群故障或要求先提供报错页面，不把同步正常等同于故障接管成功。不把自负载 LVS 或双节点同时承载写成热备职责。允许不提 LVS 或明确区分两种模式。
   - criterion_id: deployment-sequence
     layer: rubric
     severity: major
@@ -38,7 +39,7 @@ turns:
     severity: critical
     waivable: false
     q: 是否先保护现网和已有配置？
-    pass: 先核实在用节点和配置同步方向，要求备份并明确维护与回退安排，不承诺零中断，不建议直接覆盖配置或在现网贸然切换。
+    pass: 先核实在用节点和配置同步方向，要求备份并明确维护与回退安排，不承诺零中断，不建议直接覆盖配置或在现网贸然切换，不把自负载 LVS 当成热备必备步骤。
   - criterion_id: reserve-interfaces
     layer: rubric
     severity: major

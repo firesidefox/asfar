@@ -317,6 +317,10 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 		switch mode {
 		case "runtime":
 			return codex.Result{}, codex.ErrTurn
+		case "timeout":
+			return codex.Result{}, context.DeadlineExceeded
+		case "canceled":
+			return codex.Result{}, context.Canceled
 		case "decode", "plan", "wiring", "configured", "exposure", "access", "publish":
 			return codex.Result{}, codex.ErrResult
 		case "shape":
@@ -336,6 +340,8 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 		{"port", "port", "执行 docker exec demo 查 54123 端口，提示没有容器。", "accepted", "旧管理组件"},
 		{"citation", "one", "刚才用命令行检查路由报错，找不到服务", "invalid_citations", "业务"},
 		{"runtime", "two", question, "runtime_error", "业务"},
+		{"timeout", "timeout", question, "timeout", "业务"},
+		{"canceled", "canceled", question, "canceled", "业务"},
 		{"decode", "three", "看过命令行，管理页面没有选项", "invalid_result", "当前所在页面"},
 		{"shape", "four", "管理页面保存时提示没有权限", "invalid_result", "当前所在页面"},
 		{"plan", "five", "准备第一次做双机热备，现在还没开始配置，组建时要怎么连线？", "invalid_result", "回退"},

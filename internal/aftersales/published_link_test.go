@@ -43,13 +43,25 @@ func TestPublishedLinkManifest(t *testing.T) {
 	bad := good
 	bad.Title = "入口](https://docs.example.org)"
 	require.False(t, bad.Valid())
+	manual := good
+	manual.Title = "设备接入&管理台登录"
+	manual.URL = "https://alidocs.dingtalk.com/i/nodes/Guide123?utm_scene=team_space"
+	require.True(t, manual.Valid())
+	for _, url := range []string{
+		manual.URL + "&token=123", "https://docs.example.org/i/nodes/a?utm_scene=team_space",
+		"https://alidocs.dingtalk.com/test?utm_scene=team_space",
+		"https://alidocs.dingtalk.com/i/nodes/a?utm_scene=team_space#secret",
+	} {
+		manual.URL = url
+		require.False(t, manual.Valid(), url)
+	}
 }
 
 func TestPublishedLinkIsBoundToFinalCitation(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance = true
 	all := retrieval.Scope{All: true}
-	const excerpt = "升级路线与资料用于查询升级包。[升级路线与资料](【已隐藏】"
+	const excerpt = "升级路线与资料用于查询升级包。[《升级路线与资料》](【已隐藏】"
 	const plain = "诊断日志在系统诊断页导出。"
 	var err error
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true,

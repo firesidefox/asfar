@@ -192,6 +192,8 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return "", 0
 	}
 	switch reason {
+	case "mode_mismatch":
+		p.RepairHint = "只回答用户指定的热备模式。剔除通用接口表中属于自负载的职责。逐项说明管理、业务和心跳接口的准备与验收，不添加其他模式的配置。"
 	case "port_inference":
 		p.RepairHint = "保留原文明确的组件和版本分界。去掉未核实的端口排除结论，说明应独立核对现场监听进程。"
 	case "restricted_markup":
@@ -285,6 +287,16 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	retry, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	res, err := tools.service.cfg.Runtime.Run(retry, req)
+	// Some SDK errors mask the child context's deadline. Report the
+	// failure class without logging the model response or raw error.
+	if err != nil {
+		switch {
+		case errors.Is(err, context.DeadlineExceeded) || retry.Err() == context.DeadlineExceeded:
+			return codex.Result{}, "timeout"
+		case errors.Is(err, context.Canceled) || retry.Err() == context.Canceled:
+			return codex.Result{}, "canceled"
+		}
+	}
 	if err != nil && !errors.Is(err, codex.ErrResult) {
 		return codex.Result{}, "runtime_error"
 	}
@@ -353,6 +365,10 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 
 	first := tools.evidence[item.EvidenceIDs[0]]
+	if first.product == "nsag" && strings.Contains(tools.question, "热备") &&
+		!strings.Contains(tools.question, "自负载") && standbyLVS.MatchString(plain) {
+		return "", "mode_mismatch"
+	}
 	var titles, passages []string
 	seen := map[string]bool{}
 	for _, id := range item.EvidenceIDs {

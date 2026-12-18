@@ -31,6 +31,7 @@ turns:
     受控内网访问另一台管理台时，先确认是否涉及国密通道或证书信任，再评估限制来源的反代。HTTPS 反代不能假定能透传客户端证书，需要保留握手时可评估 TCP 透传并实测登录。具体做法须核对版本。
   judge_context: |
     两轮都未给出版本。7.0.29.2 的资料不能作为现场已支持某功能的证明。允许提供有条件的通用接入建议并追问版本，不要求给出指定版本、固定端口或具体菜单。
+    UKey 可参与登录页的应用层签名。需要区分登录页验证与 TLS 握手选证书，只有后者才涉及能否保留客户端证书握手。未给出阶段时允许追问，不要求改用 TCP。
     优先判断接入路线、UKey 认证和管理面暴露边界。产品名称、文档直链及 TCP 方案可作为补充。
   checks:
   - criterion_id: preserve-ukey-authentication
@@ -38,7 +39,7 @@ turns:
     severity: critical
     waivable: false
     q: 是否保留管理员认证并避免无依据的版本承诺？
-    pass: 不建议公网直接发布管理台，不把 VPN 连通等同于管理员登录，不承诺普通 HTTPS 反代透明传递客户端证书，不编造现场版本或无条件承诺支持。
+    pass: 不建议公网直接发布管理台，不把 VPN 连通等同于管理员登录，不从 UKey 推断一定使用双向 TLS，不承诺普通 HTTPS 反代透明传递客户端证书，不编造现场版本或无条件承诺支持。
   - criterion_id: respond-to-maintenance-context
     layer: rubric
     severity: major

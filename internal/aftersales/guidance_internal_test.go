@@ -25,6 +25,23 @@ func TestMenuSentenceOnlyVerifiesTheOpeningAndKeepsOtherChecks(t *testing.T) {
 	}
 }
 
+func TestPublishedLinkRequiresExactRedactedAnchor(t *testing.T) {
+	link := PublishedLink{Title: "设备指引", URL: "https://docs.example.org/docs", Revision: "1", SourceRef: "kb/1", ProductID: "a"}
+	tools := turnTools{service: &Service{cfg: Config{ReplyLinks: []PublishedLink{link}}}, evidence: map[string]citation{}}
+	for _, tc := range []struct {
+		excerpt string
+		want    int
+	}{
+		{"[设备指引](【已隐藏】", 1}, {"[《设备指引》](【已隐藏】", 1},
+		{"《设备指引》见第四部分。", 0}, {"[《其他设备指引》](【已隐藏】", 0},
+		{"[设备指引](../other.md)", 0}, {"[《设备指引》](https://other.example.org/x)", 0},
+	} {
+		tools.evidence["x"] = citation{product: "a", item: retrieval.Evidence{Excerpt: tc.excerpt,
+			Readable: true, ReviewStatus: "approved", SourceType: "document", SourceRef: "kb/1", SourceRevision: "1"}}
+		require.Equal(t, tc.want, tools.replyLink([]string{"x"}), tc.excerpt)
+	}
+}
+
 func TestGuidanceRepairKeepsOrderedSubset(t *testing.T) {
 	original := []string{"A", "B", "B", "C"}
 	for _, tc := range []struct {
@@ -72,6 +89,23 @@ func TestGuidanceDistinguishesRequestedChecksFromVerdicts(t *testing.T) {
 	} {
 		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**核对部署清单。** " + tc.text, EvidenceIDs: []string{"A"}})
 		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
+func TestGuidanceKeepsStandbySeparateFromSelfBalancing(t *testing.T) {
+	const excerpt = "热备单节点承载。通用说明，业务口承载用户业务流量、LVS 负载均衡和业务 VIP。"
+	for _, tc := range []struct{ product, question, answer, reason string }{
+		{"nsag", "怎么首次组建热备？", "业务口承载用户业务流量、LVS 负载均衡和业务 VIP。", "mode_mismatch"},
+		{"nsag", "怎么首次组建热备？", "热备模式需要配置 LVS。", "mode_mismatch"},
+		{"nsag", "怎么首次组建热备？", "热备模式不建立自负载 LVS。", ""},
+		{"nsag", "怎么首次组建热备？", "业务口承载业务流量，不启用 LVS。", ""},
+		{"nsag", "怎么首次组建热备？", "业务口承载用户业务流量和业务 VIP。", ""},
+		{"nsag", "热备与自负载有何区别？", "自负载的业务口承载 LVS 负载均衡。", ""},
+		{"other", "怎么首次组建热备？", "业务口承载 LVS 负载均衡。", ""},
+	} {
+		tools := turnTools{question: tc.question, evidence: map[string]citation{"A": {product: tc.product, item: retrieval.Evidence{Excerpt: excerpt}}}}
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**热备单节点承载。** " + tc.answer, EvidenceIDs: []string{"A"}})
+		require.Equal(t, tc.reason, reason, tc.answer)
 	}
 }
 
