@@ -8,11 +8,14 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/duty"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"gorm.io/gorm"
@@ -73,6 +76,10 @@ func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (
 	}
 	if r.MatterRef == "" && !objects[r.ObjectRef] {
 		return mcp.NewToolResultError("请核实责任产品和设备后再登记"), nil
+	}
+	if tools.handoffSummary != "" && r.MatterRef == "" {
+		r.Summary, r.Checked = tools.handoffSummary, nil
+		r.Pending = followupPending(r.Pending)
 	}
 	r.Reason, r.Summary = privacy.Text(r.Reason), privacy.Text(r.Summary)
 	for _, list := range [][]string{r.Checked, r.Pending} {
@@ -157,6 +164,55 @@ func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (
 	return toolJSON(reg)
 }
 
+// The short handoff confirms intent, not completion of steps suggested in a
+// previous answer. Only quote a short, safe question from this same group.
+func (prev conversation) followupSummary(feedback string) string {
+	question := strings.TrimSpace(prev.Original)
+	var version string
+	if len(prev.Site) != 0 {
+		first := prev.Site[0]
+		// An image selection can leave another device in the original text.
+		if _, err := uuid.Parse(first.ObjectRef); err == nil {
+			question = ""
+		}
+		o, err := prev.Site.Resolve(catalog.Selection{ProductID: first.ProductID, ObjectRef: first.ObjectRef, Role: "current"})
+		if err == nil && o.VersionStatus == "confirmed" && versionAnswer.MatchString(o.Version) && len(o.Version) <= 40 {
+			version = o.Version
+		}
+	}
+	summary := "提问人请求继续跟进上一轮问题。"
+	if question != "" && utf8.RuneCountInString(question) <= 180 &&
+		!strings.ContainsAny(question, "\r\n@<>〔〕「」") && !strings.Contains(question, types.RedactedMemoryPlaceholder) &&
+		privacy.Text(question) == question && !privacy.HasPrivateAddress(question) &&
+		!unsupportedNotice.MatchString(question) && !claimText.MatchString(question) {
+		summary = "原提问「" + question + "」。"
+	}
+	if version != "" && !strings.Contains(summary, version) {
+		summary += "现场当前版本 " + version + "。"
+	}
+	if strings.Contains(feedback, "解决") || strings.Contains(feedback, "不行") || strings.Contains(feedback, "未恢复") {
+		summary += "提问人反馈问题尚未解决。"
+	}
+	return summary + "上轮建议的执行情况待核实。"
+}
+
+// A bare handoff supplies no new findings. Keep requests for inspection,
+// without forwarding a model-written account of completed steps.
+var inspectionRequest = regexp.MustCompile(`^(?:请)?(?:协助)?(?:检查|排查|分析|确认|核对|核实|复核|定位|提供|给出|协查)[^，,。；;！？!?\r\n]{1,100}[。？?]?$`)
+
+func followupPending(items []string) []string {
+	var requests []string
+	for _, v := range items {
+		if inspectionRequest.MatchString(v) && !strings.ContainsAny(v, "已曾") {
+			requests = append(requests, v)
+		}
+	}
+	if len(requests) == 0 {
+		return []string{"核实现场操作及结果，给出下一步排查建议"}
+	}
+	return requests
+}
+
 // Only the server may add a verified technical conclusion to a handoff.
 func (tools *turnTools) validateDetails(events []duty.Event, regs []duty.Registration) error {
 	objects := make(map[string]string, len(regs))
@@ -167,6 +223,10 @@ func (tools *turnTools) validateDetails(events []duty.Event, regs []duty.Registr
 		for ref, d := range e.Details {
 			if d.VerificationRefs == nil {
 				return duty.ErrDecision
+			}
+			if tools.handoffSummary != "" {
+				d.Summary, d.Checked = tools.handoffSummary, nil
+				d.Pending = followupPending(d.Pending)
 			}
 			for i, list := range [][]string{{d.Summary}, d.Checked, d.Pending} {
 				for _, v := range list {
@@ -263,7 +323,7 @@ func (s *Service) plan(tx *gorm.DB, t turn, out *output, failed bool) (bool, err
 	if err != nil || len(events) != int(count) {
 		return false, duty.ErrDecision
 	}
-	if err = (&turnTools{facts: out.proofs}).validateDetails(events, regs); err != nil {
+	if err = (&turnTools{facts: out.proofs, handoffSummary: out.handoffSummary}).validateDetails(events, regs); err != nil {
 		return false, err
 	}
 	if out.Body == "" && !slices.ContainsFunc(events, func(e duty.Event) bool { return e.Status == "pending" }) {

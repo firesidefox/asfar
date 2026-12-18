@@ -1,5 +1,7 @@
 export default {
   support: {
+    directImages: 'Send images directly to the model',
+    directImagesHint: 'When on, images that pass safety checks go to the model. This requires a vision model. When off, only text extracted by local OCR is sent. If recognition fails, the bot asks the sender to provide the text.',
     agentModel: 'Support model',
     serviceDefault: 'Service default',
     unavailableModel: '{name} (unavailable)',

@@ -3,9 +3,11 @@ package codex
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -19,6 +21,12 @@ import (
 
 //go:embed bridge.mjs
 var bridge string
+
+// BridgeRevision identifies the embedded instructions and SDK adapter.
+// It excludes provider credentials, model inputs and conversation data.
+func BridgeRevision() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(bridge)))
+}
 
 var (
 	ErrConfiguration = errors.New("codex: configure an absolute Node.js executable, SDK entry, private home, model and either an API key or a loopback Ollama URL")

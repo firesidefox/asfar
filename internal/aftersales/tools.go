@@ -22,31 +22,32 @@ import (
 // One short-lived loopback endpoint per SDK execution. The caller cannot set
 // a tenant, channel, knowledge base, publication group or original question.
 type turnTools struct {
-	caseID        string
-	renew         bool
-	imageText     map[string]string
-	wiki          map[wikiGrant]bool
-	documents     map[wikiGrant]bool
-	site          business.Observations
-	answers       []string
-	previousUsage string
-	facts         map[string]fact
-	service       *Service
-	probe         probeTarget
-	turn          turn
-	question      string
-	message       string
-	mu            sync.Mutex
-	called        bool
-	otherCall     bool
-	libraryReady  bool
-	history       []Issue
-	issueNotices  map[string]string
-	evidence      map[string]citation
-	evidenceRefs  map[string]string
-	manualRefs    map[string]manualSection
-	sources       map[string]sourceEvidence
-	sourceCalls   int
+	caseID         string
+	handoffSummary string
+	renew          bool
+	imageText      map[string]string
+	wiki           map[wikiGrant]bool
+	documents      map[wikiGrant]bool
+	site           business.Observations
+	answers        []string
+	previousUsage  string
+	facts          map[string]fact
+	service        *Service
+	probe          probeTarget
+	turn           turn
+	question       string
+	message        string
+	mu             sync.Mutex
+	called         bool
+	otherCall      bool
+	libraryReady   bool
+	history        []Issue
+	issueNotices   map[string]string
+	evidence       map[string]citation
+	evidenceRefs   map[string]string
+	manualRefs     map[string]manualSection
+	sources        map[string]sourceEvidence
+	sourceCalls    int
 }
 type citation struct {
 	product      string

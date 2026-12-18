@@ -13,7 +13,7 @@ function model(id: string, url = base, source = 'remote') {
   }
 }
 
-async function setup(t: TestContext, current = 'hy4') {
+async function setup(t: TestContext, current = 'hy4', directImages?: boolean) {
   const f = fixture(t)
   const models = [
     model('hy4', base + '/'), model('openai', 'https://api.openai.com/v1'),
@@ -34,28 +34,112 @@ async function setup(t: TestContext, current = 'hy4') {
     this.showSettingsModal = true
   } })
   const drafts: any[] = []
-  const agent = { id: 'support', tenant_id: 42, config: { model_id: current, knowledge_bases: ['kb'] } }
+  const auth = reactive({ effectiveTenantId: 42, hasRole: (role: string): boolean => role === 'admin' })
+  const agent = { id: 'support', tenant_id: 42, config: { model_id: current, knowledge_bases: ['kb'], support_direct_images: directImages } }
+  const respond = { patch: async (body: object) => ({ data: { ...agent, config: { ...agent.config, ...body } } }) }
   const api = f.evaluate(readFileSync(new URL('../../api/agent/index.ts', import.meta.url), 'utf8'), {
     '../../utils/request': {
       get: async () => ({ data: agent }),
       patch: async (url: string, body: any) => {
         calls.push([url, { ...body }])
-        return { data: { ...agent, config: { ...agent.config, ...body } } }
+        return respond.patch(body)
       },
     },
   })
   const { vm } = f.component(new URL('./AgentModel.vue', import.meta.url), {
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
     'tdesign-vue-next': { MessagePlugin: { success() {} } },
-    '@/stores/auth': { useAuthStore: () => ({ effectiveTenantId: 42 }) },
+    '@/stores/auth': { useAuthStore: () => auth },
     '@/stores/ui': { useUIStore: () => ui },
     '@/stores/assistant': { useAssistantStore: () => ({ setPageDraft: (d: unknown) => drafts.push(d) }) },
     '@/api/agent': api,
     '@/api/model': { listModels: async (type: string) => { assert.equal(type, 'KnowledgeQA'); return models } },
   }, { agentId: agent.id })
   await flush()
-  return { vm, ui, drafts, calls, models, changed }
+  return { vm, ui, drafts, calls, models, changed, auth, respond, agent }
 }
+
+test('screenshots default to local OCR and switching delivery alone patches only the flag', async t => {
+  const { vm, calls, changed } = await setup(t)
+  vm.edit()
+  assert.equal(vm.directImages, false)
+  assert.equal(vm.canSave, false)
+  vm.directImages = true
+  assert.equal(vm.canSave, true)
+  const saving = vm.save()
+  assert.equal(vm.canSave, false)
+  await vm.save()
+  await saving
+  assert.deepEqual(calls, [['/api/v1/agents/support', { support_direct_images: true }]])
+  assert.deepEqual(changed, ['support'])
+  vm.edit()
+  assert.equal(vm.directImages, true)
+  assert.equal(vm.canSave, false)
+})
+
+for (const current of ['', 'proxy']) {
+  test(`an explicit false can be saved without touching ${current || 'the service default'}`, async t => {
+    const { vm, calls } = await setup(t, current, true)
+    vm.edit()
+    assert.equal(vm.directImages, true)
+    vm.directImages = false
+    await vm.save()
+    assert.deepEqual(calls, [['/api/v1/agents/support', { support_direct_images: false }]])
+    assert.equal(vm.current, current)
+  })
+}
+
+test('model and screenshot changes are saved together without sending unrelated configuration', async t => {
+  const { vm, calls } = await setup(t, 'hy4', true)
+  vm.edit()
+  vm.selected = 'openai'
+  vm.directImages = false
+  await vm.save()
+  assert.deepEqual(calls, [['/api/v1/agents/support', { model_id: 'openai', support_direct_images: false }]])
+  assert.equal(vm.visible, false)
+  assert.equal(vm.current, 'openai')
+})
+
+test('changing only the model preserves enabled image delivery', async t => {
+  const { vm, calls } = await setup(t, 'hy4', true)
+  vm.edit()
+  vm.selected = 'openai'
+  await vm.save()
+  assert.deepEqual(calls, [['/api/v1/agents/support', { model_id: 'openai' }]])
+  vm.edit()
+  assert.equal(vm.directImages, true)
+})
+
+test('failed or ignored image updates restore saved values and never claim success', async t => {
+  const { vm, respond, agent, changed } = await setup(t)
+  vm.edit()
+  for (const fail of [true, false]) {
+    respond.patch = async () => {
+      if (fail) throw new Error('denied')
+      return { data: agent }
+    }
+    vm.directImages = true
+    await vm.save()
+    assert.equal(vm.directImages, false)
+    assert.equal(vm.visible, true)
+    assert.equal(vm.canSave, false)
+    assert.ok(vm.error)
+    assert.deepEqual(changed, [])
+  }
+})
+
+test('a stale workspace or loss of admin privileges prevents image changes', async t => {
+  const { vm, auth, calls } = await setup(t)
+  vm.edit()
+  vm.directImages = true
+  auth.effectiveTenantId = 41
+  await vm.save()
+  auth.effectiveTenantId = 42
+  auth.hasRole = () => false
+  await vm.save()
+  assert.equal(vm.canSave, false)
+  assert.deepEqual(calls, [])
+})
 
 test('only compatible active workspace chat models can be bound, using a model-only PATCH', async t => {
   const { vm, calls, changed } = await setup(t)

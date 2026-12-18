@@ -2,11 +2,15 @@ package aftersales_test
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/database"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -66,4 +70,43 @@ func TestInboxClearSurvivesRestart(t *testing.T) {
 	require.Equal(t, "queued", receive(t, s, next).Status)
 	require.True(t, receive(t, s, clear).Duplicate)
 	require.Equal(t, "queued", receive(t, s, next).Status)
+}
+
+func TestWarmPublicationsRetriesAndRechecksEveryTurn(t *testing.T) {
+	c := setup(t)
+	c.ProductDB = c.DB
+	var reads atomic.Int32
+	readError := errors.New("publication temporarily unavailable")
+	require.NoError(t, c.DB.Callback().Query().After("gorm:query").Register("test:publication_reads", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "support_products") && reads.Add(1) == 1 {
+			tx.AddError(readError)
+		}
+	}))
+	resolved := 0
+	var phases []string
+	c.Observe = func(d a.Diagnostic) { phases = append(phases, d.Stage) }
+	c.ResolveRuntime = func(context.Context) (a.RuntimeBinding, error) {
+		resolved++
+		return a.RuntimeBinding{Revision: "fixture", Runtime: runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+			return ask("product", "请确认产品"), nil
+		})}, nil
+	}
+	s := open(t, c)
+	require.ErrorIs(t, s.WarmPublications(t.Context()), readError)
+	require.EqualValues(t, 1, reads.Load())
+	require.NoError(t, s.WarmPublications(t.Context()))
+	require.EqualValues(t, 3, reads.Load(), "after failure retry signature read and cold build")
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, s.WarmPublications(stopped), context.Canceled)
+	require.Zero(t, resolved, "warming only reads the publication, never the model")
+	require.Empty(t, phases)
+	receive(t, s, message("first", "user", "登录不了", 100))
+	before := reads.Load()
+	process(t, s)
+	require.EqualValues(t, 2, reads.Load()-before, "check the signature before the model and before commit, without rebuilding")
+	require.Equal(t, 2, resolved)
+	require.Equal(t, []string{"prepare", "runtime", "execute"}, phases)
+	c.ProductDB = nil
+	require.NoError(t, open(t, c).WarmPublications(stopped), "static publications skip warmup")
 }

@@ -6,19 +6,21 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/google/uuid"
 )
 
 // Diagnostic records bounded stage outcomes. Never include chat text, raw
 // document names, model output, remote error strings or tool arguments.
 type Diagnostic struct {
-	Turn      string   `json:"turn"`
-	Stage     string   `json:"stage"`
-	Outcome   string   `json:"outcome"`
-	Sources   []string `json:"sources,omitempty"`
-	Evidence  int      `json:"evidence,omitempty"`
-	Leads     int      `json:"leads,omitempty"`
-	Omitted   int      `json:"off_target,omitempty"`
-	ElapsedMS int64    `json:"elapsed_ms"`
+	Turn       string   `json:"turn"`
+	Stage      string   `json:"stage"`
+	Outcome    string   `json:"outcome"`
+	Sources    []string `json:"sources,omitempty"`
+	Evidence   int      `json:"evidence,omitempty"`
+	Leads      int      `json:"leads,omitempty"`
+	Omitted    int      `json:"off_target,omitempty"`
+	ImageCount int      `json:"image_count,omitempty"`
+	ElapsedMS  int64    `json:"elapsed_ms"`
 }
 
 func (s *Service) observe(t turn, start time.Time, d Diagnostic) {
@@ -32,8 +34,40 @@ func (s *Service) observe(t turn, start time.Time, d Diagnostic) {
 	s.cfg.Observe(d)
 }
 
+func (s *Service) observePhase(t turn, stage string, start time.Time, err error) {
+	outcome := "ok"
+	if err != nil {
+		outcome = "failed"
+	}
+	s.observe(t, start, Diagnostic{Stage: stage, Outcome: outcome})
+}
+
 func (tools *turnTools) activity(stage, status string) {
 	tools.service.observe(tools.turn, time.Time{}, Diagnostic{Stage: stage, Outcome: status})
+}
+
+// Emit only a fixed reason, never the rejected input or error text. Preserve
+// the original error so the worker's failure code and reply stay unchanged.
+func (tools *turnTools) rejectOutput(reason string, err error) (output, error) {
+	tools.activity("verification", reason)
+	return output{}, err
+}
+
+// Classify a missing grant only after the exact lookup has failed. Neither
+// a navigation handle nor a reformatted UUID can authorize an answer.
+func (tools *turnTools) missingEvidenceReason(id string) string {
+	for doc := range tools.documents {
+		if doc.Doc == id {
+			return "document_as_evidence"
+		}
+	}
+	if _, ok := tools.facts[id]; ok {
+		return "fact_as_evidence"
+	}
+	if parsed, err := uuid.Parse(id); err != nil || parsed.String() != id {
+		return "evidence_format"
+	}
+	return "unknown_evidence"
 }
 
 func retrievalOutcome(r retrieval.Result, omitted int) string {

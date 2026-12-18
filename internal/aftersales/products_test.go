@@ -54,6 +54,7 @@ func pair(t *testing.T) []catalog.Product {
 }
 func TestMCPVerifiesBothRolesAndRefusesInventedVersion(t *testing.T) {
 	c := setup(t)
+	rejections := verificationLog(&c)
 	c.Knowledge = fixture(t)
 	c.Products = pair(t)
 	c.Clock = func() time.Time { return time.UnixMilli(1000) }
@@ -95,6 +96,7 @@ func TestMCPVerifiesBothRolesAndRefusesInventedVersion(t *testing.T) {
 	receive(t, s, message("2", "alice", q, 1100))
 	_, err := s.Process(context.Background())
 	require.ErrorIs(t, err, a.ErrUnverified)
+	require.Equal(t, []string{"fact_mismatch"}, rejections())
 	require.False(t, strings.Contains(deliver(t, s, "sent").Text, "positive"))
 }
 
@@ -102,12 +104,12 @@ func TestAgentModelSwitchFencesQueuedAnswerAndUsesNewRuntime(t *testing.T) {
 	c := setup(t)
 	c.ProductDB = c.DB
 	model := "first"
-	c.ResolveRuntime = func(context.Context) (a.Runtime, string, error) {
+	c.ResolveRuntime = func(context.Context) (a.RuntimeBinding, error) {
 		current := model
-		return runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		return a.RuntimeBinding{Revision: current, Runtime: runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 			require.Empty(t, in.ThreadID)
 			return ask("product", "请确认产品 "+current), nil
-		}), current, nil
+		})}, nil
 	}
 	s := open(t, c)
 	receive(t, s, message("m1", "alice", "导出失败", 100))
@@ -121,6 +123,7 @@ func TestAgentModelSwitchFencesQueuedAnswerAndUsesNewRuntime(t *testing.T) {
 
 func TestProductCenterWithdrawalStopsQueuedAnswer(t *testing.T) {
 	c := setup(t)
+	rejections := verificationLog(&c)
 	c.ProductDB = c.DB
 	r := gin.New()
 	center.Register(r.Group("/products"), c.DB)
@@ -179,6 +182,7 @@ func TestProductCenterWithdrawalStopsQueuedAnswer(t *testing.T) {
 	receive(t, s, message("stale", "alice", m.Text, 300))
 	_, err := s.Process(context.Background())
 	require.ErrorIs(t, err, a.ErrUnverified)
+	require.Equal(t, []string{"snapshot_not_current"}, rejections())
 	require.False(t, nsag.Enabled)
 }
 

@@ -1,0 +1,82 @@
+package aftersales_test
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/stretchr/testify/require"
+)
+
+func TestHandoffAfterDeliveredGuidanceReusesOneCase(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}})
+	p.c.ProductDB = nil
+	p.c.Products = pair(t)
+	p.c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+	p.c.Knowledge = fixture(t)
+	p.c.ComposeGuidance = true
+	const question = "NSAG 7.0.29.2 登录失败，怎么导出诊断日志"
+	const follow = "刚才这个问题还没解决，请转研发。"
+	calls := 0
+	p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		if calls == 1 {
+			answer := guide(lookup(t, in).ID)
+			answer.AnswerItems[0].Text = "**请在系统诊断页导出诊断日志。**"
+			return answer, nil
+		}
+		require.Equal(t, 2, calls, "repeated handoff must only show the existing status")
+		var input struct {
+			Site     catalog.Observations       `json:"observations"`
+			Previous *struct{ Original string } `json:"previous_case"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &input))
+		require.NotNil(t, input.Previous)
+		require.Equal(t, question, input.Previous.Original)
+		require.Len(t, input.Site, 1)
+		require.Equal(t, "7.0.29.2", input.Site[0].Version)
+		require.Empty(t, in.ThreadID)
+		r := register(t, in, "nsag", "")
+		require.Equal(t, "nsag-1", r.ObjectRef)
+		dec := decision(r)
+		detail := dec.Details[r.MatterRef]
+		detail.Summary = "按指引导出日志后仍无法登录"
+		detail.Checked = []string{"已导出日志"}
+		detail.Pending = append(detail.Pending, "已导出日志但仍未恢复，请分析原因")
+		dec.Details[r.MatterRef] = detail
+		return final(t, dec), nil
+	})
+	s := open(t, p.c)
+	send := func(id, text string) {
+		p.now = p.now.Add(10 * time.Millisecond)
+		receive(t, s, message(id, "member", text, p.now.UnixMilli()))
+		process(t, s)
+	}
+	send("question", question)
+	require.Contains(t, deliver(t, s, "sent").Text, "诊断日志")
+	send("handoff", follow)
+	sent := deliver(t, s, "sent")
+	require.Equal(t, []string{"a"}, sent.AtUserIDs)
+	require.Contains(t, sent.Text, "NSAG 7.0.29.2 登录失败")
+	require.Contains(t, sent.Text, "尚未解决")
+	require.Contains(t, sent.Text, "请检查策略")
+	require.NotContains(t, sent.Text, "导出日志后")
+	require.NotContains(t, sent.Text, "已导出日志")
+	require.NotContains(t, sent.Text, "已查")
+	send("duplicate", follow)
+	status := deliver(t, s, "sent")
+	require.Contains(t, status.Text, "钉钉已受理")
+	require.Empty(t, status.AtUserIDs)
+	send("with-product", "NSAG "+follow)
+	same := deliver(t, s, "sent")
+	require.Equal(t, status.Text, same.Text)
+	require.Empty(t, same.AtUserIDs)
+	send("query", "NSAG 转研进度")
+	require.Equal(t, status.Text, deliver(t, s, "sent").Text)
+	require.Equal(t, 2, calls)
+	none(t, s)
+}

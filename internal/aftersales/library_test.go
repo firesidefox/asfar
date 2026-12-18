@@ -132,6 +132,7 @@ func TestCitedReleaseStatementKeepsItsScope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := readerConfig(t)
+			rejections := verificationLog(&c)
 			b := a.Handbook{ProductID: "nsag", KBID: "manual", Revision: "r1", Index: retrieval.NewPassageIndex(nil)}
 			var err error
 			c.Handbook, err = b.WithLibrary(map[string]string{name: tc.source})
@@ -149,9 +150,11 @@ func TestCitedReleaseStatementKeepsItsScope(t *testing.T) {
 			_, err = s.Process(t.Context())
 			if tc.allowed {
 				require.NoError(t, err)
+				require.Empty(t, rejections())
 				require.Contains(t, deliver(t, s, "sent").Text, tc.answer)
 			} else {
 				require.ErrorIs(t, err, a.ErrUnverified)
+				require.Equal(t, []string{"manual_release"}, rejections())
 				require.NotContains(t, deliver(t, s, "sent").Text, tc.answer)
 			}
 		})

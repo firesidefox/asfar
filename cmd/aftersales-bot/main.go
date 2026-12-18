@@ -27,7 +27,7 @@ import (
 
 type options struct {
 	mode, path, bot, corp, agent, channel, chat, sdk, home, secret string
-	sourceRoot, gatewayRoot                                        string
+	sourceRoot, gatewayRoot, imageOCR                              string
 	clientKB, clientSourceRoot, issueIndex, kws                    string
 	issueEvidence                                                  bool
 	pg, images, configuredGroupsOnly                               bool
@@ -59,6 +59,7 @@ func (o *options) parse(args []string) error {
 	flags.IntVar(&o.maxBytes, "max-bytes", 0, "Verified encoded Session Webhook body limit")
 	flags.IntVar(&o.maxMentions, "max-mentions", 0, "Verified per-message @ limit")
 	flags.BoolVar(&o.images, "trusted-redacted-images", false, "Only for groups restricted to pre-redacted screenshots")
+	flags.StringVar(&o.imageOCR, "image-ocr", "", "Absolute offline OCR executable. Send extracted screenshot text instead of pixels")
 	flags.BoolVar(&o.configuredGroupsOnly, "configured-groups-only", true, "Restrict replies to configured groups (false enables general questions in unlisted groups)")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -93,6 +94,9 @@ func (o *options) parse(args []string) error {
 	}
 	if o.sourceRoot != "" && !filepath.IsAbs(o.sourceRoot) {
 		return errors.New("-source-root 需指定本地只读仓库根目录的绝对路径")
+	}
+	if o.imageOCR != "" && (!o.images || !filepath.IsAbs(o.imageOCR)) {
+		return errors.New("-image-ocr 需启用预脱敏截图并提供本机识别程序的绝对路径")
 	}
 	for _, path := range []string{o.clientKB, o.clientSourceRoot, o.gatewayRoot, o.issueIndex, o.kws} {
 		if path != "" && !filepath.IsAbs(path) {

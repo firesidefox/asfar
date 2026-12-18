@@ -1,5 +1,7 @@
 export default {
   support: {
+    directImages: '直接发送图片给模型',
+    directImagesHint: '开启后，经安全检查的图片会发送给模型，需使用支持视觉的模型。关闭后，只发送本机 OCR 识别的文字。若无法识别，机器人会请提问人补充文字。',
     agentModel: '售后模型',
     serviceDefault: '使用服务默认模型',
     unavailableModel: '{name}（不可用）',

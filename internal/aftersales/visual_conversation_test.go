@@ -1,0 +1,220 @@
+package aftersales_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	a "github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/stretchr/testify/require"
+)
+
+func TestAgentImageSettingIsLiveAndFailsClosed(t *testing.T) {
+	c := setup(t)
+	c.ProductDB = c.DB
+	direct := false
+	var directCounts []int
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "image_input" && d.Outcome == "direct" {
+			directCounts = append(directCounts, d.ImageCount)
+		}
+	}
+	ocrCalls, downloads := 0, 0
+	image := pngData(t, 55)
+	c.Image = func(context.Context, string) ([]byte, error) {
+		downloads++
+		return image, nil
+	}
+	c.ImageOCR = func(context.Context, []byte) (string, error) {
+		ocrCalls++
+		return "OCR 单独内容", nil
+	}
+	check := func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.Empty(t, in.ThreadID)
+		require.NotContains(t, in.Prompt, "previous_case")
+		if direct {
+			require.Len(t, in.Images, 1)
+			b, err := os.ReadFile(in.Images[0])
+			require.NoError(t, err)
+			require.Equal(t, image, b)
+			require.NotContains(t, in.Prompt, "ocr_text")
+		} else {
+			require.Empty(t, in.Images)
+			if c.ImageOCR == nil {
+				require.Contains(t, in.Prompt, `"missing_images":[1]`)
+			} else {
+				require.Contains(t, in.Prompt, "OCR 单独内容")
+			}
+		}
+		return ask("version", "请确认当前版本。"), nil
+	}
+	c.ResolveRuntime = func(context.Context) (a.RuntimeBinding, error) {
+		return a.RuntimeBinding{Runtime: runtimeFunc(check), Revision: "stable", DirectImages: direct}, nil
+	}
+	s := open(t, c)
+	send := func(id string) {
+		m := message(id, "alice", "请看截图", time.Now().UnixMilli())
+		m.Images = []ingress.Image{{Number: 1, Code: "screen"}}
+		receive(t, s, m)
+		process(t, s)
+	}
+	send("ocr")
+	deliver(t, s, "sent")
+	direct = true
+	send("pixels")
+	direct = false
+	require.Empty(t, deliver(t, s, "sent").Text, "a setting change fences the already prepared answer")
+	send("back")
+	deliver(t, s, "sent")
+	require.Equal(t, 2, ocrCalls)
+	require.Equal(t, 3, downloads)
+	c.ImageOCR = nil
+	s = open(t, c)
+	send("unavailable")
+	require.Contains(t, deliver(t, s, "sent").Text, "文字")
+	require.Equal(t, 3, downloads)
+	require.Equal(t, []int{1}, directCounts)
+}
+
+func TestVisualFollowupUsesSelectedScreenAcrossDeliveredSteps(t *testing.T) {
+	c := setup(t)
+	c.Products = pair(t)
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+	c.ComposeGuidance = true
+	c.Knowledge = fixture(t)
+	now := int64(1000)
+	c.Clock = func() time.Time { return time.UnixMilli(now) }
+	first, second := pngData(t, 1), pngData(t, 2)
+	c.Image = func(_ context.Context, code string) ([]byte, error) {
+		if code == "one" {
+			return first, nil
+		}
+		require.Equal(t, "two", code)
+		return second, nil
+	}
+	c.ImageOCR = func(_ context.Context, image []byte) (string, error) {
+		if bytes.Equal(image, first) {
+			return "设备甲 登录失败 NSAG 7.0.28", nil
+		}
+		require.Equal(t, second, image)
+		return "设备乙 诊断日志\n密码: test-private-value\n10.0.0.1\nNSAG 7.0.29.2", nil
+	}
+	var calls int
+	var diagnostics []a.Diagnostic
+	c.Observe = func(d a.Diagnostic) { diagnostics = append(diagnostics, d) }
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		require.Empty(t, in.Images)
+		require.Empty(t, in.ThreadID)
+		require.NotContains(t, in.Prompt, "test-private-value")
+		require.NotContains(t, in.Prompt, "10.0.0.1")
+		var p struct {
+			Images   []codex.Option `json:"images"`
+			Previous *struct {
+				Original string
+				Answers  []string
+			} `json:"previous_case"`
+			Last string `json:"last_delivered_reply"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		if calls == 1 {
+			require.Contains(t, in.Prompt, "设备甲")
+			require.Contains(t, in.Prompt, "设备乙")
+			require.NotContains(t, in.Prompt, `"observed_version":"7.0.29.2"`)
+			require.Len(t, p.Images, 2)
+			r := ask("affected_object", "请确认是图一还是图二？")
+			p.Images[0].Label, p.Images[1].Label = "图一", "图二"
+			r.AnswerItems[0].Options = p.Images
+			return r, nil
+		}
+		require.NotContains(t, in.Prompt, "设备甲")
+		if calls <= 4 {
+			require.Contains(t, in.Prompt, "设备乙")
+			require.Len(t, p.Images, 1)
+			require.Equal(t, 2, p.Images[0].ImageNo)
+			require.NotNil(t, p.Previous)
+			require.Equal(t, "NSAG 登录失败，看哪台的日志？", p.Previous.Original)
+			if calls == 2 {
+				return ask("version", "请确认第二台当前版本。"), nil
+			}
+			require.Contains(t, in.Prompt, `"observed_version":"7.0.29.2"`)
+			if calls == 4 {
+				require.Contains(t, p.Last, "系统诊断页")
+				require.Contains(t, p.Previous.Answers, "7.0.29.2")
+				return ask("fault_time", "请提供报错时间。"), nil
+			}
+			r := guide(lookup(t, in).ID)
+			r.AnswerItems[0].Text = "**请在系统诊断页导出诊断日志。**"
+			return r, nil
+		}
+		require.Nil(t, p.Previous)
+		require.Empty(t, p.Last)
+		require.Empty(t, p.Images)
+		require.NotContains(t, in.Prompt, "设备乙")
+		require.NotContains(t, in.Prompt, "7.0.29.2")
+		return ask("product", "请确认产品。"), nil
+	})
+	s := open(t, c)
+	send := func(id, user, question string, images ...ingress.Image) a.Delivery {
+		now += 100
+		m := message(id, user, question, now-1)
+		m.Images = images
+		receive(t, s, m)
+		if m.Command == "" {
+			process(t, s)
+		}
+		return deliver(t, s, "sent")
+	}
+	send("id1", "alice", "NSAG 登录失败，看哪台的日志？", ingress.Image{Number: 1, Code: "one"}, ingress.Image{Number: 2, Code: "two"})
+	send("id2", "alice", "第二张")
+	require.Contains(t, send("id3", "alice", "7.0.29.2").Text, "诊断日志")
+	s = open(t, c)
+	send("id4", "alice", "下一步呢？")
+	send("id5", "bob", "下一步呢？")
+	send("id6", "alice", "/clear")
+	send("id7", "alice", "怎么验证？")
+	require.Equal(t, 6, calls)
+	raw, err := json.Marshal(diagnostics)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "设备乙")
+	require.NotContains(t, string(raw), "test-private-value")
+}
+
+func TestOCRFailureDoesNotRenumberOrExposeScreens(t *testing.T) {
+	c := setup(t)
+	c.Image = func(_ context.Context, code string) ([]byte, error) {
+		if code == "bad" {
+			return nil, errors.New("expired")
+		}
+		return pngData(t, code[0]), nil
+	}
+	c.ImageOCR = func(_ context.Context, data []byte) (string, error) {
+		if bytes.Equal(data, pngData(t, '2')) {
+			return "", errors.New("unreadable")
+		}
+		return "E3007 证书错误", nil
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.Empty(t, in.Images)
+		require.Contains(t, in.Prompt, `"image_no":3`)
+		require.Contains(t, in.Prompt, `"ocr_text":"E3007 证书错误"`)
+		require.Contains(t, in.Prompt, `"missing_images":[1,2]`)
+		return ask("product", "请确认版本。"), nil
+	})
+	s := open(t, c)
+	m := message("pics", "member", "这三个截图有何不同", 100)
+	m.Images = []ingress.Image{{Number: 1, Code: "bad"}, {Number: 2, Code: "2"}, {Number: 3, Code: "3"}}
+	receive(t, s, m)
+	process(t, s)
+	sent := deliver(t, s, "sent")
+	require.Contains(t, sent.Text, "原图 1、2")
+	require.Contains(t, sent.Text, "文字")
+	require.NotContains(t, sent.Text, "unreadable")
+}

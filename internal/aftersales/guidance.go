@@ -146,6 +146,8 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	switch reason {
 	case "target_mismatch":
 		p.RepairHint = p.ProbeTarget
+	case "probe_inference":
+		p.RepairHint = "探测结果不同不能证明路径不同或回程异常。只说现场已观察到的现象，给出核实实际路径所需的只读对照。"
 	case "unsafe_operation", "probe_change":
 		p.RepairHint = "只写本次现象需要的只读核对，保留运行状态，不列变更类动作。不要扩展到其他故障或版本。"
 		if tools.probe == unspecified {
@@ -155,6 +157,8 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint = "命令缺少原文要求的参数。省略命令，说明应核对的实际参数、结果和判断依据，不猜参数值。"
 	case "menu_order":
 		p.RepairHint = "菜单层级未能核准。省略菜单路径，只用原文中已核实的字段说明位置、实际结果和下一步。"
+	case "unverified_claim":
+		p.RepairHint = "删去没有原文依据的版本、兼容性和能力结论。只描述本次可核实的现象及只读核对方法，区分截图中的报错和待确认的原因。"
 	}
 	if len(item.EvidenceIDs) > 6 || ctx.Err() != nil {
 		return ""
@@ -218,11 +222,8 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 			return "", "reserved"
 		}
 	}
-	if tools.probe.conflicts(plain) {
-		return "", "target_mismatch"
-	}
-	if tools.probe.proposesChange(plain) {
-		return "", "probe_change"
+	if reason := tools.probe.rejection(plain); reason != "" {
+		return "", reason
 	}
 	claims := diagnosticContent(claimContent(plain))
 	if tools.probe != unspecified {

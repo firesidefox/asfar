@@ -14,6 +14,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 )
 
@@ -21,6 +22,7 @@ type imageRef struct {
 	MessageRef string `json:"message_ref"`
 	ObjectRef  string `json:"object_ref"`
 	Number     int    `json:"image_no"`
+	OCR        string `json:"ocr_text,omitempty"`
 }
 type picture struct {
 	imageRef
@@ -79,7 +81,26 @@ func (s *Service) pictures(ctx context.Context, t turn, in input, p *modelInput)
 			p.Missing = append(p.Missing, im.Number)
 			continue
 		}
-		pic := picture{imageRef: imageRef{t.ID, uuid.NewString(), im.Number}, Expires: s.cfg.Clock().Add(time.Hour).UnixMilli(), Data: data}
+		pic := picture{imageRef: imageRef{MessageRef: t.ID, ObjectRef: uuid.NewString(), Number: im.Number}, Expires: s.cfg.Clock().Add(time.Hour).UnixMilli(), Data: data}
+		if s.cfg.ImageOCR != nil {
+			if err := s.current(ctx, t); err != nil {
+				return nil, err
+			}
+			start := time.Now()
+			text, err := s.cfg.ImageOCR(ctx, data)
+			// Redact the complete input before truncating. A cutoff must not
+			// separate a credential prefix from the value it protects.
+			text = strings.TrimSpace(privacy.ScreenText(text))
+			if err != nil || strings.TrimSpace(strings.ReplaceAll(text, types.RedactedMemoryPlaceholder, "")) == "" {
+				s.observe(t, start, Diagnostic{Stage: "image_ocr", Outcome: "unreadable"})
+				p.Missing = append(p.Missing, im.Number)
+				continue
+			}
+			pic.Data = nil
+			runes := []rune(text)
+			pic.OCR = string(runes[:min(1600, len(runes))])
+			s.observe(t, start, Diagnostic{Stage: "image_ocr", Outcome: "read"})
+		}
 		if s.cfg.ImageText != nil {
 			if err := s.current(ctx, t); err != nil {
 				return nil, err
@@ -119,7 +140,7 @@ func missingNotice(missing []int) string {
 	for _, n := range missing {
 		labels = append(labels, strconv.Itoa(n))
 	}
-	return "未能处理原图 " + strings.Join(labels, "、") + "，请单独补发脱敏截图。"
+	return "未能处理原图 " + strings.Join(labels, "、") + "，请用文字补充报错和关键字段，或单独补发脱敏截图。"
 }
 
 func (im PublishedImage) matches(c citation, now time.Time) bool {

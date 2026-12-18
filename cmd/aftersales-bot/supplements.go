@@ -8,6 +8,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/clientkb"
 	"github.com/Tencent/WeKnora/internal/aftersales/clientsource"
 	"github.com/Tencent/WeKnora/internal/aftersales/issueindex"
+	"github.com/Tencent/WeKnora/internal/aftersales/screenocr"
 )
 
 // Pin these private snapshots for the lifetime of the channel. A refresh
@@ -15,6 +16,14 @@ import (
 func (o options) supplements() (aftersales.Config, func(), error) {
 	c := aftersales.Config{Snapshot: "p2"}
 	closeSources := func() {}
+	if o.imageOCR != "" {
+		read, err := screenocr.New(o.imageOCR)
+		if err != nil {
+			return c, nil, err
+		}
+		c.ImageOCR = read
+		c.Snapshot += fmt.Sprintf("/ocr/%x", sha256.Sum256([]byte(o.imageOCR)))
+	}
 	if o.issueIndex != "" {
 		index, err := issueindex.Open(o.issueIndex)
 		if err != nil {

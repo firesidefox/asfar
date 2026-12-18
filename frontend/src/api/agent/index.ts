@@ -87,6 +87,7 @@ export interface CustomAgentConfig {
   retrieve_kb_only_when_mentioned?: boolean;
 
   // ===== 图片上传/多模态设置 =====
+  support_direct_images?: boolean;   // 钉钉售后图片直传模型，默认仅传本机识别的文字
   image_upload_enabled?: boolean;    // 是否启用图片上传（默认: false）
   vlm_model_id?: string;            // VLM模型ID（图片分析用）
   image_storage_provider?: string;   // 图片存储提供商
@@ -228,9 +229,11 @@ export function updateAgent(id: string, data: UpdateAgentRequest) {
   return put<{ data: CustomAgent; allowed_tools_warnings?: AllowedToolsWarnings }>(`/api/v1/agents/${id}`, data);
 }
 
-// Only change the chat model. The server merges it into the latest stored configuration.
-export function updateAgentModel(id: string, modelId: string) {
-  return patch<{ data: CustomAgent }>(`/api/v1/agents/${encodeURIComponent(id)}`, { model_id: modelId });
+// Send only edited fields. The server merges them into the latest stored configuration.
+export type SupportModelUpdate = Pick<CustomAgentConfig, 'model_id' | 'support_direct_images'>;
+export function updateAgentModel(id: string, change: SupportModelUpdate | string) {
+  const body = typeof change === 'string' ? { model_id: change } : change;
+  return patch<{ data: CustomAgent }>(`/api/v1/agents/${encodeURIComponent(id)}`, body);
 }
 
 // 删除智能体

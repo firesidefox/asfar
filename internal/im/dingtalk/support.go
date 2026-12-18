@@ -36,7 +36,7 @@ type supportCallback struct {
 		supportBody
 		supportReply
 	} `json:"content"`
-	RichText []supportPart `json:"richText"`
+	RichText supportParts `json:"richText"`
 }
 
 type supportReply struct {
@@ -53,14 +53,50 @@ type supportReply struct {
 
 type supportBody struct {
 	fileMessageContent
-	Text     string        `json:"text"`
-	RichText []supportPart `json:"richText"`
+	Text     string       `json:"text"`
+	RichText supportParts `json:"richText"`
 }
 
 type supportPart struct {
 	richTextElement
 	MsgType string `json:"msgType"`
 	Content string `json:"content"`
+}
+
+// Stream callbacks can wrap the parts in richText.content. Decode only one
+// envelope, independently for the current message and any quoted message.
+type supportParts []supportPart
+
+func (parts *supportParts) UnmarshalJSON(raw []byte) error {
+	if raw[0] == '{' {
+		var wrapper struct {
+			Type    string          `json:"type"`
+			MsgType string          `json:"msgType"`
+			Content json.RawMessage `json:"content"`
+		}
+		if err := json.Unmarshal(raw, &wrapper); err != nil {
+			return err
+		}
+		// A typed part (notably an @ mention) must retain its type.
+		if wrapper.Type == "" && wrapper.MsgType == "" && len(wrapper.Content) != 0 {
+			raw = wrapper.Content
+		}
+	}
+	var part supportPart
+	switch raw[0] {
+	case '"':
+		if err := json.Unmarshal(raw, &part.Text); err != nil {
+			return err
+		}
+	case '{':
+		if err := json.Unmarshal(raw, &part); err != nil {
+			return err
+		}
+	default:
+		return json.Unmarshal(raw, (*[]supportPart)(parts))
+	}
+	*parts = supportParts{part}
+	return nil
 }
 
 // Count slots, not successful downloads. The caller applies the four-image
@@ -150,7 +186,8 @@ func ParseSupportMessage(raw []byte, corpID string) (ingress.Message, error) {
 		CreatedAt: in.CreateAt, RobotCode: in.RobotCode, Mentioned: in.IsInAtList,
 		Webhook: in.SessionWebhook, WebhookExpiry: in.SessionWebhookExpiredTime,
 	}
-	if len(in.Content.RichText) == 0 {
+	// The top-level payload is authoritative when DingTalk sends both forms.
+	if len(in.RichText) != 0 {
 		in.Content.RichText = in.RichText
 	}
 	m.Text, m.Images = in.Content.parts(in.Msgtype)

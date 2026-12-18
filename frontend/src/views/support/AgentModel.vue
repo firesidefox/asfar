@@ -3,7 +3,7 @@
   <t-button v-else-if="loadFailed" variant="text" theme="danger" size="small" @click="load()">
     {{ t('model.loadFailed') }} · {{ t('common.retry') }}
   </t-button>
-  <t-button v-else theme="primary" variant="text" size="small" @click="edit">
+  <t-button v-else theme="primary" variant="text" size="small" :disabled="!canEdit" @click="edit">
     <span class="current" :title="label">{{ t('support.agentModel') }} · {{ label }}</span> <t-icon name="edit" />
   </t-button>
   <t-dialog v-if="visible" :visible="true" width="min(500px, 94vw)" :header="t('support.agentModel') + ' · ' + agentId"
@@ -11,23 +11,28 @@
     :cancel-btn="t('common.cancel')" :close-on-overlay-click="false"
     @confirm="save" @close="!saving && (visible = false)">
     <p>{{ t('support.modelHint') }}</p>
-    <t-select v-model="selected" filterable :options="options" :disabled="saving"
+    <t-select v-model="selected" filterable :options="options" :disabled="!canEdit"
       :placeholder="t('model.selectModelPlaceholder')" :aria-label="t('support.agentModel')" />
     <p v-if="!options.length" class="warning">{{ t('support.noModels') }}</p>
     <div class="links">
-      <t-button theme="primary" variant="text" size="small" :disabled="saving" @click="manage()">
+      <t-button theme="primary" variant="text" size="small" :disabled="!canEdit" @click="manage()">
         {{ t('settings.modelManagement') }}
       </t-button>
-      <t-button theme="primary" variant="text" size="small" :disabled="saving" @click="manage('tencent')">
+      <t-button theme="primary" variant="text" size="small" :disabled="!canEdit" @click="manage('tencent')">
         {{ t('support.addTokenPlan') }}
       </t-button>
-      <t-button theme="primary" variant="text" size="small" :disabled="saving" @click="manage('aliyun')">
+      <t-button theme="primary" variant="text" size="small" :disabled="!canEdit" @click="manage('aliyun')">
         {{ t('support.addAliyunTokenPlan', { model: modelPresets.aliyun.model_name }) }}
       </t-button>
-      <t-button theme="primary" variant="text" size="small" :disabled="saving" @click="manage('deepseek')">
+      <t-button theme="primary" variant="text" size="small" :disabled="!canEdit" @click="manage('deepseek')">
         {{ t('support.addDeepSeekFlash') }}
       </t-button>
     </div>
+    <div class="image-setting">
+      <span>{{ t('support.directImages') }}</span>
+      <t-switch v-model="directImages" :disabled="!canEdit" :aria-label="t('support.directImages')" />
+    </div>
+    <p class="image-hint">{{ t('support.directImagesHint') }}</p>
     <t-alert v-if="error" theme="error" :message="error" />
   </t-dialog>
 </template>
@@ -36,7 +41,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
-import { getAgentById, updateAgentModel } from '@/api/agent'
+import { getAgentById, updateAgentModel, type SupportModelUpdate } from '@/api/agent'
 import { listModels, type ModelConfig } from '@/api/model'
 import { useAssistantStore } from '@/stores/assistant'
 import { useAuthStore } from '@/stores/auth'
@@ -57,8 +62,11 @@ const modelPresets = {
   deepseek: { provider: 'deepseek', model_name: 'deepseek-flash', base_url: 'https://api.deepseek.com', supports_vision: true },
 }
 const models = ref<ModelConfig[]>([])
+const tenantId = ref<number>()
 const current = ref('')
 const selected = ref('')
+const currentDirectImages = ref(false)
+const directImages = ref(false)
 const loading = ref(true)
 const loadFailed = ref(false)
 const visible = ref(false)
@@ -86,19 +94,31 @@ const label = computed(() => {
   const model = models.value.find(m => m.id === current.value)
   return model && compatible(model) ? modelName(model) : t('support.unavailableModel', { name: model ? modelName(model) : current.value })
 })
-const canSave = computed(() => !saving.value && selected.value !== current.value && options.value.some(o => o.value === selected.value))
+const canEdit = computed(() => !loading.value && !saving.value && !loadFailed.value &&
+  auth.hasRole('admin') && tenantId.value === auth.effectiveTenantId)
+const changes = computed<SupportModelUpdate>(() => {
+  const patch: SupportModelUpdate = {}
+  if (selected.value && selected.value !== current.value) patch.model_id = selected.value
+  if (directImages.value !== currentDirectImages.value) patch.support_direct_images = directImages.value
+  return patch
+})
+const canSave = computed(() => canEdit.value && Object.keys(changes.value).length > 0 &&
+  (!changes.value.model_id || options.value.some(o => o.value === changes.value.model_id)))
 
 async function load() {
   loading.value = true
   loadFailed.value = false
   try {
     const [agent, rows] = await Promise.all([getAgentById(props.agentId), listModels('KnowledgeQA')])
-    if (agent.data.tenant_id !== auth.effectiveTenantId || agent.data.is_builtin) {
+    if (!agent.data.tenant_id || agent.data.tenant_id !== auth.effectiveTenantId || agent.data.is_builtin) {
       loadFailed.value = true
       return
     }
-    models.value = rows
+    models.value = [...rows]
+    tenantId.value = agent.data.tenant_id
     current.value = agent.data.config.model_id || ''
+    currentDirectImages.value = agent.data.config.support_direct_images === true
+    resetDraft()
   } catch {
     loadFailed.value = true
   } finally {
@@ -107,8 +127,14 @@ async function load() {
 }
 onMounted(load)
 
-function edit() {
+function resetDraft() {
   selected.value = options.value.some(o => o.value === current.value) ? current.value : ''
+  directImages.value = currentDirectImages.value
+}
+
+function edit() {
+  if (!canEdit.value) return
+  resetDraft()
   error.value = ''
   visible.value = true
 }
@@ -134,12 +160,19 @@ async function save() {
   saving.value = true
   error.value = ''
   try {
-    const response = await updateAgentModel(props.agentId, selected.value)
-    current.value = response.data.config.model_id || ''
+    const patch = changes.value
+    const { data } = await updateAgentModel(props.agentId, patch)
+    current.value = data.config.model_id || ''
+    currentDirectImages.value = data.config.support_direct_images === true
+    if ((patch.model_id && current.value !== patch.model_id) ||
+        (patch.support_direct_images !== undefined && currentDirectImages.value !== patch.support_direct_images)) {
+      throw new Error(t('common.saveFailed'))
+    }
     visible.value = false
     emitAssistantDataChange({ area: 'agent', operation: 'agent.update', ids: { agent_id: [props.agentId] } })
     MessagePlugin.success(t('common.saveSuccess'))
   } catch (e) {
+    resetDraft()
     error.value = (e as Error)?.message || t('common.saveFailed')
   } finally {
     saving.value = false
@@ -152,4 +185,6 @@ p { margin: 0 0 12px; }
 .current { max-width: min(360px, 67vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .warning { color: var(--td-warning-color-active); margin-top: 10px; }
 .links { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px -6px 0; }
+.image-setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--td-component-stroke); padding-top: 16px; margin: 16px 0 6px; }
+.image-hint { font-size: 13px; color: var(--td-text-color-secondary); }
 </style>

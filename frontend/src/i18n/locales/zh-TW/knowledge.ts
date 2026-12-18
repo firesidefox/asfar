@@ -1,5 +1,7 @@
 export default {
   support: {
+    directImages: '直接傳送圖片給模型',
+    directImagesHint: '開啟後，通過安全檢查的圖片會傳送給模型，需使用支援視覺的模型。關閉後，僅傳送本機 OCR 辨識的文字。若無法辨識，機器人會請提問者補充文字。',
     agentModel: '售後模型',
     serviceDefault: '使用服務預設模型',
     unavailableModel: '{name}（無法使用）',

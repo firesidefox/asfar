@@ -48,6 +48,14 @@ type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)
 }
 
+// RuntimeBinding keeps image delivery policy and model selection on the
+// same agent revision. Never send pixel data as a fallback for failed OCR.
+type RuntimeBinding struct {
+	Runtime      Runtime
+	Revision     string
+	DirectImages bool
+}
+
 type Config struct {
 	// A pilot can be restricted to explicitly enabled groups. Otherwise
 	// a group without configuration has no default product or verified roster.
@@ -61,7 +69,7 @@ type Config struct {
 	Runtime              Runtime
 	// ResolveRuntime reads the agent's current model for live publications.
 	// Include its revision in the same snapshot checked before delivery.
-	ResolveRuntime func(context.Context) (Runtime, string, error)
+	ResolveRuntime func(context.Context) (RuntimeBinding, error)
 	Knowledge      *retrieval.Engine
 	Handbook       *Handbook
 	// ComposeGuidance permits a scoped reply based on published excerpts.
@@ -92,16 +100,20 @@ type Config struct {
 	// Optional trusted extraction of explicit product/version labels from
 	// approved images. No visual similarity inference is accepted here.
 	ImageText func(context.Context, []byte) (string, error)
-	Timeout   time.Duration
-	Clock     func() time.Time
+	// ImageOCR selects text-only input for a runtime. Its untrusted hints
+	// cannot establish product releases or authorize any tool action.
+	ImageOCR func(context.Context, []byte) (string, error)
+	Timeout  time.Duration
+	Clock    func() time.Time
 }
 
 type Service struct {
-	cfg           Config
-	instance      string
-	publicationID string
-	publications  *publication.Cache
-	active        sync.Map
+	cfg             Config
+	instance        string
+	publicationID   string
+	publications    *publication.Cache
+	coldPublication chan struct{}
+	active          sync.Map
 }
 
 func New(c Config) (*Service, error) {
@@ -172,7 +184,12 @@ func New(c Config) (*Service, error) {
 	if c.Timeout <= 0 {
 		c.Timeout = 2 * time.Minute
 	}
-	return &Service{cfg: c, instance: uuid.NewString(), publications: &publication.Cache{}}, nil
+	s := &Service{cfg: c, instance: uuid.NewString(), publications: &publication.Cache{}}
+	if c.ProductDB != nil && c.ProductDB.Dialector.Name() == "sqlite" {
+		s.coldPublication = make(chan struct{}, 1)
+		s.coldPublication <- struct{}{}
+	}
+	return s, nil
 }
 
 type session struct {
@@ -222,15 +239,16 @@ type input struct {
 	Expiry  int64
 }
 type output struct {
-	proofs    map[string]fact
-	Events    []duty.Event
-	Decisions []json.RawMessage `json:"-"`
-	Joint     bool
-	Body      string
-	Composed  bool
-	Next      *conversation
-	Snapshot  string
-	Images    []PublishedImage
+	proofs         map[string]fact
+	handoffSummary string
+	Events         []duty.Event
+	Decisions      []json.RawMessage `json:"-"`
+	Joint          bool
+	Body           string
+	Composed       bool
+	Next           *conversation
+	Snapshot       string
+	Images         []PublishedImage
 }
 
 func (s *Service) seal(value any) (string, error) {
@@ -275,25 +293,67 @@ func lock(tx *gorm.DB) *gorm.DB {
 
 func (s *Service) now() int64 { return s.cfg.Clock().UnixMilli() }
 
+// WarmPublications primes only the SQLite engine. Never resolve a model or
+// retain a product snapshot on behalf of a future question.
+func (s *Service) WarmPublications(ctx context.Context) error {
+	if s.coldPublication == nil {
+		return nil
+	}
+	_, err := s.loadPublications(ctx)
+	return err
+}
+
+func (s *Service) loadPublications(ctx context.Context) (publication.Snapshot, error) {
+	load := func() (publication.Snapshot, error) {
+		return s.publications.Load(ctx, s.cfg.ProductDB, s.cfg.Binding.TenantID, s.cfg.TrialGroup)
+	}
+	gate := s.coldPublication
+	if gate == nil {
+		return load()
+	}
+	// A queued delivery may also need the cold engine. Serialize only the
+	// first build. Every caller still checks the current publication inputs.
+	select {
+	case <-ctx.Done():
+		return publication.Snapshot{}, ctx.Err()
+	case _, cold := <-gate:
+		if !cold {
+			return load()
+		}
+	}
+	bundle, err := load()
+	if err != nil {
+		gate <- struct{}{}
+	} else {
+		close(gate)
+	}
+	return bundle, err
+}
+
 func (s *Service) executionView(ctx context.Context) (*Service, error) {
 	if s.cfg.ProductDB == nil {
 		return s, nil
 	}
-	bundle, err := s.publications.Load(ctx, s.cfg.ProductDB, s.cfg.Binding.TenantID, s.cfg.TrialGroup)
+	bundle, err := s.loadPublications(ctx)
 	if err != nil {
 		return nil, err
 	}
 	c := s.cfg
 	if c.ResolveRuntime != nil {
-		rt, revision, err := c.ResolveRuntime(ctx)
+		binding, err := c.ResolveRuntime(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if rt == nil || revision == "" {
+		if binding.Runtime == nil || binding.Revision == "" {
 			return nil, ErrRuntime
 		}
-		c.Runtime = rt
-		c.Snapshot += "/" + revision
+		c.Runtime = binding.Runtime
+		c.Snapshot += fmt.Sprintf("/%s/direct_images=%t", binding.Revision, binding.DirectImages)
+		if binding.DirectImages {
+			c.ImageOCR = nil
+		} else if c.ImageOCR == nil {
+			c.Image = nil
+		}
 	}
 	c.Products, c.Knowledge = bundle.Products, bundle.Engine
 	c.Snapshot += "/" + bundle.ID

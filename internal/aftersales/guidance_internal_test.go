@@ -1,6 +1,7 @@
 package aftersales
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
@@ -71,6 +72,18 @@ func TestProbeGuidanceSeparatesCautionsAndChecksFromClaims(t *testing.T) {
 		"A": {item: retrieval.Evidence{Title: "网络", Excerpt: "核对出接口和源地址。"}},
 	}}
 	for _, tc := range []struct{ text, reason string }{
+		{"主备结果不同只说明两台本机的出网路径不一致。", "probe_inference"},
+		{"两台探测一通一断，表明两台路由不同。", "probe_inference"},
+		{"仅主机没有收到响应，证明回程异常。", "probe_inference"},
+		{"两端的探测结果不同，不能据此说明两台出网路径不一致。", ""},
+		{"本机探测与用户经网关访问的路径可能不同。", ""},
+		{"主备结果不同，说明出网路径可能存在差异。", ""},
+		{"若核实两端出口不同，请分别查看对应接口。", ""},
+		{"网络页面不会自动同步，须在从节点单独修改。", "probe_change"},
+		{"需要在备机上手动修改配置后再测。", "probe_change"},
+		{"暂时不要在从节点单独修改配置。", ""},
+		{"无需在从节点单独修改。但要在备机上手动修改配置。", "probe_change"},
+		{"查看从节点的修改记录。", ""},
 		{"请先不要切换主备、修改路由或重启设备。", ""},
 		{"不要先切换主备。核对实际业务是否可用。", ""},
 		{"查看高可用状态，确认用户能否正常访问。", ""},
@@ -86,5 +99,32 @@ func TestProbeGuidanceSeparatesCautionsAndChecksFromClaims(t *testing.T) {
 			Kind: "guidance", Text: "**核对出接口和源地址。** " + tc.text, EvidenceIDs: []string{"A"},
 		})
 		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
+func TestPairedProbesRequestMissingObservations(t *testing.T) {
+	const pair = "主机探测后端不通，备机能通。"
+	const pairedEvidence = "主备在同一时段检测同一后端 IP，已提供两端完整结果。"
+	for _, tc := range []struct {
+		question, body string
+		want, avoid    []string
+	}{
+		{pair, "用户经网关访问和本机探测可能走不同路径。", []string{"实际访问", "同一时段", "完整结果", "报错"}, []string{"补丁号"}},
+		{pair + "用户访问正常。", "请两台在同一时段测试。", []string{"完整结果"}, []string{"实际访问", "同一时段"}},
+		{pair + "业务访问失败。", "请回传两端完整输出。", []string{"同一时段"}, []string{"实际访问", "完整结果"}},
+		{pair + pairedEvidence, "请确认用户通过 VPN 访问是否受影响。", nil, []string{"实际访问", "同一时段", "完整结果"}},
+		{pair + pairedEvidence, "本机探测不能证明用户访问正常。", []string{"实际访问"}, []string{"同一时段", "完整结果"}},
+		{pair + pairedEvidence, "不能据此判断用户实际访问是否正常。", []string{"实际访问"}, nil},
+		{"两台检测业务地址时有一台 ping 不通。", "请检查双方出口。", []string{"实际访问"}, nil},
+		{"后端探测失败", "请核对源地址。", nil, []string{"同一时段", "完整结果"}},
+	} {
+		answer := applicationEndpoint.afterChange(tc.question, tc.body)
+		extra := strings.TrimPrefix(answer, tc.body)
+		for _, v := range tc.want {
+			require.Contains(t, extra, v, tc.question)
+		}
+		for _, v := range tc.avoid {
+			require.NotContains(t, extra, v, tc.question)
+		}
 	}
 }

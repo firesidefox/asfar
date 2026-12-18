@@ -34,14 +34,14 @@ func (o options) connect(receive receiver) stream {
 	return dingtalk.NewSupportLongConnClient(o.bot, o.secret, o.corp, receive)
 }
 
-func (o options) runtime(ctx context.Context, db *gorm.DB) (aftersales.Runtime, string, error) {
-	model, err := o.agentModel(ctx, db)
+func (o options) runtime(ctx context.Context, db *gorm.DB) (aftersales.RuntimeBinding, error) {
+	model, direct, err := o.agentModel(ctx, db)
 	if err != nil {
-		return nil, "", err
+		return aftersales.RuntimeBinding{}, err
 	}
 	node, err := exec.LookPath("node")
 	if err != nil {
-		return nil, "", codex.ErrConfiguration
+		return aftersales.RuntimeBinding{}, codex.ErrConfiguration
 	}
 	model.NodePath, model.SDKPath = node, o.sdk
 	// A model switch or key rotation must not resume another provider's thread.
@@ -49,19 +49,19 @@ func (o options) runtime(ctx context.Context, db *gorm.DB) (aftersales.Runtime, 
 	model.HomeDir = filepath.Join(o.home, o.channel, fmt.Sprintf("%x", scope[:16]))
 	rt, err := codex.New(model)
 	if err != nil {
-		return nil, "", err
+		return aftersales.RuntimeBinding{}, err
 	}
 	sdk, err := os.ReadFile(o.sdk)
 	if err != nil {
-		return nil, "", codex.ErrSDK
+		return aftersales.RuntimeBinding{}, codex.ErrSDK
 	}
-	id := fmt.Sprintf("%x/%x/images=%t/configured=%t", scope, sha256.Sum256(sdk), o.images, o.configuredGroupsOnly)
-	return rt, id, nil
+	id := fmt.Sprintf("%x/%x/images=%t/configured=%t/bridge=%s", scope, sha256.Sum256(sdk), o.images, o.configuredGroupsOnly, codex.BridgeRevision())
+	return aftersales.RuntimeBinding{Runtime: rt, Revision: id, DirectImages: direct}, nil
 }
 
 func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, connect func(receiver) stream, post func(context.Context, dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error)) error {
-	resolve := func(ctx context.Context) (aftersales.Runtime, string, error) { return o.runtime(ctx, db) }
-	if _, _, err := resolve(ctx); err != nil {
+	resolve := func(ctx context.Context) (aftersales.RuntimeBinding, error) { return o.runtime(ctx, db) }
+	if _, err := resolve(ctx); err != nil {
 		return err
 	}
 
@@ -136,7 +136,7 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 	if err := conn.Start(run); err != nil {
 		return errors.New("钉钉 Stream 连接失败")
 	}
-	log.Print("售后频道已连接，开始处理持久化队列")
+	log.Printf("售后频道已连接，开始处理持久化队列 bridge_sha256=%s", codex.BridgeRevision())
 	var workers sync.WaitGroup
 	// Stop taking jobs at shutdown. Give an in-flight webhook time to record
 	// the actual result. The sender never retries on a transport error.
@@ -149,8 +149,31 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 		stop()
 	}()
 	send := o.sender(post)
+	// Warm once after Stream is receiving, before either worker claims a
+	// question. Delivery and the channel check below stay independent.
+	warm := sync.OnceFunc(func() {
+		if db.Dialector.Name() != "sqlite" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(run, 90*time.Second)
+		defer cancel()
+		start := time.Now()
+		outcome := "ready"
+		if err := svc.WarmPublications(ctx); err != nil {
+			outcome = "failed"
+			if ctx.Err() == context.DeadlineExceeded {
+				outcome = "timeout"
+			} else if run.Err() != nil {
+				outcome = "cancelled"
+			}
+		}
+		log.Printf("support_publication_warmup outcome=%s elapsed_ms=%d", outcome, time.Since(start).Milliseconds())
+	})
 	for range 2 {
-		workers.Go(func() { drain(run, work, svc.Process) })
+		workers.Go(func() {
+			warm()
+			drain(run, work, svc.Process)
+		})
 	}
 	workers.Go(func() {
 		drain(run, work, func(ctx context.Context) (bool, error) { return svc.Deliver(ctx, send) })

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
@@ -23,7 +24,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	next := conversation{CaseID: uuid.NewString(), Original: m.Text, Snapshot: s.cfg.Snapshot, Revision: t.BindingRevision, Instance: s.instance}
 	p := modelInput{Message: m.Text, MessageRef: t.ID, Site: catalog.Observe(s.cfg.Products, m.Text, t.ID, m.CreatedAt)}
 	defaults := s.cfg.Groups[t.ChatID]
-	renew := false
+	renew, linked := false, false
 	if s.cfg.CorpID != "" {
 		g, err := s.group(s.cfg.DB.WithContext(ctx), t.ChatID)
 		if err != nil {
@@ -34,7 +35,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			text := strings.TrimSpace(m.Text)
 			renew = renewRequest.MatchString(text)
 			query := statusQuery.FindStringSubmatch(text)
-			if query != nil || renew || text == prior.Original {
+			related := prior.handoffRequest(m)
+			linked = related && prior.LastGuidance != "" && prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == t.Seq-1
+			if query != nil || renew || text == prior.Original || related {
 				regs, err := registrations(s.cfg.DB.WithContext(ctx), t, prior.CaseID)
 				if err != nil {
 					return output{}, err
@@ -46,7 +49,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 						}
 					}
 				}
-				if query != nil || len(regs) > 0 && text == prior.Original && !renew {
+				if query != nil || len(regs) > 0 && (text == prior.Original || related) && !renew {
 					return output{Body: progress(regs), Snapshot: s.cfg.Snapshot}, nil
 				}
 				if renew && len(regs) > 0 && prior.Snapshot == s.cfg.Snapshot {
@@ -90,6 +93,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		// Only the immediately preceding accepted guidance can take feedback.
 		if prior.Question != nil || prior.AcceptedSeq == t.Seq-1 {
 			p.Previous = p.match(m, prior)
+			if linked {
+				p.Previous = &previousCase{Original: prior.Original, Facts: prior.Facts}
+				// The optional product prefix is not another device.
+				p.Site = nil
+			}
 			if s.cfg.ComposeGuidance && prior.Question == nil && prior.LastComposed {
 				if p.Previous == nil {
 					p.Previous = p.continueGuidance(m, prior)
@@ -104,11 +112,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if s.cfg.Runtime == nil {
 		return output{}, ErrRuntime
 	}
-	if p.Previous != nil && prior.Question != nil && len(m.Images) == 0 {
+	if p.Previous != nil && len(m.Images) == 0 && (prior.Question != nil || s.cfg.ImageOCR != nil) {
 		// Keep replay's SDK resume contract. Free-form guidance must not
 		// inherit the other devices' screenshots from the original thread.
 		choice := p.Previous.Selected
-		if prior.Instance == s.instance && (!s.cfg.ComposeGuidance || choice == nil || choice.ImageNo == 0) {
+		if prior.Question != nil && prior.Instance == s.instance && s.cfg.ImageOCR == nil && (!s.cfg.ComposeGuidance || choice == nil || choice.ImageNo == 0) {
 			request.ThreadID = prior.ThreadID
 		}
 		for _, pic := range prior.Pictures {
@@ -116,6 +124,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				continue
 			}
 			if pic.Expires <= s.now() {
+				if prior.Question == nil {
+					continue
+				}
 				return output{Body: "原图已失效，请补发对应设备的脱敏截图。", Snapshot: s.cfg.Snapshot}, nil
 			}
 			next.Pictures = append(next.Pictures, pic)
@@ -184,7 +195,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			// A missing or unidentified screenshot can continue the question,
 			// but cannot confirm the previous device or its version.
 			base = nil
-		} else if selected := p.Previous.Selected; selected != nil && selected.ImageNo > 0 {
+		} else if selected := p.Previous.Selected; selected != nil && selected.ImageNo > 0 && s.cfg.ImageOCR == nil {
 			base = nil
 			for _, o := range prior.Site {
 				if o.ObjectRef == selected.ObjectRef {
@@ -198,6 +209,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	p.Site = next.Site
 	tools := turnTools{caseID: next.CaseID, renew: renew, imageText: imageText, site: next.Site, answers: next.Facts, previousUsage: p.PreviousUsage, facts: make(map[string]fact), service: s, turn: t, question: next.Original, evidence: make(map[string]citation)}
 	tools.message = m.Text
+	if linked && p.Previous != nil {
+		tools.handoffSummary = prior.followupSummary(m.Text)
+	}
 	// Only prefetch for a single, unambiguous product in its own service group.
 	if h := s.cfg.Handbook; h != nil && len(p.Products) == 1 && p.Products[0].ID == h.ProductID && slices.Contains(p.Defaults, h.ProductID) {
 		// Never bring a previous thread's H identifiers into a new retrieval.
@@ -237,11 +251,16 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		return output{}, err
 	}
 	request.Prompt = string(prompt)
-	cleanup, err := stageImages(next.Pictures, &request)
-	if err != nil {
-		return output{}, err
+	if s.cfg.ImageOCR == nil {
+		cleanup, err := stageImages(next.Pictures, &request)
+		if err != nil {
+			return output{}, err
+		}
+		defer cleanup()
+		if len(request.Images) > 0 {
+			s.observe(t, time.Time{}, Diagnostic{Stage: "image_input", Outcome: "direct", ImageCount: len(request.Images)})
+		}
 	}
-	defer cleanup()
 	if err := s.current(ctx, t); err != nil {
 		return output{}, err
 	}
@@ -249,8 +268,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if err != nil {
 		return output{}, err
 	}
+	start := time.Now()
 	res, err := s.cfg.Runtime.Run(ctx, request)
 	closeTools() // A correction must not reopen retrieval or register another matter.
+	if s.cfg.ProductDB != nil {
+		s.observePhase(t, "runtime", start, err)
+	}
 	if request.Handbook && ctx.Err() == nil && tools.needsManualRepair(&p, res, err) {
 		if e := s.current(ctx, t); e != nil {
 			return output{}, e
@@ -269,12 +292,19 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if err := res.Validate(); err != nil {
 		return output{}, err
 	}
-	if len(res.Escalations) > 0 && s.cfg.CorpID == "" || len(res.Images) > 4 {
-		return output{}, ErrUnverified
+	if len(res.Escalations) > 0 && s.cfg.CorpID == "" {
+		return tools.rejectOutput("escalation_unavailable", ErrUnverified)
+	}
+	if len(res.Images) > 4 {
+		return tools.rejectOutput("image_limit", ErrUnverified)
 	}
 	var lines []string
 	if len(p.Missing) > 0 {
-		lines = append(lines, missingNotice(p.Missing))
+		if s.cfg.Image == nil {
+			lines = append(lines, "当前未启用截图读取，请用文字补充截图中的报错和关键字段。")
+		} else {
+			lines = append(lines, missingNotice(p.Missing))
+		}
 	}
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
@@ -296,7 +326,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if item.Kind == "fact" || item.Kind == "" {
 			line, err := tools.renderFact(item)
 			if err != nil {
-				return output{}, err
+				if _, ok := tools.facts[item.VerificationRef]; !ok {
+					return tools.rejectOutput("unknown_fact", err)
+				}
+				return tools.rejectOutput("fact_mismatch", err)
 			}
 			lines = append(lines, line)
 			f := tools.facts[item.VerificationRef]
@@ -318,7 +351,14 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				}
 				line, err := tools.manualAnswer(item)
 				if err != nil {
-					return output{}, err
+					switch err {
+					case errManualRelease:
+						return tools.rejectOutput("manual_release", err)
+					case errRestrictedManual:
+						return tools.rejectOutput("manual_restricted", err)
+					default:
+						return tools.rejectOutput("manual_citation", err)
+					}
 				}
 				if !awaitingScope {
 					lines = append(lines, line)
@@ -347,8 +387,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 					continue
 				}
 				c, ok := tools.evidence[id]
-				if !ok || c.item.Excerpt == "" {
-					return output{}, ErrUnverified
+				if !ok {
+					return tools.rejectOutput(tools.missingEvidenceReason(id), ErrUnverified)
+				}
+				if c.item.Excerpt == "" {
+					return tools.rejectOutput("empty_evidence", ErrUnverified)
 				}
 				if awaitingScope {
 					continue
@@ -375,14 +418,26 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 			continue
 		}
-		if item.Kind != "clarify" || next.Question != nil || !validOptions(item.Options, next.Pictures) || s.sanitizeMessage(item.Question) != item.Question {
-			return output{}, ErrUnverified
+		if item.Kind != "clarify" {
+			return tools.rejectOutput("unsupported_item", ErrUnverified)
+		}
+		if next.Question != nil {
+			return tools.rejectOutput("duplicate_clarification", ErrUnverified)
+		}
+		if !validOptions(item.Options, next.Pictures) {
+			return tools.rejectOutput("clarification_options", ErrUnverified)
+		}
+		if s.sanitizeMessage(item.Question) != item.Question {
+			return tools.rejectOutput("clarification_restricted", ErrUnverified)
 		}
 		// Only this service may emit the citation and source-location markers
 		// recognized by the group renderer. A model-authored clarification
 		// cannot grant itself a verified heading.
 		if strings.ContainsAny(item.Question, "〔〕") || strings.Contains(item.Question, " · 提交 ") {
-			return output{}, ErrUnverified
+			return tools.rejectOutput("clarification_citation", ErrUnverified)
+		}
+		if reason := tools.probe.rejection(inlineText(item.Question)); reason != "" {
+			return tools.rejectOutput(reason, ErrUnverified)
 		}
 		if checkClaims && claimText.MatchString(requestPrefix.ReplaceAllString(item.Question, "")) {
 			// An asserted result embedded in a follow-up is still a claim.
@@ -408,13 +463,14 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		next.PendingVersion = &q.slot
 		next.Question = &codex.AnswerItem{Kind: "clarify", Field: "version", Question: q.text}
 	}
-	if next.Question == nil {
+	if next.Question == nil && s.cfg.ImageOCR == nil {
 		next.Pictures = nil
 	}
 	if len(p.Missing) == 0 && !tools.called && !suppressed && next.Question != nil {
 		next.ThreadID = res.ThreadID
 	}
 	out := output{Body: strings.Join(lines, "\n\n"), Next: &next, Snapshot: s.cfg.Snapshot, Decisions: res.Escalations, proofs: maps.Clone(tools.facts), Joint: len(reported) > 0}
+	out.handoffSummary = tools.handoffSummary
 	// Consider a draft only after every ID has passed the normal publication
 	// checks. Keep only individually reviewed excerpts as a fallback.
 	if request.ComposeGuidance && len(res.AnswerItems) > 0 && len(res.Escalations) == 0 && len(res.Images) == 0 &&
@@ -434,7 +490,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 	}
 	if s.cfg.CorpID != "" && unsupportedNotice.MatchString(out.Body) {
-		return output{}, ErrUnverified
+		return tools.rejectOutput("unsupported_notice", ErrUnverified)
 	}
 	if next.Question == nil && len(p.Missing) == 0 && len(res.Images) == 0 && len(used) > 0 && !located && !ticketStatus && !suppressed && len(tools.facts) == 0 && (!withheld || out.Composed) {
 		next.LastGuidance = out.Body
@@ -447,7 +503,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		im, ok := tools.approvedImage(id, used)
 		if !ok {
-			return output{}, ErrUnverified
+			return tools.rejectOutput("unapproved_image", ErrUnverified)
 		}
 		out.Images = append(out.Images, im)
 	}

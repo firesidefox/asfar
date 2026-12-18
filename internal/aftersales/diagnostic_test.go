@@ -64,6 +64,100 @@ func TestSDKFailureDiagnostic(t *testing.T) {
 	require.Equal(t, "sdk_turn_failed", outcome)
 }
 
+func verificationLog(c *a.Config) func() []string {
+	var reasons []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "verification" {
+			reasons = append(reasons, d.Outcome)
+		}
+	}
+	return func() []string { return reasons }
+}
+
+func TestVerificationDiagnosticsDoNotExposeRejectedValues(t *testing.T) {
+	c := setup(t)
+	var result codex.Result
+	c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) { return result, nil })
+	var events []a.Diagnostic
+	c.Observe = func(d a.Diagnostic) { events = append(events, d) }
+	s := open(t, c)
+	const secret = "private-value"
+	const unknown = "fd95cc51-20de-44fa-b198-c39321ce09ea"
+	fact := ask("purpose", secret)
+	fact.AnswerItems[0] = codex.AnswerItem{Kind: "fact", VerificationRef: secret, Outcome: "verified", Result: secret}
+	duplicate := ask("version", secret)
+	duplicate.AnswerItems = append(duplicate.AnswerItems, duplicate.AnswerItems[0])
+	options := ask("version", secret)
+	options.AnswerItems[0].Options = []codex.Option{{Label: secret}, {Label: secret}}
+	image := ask("purpose", secret)
+	image.Images = []string{secret}
+	tooMany := image
+	tooMany.Images = []string{"a", "b", "c", "d", secret}
+	for _, tc := range []struct {
+		reason string
+		answer codex.Result
+	}{
+		{"unknown_evidence", guide(unknown)},
+		{"evidence_format", guide("〔" + secret + "〕")},
+		{"unknown_fact", fact},
+		{"clarification_citation", ask("version", "请确认〔"+secret+"〕")},
+		{"duplicate_clarification", duplicate},
+		{"clarification_options", options},
+		{"unapproved_image", image},
+		{"image_limit", tooMany},
+	} {
+		result, events = tc.answer, nil
+		receive(t, s, message(tc.reason, tc.reason, "用户输入"+secret, 100))
+		_, err := s.Process(t.Context())
+		require.ErrorIs(t, err, a.ErrUnverified, tc.reason)
+		require.Len(t, events, 2, tc.reason)
+		require.Equal(t, "verification", events[0].Stage)
+		require.Equal(t, tc.reason, events[0].Outcome)
+		require.NotEmpty(t, events[0].Turn)
+		require.Equal(t, events[0].Turn, events[1].Turn)
+		require.Equal(t, "execute", events[1].Stage)
+		require.Equal(t, "unverified_output", events[1].Outcome)
+		raw, err := json.Marshal(events)
+		require.NoError(t, err)
+		for _, value := range []string{secret, unknown, "用户输入", "任意生成"} {
+			require.NotContains(t, string(raw), value)
+		}
+		require.Equal(t, "本轮未能完成排查，请稍后重试。", deliver(t, s, "sent").Text)
+	}
+}
+
+func diagnosticDocument(t *testing.T) *retrieval.Engine {
+	t.Helper()
+	all := retrieval.Scope{All: true}
+	engine, err := retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "manual", Scope: all, Items: []retrieval.Item{{
+			ID: "chunk", DocumentID: "private-doc", GitPath: "docs/check.md", Title: "诊断日志",
+			Content: "请核对诊断日志。", Original: "请核对诊断日志。", Scope: all, Approved: true, Revision: "1",
+		}}}}}})
+	require.NoError(t, err)
+	return engine
+}
+
+func TestVerificationRejectsDocumentIDInsteadOfEvidence(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Knowledge = diagnosticDocument(t)
+	rejections := verificationLog(&c)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.False(t, in.Repair)
+		hit := lookup(t, in)
+		require.NotEmpty(t, hit.DocumentID)
+		require.NotEqual(t, hit.DocumentID, hit.ID)
+		return guide(hit.DocumentID), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("doc", "one", "后端检测超时，请核对诊断日志。", 100))
+	_, err := s.Process(t.Context())
+	require.ErrorIs(t, err, a.ErrUnverified)
+	require.Equal(t, []string{"document_as_evidence"}, rejections())
+	require.Equal(t, "本轮未能完成排查，请稍后重试。", deliver(t, s, "sent").Text)
+}
+
 func TestProbeCannotRecommendPatchEvenDuringRepair(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance = true
@@ -88,17 +182,46 @@ func TestProbeCannotRecommendPatchEvenDuringRepair(t *testing.T) {
 	require.False(t, d.Composed)
 }
 
+func TestProbeRepairRejectsUnprovenPathAndNodeChanges(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Knowledge = diagnosticDocument(t)
+	var stages []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "guidance" || d.Stage == "repair" {
+			stages = append(stages, d.Outcome)
+		}
+	}
+	var id string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if !in.Repair {
+			id = lookup(t, in).ID
+			r := guide(id)
+			r.AnswerItems[0].Text = "**请核对诊断日志。** 主备结果不同只说明两台本机的出网路径不一致。"
+			return r, nil
+		}
+		require.Nil(t, in.MCP)
+		require.Contains(t, in.Prompt, "路径")
+		r := guide(id)
+		r.AnswerItems[0].Text = "**请核对诊断日志。** 须在从节点单独修改。"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("probe", "one", "主备探测后端结果不同，诊断日志如何核对？", 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Equal(t, []string{"probe_inference", "probe_change", "fallback"}, stages)
+	require.False(t, d.Composed)
+	require.Contains(t, d.Text, "同一时段")
+	require.NotContains(t, d.Text, "路径不一致")
+	require.NotContains(t, d.Text, "单独修改")
+	require.NotContains(t, d.Text, "诊断日志")
+}
+
 func TestProbeFallbackCollectsOnlyRelevantEvidence(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance = true
-	all := retrieval.Scope{All: true}
-	var err error
-	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true,
-		Bindings: []retrieval.Binding{{KBID: "manual", Scope: all, Items: []retrieval.Item{{
-			ID: "chunk", DocumentID: "doc", GitPath: "docs/check.md", Title: "诊断日志",
-			Content: "请核对诊断日志。", Original: "请核对诊断日志。", Scope: all, Approved: true, Revision: "1",
-		}}}}}})
-	require.NoError(t, err)
+	c.Knowledge = diagnosticDocument(t)
 	var id string
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		if !in.Repair {

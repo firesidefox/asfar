@@ -134,3 +134,65 @@ func TestParseSupportMessageOriginalPictureOrderAndQuote(t *testing.T) {
 		require.NotContains(t, string(body), secret)
 	}
 }
+
+func TestSupportStreamWrappedRichTextKeepsCurrentPicturesAndVerifiedMentions(t *testing.T) {
+	var received []ingress.Message
+	client := NewSupportLongConnClient("app", "secret", "org", func(_ context.Context, m ingress.Message) error {
+		received = append(received, m)
+		return nil
+	})
+	handle, err := client.streamClient.GetHandler(utils.SubscriptionTypeKCallback, payload.BotMessageCallbackTopic)
+	require.NoError(t, err)
+	const fields = `"msgtype":"richText","robotCode":"app","atUsers":[{"userId":"bot"}],
+		"richText":{"content":[
+			{"msgType":"at","content":"其他人"},{"msgType":"text","content":"第一台"},
+			{"msgType":"picture"},{"msgType":"text","content":"第二台"},
+			{"msgType":"picture","pictureDownloadCode":"preview","downloadCode":"full"}]},
+		"content":{"richText":[{"text":"重复的旧正文"}],"isReplyMsg":true,
+			"repliedMsg":{"msgId":"old","senderId":"other","msgType":"richText","content":{"richText":{"content":[
+				{"msgType":"text","content":"/clear"},{"type":"picture","downloadCode":"quoted"}]}}}}`
+	frame := &payload.DataFrame{Data: string(supportRaw(fields))}
+	ack, err := handle(t.Context(), frame)
+	require.NoError(t, err)
+	require.Equal(t, payload.DataFrameResponseStatusCodeKOK, ack.Code)
+	require.Len(t, received, 1)
+	m := received[0]
+	require.Equal(t, "第一台\n第二台", m.Text)
+	require.Equal(t, []ingress.Image{{Number: 1}, {Number: 2, Code: "full"}}, m.Images)
+	require.True(t, m.Mentioned)
+	require.True(t, m.Quoted)
+	require.False(t, m.ReplyToBot)
+	require.Equal(t, "/clear", m.QuotedText)
+	require.Equal(t, []ingress.Image{{Number: 1, Code: "quoted"}}, m.QuotedImages)
+	require.Empty(t, m.Command)
+
+	// A visible @ token cannot authorize another user's callback.
+	frame.Data = string(supportRaw(strings.Replace(fields, `"userId":"bot"`, `"userId":"other"`, 1)))
+	_, err = handle(t.Context(), frame)
+	require.NoError(t, err)
+	frame.Data = string(supportRaw(strings.Replace(fields, `"robotCode":"app"`, `"robotCode":"other"`, 1)))
+	_, err = handle(t.Context(), frame)
+	require.ErrorIs(t, err, ErrSupportMessage)
+	frame.Data = strings.Replace(string(supportRaw(fields)), `"senderCorpId":"org"`, `"senderCorpId":"other"`, 1)
+	_, err = handle(t.Context(), frame)
+	require.ErrorIs(t, err, ErrSupportIdentity)
+	require.Len(t, received, 1)
+}
+
+func TestSupportRichTextVariantsNeverExecuteCommands(t *testing.T) {
+	for _, fields := range []string{
+		`"richText":{"content":[{"msgType":"at","content":"其他人"},{"msgType":"text","content":"/clear"}]}`,
+		`"content":{"richText":{"content":[{"type":"text","text":"/clear"}]}}`,
+		`"richText":"/clear"`,
+		`"richText":{"content":"/clear"}`,
+		`"richText":{"content":{"text":"/clear"}}`,
+		`"text":{"content":"/clear","isReplyMsg":true,"repliedMsg":{"content":{"richText":"其他人的原文"}}}`,
+	} {
+		got, err := ParseSupportMessage(supportRaw(`"msgtype":"text","isInAtList":true,`+fields), "org")
+		require.NoError(t, err, fields)
+		require.Equal(t, "/clear", got.Text)
+		require.Empty(t, got.Command)
+	}
+	_, err := ParseSupportMessage(supportRaw(`"msgtype":"text","isInAtList":true,"text":{"content":"/clear"},"richText":{"content":false}`), "org")
+	require.ErrorIs(t, err, ErrSupportMessage)
+}

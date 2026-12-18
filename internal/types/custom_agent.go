@@ -249,6 +249,8 @@ type CustomAgentConfig struct {
 	// ===== Image Upload / Multimodal Settings =====
 	// Whether image upload is enabled for this agent (default: false)
 	ImageUploadEnabled bool `yaml:"image_upload_enabled" json:"image_upload_enabled"`
+	// Forward validated screenshots as image inputs on the after-sales channel.
+	SupportDirectImages bool `yaml:"support_direct_images" json:"support_direct_images"`
 	// VLM model ID for image analysis (optional, falls back to workspace-level VLM)
 	VLMModelID string `yaml:"vlm_model_id" json:"vlm_model_id"`
 	// Whether audio upload (ASR transcription) is enabled for this agent (default: false)

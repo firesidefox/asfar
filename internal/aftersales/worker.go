@@ -138,9 +138,13 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 	var out output
 	started := time.Now()
 	view, runErr := s.executionView(run)
+	if s.cfg.ProductDB != nil {
+		s.observePhase(t, "prepare", started, runErr)
+	}
 	if runErr == nil {
 		out, runErr = view.execute(run, t, in, prior)
 		if runErr == nil && !s.accepts(run, out.Snapshot) {
+			s.observe(t, time.Time{}, Diagnostic{Stage: "verification", Outcome: "snapshot_not_current"})
 			runErr = ErrUnverified
 		}
 	}
@@ -242,6 +246,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 	if failure == "" {
 		switch {
 		case runErr != nil:
+			// Only an invalid escalation decision introduces a new failure
+			// after execution. Observe it outside the database transaction.
+			s.observe(t, time.Time{}, Diagnostic{Stage: "verification", Outcome: "invalid_decision"})
 			failure = "unverified_output"
 		case out.Composed:
 			failure = "composed"

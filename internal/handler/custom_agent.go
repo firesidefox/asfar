@@ -102,6 +102,8 @@ type PatchAgentRequest struct {
 	SystemPrompt *string `json:"system_prompt" extensions:"x-agent,x-agent-max-bytes=32000"`
 	// Chat model the agent answers with
 	ModelID *string `json:"model_id" extensions:"x-agent"`
+	// Send screenshots to the after-sales model instead of using local OCR.
+	SupportDirectImages *bool `json:"support_direct_images"`
 	// Rerank model for knowledge retrieval; empty clears the selection
 	RerankModelID *string `json:"rerank_model_id" extensions:"x-agent"`
 	// Knowledge bases searched: all, selected (knowledge_bases) or none
@@ -146,6 +148,9 @@ func (p PatchAgentRequest) apply(agent *types.CustomAgent) UpdateAgentRequest {
 	}
 	if p.ModelID != nil {
 		cfg.ModelID = *p.ModelID
+	}
+	if p.SupportDirectImages != nil {
+		cfg.SupportDirectImages = *p.SupportDirectImages
 	}
 	if p.RerankModelID != nil {
 		cfg.RerankModelID = *p.RerankModelID

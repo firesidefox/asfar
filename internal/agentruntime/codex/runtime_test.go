@@ -2,6 +2,8 @@ package codex_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -13,6 +15,12 @@ import (
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestBridgeRevisionMatchesDeployedSource(t *testing.T) {
+	src, err := os.ReadFile("bridge.mjs")
+	require.NoError(t, err)
+	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(src)), codex.BridgeRevision())
+}
 
 func fixture(t *testing.T) codex.Config {
 	t.Helper()

@@ -85,19 +85,60 @@ var stepFeedback = regexp.MustCompile(`^(?:我)?(?:已(?:经)?)?(?:按(?:照)?|�
 var requestImage = regexp.MustCompile(`(?:发|提供|补|上传|贴).{0,16}(?:截图|截屏|图片|照片)`)
 var linkedImage = regexp.MustCompile(`^(?:(?:按(?:照)?(?:刚才|你|上面)?的?要求)?补(?:充|发)?|这是刚才的)(?:脱敏)?(?:报错|故障|现场|界面)?(?:截图|截屏|图片|照片|图)(?:如下)?[。.!！]?$`)
 
+// A short request may name the previous problem instead of repeating a
+// product. Match the entire message, including an explicit link or outcome.
+const transferRequest = `(?:麻烦|请)?(?:帮(?:我|忙)?)?(?:转(?:给)?研(?:发)?|联系研发|请研发介入)(?:处理|看看|看下|跟进|吧)?[。.!！]?$`
+
+var linkedTransfer = regexp.MustCompile(`^(?:(?:就)?(?:刚才|上面|之前|前面)(?:的|这个|那个)?(?:问题|故障|情况)|这个问题)[，,\s]*(?:(?:还(?:是)?|仍然?)?(?:没(?:有)?解决|不行|未恢复)[，,\s]*)?` + transferRequest)
+var failedTransfer = regexp.MustCompile(`^(?:还(?:是)?|仍然?)(?:没(?:有)?解决|不行|未恢复)[，,\s]*` + transferRequest)
+var quotedTransfer = regexp.MustCompile(`^` + transferRequest)
+
+func requestsHandoff(m ingress.Message) bool {
+	text := strings.TrimSpace(m.Text)
+	return linkedTransfer.MatchString(text) || failedTransfer.MatchString(text) || m.Quoted && quotedTransfer.MatchString(text)
+}
+
+func (prev conversation) handoffRequest(m ingress.Message) bool {
+	if prev.Question != nil || len(prev.Site) == 0 || len(m.Images) > 0 ||
+		m.CreatedAt <= prev.AskedAt || m.CreatedAt-prev.AskedAt > (10*time.Minute).Milliseconds() ||
+		m.Quoted && (!m.ReplyToBot || m.QuotedID == "" || m.QuotedID != prev.ReplyID) {
+		return false
+	}
+	first := prev.Site[0]
+	for _, o := range prev.Site {
+		if o.ProductID == "" || o.Source == "" || o.ObjectRef == "" || o.ProductID != first.ProductID || o.ObjectRef != first.ObjectRef || o.VersionStatus == "conflict" {
+			return false
+		}
+	}
+	if requestsHandoff(m) {
+		return true
+	}
+	// Accept the same product ID as a prefix only when the entire remaining
+	// message is still an explicit continuation, never a different device.
+	text := strings.TrimSpace(m.Text)
+	n := len(first.ProductID)
+	if len(text) <= n || !strings.EqualFold(text[:n], first.ProductID) {
+		return false
+	}
+	m.Text = strings.TrimLeft(text[n:], " \t，,：:")
+	return requestsHandoff(m)
+}
+
 var (
 	newTopic = regexp.MustCompile(`另(?:外)?(?:一|有)?(?:个|台|款)?(?:问题|产品|设备|网关|客户)|换(?:个|一台)(?:话题|问题|产品|设备)|(?:换|切)到(?:主机|备机|另|其他)|另外[，, ]|新问题`)
 	// A release mentioned without a product cannot confirm a new version,
 	// but it rules out reusing the old one. Bare IPs and HTTP codes do not.
-	releaseUpdate = regexp.MustCompile(`(?:版本号?\s*(?:是|为|[:：]|改为)?|[升降]级(?:到|至|为)了?)\s*[vV]?[0-9]+\.(?:[0-9]+|[xX])`)
-	observedStep  = regexp.MustCompile(`刚才|查到了|仍然?|还是|依然|重新打开|重试|复测|再试|成功|已经|依旧|无效|未生效|没生效`)
-	stepObject    = regexp.MustCompile(`(?i)保存|发布|配置|回退|复测|证书|登录|网关地址|接口|路由|资源|后端|请求|节点|代理|日志|客户端|host|http|vpn|dns`)
+	releaseUpdate  = regexp.MustCompile(`(?:版本号?\s*(?:是|为|[:：]|改为)?|[升降]级(?:到|至|为)了?)\s*[vV]?[0-9]+\.(?:[0-9]+|[xX])`)
+	observedStep   = regexp.MustCompile(`刚才|查到了|仍然?|还是|依然|重新打开|重试|复测|再试|成功|已经|依旧|无效|未生效|没生效`)
+	stepObject     = regexp.MustCompile(`(?i)保存|发布|配置|回退|复测|证书|登录|网关地址|接口|路由|资源|后端|请求|节点|代理|日志|客户端|host|http|vpn|dns`)
+	stepQuestion   = regexp.MustCompile(`^(?:那|那么|请问|接下来)?(?:然后呢|下一步(?:呢|怎么(?:做|操作|查|排查))?|接下来呢|第\s*[一二三四五六七八九十0-9]+\s*步(?:呢|怎么(?:做|操作|查)|在哪里)|(?:怎么|如何)(?:确认生效|验证(?:是否生效)?|复测|回退|恢复原值)|这个(?:在哪(?:里)?|怎么(?:看|查|验证|操作)))(?:呢)?[？?。！!]?$`)
+	imageSelection = regexp.MustCompile(`^(?:选|选择|看|是)?\s*(?:图|第)\s*([1-4一二三四])\s*(?:张(?:截图|图片|图)?|台)?[。.!！]?$`)
 )
 
 // Reuse only the authenticated, delivered reply in this user's session.
 // Never use quoted callback content or infer a version from a screenshot.
 func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *previousCase {
-	if prev.Question != nil || prev.LastGuidance == "" || len(prev.Facts) >= 8 || len(m.Images) > 0 ||
+	if prev.Question != nil || prev.LastGuidance == "" || len(prev.Facts) >= 8 || len(m.Images) > 0 || requestsHandoff(m) ||
 		m.CreatedAt <= prev.AskedAt || m.CreatedAt-prev.AskedAt > (10*time.Minute).Milliseconds() ||
 		newTopic.MatchString(m.Text) || releaseUpdate.MatchString(m.Text) || p.differentProduct(prev.Site, p.Site, m.Text) {
 		return nil
@@ -111,7 +152,7 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		if !m.ReplyToBot || prev.ReplyID == "" || m.QuotedID != prev.ReplyID {
 			return nil
 		}
-	} else {
+	} else if !stepQuestion.MatchString(strings.TrimSpace(m.Text)) {
 		if !observedStep.MatchString(m.Text) {
 			return nil
 		}
@@ -150,8 +191,12 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 		return nil
 	}
 	if len(prev.Question.Options) > 0 {
+		var selectedNo int
+		if found := imageSelection.FindStringSubmatch(text); found != nil {
+			selectedNo = slices.Index([]string{"1", "2", "3", "4", "一", "二", "三", "四"}, found[1])%4 + 1
+		}
 		for i, o := range prev.Question.Options {
-			if strings.EqualFold(text, o.Label) {
+			if strings.EqualFold(text, o.Label) || selectedNo > 0 && o.ImageNo == selectedNo {
 				if out.Selected != nil {
 					return nil
 				}

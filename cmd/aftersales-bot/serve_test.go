@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/center"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/roster"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/database"
 	"github.com/Tencent/WeKnora/internal/im/dingtalk"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -37,6 +39,64 @@ func TestHostDrainsDuplicateCallbackAndNotifiesOnlyOriginalGroup(t *testing.T) {
 	require.NoError(t, err)
 	d := serveEscalation(t, sdk, "offline")
 	require.Contains(t, d.Text, "核对登录策略")
+}
+
+func TestStreamDeliversControlsWhileWarmingBeforeQuestionClaim(t *testing.T) {
+	path, db := databaseFixture(t)
+	ch := cli(t, path, "provision", "", true)
+	installTestRoster(t, db, ch.ChannelID, []roster.Group{{ChatID: "room", Name: "试点", Enabled: true, StaffIDs: []string{"a"}}})
+	sdk, err := filepath.Abs("testdata/escalate.mjs")
+	require.NoError(t, err)
+	o := testHost(t, sdk, "offline", path, ch.ChannelID)
+	live, err := o.open()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.CloseDB(live) })
+	b, _, err := o.configure(live)
+	require.NoError(t, err)
+
+	// Hold the first publication read until shutdown. A control reply must
+	// still be delivered while the regular question keeps its full budget.
+	reading := make(chan struct{})
+	var reads atomic.Int32
+	require.NoError(t, live.Callback().Query().After("gorm:query").Register("test:block_publication_read", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "support_products") && reads.Add(1) == 1 {
+			close(reading)
+			<-tx.Statement.Context.Done()
+			tx.AddError(tx.Statement.Context.Err())
+		}
+	}))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	fake := &simulatedStream{}
+	connect := func(receive receiver) stream {
+		fake.start = func(run context.Context) error {
+			require.Zero(t, reads.Load())
+			m := ingress.Message{ID: "pending", ChatID: "room", RobotCode: "app", Mentioned: true, UserID: "alice", CreatedAt: time.Now().UnixMilli(), Text: "登录问题", Webhook: "local", WebhookExpiry: time.Now().Add(time.Minute).UnixMilli()}
+			if err := receive(run, m); err != nil {
+				return err
+			}
+			m.ID, m.UserID, m.Command, m.Text = "clear", "bob", "/clear", "/clear"
+			return receive(run, m)
+		}
+		return fake
+	}
+	var reply, status string
+	post := func(_ context.Context, req dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error) {
+		select {
+		case <-reading:
+			reply = req.Text
+			db.Table("support_turns").Select("status").Where("source_message_id=?", "pending").Scan(&status)
+			cancel()
+		case <-ctx.Done():
+		}
+		return dingtalk.SupportReceipt{Status: "sent", MessageID: "out"}, nil
+	}
+	require.NoError(t, o.serve(ctx, live, b, connect, post))
+	require.True(t, fake.closed)
+	require.Equal(t, context.Canceled, ctx.Err())
+	require.Contains(t, reply, "已清空")
+	require.Equal(t, "queued", status)
+	require.EqualValues(t, 1, reads.Load())
 }
 
 func testHost(t *testing.T, sdk, model, path, channel string) options {
@@ -63,18 +123,24 @@ func TestLocalProviderDoesNotNeedOrForwardAnAPIKey(t *testing.T) {
 	t.Setenv("WEKNORA_CODEX_MODEL", "qwen3:4b-instruct")
 	t.Setenv("WEKNORA_CODEX_API_KEY", "")
 	t.Setenv("WEKNORA_SUPPORT_OLLAMA_URL", "http://127.0.0.1:11434/v1")
-	_, localID, err := o.runtime(t.Context(), db)
+	local, err := o.runtime(t.Context(), db)
 	require.NoError(t, err)
+	require.False(t, local.DirectImages)
+	require.Contains(t, local.Revision, "/bridge="+codex.BridgeRevision())
+	require.NoError(t, db.Exec(`UPDATE custom_agents SET config='{"agent_mode":"smart-reasoning","support_direct_images":true}' WHERE id='agent'`).Error)
+	changed, err := o.runtime(t.Context(), db)
+	require.NoError(t, err)
+	require.True(t, changed.DirectImages)
 	t.Setenv("WEKNORA_CODEX_API_KEY", "unexpected")
-	_, _, err = o.runtime(t.Context(), db)
+	_, err = o.runtime(t.Context(), db)
 	require.Error(t, err)
 	t.Setenv("WEKNORA_SUPPORT_OLLAMA_URL", "")
-	_, remoteID, err := o.runtime(t.Context(), db)
+	remote, err := o.runtime(t.Context(), db)
 	require.NoError(t, err)
-	require.NotEqual(t, localID, remoteID)
-	require.NotContains(t, remoteID, "unexpected")
+	require.NotEqual(t, local.Revision, remote.Revision)
+	require.NotContains(t, remote.Revision, "unexpected")
 	require.NoError(t, db.Exec(`UPDATE custom_agents SET config='{"agent_mode":"smart-reasoning","model_id":"missing"}' WHERE id='agent'`).Error)
-	_, _, err = o.runtime(t.Context(), db)
+	_, err = o.runtime(t.Context(), db)
 	require.ErrorIs(t, err, errAgentModel)
 }
 

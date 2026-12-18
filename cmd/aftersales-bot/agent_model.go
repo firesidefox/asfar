@@ -15,15 +15,19 @@ import (
 
 var errAgentModel = errors.New("售后智能体绑定的模型不可用，请检查模型类型、状态、服务地址和凭据")
 
-func (o options) agentModel(ctx context.Context, db *gorm.DB) (codex.Config, error) {
+func (o options) agentModel(ctx context.Context, db *gorm.DB) (codex.Config, bool, error) {
 	var agent types.CustomAgent
 	err := db.WithContext(ctx).Select("config").
 		Where("id = ? AND tenant_id = ? AND is_builtin = ?", o.agent, o.tenant, false).
 		Take(&agent).Error
 	if err != nil || !agent.IsAgentMode() {
-		return codex.Config{}, aftersales.ErrAgent
+		return codex.Config{}, false, aftersales.ErrAgent
 	}
-	id := agent.Config.ModelID
+	model, err := o.modelByID(ctx, db, agent.Config.ModelID)
+	return model, agent.Config.SupportDirectImages, err
+}
+
+func (o options) modelByID(ctx context.Context, db *gorm.DB, id string) (codex.Config, error) {
 	if id == "" {
 		return codex.Config{
 			Model:     os.Getenv("WEKNORA_CODEX_MODEL"),

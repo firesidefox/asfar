@@ -141,6 +141,7 @@ func TestT55AndT62ExactDecisions(t *testing.T) {
 	for _, mode := range []string{"partial", "omit", "forged", "cancel", "timeout", "assertion"} {
 		t.Run(mode, func(t *testing.T) {
 			p := newPilot(t)
+			rejections := verificationLog(&p.c)
 			p.roster(t, map[string][]string{"nsag": {"a", "b"}, "ca": {"c"}})
 			p.c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
 				if mode == "forged" {
@@ -193,6 +194,9 @@ func TestT55AndT62ExactDecisions(t *testing.T) {
 				ok, err := s.Process(t.Context())
 				require.True(t, ok)
 				require.Error(t, err)
+				if mode != "timeout" {
+					require.Equal(t, []string{"invalid_decision"}, rejections())
+				}
 				require.Equal(t, "blocked", receive(t, s, m).Status)
 			}
 			none(t, s)
