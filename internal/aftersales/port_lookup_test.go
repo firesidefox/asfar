@@ -3,7 +3,9 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
@@ -29,8 +31,35 @@ func TestCommandPortLookupKeepsComponentAndOnlyBoundRow(t *testing.T) {
 		{KBID: "unbound", Scope: all, Items: []retrieval.Item{doc("unbound", mapping.Content)}},
 	}}})
 	require.NoError(t, err)
+	c.Timeout = time.Minute
+	var malformed bool
+	const replyText = "**控制组件由版本决定。**\n\n核对管理接口的本机端口 54123。"
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
-		require.False(t, in.Repair)
+		if in.Repair {
+			require.True(t, malformed)
+			require.Nil(t, in.MCP)
+			var p struct {
+				Hint   string `json:"repair_hint"`
+				Manual []struct {
+					ID   string `json:"evidence_id"`
+					Text string `json:"passage"`
+				}
+			}
+			require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+			require.Len(t, p.Manual, 2)
+			var mappingID string
+			for _, part := range p.Manual {
+				if strings.Contains(part.Text, "本机端口") {
+					mappingID = part.ID
+				}
+			}
+			require.NotEmpty(t, mappingID)
+			require.Contains(t, p.Hint, mappingID+" 中的端口 54123")
+			r := guide(p.Manual[0].ID)
+			r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, p.Manual[1].ID)
+			r.AnswerItems[0].Text = replyText
+			return r, nil
+		}
 		search := func() map[string]string {
 			var hits retrieval.Result
 			raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "controlplane"})
@@ -47,15 +76,21 @@ func TestCommandPortLookupKeepsComponentAndOnlyBoundRow(t *testing.T) {
 		require.Contains(t, ids, "mapping", "include the requested port even when the model searched only for the component")
 		require.Len(t, ids, 2)
 		require.Equal(t, map[string]string{"component": ids["component"]}, search(), "only one supplemental lookup per turn")
+		if malformed {
+			return codex.Result{}, codex.ErrResult
+		}
 		r := guide(ids["component"])
 		r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, ids["mapping"])
-		r.AnswerItems[0].Text = "**控制组件由版本决定。**\n\n核对管理接口的本机端口 54123。"
+		r.AnswerItems[0].Text = replyText
 		return r, nil
 	})
 	s := open(t, c)
-	receive(t, s, message("first", "one", "NSAG 7.0.29.2 执行 docker exec demo 和 54123 端口查路由，提示没有容器。", 100))
-	process(t, s)
-	reply := deliver(t, s, "sent")
-	require.True(t, reply.Composed, reply.Text)
-	require.Contains(t, reply.Text, "mapping.md")
+	for _, name := range []string{"first", "malformed"} {
+		malformed = name == "malformed"
+		receive(t, s, message(name, name, "NSAG 7.0.29.2 执行 docker exec demo 和 54123 端口查控制组件路由，提示没有容器。", 100))
+		process(t, s)
+		reply := deliver(t, s, "sent")
+		require.True(t, reply.Composed, reply.Text)
+		require.Contains(t, reply.Text, "mapping.md")
+	}
 }

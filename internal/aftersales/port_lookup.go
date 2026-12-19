@@ -17,14 +17,16 @@ var standaloneNumber = regexp.MustCompile(`\b[0-9]+\b`)
 var installVerdict = regexp.MustCompile(`(?:^|[，,。；;！\n])\s*(?:并非|不是|可以排除|可排除)(?:容器(?:挂了|异常|故障)[或和])?安装(?:异常|故障|问题)(?:$|[，,。；;！\n])`)
 var routeVerdict = regexp.MustCompile(`(?:登录|访问)(?:成功|正常)[，, ]+\s*(?:就说明|则说明|说明|即可证明|就能确认)?(?:全部|所有)?管理面?路由(?:即在|均在|都在|都|均)?正常(?:工作)?(?:$|[，,。；;！\n])`)
 
-// A documented local listener is not evidence of public reachability or a
+// A documented listener is not evidence of public reachability or a
 // successful management request. Keep explicit cautions and checks intact.
 var listenerVerdict = regexp.MustCompile(`(?:监听|运行正常)[^；;。！？\n]{0,24}(?:则说明|即可证明|就能确认)(?:管理)?(?:网关|服务|接口)(?:并未异常|没有异常|运行正常|正常)`)
 var exposureClaim = regexp.MustCompile(`(?:是|已|为|向公网|默认)对外开放|对外开放的|暴露在公网`)
 var exposureCaution = regexp.MustCompile(`不能|无法|不足以|不应|禁止|不要|切勿|并非|是否|避免`)
+var documentedListener = regexp.MustCompile(`(?:本机|通配监听)端口 ([1-9][0-9]{0,4})(?:[\s|]|$)`)
 
 func listenerInference(body, reviewed string) bool {
-	if !strings.Contains(reviewed, "本机端口") {
+	listeners := documentedListener.FindAllStringSubmatch(reviewed, -1)
+	if len(listeners) == 0 {
 		return false
 	}
 	if listenerVerdict.MatchString(body) {
@@ -35,8 +37,10 @@ func listenerInference(body, reviewed string) bool {
 			continue
 		}
 		for _, n := range standaloneNumber.FindAllString(clause, -1) {
-			if strings.Contains(reviewed, "本机端口 "+n+" ") || strings.Contains(reviewed, "本机端口 "+n+"|") {
-				return true
+			for _, listener := range listeners {
+				if n == listener[1] {
+					return true
+				}
 			}
 		}
 	}
@@ -60,21 +64,42 @@ func commandPort(message string) string {
 	return port
 }
 
+func hasPortRow(e retrieval.Evidence, port string) bool {
+	if port == "" || !e.Readable || e.SourceType != "document" || e.ReviewStatus != "approved" {
+		return false
+	}
+	for line := range strings.SplitSeq(e.Excerpt, "\n") {
+		row, ok := strings.CutPrefix(strings.TrimSpace(line), "|")
+		column, _, end := strings.Cut(row, "|")
+		column = strings.TrimSpace(column)
+		if ok && end && (column == "本机端口 "+port || column == "通配监听端口 "+port) {
+			return true
+		}
+	}
+	return false
+}
+
 func portRow(hits []retrieval.Evidence, port string) *retrieval.Evidence {
 	for i := range hits {
-		e := &hits[i]
-		if !e.Readable || e.SourceType != "document" || e.ReviewStatus != "approved" {
-			continue
-		}
-		for _, line := range strings.Split(e.Excerpt, "\n") {
-			row, ok := strings.CutPrefix(strings.TrimSpace(line), "|")
-			column, _, end := strings.Cut(row, "|")
-			if ok && end && strings.TrimSpace(column) == "本机端口 "+port {
-				return e
-			}
+		if hasPortRow(hits[i], port) {
+			return &hits[i]
 		}
 	}
 	return nil
+}
+
+// Recover the explicit listener only for the same confirmed installation.
+// An impact follow-up does not ask to repeat the previous command or table.
+func (tools *turnTools) recoveryPort(first citation) string {
+	if !tools.singleCurrentNSAG() {
+		return ""
+	}
+	o := tools.site[0]
+	if o.VersionStatus != "confirmed" || o.Version == "" || strings.HasSuffix(o.Version, ".x") ||
+		first.product != o.ProductID || first.object != o.ObjectRef || first.role != "current" || first.item.ApplicableTo != o.Version {
+		return ""
+	}
+	return commandPort(tools.message)
 }
 
 // A command and its listener may have different version histories. Preserve

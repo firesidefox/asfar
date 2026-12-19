@@ -82,27 +82,32 @@ func (tools *turnTools) recoverySelection(originalsOnly bool) ([]string, string)
 	}
 	queries := []string{tools.message, tools.question, strings.Join(tools.answers, " ")}
 	limit := maxRepairPassages
-	if first.product == "nsag" && first.role == "current" && managementAccess.MatchString(tools.question) {
-		// Use the existing fusion window to keep one relevant original
-		// alongside general access guidance. Never add an unranked hit.
+	port := tools.recoveryPort(first)
+	if port != "" || first.product == "nsag" && first.role == "current" && managementAccess.MatchString(tools.question) {
+		// Use the existing fusion window to keep an exact port definition
+		// or an opened management hit. Never add an unranked passage.
 		limit = 20
 	}
 	var ids []string
-	opened := false
+	retained := false
 	for _, hit := range retrieval.NewPassageIndex(passages).Search(queries, limit) {
 		id := byRank[hit.ID]
+		preferred := tools.evidence[id].openedHit
+		if port != "" {
+			preferred = hasPortRow(tools.evidence[id].item, port)
+		}
 		if len(ids) == maxRepairPassages {
-			if opened {
+			if retained {
 				break
 			}
-			if tools.evidence[id].openedHit {
+			if preferred {
 				ids[len(ids)-1] = id
 				break
 			}
 			continue
 		}
 		ids = append(ids, id)
-		opened = opened || tools.evidence[id].openedHit
+		retained = retained || preferred
 	}
 	if len(ids) == 0 {
 		return nil, "no_ranked_match"

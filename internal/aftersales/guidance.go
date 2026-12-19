@@ -468,6 +468,14 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	}
 	if tools.evidence[ids[0]].product == "nsag" {
 		p.RepairHint += accessRepairHint(tools.question+"\n"+strings.Join(tools.answers, "\n"), p.Manual)
+		if port := tools.recoveryPort(tools.evidence[ids[0]]); port != "" {
+			for _, label := range labels {
+				if hasPortRow(tools.evidence[byLabel[label]].item, port) {
+					p.RepairHint += "按 " + label + " 中的端口 " + port + " 表行说明作用和所属组件，与命令的版本分界分别引用。另有管理页面入口依据时区分两者。只读核对实际监听，不能凭文档认定现场已开放。"
+					break
+				}
+			}
+		}
 	}
 	p.RepairHint += "本次 evidence_ids 只从 " + strings.Join(labels, "、") + " 中按原顺序选择实际引用的段落。"
 	p.Guide, p.Skills, p.IssueLookup = "", nil, false
