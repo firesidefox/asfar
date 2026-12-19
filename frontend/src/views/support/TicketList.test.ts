@@ -71,3 +71,29 @@ test('filter changes reset pagination, preserve the applied query and persist co
   vm.setConversationMode('split')
   assert.equal(values.get('support-ticket-conversation-mode'), 'split')
 })
+
+test('opening a matched message uses the result query and preserves the target across resolution changes', async t => {
+  const hit = { turn_id: 'turn-2', kind: 'reply', task_id: 'task-2', attempt_no: 3, excerpt: 'TLS 正文' }
+  const row = { ...ticket('match'), search_hits: [hit], search_hit_count: 1 }
+  const { vm } = fixture(t).component(new URL('./TicketList.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => ({ locale: ref('zh-CN'), t: (key: string) => key, te: () => true }) },
+    '@/api/support': {
+      listTickets: async () => ({ items: [row], total: 1, page_size: 20 }),
+      getTicket: async () => row,
+      setTicketResolution: async () => {},
+    },
+  }, { roster })
+  await flush()
+  vm.draft.q = 'TLS 正文'
+  await vm.applyFilters()
+  vm.draft.q = '尚未提交的输入'
+  await vm.open(row.id, hit)
+  assert.equal(vm.detailQuery, 'TLS 正文')
+  assert.equal(vm.activeHitKey, 'turn-2:reply:task-2:3')
+  await vm.resolveTicket(true)
+  assert.equal(vm.activeHitKey, 'turn-2:reply:task-2:3')
+  assert.equal(vm.detailQuery, 'TLS 正文')
+  vm.close()
+  assert.equal(vm.activeHitKey, '')
+  assert.equal(vm.detailQuery, '')
+})

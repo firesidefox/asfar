@@ -118,8 +118,19 @@ export interface SupportTicket {
   transfer_count: number
   transfer_status: 'none' | 'pending' | 'sent' | 'resolved' | 'attention'
   product_ids: string[]
+  search_hits?: TicketSearchHit[]
+  search_hit_count?: number
   resolved_ms: number
   resolved_by: string
+}
+
+export interface TicketSearchHit {
+  turn_id: string
+  kind: 'question' | 'reply' | 'group_reply'
+  task_id?: string
+  attempt_no?: number
+  source_message_id?: string
+  excerpt: string
 }
 
 export interface TicketReply {

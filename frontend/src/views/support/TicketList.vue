@@ -1,37 +1,38 @@
 <template>
   <div class="ticket-toolbar">
-    <div><strong>{{ labels.title }}</strong> <span class="muted">{{ total }} {{ labels.records }}</span></div>
-    <t-button theme="default" variant="outline" :loading="loading" @click="load(page)">
-      <t-icon name="refresh" /> {{ t('common.refresh') }}
-    </t-button>
-  </div>
-  <div class="ticket-filters">
+    <div class="ticket-list-title"><h3>{{ labels.title }}</h3><span class="ticket-count">{{ total }} {{ labels.records }}</span></div>
     <div class="ticket-search">
       <t-input v-model="draft.q" clearable :maxlength="256" :placeholder="labels.searchPlaceholder"
         :aria-label="labels.searchPlaceholder" @enter="applyFilters" @clear="clearSearch">
         <template #prefix-icon><t-icon name="search" /></template>
       </t-input>
       <t-button theme="primary" :loading="loading" @click="applyFilters">{{ labels.search }}</t-button>
-      <t-button theme="default" variant="text" @click="resetFilters">{{ labels.reset }}</t-button>
+      <t-button theme="default" variant="text" :disabled="!hasFilters && !draft.q" @click="resetFilters">{{ labels.reset }}</t-button>
+      <t-button theme="default" variant="outline" shape="square" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="load(page)">
+        <t-icon name="refresh" />
+      </t-button>
     </div>
+  </div>
+  <div class="ticket-filters">
+    <span class="filter-heading"><t-icon name="filter" size="16px" />{{ labels.filter }}</span>
     <div class="filter-fields">
       <div class="filter-field"><span>{{ labels.sender }}</span>
-        <t-select :value="draft.user_id" :options="senderOptions" filterable clearable :placeholder="labels.all" @change="setFilter('user_id', $event)" />
+        <t-select :value="draft.user_id" :options="senderOptions" filterable clearable borderless size="small" :placeholder="labels.all" @change="setFilter('user_id', $event)" />
       </div>
       <div class="filter-field"><span>{{ labels.group }}</span>
-        <t-select :value="draft.chat_id" :options="groupOptions" filterable clearable :placeholder="labels.all" @change="setFilter('chat_id', $event)" />
+        <t-select :value="draft.chat_id" :options="groupOptions" filterable clearable borderless size="small" :placeholder="labels.all" @change="setFilter('chat_id', $event)" />
       </div>
       <div class="filter-field"><span>{{ labels.product }}</span>
-        <t-select :value="draft.product_id" :options="productOptions" filterable clearable :placeholder="labels.all" @change="setFilter('product_id', $event)" />
+        <t-select :value="draft.product_id" :options="productOptions" filterable clearable borderless size="small" :placeholder="labels.all" @change="setFilter('product_id', $event)" />
       </div>
       <div class="filter-field date-filter"><span>{{ labels.created }}</span>
-        <t-date-range-picker :value="dateRange" value-type="YYYY-MM-DD" :placeholder="[labels.startDate, labels.endDate]" clearable allow-input @change="setDates" />
+        <t-date-range-picker :value="dateRange" value-type="YYYY-MM-DD" :placeholder="[labels.startDate, labels.endDate]" clearable allow-input borderless size="small" @change="setDates" />
       </div>
       <div class="filter-field"><span>{{ labels.transfer }}</span>
-        <t-select :value="draft.transfer_status" :options="transferOptions" clearable :placeholder="labels.all" @change="setFilter('transfer_status', $event)" />
+        <t-select :value="draft.transfer_status" :options="transferOptions" clearable borderless size="small" :placeholder="labels.all" @change="setFilter('transfer_status', $event)" />
       </div>
       <div class="filter-field"><span>{{ labels.resolution }}</span>
-        <t-select :value="draft.resolution_status" :options="resolutionOptions" clearable :placeholder="labels.all" @change="setFilter('resolution_status', $event)" />
+        <t-select :value="draft.resolution_status" :options="resolutionOptions" clearable borderless size="small" :placeholder="labels.all" @change="setFilter('resolution_status', $event)" />
       </div>
     </div>
   </div>
@@ -40,19 +41,35 @@
   <EmptyState v-else-if="!rows.length" icon="file" :title="hasFilters ? labels.noMatches : labels.empty" />
   <div v-else class="ticket-scroll">
     <table class="ticket-table">
+      <colgroup><col /><col class="col-person" /><col class="col-group" /><col class="col-product" />
+        <col class="col-date" /><col class="col-date" /><col class="col-turns" /><col class="col-transfer" /><col class="col-resolution" />
+      </colgroup>
       <thead><tr>
         <th>{{ labels.question }}</th><th>{{ labels.sender }}</th><th>{{ labels.group }}</th><th>{{ labels.product }}</th>
         <th>{{ labels.created }}</th><th>{{ labels.updated }}</th><th>{{ labels.turns }}</th><th>{{ labels.transfer }}</th><th>{{ labels.resolution }}</th>
       </tr></thead>
       <tbody>
         <tr v-for="row in rows" :key="row.id">
-          <td><button class="ticket-link" @click="open(row.id)">{{ title(row) }}</button><small class="muted">{{ row.id.slice(0, 8) }}</small></td>
-          <td>{{ sender(row) }}</td><td>{{ groupName(row) }}</td>
+          <td>
+            <button class="ticket-link" @click="open(row.id, row.search_hits?.[0])"><TicketHighlight :text="title(row)" :query="resultQuery" /></button>
+            <div class="row-meta"><span class="ticket-id"><TicketHighlight :text="resultQuery && !row.search_hit_count && ticketIDMatches(row.id) ? row.id : row.id.slice(0, 8)" :query="resultQuery" /></span>
+              <span v-if="row.search_hit_count" class="match-count">{{ labels.matches(row.search_hit_count) }}</span>
+            </div>
+            <div v-if="row.search_hits?.length" class="search-hits">
+              <button v-for="hit in row.search_hits" :key="hitKey(hit)" class="search-hit" @click="open(row.id, hit)">
+                <span class="hit-kind">{{ hitKind(hit.kind) }}</span>
+                <span class="hit-excerpt"><TicketHighlight :text="hit.excerpt" :query="resultQuery" /></span>
+                <t-icon name="chevron-right" aria-hidden="true" />
+              </button>
+            </div>
+          </td>
+          <td class="truncate" :title="sender(row)">{{ sender(row) }}</td><td class="truncate" :title="groupName(row)">{{ groupName(row) }}</td>
           <td><div v-if="row.product_ids?.length" class="product-tags"><t-tag v-for="id in row.product_ids" :key="id" variant="light" size="small">{{ productName(id) }}</t-tag></div><span v-else class="muted">{{ labels.unknownProduct }}</span></td>
-          <td>{{ format(row.created_ms) }}</td><td>{{ format(row.updated_ms) }}</td>
-          <td>{{ row.turn_count }}</td>
-          <td><t-tag :theme="transferTheme(row.transfer_status)" variant="light">{{ transferLabel(row.transfer_status) }}</t-tag></td>
-          <td><t-tag :theme="row.resolved_ms ? 'success' : 'default'" variant="light">{{ row.resolved_ms ? labels.resolved : labels.open }}</t-tag></td>
+          <td class="ticket-date">{{ formatDate(row.created_ms) }}<span>{{ formatTime(row.created_ms) }}</span></td>
+          <td class="ticket-date">{{ formatDate(row.updated_ms) }}<span>{{ formatTime(row.updated_ms) }}</span></td>
+          <td class="turn-count">{{ row.turn_count }}</td>
+          <td><t-tag :theme="transferTheme(row.transfer_status)" size="small" variant="light">{{ transferLabel(row.transfer_status) }}</t-tag></td>
+          <td><t-tag :theme="row.resolved_ms ? 'success' : 'warning'" size="small" variant="light">{{ row.resolved_ms ? labels.resolved : labels.open }}</t-tag></td>
         </tr>
       </tbody>
     </table>
@@ -61,23 +78,23 @@
     <t-pagination :current="page" :page-size="pageSize" :total="total" :show-page-size="false" @current-change="load" />
   </div>
 
-  <t-drawer :visible="!!selected" :header="labels.detail" size="min(760px, 95vw)" :footer="false" @close="close">
+  <t-drawer :visible="!!selected" :header="labels.detail" size="min(760px, 95vw)" :footer="false" :close-btn="true" @close="close">
     <t-loading v-if="detailLoading" />
     <t-alert v-if="detailError" theme="error" :message="detailError" />
     <template v-if="detail">
       <div class="ticket-heading">
-        <h3>{{ title(detail) }}</h3>
+        <h3><TicketHighlight :text="title(detail)" :query="detailQuery" /></h3>
         <div class="details-meta">
           <span>{{ labels.sender }} · {{ sender(detail) }}</span>
           <span>{{ labels.group }} · {{ groupName(detail) }}</span>
           <span>{{ labels.product }} · {{ detail.product_ids?.length ? detail.product_ids.map(productName).join(' / ') : labels.unknownProduct }}</span>
           <span>{{ labels.created }} · {{ format(detail.created_ms) }}</span>
-          <code>{{ detail.id }}</code>
+          <code><TicketHighlight :text="detail.id" :query="detailQuery" /></code>
         </div>
         <div class="ticket-toolbar">
           <div class="status-tags">
             <t-tag :theme="transferTheme(detail.transfer_status)" variant="light">{{ transferLabel(detail.transfer_status) }}</t-tag>
-            <t-tag :theme="detail.resolved_ms ? 'success' : 'default'" variant="light">{{ detail.resolved_ms ? labels.resolved : labels.open }}</t-tag>
+            <t-tag :theme="detail.resolved_ms ? 'success' : 'warning'" variant="light">{{ detail.resolved_ms ? labels.resolved : labels.open }}</t-tag>
             <small v-if="detail.resolved_ms" class="muted">{{ format(detail.resolved_ms) }}</small>
           </div>
           <t-button :theme="detail.resolved_ms ? 'default' : 'primary'" variant="outline" :loading="saving"
@@ -101,12 +118,12 @@
             </div>
           </div>
         </div>
-        <div class="conversation-thread" :class="`mode-${conversationMode}`">
+        <div ref="conversationThread" class="conversation-thread" :class="`mode-${conversationMode}`">
           <article v-for="turn in detail.turns" :key="turn.id" class="ticket-turn">
-            <div class="question-block">
+            <div class="question-block" :data-message-key="questionKey(turn.id)" :class="{ 'search-target': activeHitKey === questionKey(turn.id) }">
               <div class="message-meta"><strong>{{ turn.sender_name || sender(detail) }}</strong><time>{{ format(turn.created_ms) }}</time></div>
               <div class="message question-message">
-                <div v-if="turn.available" class="message-text">{{ turn.text || labels.imageQuestion }}</div>
+                <div v-if="turn.available" class="message-text"><TicketHighlight :text="turn.text || labels.imageQuestion" :query="detailQuery" /></div>
                 <span v-else class="muted">{{ labels.historyMissing }}</span>
                 <div v-if="turn.image_count" class="screenshots">
                   <div v-for="number in turn.image_count" :key="number">
@@ -119,18 +136,18 @@
               </div>
             </div>
             <div v-if="!turn.replies.length" class="message-meta muted">{{ labels.bot }} · {{ statusLabel(turn.status) }}</div>
-            <div v-for="reply in turn.replies" :key="`${reply.task_id}-${reply.attempt_no}`" class="reply">
+            <div v-for="reply in turn.replies" :key="`${reply.task_id}-${reply.attempt_no}`" class="reply" :data-message-key="replyKey(turn.id, reply.task_id, reply.attempt_no)" :class="{ 'search-target': activeHitKey === replyKey(turn.id, reply.task_id, reply.attempt_no) }">
               <div class="message-meta"><strong>{{ labels.bot }}</strong><time v-if="reply.handed_ms">{{ format(reply.handed_ms) }}</time>
                 <t-tag theme="default" variant="light" size="small">{{ statusLabel(reply.status) }}</t-tag>
                 <span v-if="reply.late_status" class="muted">{{ t('support.late', { result: statusLabel(reply.late_status) }) }}</span>
               </div>
-              <div class="message reply-message"><div v-if="reply.available" class="message-text">{{ reply.text }}</div><span v-else class="muted">{{ labels.noReplyContent }}</span></div>
+              <div class="message reply-message"><div v-if="reply.available" class="message-text"><TicketHighlight :text="reply.text" :query="detailQuery" /></div><span v-else class="muted">{{ labels.noReplyContent }}</span></div>
             </div>
-            <div v-for="reply in turn.related_messages" :key="reply.source_message_id" class="reply">
+            <div v-for="reply in turn.related_messages" :key="reply.source_message_id" class="reply" :data-message-key="groupReplyKey(turn.id, reply.source_message_id)" :class="{ 'search-target': activeHitKey === groupReplyKey(turn.id, reply.source_message_id) }">
               <div class="message-meta"><strong>{{ reply.sender_name }}</strong><time>{{ format(reply.created_ms) }}</time>
                 <t-tag theme="default" variant="light" size="small">{{ labels.groupReply }}</t-tag>
               </div>
-              <div class="message reply-message"><div class="message-text">{{ reply.text }}</div></div>
+              <div class="message reply-message"><div class="message-text"><TicketHighlight :text="reply.text" :query="detailQuery" /></div></div>
             </div>
           </article>
         </div>
@@ -161,10 +178,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getTicket, getTicketImage, listTickets, setTicketResolution, type Roster, type SupportTicket, type TicketDetail, type TicketFilters, type TicketOptions } from '@/api/support'
+import { getTicket, getTicketImage, listTickets, setTicketResolution, type Roster, type SupportTicket, type TicketDetail, type TicketFilters, type TicketOptions, type TicketSearchHit } from '@/api/support'
 import EmptyState from '@/components/EmptyState.vue'
+import TicketHighlight from './TicketHighlight.vue'
 
 const props = defineProps<{ roster: Roster }>()
 const { locale, t, te } = useI18n()
@@ -177,6 +195,7 @@ const labels = computed(() => locale.value.startsWith('zh') ? {
   search: '查询', searchPlaceholder: '搜索问题、完整对话或工单号', reset: '重置', all: '全部', product: '产品', unknownProduct: '未识别产品',
   startDate: '开始日期', endDate: '结束日期', noMatches: '没有符合条件的工单', displayMode: '会话显示模式',
   alignLeft: '消息气泡左对齐', alignSplit: '消息气泡左右分布',
+  filter: '筛选', matches: (n: number) => `命中 ${n} 条消息`, questionHit: '提问', replyHit: '机器人', groupHit: '群回复',
 } : {
   title: 'Support tickets', records: 'tickets', empty: 'No support tickets', question: 'Question', sender: 'Requester', group: 'Source group', updated: 'Updated', created: 'Created',
   turns: 'Turns', transfer: 'Escalation', resolution: 'Resolution', resolved: 'Resolved', open: 'Open', detail: 'Ticket details', conversation: 'Conversation',
@@ -186,6 +205,7 @@ const labels = computed(() => locale.value.startsWith('zh') ? {
   search: 'Search', searchPlaceholder: 'Search questions, conversations or ticket number', reset: 'Reset', all: 'All', product: 'Product', unknownProduct: 'Unidentified product',
   startDate: 'Start date', endDate: 'End date', noMatches: 'No matching tickets', displayMode: 'Conversation display mode',
   alignLeft: 'Left-aligned bubbles', alignSplit: 'Left and right bubbles',
+  filter: 'Filters', matches: (n: number) => `${n} matching messages`, questionHit: 'Question', replyHit: 'Bot', groupHit: 'Group reply',
 })
 const draft = reactive<TicketFilters>({ q: '', user_id: '', chat_id: '', product_id: '', transfer_status: '', resolution_status: '' })
 const dateRange = ref<string[]>([])
@@ -202,6 +222,7 @@ type ConversationMode = typeof conversationModes[number]
 const modeStorageKey = 'support-ticket-conversation-mode'
 const conversationMode = ref<ConversationMode>(localStorage.getItem(modeStorageKey) === 'left' ? 'left' : 'split')
 const rows = ref<SupportTicket[]>([])
+const resultQuery = ref('')
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
@@ -209,6 +230,10 @@ const loading = ref(false)
 const error = ref('')
 const selected = ref('')
 const detail = ref<TicketDetail>()
+const detailQuery = ref('')
+const focusedHit = ref<TicketSearchHit>()
+const activeHitKey = computed(() => focusedHit.value ? hitKey(focusedHit.value) : '')
+const conversationThread = ref<HTMLElement>()
 const detailLoading = ref(false)
 const detailError = ref('')
 const saving = ref(false)
@@ -230,6 +255,22 @@ function setConversationMode(mode: ConversationMode) {
   localStorage.setItem(modeStorageKey, mode)
 }
 function format(ms: number) { return new Date(ms).toLocaleString(locale.value, { timeZone: 'Asia/Shanghai', hour12: false }) }
+function formatDate(ms: number) { return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date(ms)) }
+function formatTime(ms: number) { return new Intl.DateTimeFormat(locale.value, { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(ms)) }
+function questionKey(turn: string) { return `${turn}:question` }
+function replyKey(turn: string, task: string, attempt: number) { return `${turn}:reply:${task}:${attempt}` }
+function groupReplyKey(turn: string, id: string) { return `${turn}:group:${id}` }
+function hitKey(hit: TicketSearchHit) {
+  if (hit.kind === 'reply') return replyKey(hit.turn_id, hit.task_id ?? '', hit.attempt_no ?? 0)
+  if (hit.kind === 'group_reply') return groupReplyKey(hit.turn_id, hit.source_message_id ?? '')
+  return questionKey(hit.turn_id)
+}
+function hitKind(kind: TicketSearchHit['kind']) {
+  return { question: labels.value.questionHit, reply: labels.value.replyHit, group_reply: labels.value.groupHit }[kind]
+}
+function ticketIDMatches(id: string) {
+  return resultQuery.value.toLowerCase().split(/\s+/u).filter(Boolean).some(term => id.toLowerCase().includes(term))
+}
 function tIfExists(key: string, fallback: string) { return te(key) ? t(key) : fallback }
 function statusLabel(status: string) { return tIfExists(`support.status.${status}`, status) }
 function transferLabel(status: SupportTicket['transfer_status']) {
@@ -258,14 +299,16 @@ function resetFilters() {
 }
 async function load(next: number) {
   const request = ++listRequest
+  const filters = { ...applied.value }
   loading.value = true
   error.value = ''
   try {
-    const data = await listTickets(props.roster.channel_id, next, { ...applied.value })
+    const data = await listTickets(props.roster.channel_id, next, filters)
     if (request !== listRequest) return
     const last = Math.max(1, Math.ceil(data.total / data.page_size))
     if (next > last) return await load(last)
     rows.value = data.items ?? []
+    resultQuery.value = filters.q ?? ''
     options.value = data.options ?? { senders: [], groups: [], products: [] }
     page.value = next
     pageSize.value = data.page_size
@@ -276,16 +319,29 @@ async function load(next: number) {
     if (request === listRequest) loading.value = false
   }
 }
-async function open(id: string) {
+async function open(id: string, hit?: TicketSearchHit, query = resultQuery.value) {
   closeImage()
   const request = ++detailRequest
   selected.value = id
   detail.value = undefined
+  detailQuery.value = query
+  focusedHit.value = hit
   detailError.value = ''
   detailLoading.value = true
   try {
     const data = await getTicket(props.roster.channel_id, id)
-    if (request === detailRequest) detail.value = data
+    if (request !== detailRequest) return
+    detail.value = data
+    if (hit) {
+      await nextTick()
+      requestAnimationFrame(() => {
+        if (request !== detailRequest) return
+        const target = Array.from(conversationThread.value?.querySelectorAll<HTMLElement>('[data-message-key]') ?? [])
+          .find(message => message.dataset.messageKey === hitKey(hit))
+        const keyword = target?.querySelector('mark') ?? target
+        keyword?.scrollIntoView({ block: 'center', inline: 'nearest' })
+      })
+    }
   } catch (e) {
     if (request === detailRequest) detailError.value = (e as Error).message || t('common.operationFailed')
   } finally {
@@ -296,6 +352,8 @@ function close() {
   ++detailRequest
   selected.value = ''
   detail.value = undefined
+  detailQuery.value = ''
+  focusedHit.value = undefined
   closeImage()
 }
 async function resolveTicket(resolved: boolean) {
@@ -305,7 +363,7 @@ async function resolveTicket(resolved: boolean) {
   detailError.value = ''
   try {
     await setTicketResolution(props.roster.channel_id, id, resolved)
-    if (selected.value === id) await open(id)
+    if (selected.value === id) await open(id, focusedHit.value, detailQuery.value)
     await load(page.value)
   } catch (e) {
     if (selected.value === id) detailError.value = (e as Error).message || t('common.operationFailed')
@@ -341,25 +399,55 @@ load(1)
 
 <style scoped lang="less">
 .ticket-toolbar, .status-tags, .message-meta, .screenshots { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.ticket-toolbar { justify-content: space-between; margin: 0 0 16px; }
-.ticket-filters { padding: 12px 0 18px; border-bottom: 1px solid var(--td-component-stroke); margin-bottom: 12px; }
-.ticket-search { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
-.ticket-search :deep(.t-input__wrap) { flex: 1; min-width: 230px; }
-.filter-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px,1fr)); gap: 12px; }
-.filter-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.filter-field > span { font-size: 13px; color: var(--td-text-color-secondary); }
-.date-filter { grid-column: span 2; }
+.ticket-toolbar { justify-content: space-between; margin: 0 0 12px; }
+.ticket-list-title { display: flex; align-items: center; gap: 9px; flex-shrink: 0; }
+.ticket-list-title h3 { font-size: 17px; font-weight: 600; margin: 0; line-height: 24px; }
+.ticket-count { background: var(--td-bg-color-secondarycontainer); color: var(--td-text-color-secondary); padding: 2px 7px; border-radius: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.ticket-search { display: flex; flex: 0 1 540px; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
+.ticket-search :deep(.t-input__wrap) { flex: 1; min-width: 180px; }
+.ticket-filters { display: flex; align-items: flex-start; gap: 10px; padding: 10px; margin-bottom: 14px; background: color-mix(in srgb, var(--td-bg-color-secondarycontainer) 50%, var(--td-bg-color-container)); border: 1px solid var(--td-component-stroke); border-radius: var(--app-radius-md); container-type: inline-size; container-name: ticket-filters; }
+.filter-heading { display: inline-flex; align-items: center; gap: 5px; height: 32px; font-size: 12px; font-weight: 500; color: var(--td-text-color-secondary); white-space: nowrap; }
+.filter-fields { display: flex; flex: 1; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.filter-field { display: flex; flex: 1 1 142px; align-items: center; gap: 5px; min-width: 130px; padding: 0 7px; height: 32px; box-sizing: border-box; border: 1px solid var(--td-component-stroke); border-radius: 5px; background: var(--td-bg-color-container); transition: border-color 150ms; }
+.filter-field:focus-within { border-color: var(--td-brand-color); }
+.filter-field > span { font-size: 12px; color: var(--td-text-color-secondary); white-space: nowrap; flex-shrink: 0; }
+.filter-field :deep(.t-select), .filter-field :deep(.t-select__wrap), .filter-field :deep(.t-date-range-picker) { flex: 1; min-width: 0; }
+.date-filter { flex: 1.8 1 260px; min-width: 260px; }
 .filter-field :deep(.t-date-range-picker) { width: 100%; }
-.ticket-scroll { overflow: auto; }
-.ticket-table { width: 100%; min-width: 1030px; border-collapse: collapse; text-align: left; font-size: 14px; }
-.ticket-table th { color: var(--td-text-color-secondary); font-weight: 500; background: var(--td-bg-color-secondarycontainer); white-space: nowrap; }
-.ticket-table th, .ticket-table td { padding: 12px; border-bottom: 1px solid var(--td-component-stroke); vertical-align: top; }
-.ticket-table td:first-child { min-width: 235px; max-width: 415px; }
-.ticket-table small { display: block; margin-top: 5px; }
+.ticket-scroll { overflow: auto; border: 1px solid var(--td-component-stroke); border-radius: var(--app-radius-md); background: var(--td-bg-color-container); container-type: inline-size; container-name: ticket-table; }
+.ticket-table { width: 100%; min-width: 1080px; table-layout: fixed; border-collapse: separate; border-spacing: 0; text-align: left; font-size: var(--app-text-base); }
+.col-person { width: 76px; }
+.col-group { width: 100px; }
+.col-product { width: 116px; }
+.col-date { width: 110px; }
+.col-turns { width: 60px; }
+.col-transfer { width: 98px; }
+.col-resolution { width: 84px; }
+.ticket-table th { color: var(--td-text-color-secondary); font-size: 12px; font-weight: 600; background: color-mix(in srgb, var(--td-bg-color-secondarycontainer) 65%, var(--td-bg-color-container)); white-space: nowrap; }
+.ticket-table th, .ticket-table td { padding: 10px 12px; border-bottom: 1px solid var(--td-component-stroke); vertical-align: top; }
+.ticket-table th:first-child, .ticket-table td:first-child { padding-left: 16px; }
+.ticket-table tbody tr:last-child td { border-bottom: 0; }
+.ticket-table tbody tr:hover { background: color-mix(in srgb, var(--td-bg-color-secondarycontainer) 28%, transparent); }
+.truncate { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ticket-date { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ticket-date span { display: block; font-size: 12px; color: var(--td-text-color-secondary); margin-top: 3px; }
+.turn-count, .ticket-table th:nth-child(7) { font-variant-numeric: tabular-nums; text-align: center; }
+.row-meta { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+.ticket-id { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; color: var(--td-text-color-secondary); overflow-wrap: anywhere; }
+.match-count { font-size: 11px; font-weight: 500; color: var(--td-text-color-secondary); }
 .product-tags { display: flex; flex-wrap: wrap; gap: 4px; }
-.ticket-link, .screenshot-button { border: 0; padding: 0; background: transparent; color: var(--td-brand-color); font: inherit; cursor: pointer; }
-.ticket-link { text-align: left; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.ticket-link:hover, .screenshot-button:hover { text-decoration: underline; }
+.ticket-link, .screenshot-button { border: 0; padding: 0; background: transparent; font: inherit; cursor: pointer; }
+.ticket-link { text-align: left; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; color: var(--td-text-color-primary); line-height: 1.45; font-weight: 500; }
+.ticket-link:hover { color: var(--td-brand-color); text-decoration: underline; }
+.screenshot-button { color: var(--td-brand-color); }
+.screenshot-button:hover { text-decoration: underline; }
+.search-hits { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+.search-hit { display: flex; align-items: flex-start; text-align: left; gap: 6px; width: 100%; padding: 6px 8px; border: 1px solid var(--td-component-stroke); border-radius: 5px; background: var(--td-bg-color-secondarycontainer); color: var(--td-text-color-secondary); font: inherit; font-size: 12px; cursor: pointer; transition: border-color 150ms, background-color 150ms; }
+.search-hit:hover { border-color: var(--td-brand-color); background: var(--td-bg-color-container); }
+.hit-kind { font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; color: var(--td-text-color-secondary); }
+.hit-excerpt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; flex: 1; line-height: 18px; min-width: 0; }
+.search-hit :deep(.t-icon) { margin-top: 2px; flex-shrink: 0; }
+.ticket-link:focus-visible, .search-hit:focus-visible, .mode-card:focus-visible { outline: 2px solid var(--td-brand-color); outline-offset: 2px; }
 .muted, time, .details-meta { color: var(--td-text-color-secondary); font-size: 13px; }
 .pagination { display: flex; justify-content: flex-end; margin-top: 20px; }
 .ticket-heading h3 { margin: 0 0 12px; font-size: 19px; overflow-wrap: anywhere; }
@@ -387,10 +475,41 @@ load(1)
 .question-message { background: var(--td-brand-color-light); }
 .reply-message { background: var(--td-bg-color-container); border: 1px solid var(--td-component-stroke); }
 .message-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.search-target .message { outline: 2px solid #dca940; outline-offset: 2px; }
 .reply { margin: 14px 0 0; }
 .screenshots { margin-top: 12px; }
 .screenshot-button { border: 1px solid var(--td-component-stroke); border-radius: 4px; padding: 7px 10px; }
 .transfer-row { padding: 12px 0; border-bottom: 1px solid var(--td-component-stroke); }
 .preview-image { display: block; max-width: 100%; max-height: 72vh; object-fit: contain; margin: auto; }
-@media (max-width: 560px) { .date-filter { grid-column: auto; } .conversation-header { align-items: flex-start; } }
+@container ticket-filters (max-width: 1010px) {
+  .filter-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .filter-field { min-width: 0; }
+}
+@container ticket-filters (max-width: 780px) {
+  .filter-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .date-filter { grid-column: span 2; }
+}
+@container ticket-filters (max-width: 380px) {
+  .filter-fields { grid-template-columns: minmax(0, 1fr); }
+  .date-filter { grid-column: auto; }
+}
+@container ticket-table (max-width: 1070px) {
+  .ticket-table { min-width: 922px; }
+  .col-person { width: 64px; }
+  .col-group { width: 76px; }
+  .col-product { width: 96px; }
+  .col-date { width: 92px; }
+  .col-turns { width: 54px; }
+  .col-transfer { width: 86px; }
+  .col-resolution { width: 82px; }
+  .ticket-table th, .ticket-table td { padding: 10px 8px; }
+  .ticket-table th:first-child, .ticket-table td:first-child { padding-left: 12px; }
+}
+@media (max-width: 720px) {
+  .ticket-search { flex-basis: 100%; justify-content: flex-start; }
+  .ticket-filters { flex-direction: column; gap: 4px; }
+  .filter-heading { height: 22px; }
+  .filter-fields { width: 100%; }
+  .conversation-header { align-items: flex-start; }
+}
 </style>

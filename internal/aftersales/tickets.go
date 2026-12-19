@@ -139,23 +139,25 @@ func ticketScope(db *gorm.DB, tenant uint64, channel string) *gorm.DB {
 }
 
 type ticketHead struct {
-	ID             string   `json:"id"`
-	UserID         string   `json:"user_id"`
-	ChatID         string   `json:"chat_id"`
-	SenderName     string   `json:"sender_name"`
-	GroupName      string   `json:"group_name"`
-	Question       string   `json:"question"`
-	Available      bool     `json:"available"`
-	CreatedMS      int64    `json:"created_ms"`
-	UpdatedMS      int64    `json:"updated_ms"`
-	TurnCount      int      `json:"turn_count"`
-	TransferCount  int      `json:"transfer_count"`
-	TransferStatus string   `json:"transfer_status"`
-	ProductIDs     []string `json:"product_ids" gorm:"-"`
-	ResolvedMS     int64    `json:"resolved_ms"`
-	ResolvedBy     string   `json:"resolved_by"`
-	InputCipher    string   `json:"-"`
-	HasResolution  bool     `json:"-"`
+	ID             string      `json:"id"`
+	UserID         string      `json:"user_id"`
+	ChatID         string      `json:"chat_id"`
+	SenderName     string      `json:"sender_name"`
+	GroupName      string      `json:"group_name"`
+	Question       string      `json:"question"`
+	Available      bool        `json:"available"`
+	CreatedMS      int64       `json:"created_ms"`
+	UpdatedMS      int64       `json:"updated_ms"`
+	TurnCount      int         `json:"turn_count"`
+	TransferCount  int         `json:"transfer_count"`
+	TransferStatus string      `json:"transfer_status"`
+	ProductIDs     []string    `json:"product_ids" gorm:"-"`
+	SearchHits     []ticketHit `json:"search_hits,omitempty" gorm:"-"`
+	SearchHitCount int         `json:"search_hit_count,omitempty" gorm:"-"`
+	ResolvedMS     int64       `json:"resolved_ms"`
+	ResolvedBy     string      `json:"resolved_by"`
+	InputCipher    string      `json:"-"`
+	HasResolution  bool        `json:"-"`
 }
 
 type ticketTransfer struct {

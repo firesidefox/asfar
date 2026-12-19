@@ -1,6 +1,7 @@
 package aftersales
 
 import (
+	"cmp"
 	"database/sql"
 	"regexp"
 	"slices"
@@ -139,15 +140,81 @@ type ticketMatch struct {
 	citations []string
 }
 
-func (m *ticketMatch) search(terms []string, text string) {
+type ticketHit struct {
+	TurnID          string `json:"turn_id"`
+	Kind            string `json:"kind"`
+	TaskID          string `json:"task_id,omitempty"`
+	AttemptNo       int64  `json:"attempt_no,omitempty"`
+	SourceMessageID string `json:"source_message_id,omitempty"`
+	Excerpt         string `json:"excerpt"`
+	score           int
+	seq, order      int64
+}
+
+const ticketHitPreviewLimit = 3
+
+func ticketHitRank(kind string) int {
+	switch kind {
+	case "question":
+		return 0
+	case "reply":
+		return 1
+	default:
+		return 2
+	}
+}
+
+func (m *ticketMatch) search(terms []string, text string, hit *ticketHit) {
 	if len(terms) == 0 || text == "" {
 		return
 	}
-	text = strings.ToLower(text)
+	folded := strings.ToLower(text)
+	first, length, score := -1, 0, 0
 	for i, term := range terms {
-		if !m.terms[i] && strings.Contains(text, term) {
+		if at := strings.Index(folded, term); at >= 0 {
 			m.terms[i] = true
+			score++
+			if first < 0 || at < first || (at == first && len(term) > length) {
+				first, length = at, len(term)
+			}
 		}
+	}
+	if hit == nil || first < 0 {
+		return
+	}
+	// Lower case mapping can change UTF-8 byte length. Trim the original
+	// message by rune positions so that Chinese and emoji remain intact.
+	start := utf8.RuneCountInString(folded[:first])
+	end := start + utf8.RuneCountInString(folded[first:first+length])
+	chars := []rune(text)
+	// Keep the first match near the start of the compact, two-line preview.
+	left := max(0, start-16)
+	right := min(len(chars), max(left+100, end+24))
+	hit.Excerpt = string(chars[left:right])
+	if left > 0 {
+		hit.Excerpt = "…" + hit.Excerpt
+	}
+	if right < len(chars) {
+		hit.Excerpt += "…"
+	}
+	hit.score = score
+	m.head.SearchHitCount++
+	m.head.SearchHits = append(m.head.SearchHits, *hit)
+	slices.SortStableFunc(m.head.SearchHits, func(a, b ticketHit) int {
+		if order := cmp.Compare(b.score, a.score); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(a.seq, b.seq); order != 0 {
+			return order
+		}
+		// Question, bot replies, and group replies follow the detail order.
+		if order := cmp.Compare(ticketHitRank(a.Kind), ticketHitRank(b.Kind)); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.order, b.order)
+	})
+	if len(m.head.SearchHits) > ticketHitPreviewLimit {
+		m.head.SearchHits = m.head.SearchHits[:ticketHitPreviewLimit]
 	}
 }
 
@@ -199,16 +266,17 @@ func listTicketHistory(db *gorm.DB, tenant uint64, channel string, page int, fil
 		for i := range heads {
 			head := &heads[i]
 			match := &ticketMatch{head: head, terms: make([]bool, len(filter.terms))}
-			match.search(filter.terms, head.ID)
+			match.search(filter.terms, head.ID, nil)
 			matches[head.ID] = match
 		}
-		inputs, err := ticketScope(tx, tenant, channel).Select("t.ticket_id,t.archive_input_cipher").Rows()
+		inputs, err := ticketScope(tx, tenant, channel).Select("t.ticket_id,t.id,t.seq,t.archive_input_cipher").Rows()
 		if err != nil {
 			return err
 		}
 		for inputs.Next() {
-			var id, cipher string
-			if err := inputs.Scan(&id, &cipher); err != nil {
+			var id, turnID, cipher string
+			var seq int64
+			if err := inputs.Scan(&id, &turnID, &seq, &cipher); err != nil {
 				inputs.Close()
 				return err
 			}
@@ -228,9 +296,9 @@ func listTicketHistory(db *gorm.DB, tenant uint64, channel string, page int, fil
 			if match.head.GroupName == "" && value.GroupName != "" {
 				match.head.GroupName = value.GroupName
 			}
-			match.search(filter.terms, value.Text)
-			for _, message := range value.RelatedMessages {
-				match.search(filter.terms, message.Text)
+			match.search(filter.terms, value.Text, &ticketHit{TurnID: turnID, Kind: "question", seq: seq})
+			for i, message := range value.RelatedMessages {
+				match.search(filter.terms, message.Text, &ticketHit{TurnID: turnID, Kind: "group_reply", SourceMessageID: message.SourceMessageID, seq: seq, order: int64(i)})
 			}
 		}
 		if err := inputs.Err(); err != nil {
@@ -240,14 +308,15 @@ func listTicketHistory(db *gorm.DB, tenant uint64, channel string, page int, fil
 		inputs.Close()
 		replies, err := ticketScope(tx, tenant, channel).
 			Joins("JOIN support_delivery_tasks d ON d.turn_id=t.id JOIN support_delivery_attempts a ON a.task_id=d.id").
-			Where("a.archive_reply_cipher<>''").Select("t.ticket_id,a.archive_reply_cipher").Rows()
+			Where("a.archive_reply_cipher<>''").Select("t.ticket_id,t.id,t.seq,a.task_id,a.attempt_no,a.started_ms,a.archive_reply_cipher").Order("t.seq,a.started_ms,a.task_id,a.attempt_no").Rows()
 		if err != nil {
 			return err
 		}
 		defer replies.Close()
 		for replies.Next() {
-			var id, cipher string
-			if err := replies.Scan(&id, &cipher); err != nil {
+			var id, turnID, taskID, cipher string
+			var seq, attemptNo, startedMS int64
+			if err := replies.Scan(&id, &turnID, &seq, &taskID, &attemptNo, &startedMS, &cipher); err != nil {
 				return err
 			}
 			match := matches[id]
@@ -258,7 +327,7 @@ func listTicketHistory(db *gorm.DB, tenant uint64, channel string, page int, fil
 			if err != nil {
 				return err
 			}
-			match.search(filter.terms, text)
+			match.search(filter.terms, text, &ticketHit{TurnID: turnID, Kind: "reply", TaskID: taskID, AttemptNo: attemptNo, seq: seq, order: startedMS})
 			if len(match.head.ProductIDs) == 0 {
 				match.citations = addTicketProducts(match.citations, citationProducts(products, text)...)
 			}
