@@ -338,7 +338,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			p.RepairHint = "省略未核实的探测命令。用文字说明逐台核对的字段、从哪里读取实际值、如何比较结果和下一步，不把参数名当作实参。"
 		}
 	case "unverified_claim":
-		p.RepairHint = "仅写有原文依据的操作和核查，不作能力承诺。避开“支持、能否、可用”等能力措辞。部署前保留准备清单、实施顺序和验收方法。用“空闲、未占用”描述资源，用“核对登录结果、实测业务访问”描述验收。排障时区分报错和待确认的原因。"
+		p.RepairHint = "仅写有原文依据的操作和核查，不作能力承诺。避开“支持、能否、可用”等能力措辞。部署前保留准备清单、实施顺序和验收方法。用“空闲、未占用”描述资源，按实际部署阶段说明验收。排障时区分报错和待确认的原因。"
 		if wiringPlan.MatchString(tools.message) {
 			p.RepairHint += "将原文中“可用于”等用途说明改写为进场前的核对项。按所选模式和原文列出两端接口、地址与创建前提，交代同步方向、接管验证和回退安排。缺依据的项目明确待确认。"
 		}
@@ -373,7 +373,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	}
 	tools.citations("repair", reason, start, res.AnswerItems[0].EvidenceIDs)
 	if body == "" {
-		if reason == "unverified_claim" || reason == "private_or_invalid" {
+		if reason == "unverified_claim" || reason == "private_or_invalid" || reason == "management_access" {
 			return tools.accessVerificationCheck(p, res.AnswerItems[0].EvidenceIDs), 0
 		}
 		return "", 0
@@ -755,7 +755,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	text = tools.probe.afterChange(inputs, text)
 	text = tools.includeAccessReturnCheck(text, item.EvidenceIDs)
 	if first.product == "nsag" && first.role == "current" && first.item.ApplicableTo == "all" {
-		text = tools.requestAccessVersion(text, inputs, reviewed)
+		text = tools.requestAccessFacts(text, inputs, reviewed)
 	}
 	return text + "〔" + first.product + " · " + strings.Join(titles, "、") + "〕", ""
 }

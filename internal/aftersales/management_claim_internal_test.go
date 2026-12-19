@@ -101,3 +101,34 @@ func TestManagementAccessSeparatesNetworkAndAuthentication(t *testing.T) {
 		require.Empty(t, check("nsag", remote, text), text)
 	}
 }
+
+func TestManagementAccessDoesNotPromoteExamplesToSiteFacts(t *testing.T) {
+	const remote = "外地临时维护本机管理台，用 UKey 登录，还没发布业务资源，应该如何选择接入方式？"
+	for _, tc := range []struct{ inputs, text, reason string }{
+		{remote, "在受控管理通道内访问这台 NSAG 的 60443 管理页。", "unconfirmed_port"},
+		{remote, "请访问本机的 HTTPS 55443 管理入口。", "unconfirmed_port"},
+		{remote, "管理端口以目标实际监听为准，常见值为 60443。", ""},
+		{remote, "例如访问本机的 HTTPS 55443 管理入口，实际端口请核实。", ""},
+		{remote + "现场管理端口是 60443。", "访问这台 NSAG 的 60443 管理页。", ""},
+		{remote + "现场管理端口是 16044。", "访问这台 NSAG 的 6044 管理页。", "unconfirmed_port"},
+		{remote, "请确认这台 NSAG 的 60443 管理页能否访问？", ""},
+		{remote, "请同时实测业务访问。", "unpublished_resource"},
+		{remote, "未发布资源时不需要实测业务访问。", ""},
+		{remote, "若后续发布资源，再实测业务访问。", ""},
+		{"外地临时维护本机管理台，已有业务资源。", "请同时实测业务访问。", ""},
+		{remote, "内网受控范围内确有国密访问需求时才评估反代。", "intranet_inference"},
+		{remote, "只有限定来源的内网国密访问场景，才评估反向代理入口。", "intranet_inference"},
+		{remote, "仅当属于限定来源的内网访问、确有需求时，才评估反代。", ""},
+		{remote, "若有国密访问需求，再评估反代。", ""},
+		{remote, "UKey 证书登录优先评估 TCP 反代。", "authentication_inference"},
+		{remote, "若握手时需保留客户端认证，再评估 TCP 反代。", ""},
+		{remote + "打开页面前就要选证书。", "UKey 证书登录优先评估 TCP 反代。", ""},
+		{remote + "TLS 握手时就要选择证书。", "UKey 证书登录优先评估 TCP 反代。", ""},
+		{remote + "打开页面前就要选证书吗？登录页才用 UKey。", "UKey 证书登录优先评估 TCP 反代。", "authentication_inference"},
+		{remote + "打开页面前就要选证书。更正，登录页才用 UKey。", "UKey 证书登录优先评估 TCP 反代。", "authentication_inference"},
+		{"内网访问另一台管理台，需国密浏览器，UKey 证书登录。", "UKey 证书登录优先评估 TCP 反代。", ""},
+		{"配置业务代理的资源端口。", "访问本机的 60443 管理页。", ""},
+	} {
+		require.Equal(t, tc.reason, managementRejection(tc.inputs, tc.text), tc.text)
+	}
+}

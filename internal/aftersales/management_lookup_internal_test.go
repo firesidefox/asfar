@@ -311,3 +311,20 @@ func TestManagementStageFactsAndRequestedVersion(t *testing.T) {
 	p.Site[0].Role = "current"
 	require.Empty(t, p.accessRequest(accessRemote+"\n登录页才用 UKey。"))
 }
+
+func TestManagementAccessAskOnlyMissingScope(t *testing.T) {
+	const first = "NSAG 管理端页面能否作为反向代理资源发布出去？"
+	const passage = "远程运维优先受控管理通道，限定来源的内网国密访问再评估反代。"
+	tools := turnTools{question: first, site: catalog.Observations{{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current", Source: "q"}}}
+	const text = "**请避免把管理台暴露在公网。** 远程运维优先走受控管理通道。"
+	answer := tools.requestAccessFacts(text, first, passage)
+	require.Contains(t, answer, "本机还是另一台")
+	require.Contains(t, answer, "访问来源")
+	require.Contains(t, answer, "管理员用 UKey 还是用口令？")
+	require.True(t, accessFeedback(first, answer, "外地临时维护本机管理台，用 UKey 登录。"))
+	require.Equal(t, answer, tools.requestAccessFacts(answer, first, passage))
+	require.Equal(t, text, tools.requestAccessFacts(text, first, "内网反代案例"))
+	require.Equal(t, text, tools.requestAccessFacts(text, first+"\n外地临时维护本机管理台，用 UKey 登录。", passage))
+	tools.question = "管理页面反代出现证书告警，怎么办？"
+	require.Equal(t, text, tools.requestAccessFacts(text, tools.question, passage))
+}

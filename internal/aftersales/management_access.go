@@ -25,7 +25,7 @@ var (
 	keyTiming      = regexp.MustCompile(`打开页面前|进入登录页前`)
 	keyStage       = regexp.MustCompile(`(?i)^(?:是|在|到了|进入)?(?:登录页(?:面)?|打开页面前|进入登录页前|建连时|(?:TLS\s*)?握手时)(?:签名时)?(?:才|就|需要|要|会|弹出|用\s*UKey\s*){0,4}(?:签名|选(?:择)?证书|证书选择框|用\s*UKey)[。.]?$`)
 	scopeAnswer    = regexp.MustCompile(`^(?:只|是|从|在|仅|允许|给)*(?:外地|远程|异地|公网|内网|本地)(?:实施人员?|用户|临时|维护|运维|访问|接入|的|，|,| )*(?:本机|本台|这台|另一台|对端)的?` + managementPage + `[。.]?$`)
-	accessInvite   = regexp.MustCompile(`(?:^|[，,：:\s])(?:请(?:先)?(?:确认|补充|说明|回复)|先回复)`)
+	accessInvite   = regexp.MustCompile(`(?:^|[，,：:\s])(?:请(?:先)?(?:确认|补充|说明|回复|区分|观察)|需先确认|先回复)`)
 	accessJoin     = regexp.MustCompile(`[；;][ \t]*同时确认`)
 	scopeRequest   = regexp.MustCompile(`^(?:[^。；！？?\n]{0,24}目标设备[^。；！？?\n]{0,15}(?:网络|访问)范围|(?:用途|访问来源)(?:和|与|、)目标设备)`)
 	loginDenied    = regexp.MustCompile(`(?i)(?:不用|不使用|不是|没有|无需)\s*UKey`)
@@ -36,6 +36,8 @@ var (
 var (
 	installedAccessRelease = regexp.MustCompile(`(?i)^(?:这台\s*)?(NSAG)\s*当前(?:安装|运行)的(?:完整)?版本号?\s*(?:是|为|[：:])?\s*v?(\d+(?:\.\d+){3})。?$`)
 	accessAcceptance       = regexp.MustCompile(`开通后|接入后|如何验|怎么验|怎样验|验收|回程|回退`)
+	unpublishedResource    = regexp.MustCompile(`(?:尚未|还没(?:有)?|未)(?:发布|上线)(?:任何)?(?:业务)?资源`)
+	accessProposal         = regexp.MustCompile(`(?:能否|能不能|可不可以|是否|可以).{0,20}(?:反代|反向代理|发布)`)
 	accessVersionUnknown   = regexp.MustCompile(`(?:尚?未(?:确认|提供|核实)版本|版本尚?未(?:确认|提供|核实))`)
 )
 
@@ -105,7 +107,13 @@ func accessRepairHint(question string, sections []manualSection) string {
 					hint += "省略双机端口及其引用。"
 				}
 			}
-			hint += route + "避免公网暴露，另行验证管理员登录。内网访问另一台设备时先核对实际需求与来源限制，不预设国密需求，不限定必须反代。"
+			hint += route + "避免公网暴露，另行验证管理员登录。使用现场实际管理地址和端口，不把示例代入现场。内网访问另一台设备时先核对实际需求与来源限制，不预设国密需求，不限定必须反代。"
+			if !accessOrigin.MatchString(question) && !accessDestination.MatchString(question) {
+				hint += "先问用途、允许的访问来源、目标是本机还是另一台管理台。"
+				if !strings.Contains(strings.ToLower(question), "ukey") && !passwordMethod.MatchString(question) {
+					hint += "请问“管理员用 UKey 还是用口令？”"
+				}
+			}
 			if remote && accessAcceptance.MatchString(question) && verification != "" {
 				acceptance = true
 				hint += verification + "不复述版本号。先给接入、独立登录和恢复步骤，不用认证阶段追问代替验收。"
@@ -115,6 +123,9 @@ func accessRepairHint(question string, sections []manualSection) string {
 				hint += "仅在解释限定来源的内网国密访问时，按 " + example + " 保留反代后端示例 HTTPS 60443，不写成现场已核实的端口。"
 			}
 		}
+	}
+	if management && unpublishedResource.MatchString(question) {
+		hint += "尚未发布业务资源，验收只验证管理员登录并做一次管理台只读查询。"
 	}
 	if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(question, "")), "ukey") {
 		hint += "仅凭 UKey 登录不能判断握手要求。按现场可观察到的时机区分握手选证书与登录页签名，省略签名格式与实现细节。"
@@ -141,12 +152,21 @@ func accessRepairHint(question string, sections []manualSection) string {
 
 // Never infer the login stage from a question about alternatives.
 func reportedKeyStage(text string) bool {
+	return lastKeyStage(text) != ""
+}
+
+// Ignore questions within a clause. A later explicit observation supersedes
+// the earlier report.
+func lastKeyStage(text string) string {
+	var stage string
+	text = strings.ReplaceAll(text, "？", "?")
 	for _, part := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；，,\n", r) }) {
-		if keyStage.MatchString(strings.TrimSpace(part)) {
-			return true
+		part = strings.TrimSpace(part[strings.LastIndexByte(part, '?')+1:])
+		if keyStage.MatchString(part) {
+			stage = part
 		}
 	}
-	return false
+	return stage
 }
 
 func needsAccessVersion(site catalog.Observations) bool {
@@ -231,13 +251,27 @@ func (prev conversation) accessVersionReply(answer string) bool {
 	return strings.Count(accessVersionUnknown.ReplaceAllString(body, ""), "版本") == 1 && accessVersionPrompt.MatchString(inlineText(body))
 }
 
-// An acceptance procedure can be version-specific even when the access
-// recommendation is general. Ask for the missing field after giving that
-// recommendation. Do not infer a version from the guide or another device.
-func (tools *turnTools) requestAccessVersion(text, inputs, reviewed string) string {
+// A general direction can be given before the site is known. Ask for the
+// missing access conditions first, then the version for a specific procedure.
+func (tools *turnTools) requestAccessFacts(text, inputs, reviewed string) string {
 	if !needsAccessVersion(tools.site) || tools.probe != unspecified || !managementAccess.MatchString(tools.question) ||
-		!remoteMaintenance.MatchString(inputs) || !accessAcceptance.MatchString(inputs) ||
-		!strings.Contains(reviewed, "远程运维优先受控管理通道") ||
+		!strings.Contains(reviewed, "远程运维优先受控管理通道") {
+		return text
+	}
+	if accessProposal.MatchString(tools.question) && !accessOrigin.MatchString(inputs) && !accessDestination.MatchString(inputs) {
+		var ask []string
+		if !strings.Contains(text, "本机") || !strings.Contains(text, "另一台") {
+			ask = append(ask, "请确认用途、访问来源和目标是本机还是另一台管理台。")
+		}
+		if !strings.Contains(strings.ToLower(inputs), "ukey") && !passwordMethod.MatchString(inputs) &&
+			!strings.Contains(text, "口令") && !strings.Contains(text, "登录方式") {
+			ask = append(ask, "管理员用 UKey 还是用口令？")
+		}
+		if len(ask) > 0 {
+			return text + "\n\n" + strings.Join(ask, "")
+		}
+	}
+	if !remoteMaintenance.MatchString(inputs) || !accessAcceptance.MatchString(inputs) ||
 		strings.Contains(accessVersionUnknown.ReplaceAllString(text, ""), "版本") {
 		return text
 	}

@@ -43,6 +43,7 @@ export class Codex {
           assert.match(policy, /管理员用 UKey 还是用口令？.*登录页.*握手选证书/)
           assert.match(policy, /管理台.*本机.*另一台.*访问来源.*认证方式.*公网.*独立管理通道/)
           assert.match(policy, /管理台.*未发布业务资源.*管理员登录.*只读.*不要求.*业务访问/)
+          assert.match(policy, /用途未明.*访问来源.*本机还是另一台管理台/)
           assert.match(policy, /管理台.*未报告.*证书告警.*不展开/)
           assert.match(policy, /维护接入.*版本.*通用.*停止.*检索.*management_procedure.*恢复/)
           assert.match(policy, /外地.*上门.*management_direction.*版本.*端口/)

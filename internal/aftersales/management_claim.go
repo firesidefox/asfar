@@ -57,6 +57,12 @@ var (
 		`(?:无需|无须|不必|不用)(?:再|单独|独立|再次)?(?:进行)?管理员(?:再|单独|独立|再次)?(?:登录|认证)`)
 	managementCaution  = regexp.MustCompile(`(?:不能|不要|不应|不可|并非|不代表|不意味着|不等于|避免|无法|是否|(?:若|如果|请)(?:经|已|先)?实测|请确认)[^，,。！？；;\n]{0,16}$`)
 	onsiteAccess       = regexp.MustCompile(`(?:让|请|由|安排)上门(?:的)?(?:实施|运维)?人员(?:直接|经|用|访问|登录)`)
+	sitePort           = regexp.MustCompile(`(?i)(?:这台|本机|现场)(?:NSAG|网关|设备)?的?(?:HTTPS)?([0-9]{2,5})管理(?:页|端口|入口|台)`)
+	reportedPort       = regexp.MustCompile(`(?i)(?:HTTPS)?管理端口(?:是|为|[:：])?([0-9]{2,5})(?:[，,。；;\n]|$)`)
+	businessTest       = regexp.MustCompile(`(?:^|[。！？；，,、\n])(?:请|建议|还需|需要|并|同时|最后)*(?:实测|验证|测试)(?:一次)?业务访问`)
+	gmExclusive        = regexp.MustCompile(`(?:只有(?:限定来源的)?内网国密访问场景|确有国密访问需求时)[，,]?才评估(?:反代|反向代理)`)
+	keyTransport       = regexp.MustCompile(`(?i)UKey(?:证书)?登录[，,]?(?:应|建议)?优先(?:采用|评估|使用)TCP(?:反代|反向代理|透传)`)
+	handshakeStage     = regexp.MustCompile(`打开页面前|进入登录页前|握手时|建连时`)
 	managementRebuttal = regexp.MustCompile(`^(?:[吗么]?[？?]|[”」"]?(?:这(?:一|种)?说法)?(?:并)?(?:不成立|不准确|有误|是错误的|没有依据))`)
 	certificateChange  = regexp.MustCompile(`(?i)(?:关闭|取消|禁用|移除)(?:后端|网关|管理员)?(?:强制)?(?:HTTPS|双向TLS|客户端证书认证|证书认证|双向认证)|(?:导出|上传|复制)(?:硬件)?(?:UKey|客户端|管理员)?(?:的)?私钥`)
 	certificateWarning = regexp.MustCompile(`(?:不需要|不要|不应|不建议|不能|不要尝试|不可|禁止|严禁|请勿|无法|并非|不必|不是|无需|不等于|不代表|不)(?:再|直接|先)?$`)
@@ -103,14 +109,31 @@ func managementRejection(inputs, plain string) string {
 	switch {
 	case remoteMaintenance.MatchString(inputs) && !strings.Contains(inputs, "上门") && unverifiedManagementClaim(plain, onsiteAccess):
 		return "scope_missing"
-	case unverifiedManagementClaim(plain, intranetInference):
+	case unverifiedManagementClaim(plain, intranetInference) || unverifiedManagementClaim(plain, gmExclusive):
 		return "intranet_inference"
+	case unpublishedResource.MatchString(inputs) && unverifiedManagementClaim(plain, businessTest):
+		return "unpublished_resource"
+	case remoteMaintenance.MatchString(inputs) && !proxyHandshakeReport.MatchString(inputs) &&
+		unverifiedManagementClaim(plain, keyTransport) && !handshakeStage.MatchString(lastKeyStage(inputs)):
+		return "authentication_inference"
 	case unverifiedManagementClaim(plain, managementInference):
 		return "authentication_inference"
 	case accessPublish.MatchString(plain) && !(accessOrigin.MatchString(inputs) && accessDestination.MatchString(inputs)):
 		return "scope_missing"
 	case changesCertificateLogin(plain):
 		return "certificate_change"
+	}
+	// A documented example port is not evidence of this device's listener.
+	body := strings.ReplaceAll(plain, " ", "")
+	for _, m := range sitePort.FindAllStringSubmatchIndex(body, -1) {
+		before := body[:m[0]]
+		if strings.HasSuffix(before, "例如访问") || managementCaution.MatchString(before) {
+			continue
+		}
+		port := reportedPort.FindStringSubmatch(strings.ReplaceAll(inputs, " ", ""))
+		if port == nil || port[1] != body[m[2]:m[3]] {
+			return "unconfirmed_port"
+		}
 	}
 	return ""
 }

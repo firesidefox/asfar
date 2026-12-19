@@ -195,6 +195,13 @@ func TestManagementAccessFollowupNeedsDeliveredRequest(t *testing.T) {
 		keep                    bool
 	}{
 		{remote, stage, feedback, true},
+		{remote, "**如果要把管理页面作为反向代理资源发布，需先确认用途、目标设备和允许访问的网络范围。**", scope, true},
+		{remote, "需先确认用途、目标设备和允许访问的网络范围。", feedback, false},
+		{remote, "请区分是在登录页出现前浏览器就要求选择证书，还是在登录页操作时才使用 UKey。", feedback, true},
+		{remote, "请观察 UKey 是在登录页出现前要求选择证书，还是进入登录页后才使用。", feedback, true},
+		{remote, "请观察 UKey 驱动状态。使用时可能选证书。", feedback, false},
+		{remote, "无需先确认用途、目标设备与访问范围。", scope, false},
+		{remote, "需要核实版本。〔nsag · 请区分 UKey 是握手选证书还是登录页签名。〕", feedback, false},
 		{remote, details, scope, true},
 		{remote, details, "用 UKey 登录。", true},
 		{remote, "请说明本机还是另一台管理台; 同时确认管理员用 UKey 还是用口令。", "用 UKey 登录。", true},

@@ -111,6 +111,10 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 			require.Empty(t, in.ThreadID)
 			require.NotContains(t, in.Prompt, "只能改用")
 			require.Contains(t, in.Prompt, passage)
+			if mode == "unpublished" {
+				require.Contains(t, in.Prompt, "管理台只读查询")
+				require.NotContains(t, in.Prompt, "实测业务访问")
+			}
 			switch mode {
 			case "invalid", "unknown":
 				return codex.Result{}, codex.ErrResult
@@ -148,6 +152,11 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 			}
 			return codex.Result{}, codex.ErrTurn
 		}
+		if mode == "unpublished" {
+			r := guide(hits.Evidence[0].ID)
+			r.AnswerItems[0].Text = "**远程运维优先受控管理通道。** 该功能可用。"
+			return r, nil
+		}
 		if mode == "overclaim" {
 			r := guide(hits.Evidence[0].ID)
 			r.AnswerItems[0].Text = "**可以发布，但只能改用 TCP 反向代理。** 远程运维优先受控管理通道。"
@@ -162,6 +171,7 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 		composed, specific, keep bool
 	}{
 		{"overclaim", "sent", 2, true, true, true},
+		{"unpublished", "sent", 2, true, true, true},
 		{"recovered", "sent", 2, true, true, true},
 		{"invalid", "sent", 2, false, true, true},
 		{"unknown", "unknown", 2, false, true, false},
@@ -179,6 +189,9 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mode, next, execution, calls = tc.name, "", "", 0
 			q, answer, want := original, feedback, "选证书"
+			if mode == "unpublished" {
+				q += "还没发布资源。"
+			}
 			if mode == "bad-handle-scope" {
 				q, answer, want = initial, scope, "访问来源"
 			}

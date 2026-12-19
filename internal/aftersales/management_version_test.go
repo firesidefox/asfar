@@ -37,8 +37,15 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 	var mode string
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		if in.Repair {
-			require.Contains(t, []string{"rejected", "dropped"}, mode)
+			require.Contains(t, []string{"rejected", "dropped", "assumed"}, mode)
+			require.Contains(t, in.Prompt, "管理台只读查询")
+			require.NotContains(t, in.Prompt, "实测业务访问")
 			r := guide("ev_1")
+			if mode == "assumed" {
+				r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, "ev_2")
+				r.AnswerItems[0].Text = "**通过 OneConnect 建立 L3VPN 后访问原管理地址。** 验证管理员登录。UKey 登录优先评估 TCP 反代。"
+				return r, nil
+			}
 			if mode == "rejected" {
 				r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, "ev_2", "ev_3")
 			}
@@ -124,10 +131,13 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 			r.AnswerItems[0].EvidenceIDs = []string{got.Steps[0].ID, page.Passages[1].ID, got.Steps[1].ID}
 			r.AnswerItems[0].Text = "**请核对口令=sample-value。**"
 		}
+		if mode == "assumed" {
+			r.AnswerItems[0].Text += "请同时实测业务访问。"
+		}
 		return r, nil
 	})
 	s := open(t, c)
-	for _, mode = range []string{"guidance", "opened", "clarify", "dropped", "rejected", "omitted", "route-only", "overlap"} {
+	for _, mode = range []string{"guidance", "opened", "clarify", "dropped", "rejected", "omitted", "route-only", "overlap", "assumed"} {
 		for i, text := range []string{first, version} {
 			receive(t, s, message(mode+fmt.Sprint(i), mode, text, 1001+int64(i)))
 			process(t, s)
@@ -152,7 +162,9 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 			} else if mode == "dropped" {
 				require.NotContains(t, d.Text, "按原值恢复")
 			} else {
-				if mode == "rejected" {
+				if mode == "rejected" || mode == "assumed" {
+					require.NotContains(t, d.Text, "TCP 反代")
+					require.NotContains(t, d.Text, "实测业务访问")
 					for _, term := range []string{"独立管理通道", "原值", "OneConnect", "原管理地址", "UKey", "管理员登录", "回程", "监听", "既有业务未受影响", "收回临时权限"} {
 						require.Contains(t, d.Text, term)
 					}
