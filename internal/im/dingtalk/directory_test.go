@@ -77,8 +77,18 @@ func TestDirectoryClientPermissionAndUnsupportedGroup(t *testing.T) {
 		case "/topapi/v2/department/listsub":
 			_, _ = w.Write([]byte(`{"errcode":88,"sub_code":"60011","errmsg":"private provider details"}`))
 		default:
+			var request struct {
+				OpenConversationID string `json:"openConversationId"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+			}
 			w.WriteHeader(400)
-			_, _ = w.Write([]byte(`{"code":"groupPermissionDenied","message":"private provider details"}`))
+			if request.OpenConversationID == "ordinary" {
+				_, _ = w.Write([]byte(`{"code":"auth.error","message":"insufficient permissions [or] 参数 coolAppCode 为空; 群模板权限校验不通过"}`))
+			} else {
+				_, _ = w.Write([]byte(`{"code":"groupPermissionDenied","message":"private provider details"}`))
+			}
 		}
 	}))
 	defer server.Close()
@@ -86,5 +96,7 @@ func TestDirectoryClientPermissionAndUnsupportedGroup(t *testing.T) {
 	_, err := c.ReadOrganization(t.Context())
 	require.ErrorIs(t, err, roster.DirectoryError("permission_denied"))
 	_, err = c.ReadGroup(t.Context(), "room")
+	require.ErrorIs(t, err, roster.DirectoryError("group_unsupported"))
+	_, err = c.ReadGroup(t.Context(), "ordinary")
 	require.ErrorIs(t, err, roster.DirectoryError("group_unsupported"))
 }

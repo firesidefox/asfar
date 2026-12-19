@@ -22,6 +22,7 @@
     </div>
     <p v-if="directory?.organization.status === 'permission_denied'" class="sync-note">{{ labels.organizationPermission }}</p>
     <p v-if="groupPermissionIssue" class="sync-note">{{ labels.groupPermission }}</p>
+    <p v-if="groupTemplateIssue" class="sync-note">{{ labels.groupTemplate }}</p>
     <p v-if="syncError" class="sync-note">{{ syncError }}</p>
   </div>
   <EmptyState v-if="!rows.length" :icon="isGroup ? 'chat' : 'usergroup'" :title="t(isGroup ? 'support.emptyGroups' : 'support.emptyStaff')" />
@@ -119,8 +120,9 @@ const labels = computed(() => locale.value.startsWith('zh') ? {
   staffHint: '从钉钉通讯录或服务群成员选择研发人员，也可手动登记员工 ID。',
   sync: '钉钉人员同步', manualSync: '立即同步', organization: '组织通讯录', groupMembers: '群成员', groupsChecked: '个群已同步', people: '人',
   daily: '每日自动校验', lastCheck: '最近检查', syncing: '同步中', queued: '等待同步', fullScope: '全部授权部门', partialScope: '部分授权范围',
-  never: '未同步', ready: '已同步', permission_denied: '权限未开通', group_unsupported: '群类型或授权不支持', scope_unavailable: '未授权通讯录范围', unavailable: '同步失败',
-  organizationPermission: '请在钉钉开放平台开通通讯录部门信息读权限和部门成员读权限。', groupPermission: '群成员读取需要 chat 相关接口管理权限，场景群还需应用群模板或安装群聊酷应用。',
+  never: '未同步', ready: '已同步', permission_denied: '权限未开通', group_unsupported: '群模板或酷应用未配置', scope_unavailable: '未授权通讯录范围', unavailable: '同步失败',
+  organizationPermission: '请在钉钉开放平台开通通讯录部门信息读权限和部门成员读权限。', groupPermission: '群成员读取需要 chat 相关接口管理权限。',
+  groupTemplate: '当前群未关联本应用所属群模板或群聊酷应用，完成群配置后才能自动同步成员。',
   choosePerson: '从钉钉同步结果选择', choosePlaceholder: '搜索姓名、部门或员工 ID', noCandidates: '暂无可添加的同步人员，可先同步或手动填写。',
   synced: '已匹配', notInScope: '未在当前授权通讯录中', notVerified: '尚未同步核验', viewMembers: '查看群成员', membersMissing: '同步发现不在群内的研发人员',
   verifyFromSync: '采用同步结果核实群内研发', memberSearch: '搜索群成员', registered: '已登记研发', noMembers: '暂无匹配成员',
@@ -128,8 +130,9 @@ const labels = computed(() => locale.value.startsWith('zh') ? {
   staffHint: 'Select developers from the DingTalk directory or group membership, or enter an employee ID manually.',
   sync: 'DingTalk directory sync', manualSync: 'Sync now', organization: 'Organization directory', groupMembers: 'Group members', groupsChecked: 'groups synced', people: 'people',
   daily: 'Daily verification', lastCheck: 'Last check', syncing: 'Syncing', queued: 'Queued', fullScope: 'All authorized departments', partialScope: 'Limited authorized scope',
-  never: 'Not synced', ready: 'Synced', permission_denied: 'Permission required', group_unsupported: 'Group or authorization unsupported', scope_unavailable: 'No authorized scope', unavailable: 'Sync failed',
-  organizationPermission: 'Grant read access to departments and their members in the DingTalk developer console.', groupPermission: 'Group member reads require chat API permission and an eligible scene group or installed group app.',
+  never: 'Not synced', ready: 'Synced', permission_denied: 'Permission required', group_unsupported: 'Group template or app required', scope_unavailable: 'No authorized scope', unavailable: 'Sync failed',
+  organizationPermission: 'Grant read access to departments and their members in the DingTalk developer console.', groupPermission: 'Group member reads require chat API permission.',
+  groupTemplate: 'Link the group to this application’s group template or group app before automatic membership sync.',
   choosePerson: 'Choose from synced directory', choosePlaceholder: 'Search name, department or employee ID', noCandidates: 'No available synced employees. Sync or enter details manually.',
   synced: 'Matched', notInScope: 'Outside current directory results', notVerified: 'Not verified by sync', viewMembers: 'View members', membersMissing: 'Developers missing from group',
   verifyFromSync: 'Verify developers from synced membership', memberSearch: 'Search members', registered: 'Registered developer', noMembers: 'No matching members',
@@ -153,7 +156,8 @@ const syncBusy = computed(() => requesting.value || directory.value?.state === '
 const people = computed(() => directory.value?.organization.people ?? [])
 const personMap = computed(() => new Map(people.value.map(p => [p.staff_id, p])))
 const checkedGroups = computed(() => props.roster.groups.filter(g => g.enabled && directory.value?.groups[g.chat_id]?.synced_ms).length)
-const groupPermissionIssue = computed(() => Object.values(directory.value?.groups ?? {}).some(g => ['permission_denied', 'group_unsupported'].includes(g.status)))
+const groupPermissionIssue = computed(() => Object.values(directory.value?.groups ?? {}).some(g => g.status === 'permission_denied'))
+const groupTemplateIssue = computed(() => Object.values(directory.value?.groups ?? {}).some(g => g.status === 'group_unsupported'))
 const candidateOptions = computed(() => {
   const ids = new Set(people.value.map(p => p.staff_id))
   for (const group of Object.values(directory.value?.groups ?? {})) {

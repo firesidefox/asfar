@@ -52,12 +52,20 @@ func (c *DirectoryClient) request(ctx context.Context, method, endpoint, token s
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		var fault struct {
-			Code string `json:"code"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
 		}
 		_ = im.DecodeIMResponse(response.Body, &fault)
 		switch fault.Code {
 		case "groupPermissionDenied", "groupTemplatePermissionDenied", "coolAppUninstalled", "coolAppUnexist", "coolAppPermissionDenied":
 			return roster.DirectoryError("group_unsupported")
+		case "auth.error":
+			// DingTalk may report group-template and cool-app authorization
+			// failures under its generic auth.error code, even when the
+			// application's chat permission has already been granted.
+			if strings.Contains(fault.Message, "coolAppCode") || strings.Contains(fault.Message, "群模板权限校验不通过") {
+				return roster.DirectoryError("group_unsupported")
+			}
 		}
 		if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusUnauthorized || strings.Contains(strings.ToLower(fault.Code), "accessdenied") || fault.Code == "auth.error" {
 			return roster.DirectoryError("permission_denied")
