@@ -79,6 +79,49 @@ func (tools *turnTools) includeManagementRoute(ctx context.Context, q retrieval.
 	return tools.managementProcedure(ctx, q, *selected)
 }
 
+func certificateProxyBoundary(text string) bool {
+	return strings.Contains(text, "要求浏览器提交硬件 UKey 证书") &&
+		strings.Contains(text, "HTTP 反向代理不能取得 UKey 私钥") &&
+		strings.Contains(text, "透传整段 TLS") && strings.Contains(text, "直接完成证书握手")
+}
+
+// Called only alongside the one opened, all-version recommendation. A
+// tunnel recommendation alone says nothing about the peer's TLS session.
+func (tools *turnTools) managementAuthentication(ctx context.Context, q retrieval.Query, hits []retrieval.Evidence) *retrieval.Evidence {
+	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
+	if !accessComparison(inputs) || !proxyCertificateQuestion(loginDenied.ReplaceAllString(inputs, "")) {
+		return nil
+	}
+	begin := time.Now()
+	find := func(h retrieval.Evidence) bool {
+		return approvedNSAGDocument(q.ProductID, &h) && h.ApplicableTo == "all" &&
+			h.DocumentID != "" && h.MatchStart > 0 && certificateProxyBoundary(h.Excerpt)
+	}
+	// Reuse an existing result when possible. A separate search for the
+	// authentication condition keeps the original object and KB bindings.
+	i := slices.IndexFunc(hits, find)
+	if i < 0 {
+		q.Query = "后端 HTTPS 管理端口 硬件 UKey TCP 透传"
+		result, err := tools.service.cfg.Knowledge.Search(ctx, q)
+		if err != nil || result.Status != "ok" || result.Verification != "clear" || result.NoEligibleSources {
+			tools.activity("management_authentication", "unavailable")
+			return nil
+		}
+		hits = result.Evidence
+		i = slices.IndexFunc(hits, find)
+	}
+	if i >= 0 {
+		h := hits[i]
+		page, err := tools.service.cfg.Knowledge.ReadGitDocument(ctx, q, h.DocumentID, h.MatchStart)
+		if err == nil && len(page.Passages) > 0 && page.Passages[0].ID == h.ID && find(page.Passages[0]) {
+			tools.documentsRead("management_authentication", "matched", begin, page.Passages[:1], 0, 0)
+			return &page.Passages[0]
+		}
+	}
+	tools.activity("management_authentication", "no_exact_row")
+	return nil
+}
+
 func accessTunnel(text string) bool {
 	return strings.Contains(text, "建立 L3VPN 后使用原管理地址") && strings.Contains(text, "OneConnect")
 }

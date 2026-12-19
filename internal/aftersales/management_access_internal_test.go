@@ -13,6 +13,11 @@ func TestManagementAccessBoundaries(t *testing.T) {
 	tools := turnTools{evidence: map[string]citation{"a": {product: "nsag", item: retrieval.Evidence{Excerpt: "远程运维优先受控管理通道，限定来源的内网可评估反代。"}}}}
 	for _, tc := range []struct{ question, text, want string }{
 		{"NSAG 管理端页面能否作为反向代理资源发布出去？", "可以发布，但先确定用途。", "management_access"},
+		{"NSAG 管理端页面能否作为反向代理资源发布出去？", "可以把管理页面经反向代理入口发布，但只适用于受控场景。", "management_access"},
+		{"NSAG 管理端页面能否作为反向代理资源发布出去？", "只有访问来源被限定在内网、采用国密访问时，才再评估反向代理。", "management_access"},
+		{"NSAG 管理端页面能否作为反向代理资源发布出去？", "上线前请核对基线，并下线测试资源与临时代理路径。", "management_access"},
+		{"NSAG 管理端页面能否作为反向代理资源发布出去？", "不要下线现有资源。", ""},
+		{"NSAG 管理端页面反代切换后能否下线原有资源？", "在核对依赖后再下线原有资源。", ""},
 		{"NSAG 管理端页面能否作为反向代理资源发布出去？", "可以作为反向代理入口发布，但先按用途和访问范围分流。", "management_access"},
 		{"NSAG 管理端页面能否作为反向代理资源发布出去？", "可以把管理端页面作为反向代理资源发布，但必须先确认用途。", "management_access"},
 		{"NSAG 管理端页面能否作为反向代理资源发布出去？", "先核对用途，再评估是否能将管理台作为反向代理资源发布。", ""},
@@ -58,7 +63,8 @@ func TestManagementRepairUsesOnlyTheAttachedAccessInstructions(t *testing.T) {
 	require.NotContains(t, accessRepairHint(management, []manualSection{route}), "60443")
 	port := manualSection{ID: "ev_5", Text: "限定来源的内网国密访问，新增国密反向代理入口代理到原 HTTPS 60443。"}
 	for _, parts := range [][]manualSection{{port, route}, {route, port}} {
-		hint := accessRepairHint(management, parts)
+		require.NotContains(t, accessRepairHint(management, parts), "60443")
+		hint := accessRepairHint(management+"内网国密访问的示例端口是什么？", parts)
 		require.Contains(t, hint, "ev_5")
 		require.Contains(t, hint, "60443")
 	}
@@ -81,6 +87,7 @@ func TestManagementRepairSeparatesRemoteAccessFromCertificateProxy(t *testing.T)
 	tunnel := manualSection{ID: "ev_2", Text: "登录 OneConnect、建立 L3VPN 后使用原管理地址。"}
 	handshake := manualSection{ID: "ev_3", Text: "后端要求浏览器提交硬件 UKey 证书，普通 TCP 反向代理透传整段 TLS。"}
 	incident := manualSection{ID: "ev_4", Text: "漏洞处置时临时开放端口。"}
+	require.NotContains(t, accessRepairHint(remote, []manualSection{route}), "验收只验证")
 	for _, question := range []string{remote, followup, followup + "\n登录页才用 UKey。"} {
 		hint := accessRepairHint(question, []manualSection{handshake, incident, route})
 		for _, term := range []string{route.ID, "L3VPN", "独立管理通道", "登录页签名", "握手", "内网", "不预设国密", "不限定必须反代"} {

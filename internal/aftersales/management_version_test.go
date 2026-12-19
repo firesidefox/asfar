@@ -27,6 +27,8 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 	c.Groups = map[string][]string{"room": {"nsag"}}
 	all := retrieval.Scope{All: true}
 	items := []retrieval.Item{{ID: "ref", Title: "运维", DocumentID: "index", GitPath: "index.md", GitPart: 1, Scope: all, Content: route, Original: route, Revision: "1", Approved: true}}
+	const auth = "后端 HTTPS 管理端口要求浏览器提交硬件 UKey 证书，而 HTTP 反向代理不能取得 UKey 私钥时，可用普通 TCP 反向代理透传整段 TLS，让浏览器与后端直接完成证书握手。"
+	items = append(items, retrieval.Item{ID: "auth", Title: "代理认证边界", DocumentID: "auth", GitPath: "auth.md", GitPart: 1, Scope: all, Content: "检索重叠。" + auth, Original: auth, Revision: "1", Approved: true})
 	for i, text := range []string{"## 管理页面作为 L3VPN 资源\n", tunnel, "保留独立管理通道。", verify, "## 无关章节\n"} {
 		items = append(items, retrieval.Item{ID: fmt.Sprint(i), Title: "接入手册", DocumentID: "vpn", GitPath: "vpn.md", GitPart: i + 1,
 			Original: text, Content: "相邻段落尾行。\n" + text, Revision: "1", Approved: true, Scope: retrieval.Scope{Include: []string{"7.0.29.2"}}})
@@ -60,11 +62,26 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
 		var got struct {
 			retrieval.Result
-			Direction *retrieval.Evidence  `json:"management_direction"`
-			Steps     []retrieval.Evidence `json:"management_procedure"`
+			Direction      *retrieval.Evidence  `json:"management_direction"`
+			Authentication *retrieval.Evidence  `json:"management_authentication"`
+			Steps          []retrieval.Evidence `json:"management_procedure"`
 		}
 		data := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "远程运维 管理页面"})
 		require.NoError(t, json.Unmarshal([]byte(data), &got))
+		if p.Message == choose {
+			require.NotNil(t, got.Authentication)
+			require.Equal(t, auth, got.Authentication.Excerpt)
+			require.Equal(t, "all", got.Authentication.ApplicableTo)
+			require.Regexp(t, "^ev_[0-9]{15}$", got.Authentication.ID)
+			require.NotEqual(t, got.Direction.ID, got.Authentication.ID)
+			if mode == "choose-route-only" {
+				r := ask("version", "请补充这台 NSAG 当前安装的完整版本号。")
+				r.AnswerItems = append(r.AnswerItems, codex.AnswerItem{Kind: "guidance", Text: "请直接发布。", EvidenceIDs: []string{got.Direction.ID}})
+				return r, nil
+			}
+		} else {
+			require.Nil(t, got.Authentication)
+		}
 		if p.Message == first || p.Message == choose {
 			require.NotContains(t, data, "接入手册")
 			require.Empty(t, got.Steps)
@@ -148,9 +165,9 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 		return r, nil
 	})
 	s := open(t, c)
-	for _, mode = range []string{"guidance", "opened", "clarify", "mixed", "reversed", "dropped", "rejected", "omitted", "route-only", "overlap", "assumed", "choose"} {
+	for _, mode = range []string{"guidance", "opened", "clarify", "mixed", "reversed", "dropped", "rejected", "omitted", "route-only", "overlap", "assumed", "choose", "choose-route-only"} {
 		initial := first
-		if mode == "choose" {
+		if strings.HasPrefix(mode, "choose") {
 			initial = choose
 		}
 		for i, text := range []string{initial, version} {
@@ -158,9 +175,16 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 			process(t, s)
 			d := deliver(t, s, "sent")
 			if i == 0 {
-				if mode == "choose" {
+				if initial == choose {
 					require.Contains(t, d.Text, "L3VPN")
 					require.Contains(t, d.Text, "UKey")
+					if mode == "choose" {
+						require.Contains(t, d.Text, "客户端证书")
+						require.Contains(t, d.Text, "代理认证边界")
+					} else {
+						require.NotContains(t, d.Text, "代理认证边界")
+						require.NotContains(t, d.Text, "透传")
+					}
 					break
 				}
 				require.Contains(t, d.Text, "请补充这台 NSAG 当前安装的完整版本号。")

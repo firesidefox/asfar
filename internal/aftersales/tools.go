@@ -226,11 +226,15 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		}
 		var omitted int
 		var steps []retrieval.Evidence
+		var auth *retrieval.Evidence
 		if s.cfg.ComposeGuidance {
 			tools.includeCommandPort(ctx, q, &result)
 			tools.includeVersionMethod(ctx, q, &result)
 			tools.includeMenuRow(ctx, q, &result)
 			steps = tools.includeManagementRoute(ctx, q, &result)
+			if len(steps) == 1 {
+				auth = tools.managementAuthentication(ctx, q, result.Evidence)
+			}
 			omitted = compactGitHits(&result, tools.probe)
 		}
 		tools.documentsRead("retrieval", retrievalOutcome(result, omitted), start, result.Evidence, len(result.Leads), omitted)
@@ -241,6 +245,9 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			tools.accessText = make(map[string]string, len(steps))
 			for _, step := range steps {
 				tools.accessText[step.ID] = step.Excerpt
+			}
+			if auth != nil {
+				tools.accessText[auth.ID] = auth.Excerpt
 			}
 		}
 		// The retrieval ID includes product, object, version, scope and
@@ -264,6 +271,10 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		for i := range steps {
 			tools.retainOriginal(q, &steps[i])
 		}
+		if auth != nil {
+			tools.retainOriginal(q, auth)
+			tools.includeImages(images, auth.ID)
+		}
 		var direction *retrieval.Evidence
 		switch len(steps) {
 		case 1:
@@ -273,11 +284,12 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		}
 		return toolJSON(struct {
 			retrieval.Result
-			Images    map[string][]string  `json:"images_by_evidence,omitempty"`
-			Manual    []manualSection      `json:"manual,omitempty"`
-			Direction *retrieval.Evidence  `json:"management_direction,omitempty"`
-			Steps     []retrieval.Evidence `json:"management_procedure,omitempty"`
-		}{result, images, tools.manualSearch(q), direction, steps})
+			Images         map[string][]string  `json:"images_by_evidence,omitempty"`
+			Manual         []manualSection      `json:"manual,omitempty"`
+			Direction      *retrieval.Evidence  `json:"management_direction,omitempty"`
+			Authentication *retrieval.Evidence  `json:"management_authentication,omitempty"`
+			Steps          []retrieval.Evidence `json:"management_procedure,omitempty"`
+		}{result, images, tools.manualSearch(q), direction, auth, steps})
 	}
 	return tools.product(ctx, req)
 }

@@ -64,9 +64,11 @@ var (
 	sitePort            = regexp.MustCompile(`(?i)(?:这台|本机|现场)(?:NSAG|网关|设备)?的?(?:HTTPS)?([0-9]{2,5})管理(?:页|端口|入口|台)`)
 	reportedPort        = regexp.MustCompile(`(?i)(?:HTTPS)?管理端口(?:是|为|[:：])?([0-9]{2,5})(?:[，,。；;\n]|$)`)
 	businessTest        = regexp.MustCompile(`(?:^|[。！？；，,、\n])(?:请|建议|还需|需要|并|同时|最后)*(?:实测|验证|测试)(?:一次)?业务访问`)
-	gmExclusive         = regexp.MustCompile(`(?:只有(?:在|确认是|面向)?(?:限定来源的)?内网国密访问(?:场景)?(?:下|后|时)?|确有国密访问需求时)[，,]?(?:才再?|再)评估(?:新增(?:一个)?)?(?:反代|反向代理)`)
+	gmExclusive         = regexp.MustCompile(`(?:只有(?:在|确认是|面向)?(?:限定来源的|访问来源被?限定在)?内网(?:、采用)?国密访问(?:场景)?(?:下|后|时)?|确有国密访问需求时)[，,]?(?:才再?|再)评估(?:新增(?:一个)?)?(?:反代|反向代理)`)
+	retireResource      = regexp.MustCompile(`(?:下线|停用|删除|禁用)(?:测试|原有|已有|现有|临时|原)?(?:业务|代理)?(?:资源|代理|入口)`)
 	keyTransport        = regexp.MustCompile(`(?i)UKey(?:证书)?登录[，,]?(?:应|建议)?优先(?:采用|评估|使用)TCP(?:反代|反向代理|透传)`)
 	handshakeStage      = regexp.MustCompile(`打开页面前|进入登录页前|握手时|建连时`)
+	confirmedHandshake  = regexp.MustCompile(`(?i)(?:^|[，,。；;！\n])(?:已确认|可以确定|说明)[^。！？?；;\n]{0,35}(?:TLS握手|双向TLS)`)
 	proxySetupRequested = regexp.MustCompile(`(?i)(?:如何配置|怎么配|要配|新建|已确定使用)\s*TCP\s*(?:反代|反向代理)|TCP\s*(?:反代|反向代理).{0,8}(?:怎么配|如何配置|配置步骤)`)
 	createProxy         = regexp.MustCompile(`(?i)(?:TCP反向代理|TCP反代)[」”"]?(?:中)?(?:新建|创建|启用|发布)|(?:新建|创建|启用|发布)(?:一个)?TCP(?:反向代理|反代)`)
 	managementRebuttal  = regexp.MustCompile(`^(?:[吗么]?[？?]|[”」"]?(?:这(?:一|种)?说法)?(?:并)?(?:不成立|不准确|有误|是错误的|没有依据))`)
@@ -97,11 +99,15 @@ func changesCertificateLogin(text string) bool {
 	return false
 }
 
+func accessComparison(inputs string) bool {
+	return remoteLocal.MatchString(inputs) && accessChoice.MatchString(inputs) &&
+		strings.Contains(inputs, "内网") && (strings.Contains(inputs, "另一台") || strings.Contains(inputs, "对端"))
+}
+
 // A comparison can mention both devices and the right transport, but
 // assign it only to the peer. Do not impose a particular paragraph order.
 func peerOnlyRoute(inputs, plain string) bool {
-	if !remoteLocal.MatchString(inputs) || !accessChoice.MatchString(inputs) ||
-		!strings.Contains(inputs, "内网") || !strings.Contains(inputs, "另一台") && !strings.Contains(inputs, "对端") {
+	if !accessComparison(inputs) {
 		return false
 	}
 	remaining := strings.ToUpper(plain)
@@ -137,6 +143,8 @@ func managementRejection(inputs, plain string) string {
 		return "tcp_mandate"
 	}
 	switch {
+	case accessProposal.MatchString(inputs) && !retireResource.MatchString(inputs) && unverifiedManagementClaim(plain, retireResource):
+		return "unrequested_change"
 	case peerOnlyRoute(inputs, plain):
 		return "route_target"
 	case remoteMaintenance.MatchString(inputs) && !strings.Contains(inputs, "上门") && unverifiedManagementClaim(plain, onsiteAccess):
@@ -148,7 +156,8 @@ func managementRejection(inputs, plain string) string {
 	case remoteMaintenance.MatchString(inputs) && !proxySetupRequested.MatchString(inputs) && unverifiedManagementClaim(plain, createProxy):
 		return "unrequested_proxy"
 	case remoteMaintenance.MatchString(inputs) && !proxyHandshakeReport.MatchString(inputs) &&
-		unverifiedManagementClaim(plain, keyTransport) && !handshakeStage.MatchString(lastKeyStage(inputs)):
+		!strings.Contains(lastKeyStage(inputs), "握手时") &&
+		(unverifiedManagementClaim(plain, keyTransport) || unverifiedManagementClaim(plain, confirmedHandshake)):
 		return "authentication_inference"
 	case unverifiedManagementClaim(plain, managementInference):
 		return "authentication_inference"

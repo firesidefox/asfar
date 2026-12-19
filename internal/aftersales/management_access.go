@@ -18,7 +18,7 @@ var (
 		`|(?:异地|远程|外地|内网|公网)(?:实施人员?)?(?:临时)?(?:维护|运维|访问)(?:本机|本台|这台|另一台|对端)的?` + managementPage)
 	// Treat a bare yes before the prerequisites as a commitment. A
 	// conditional assessment after establishing the scope is still valid.
-	accessPromise = regexp.MustCompile(`^(?:NSAG\s*)?(?:` + managementPage + `)?\s*(?:可以|能)(?:直接)?(?:(?:把|将)` + managementPage + `)?(?:发布|反代|反向代理|作为反向代理(?:资源|入口)|[，。！])`)
+	accessPromise = regexp.MustCompile(`^(?:NSAG\s*)?(?:` + managementPage + `)?\s*(?:可以|能)(?:直接)?(?:(?:把|将)` + managementPage + `)?(?:发布|反代|反向代理|(?:作为|经|通过)反向代理(?:资源|入口)|[，。！])`)
 	accessPublish = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n])\s*(?:并|请|建议|直接)?(?:按|用|通过)(?:手册的?)?\s*(?:L3VPN|反向代理|反代)\s*(?:方式)?(?:直接)?发布`)
 	accessMandate = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n]|UKey|证书)\s*(?:只能|必须)(?:改为|改用|采用|通过|使用|用|走)?\s*TCP\s*(?:反代|反向代理|透传)|` +
 		`(?:^|[，,。；;！？\n])\s*(?:请|建议)?(?:直接)?(?:将|把)?` + managementPage + `(?:直接)?(?:反代|发布|开放|暴露)(?:到|至|在|给)公网`)
@@ -112,7 +112,7 @@ func accessRepairHint(question string, sections []manualSection) string {
 			}
 			hint += route + "避免公网暴露，另行验证管理员登录。使用现场实际管理地址和端口，不把示例代入现场。内网访问另一台设备时先核对实际需求与来源限制，不预设国密需求，不限定必须反代。"
 			if !accessOrigin.MatchString(question) && !accessDestination.MatchString(question) {
-				hint += "先问用途、允许的访问来源、目标是本机还是另一台管理台。"
+				hint += "先问用途、允许的访问来源、目标是本机还是另一台管理台。只比较接入方向，不展开加固基线、资源清理、具体端口或配置步骤。"
 				if !strings.Contains(strings.ToLower(question), "ukey") && !passwordMethod.MatchString(question) {
 					hint += "请问“管理员用 UKey 还是用口令？”"
 				}
@@ -122,19 +122,27 @@ func accessRepairHint(question string, sections []manualSection) string {
 				hint += verification + "不复述版本号。先给接入、独立登录和恢复步骤，不用认证阶段追问代替验收。"
 			}
 			hint += "资料中的场景只是示例，不得把国密写成反代的唯一前提。"
-			if example != "" && !noGMRequirement.MatchString(question) && (!accessOrigin.MatchString(question) || strings.Contains(question, "国密") || strings.Contains(question, "证书不信任")) {
+			if example != "" && !noGMRequirement.MatchString(question) && (strings.Contains(question, "国密") || strings.Contains(question, "证书不信任")) {
 				hint += "仅在解释限定来源的内网国密访问时，按 " + example + " 保留反代后端示例 HTTPS 60443，不写成现场已核实的端口。"
 			}
 		}
 	}
 	if management && unpublishedResource.MatchString(question) {
-		hint += "尚未发布业务资源，验收只验证管理员登录并做一次管理台只读查询。"
+		hint += "尚未发布资源，先核对最小授权、原管理地址与实际端口的连通和回程，再按原认证方式验证管理员登录并做一次管理台只读查询。不推断其他业务状态。"
 	}
 	if remote && reportedKeyStage(question) && !proxySetupRequested.MatchString(question) {
-		hint += "选证书的时机只补充了认证条件。仍按原临时维护目标核实原管理地址和管理员实际登录。不要新增资源、开放入口或给出发布步骤。"
+		hint += "仅凭打开页面前选证书，不能确认已发生 TLS 客户端认证。沿用临时维护本机的目标，核实原入口是否请求客户端证书，用原 UKey 实测管理员登录。不要新增资源、开放入口或给出发布步骤。"
 	}
 	if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(question, "")), "ukey") {
 		hint += "仅凭 UKey 登录不能判断握手要求。按现场可观察到的时机区分握手选证书与登录页签名，省略签名格式与实现细节。"
+		if accessComparison(question) {
+			for _, part := range sections {
+				if certificateProxyBoundary(part.Text) {
+					hint += "对比内网代理时按 " + part.ID + " 说明若后端要求浏览器提交客户端证书，不能假定 HTTPS 反代保留原握手。不要把假设当成现场要求。"
+					break
+				}
+			}
+		}
 		if !acceptance && !handshake && !reportedKeyStage(question) {
 			hint += "追问用户是在登录页出现前就要选证书，还是在登录页操作时才用 UKey。"
 		}
@@ -268,7 +276,8 @@ func (tools *turnTools) planningAccess(p modelInput) bool {
 // the exact direction it cited, even if another passage ranked higher.
 func (tools *turnTools) accessDirection(selected []string) (codex.AnswerItem, bool) {
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
-	for _, id := range tools.rankRecoveryCitations(true) {
+	ranked := tools.rankRecoveryCitations(true)
+	for _, id := range ranked {
 		if selected != nil && !slices.Contains(selected, id) {
 			continue
 		}
@@ -286,7 +295,17 @@ func (tools *turnTools) accessDirection(selected []string) (codex.AnswerItem, bo
 		if strings.Contains(inputs, "内网") {
 			text += "\n\n内网访问先核对原地址的连通性、允许来源和认证要求，再判断是否需要反代。"
 		}
+		ids := []string{id}
 		if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(inputs, "")), "ukey") {
+			if accessComparison(inputs) {
+				for _, ref := range ranked {
+					if ref != id && (selected == nil || slices.Contains(selected, ref)) && certificateProxyBoundary(tools.evidence[ref].item.Excerpt) {
+						text += "若对端要求浏览器在 TLS 握手时提交客户端证书，不能假定 HTTPS 反代会保留原握手，需用原 UKey 实测登录。"
+						ids = append(ids, ref)
+						break
+					}
+				}
+			}
 			switch stage := lastKeyStage(inputs); {
 			case stage == "":
 				text += "\n\n" + keyStageAsk
@@ -296,7 +315,7 @@ func (tools *turnTools) accessDirection(selected []string) (codex.AnswerItem, bo
 				text += "\n\n请在登录页沿用原 UKey 操作核实管理员身份，不据此推断 TLS 握手要求。"
 			}
 		}
-		return codex.AnswerItem{Kind: "guidance", Text: text + "\n\n" + accessVersionAsk, EvidenceIDs: []string{id}}, true
+		return codex.AnswerItem{Kind: "guidance", Text: text + "\n\n" + accessVersionAsk, EvidenceIDs: ids}, true
 	}
 	return codex.AnswerItem{}, false
 }

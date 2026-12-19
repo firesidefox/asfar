@@ -51,6 +51,7 @@ export class Codex {
           else assert.doesNotMatch(policy, /images_by_evidence/)
           assert.match(policy, /外地.*上门.*management_direction.*版本.*端口/)
           assert.match(policy, /本机.*首句.*L3VPN.*另一台.*白名单/)
+          assert.match(policy, /management_direction.*management_authentication.*分别引用.*若后端.*客户端证书.*HTTPS.*TLS/)
           assert.match(policy, /选证书.*接入目标.*不新增.*代理/)
           assert.match(policy, /浏览器.*证书.*TLS.*七层.*复验/)
           assert.match(policy, /证书.*握手.*协商协议/)
