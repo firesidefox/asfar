@@ -913,10 +913,18 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				continue
 			}
 		} else if request.ComposeGuidance && !request.Handbook && tools.singleCurrentNSAG() &&
-			ticketMention.MatchString(tools.message) && issueLookupWithdrawn(tools.message) && issueSubject.MatchString(item.Question) {
+			ticketMention.MatchString(tools.message) && issueLookupWithdrawn(tools.message) &&
+			(issueSubject.MatchString(item.Question) || issueClosure.MatchString(tools.message)) {
 			// A withdrawal leaves no receipt. Do not let a draft claim a read
 			// even when the model skipped both tools. Keep ordinary site questions.
-			lines = append(lines, "本轮未查询工单，未核实状态、正文或附件。")
+			if !ticketStatus {
+				note := "本轮未查询工单，未核实状态、正文或附件。"
+				if issueClosure.MatchString(tools.message) {
+					note = indexClosure + note
+				}
+				lines = append(lines, note)
+				ticketStatus = true
+			}
 			continue
 		}
 		// A generic device picker discards the packet history on the next

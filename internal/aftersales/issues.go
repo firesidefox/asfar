@@ -126,7 +126,7 @@ func (s *Service) issueProductList() string {
 func (p *modelInput) continuesIssue(m ingress.Message, prev conversation) bool {
 	if !prev.pendingIssue(m) ||
 		newTopic.MatchString(m.Text) || ticketMention.MatchString(m.Text) || issueChange.MatchString(m.Text) ||
-		doNotQuery.MatchString(m.Text) || strings.Contains(m.Text, types.RedactedMemoryPlaceholder) || requestsHandoff(m) || len(p.Site) > 1 {
+		issueLookupWithdrawn(m.Text) || strings.Contains(m.Text, types.RedactedMemoryPlaceholder) || requestsHandoff(m) || len(p.Site) > 1 {
 		return false
 	}
 	if len(p.Site) == 1 {
@@ -142,16 +142,24 @@ const (
 	issueLookup  = `(?:查询|查看|查阅|查|看下|看看|看|访问|读取?|核对|打开)(?:一下)?\s*`
 	issueStatus  = `(?:实时|当前|最新)?(?:状态|进度)`
 	issueRef     = `(?:工单|(?:(?:这|那)一?[张个条]?|该|本)(?:工单|单子?))`
+	issueCancel  = `(?:取消|撤销|暂停|停止)\s*(?:这次|本次|本轮)?`
+	issueIndex   = `(?:(?:本地|离线)(?:工单)?(?:索引|快照|缓存)|索引)`
+	issueEnd     = `了?\s*(?:[，,。？！?!；;\n]|$)`
+	indexClosure = "仅凭本地索引无法确认工单是否关闭。"
 	issueDetails = `(?:(?:正文和)?附件(?:\s+[a-zA-Z0-9_.-]+)?|正文)`
 )
 
 var (
-	doNotQuery = regexp.MustCompile(`(?i)` + issueDecline +
+	// An offline-only request permits the index despite a ban on live
+	// access. It must never override a cancellation of the lookup itself.
+	cancelLookup = regexp.MustCompile(issueCancel + `(?:工单|` + issueIndex + `)?` + issueLookup +
+		`|` + issueDecline + issueLookup + `(?:` + issueIndex + `|(?:` + issueRef + `\s*)?(?:[#＃]|/issues/)|(?:` + issueRef + `|它)?` + issueEnd + `)`)
+	doNotQuery = regexp.MustCompile(`(?i)` + cancelLookup.String() + `|` + issueDecline +
 		`(?:联网|(?:` + issueLookup + `)?(?:实时|在线)?(?:` + issueRef + `|redmine|kws\b|[#＃]|/issues/)|` +
-		issueLookup + `(?:(?:它的?)?` + issueStatus + `|了?\s*(?:[，,。？！?!；;]|$)))` +
-		`|(?:取消|撤销|暂停|停止)\s*(?:这次|本次|本轮)?(?:实时|在线)?(?:工单)?` + issueLookup +
+		issueLookup + `(?:它的?)?` + issueStatus + `)` +
+		`|` + issueCancel + `(?:实时|在线)(?:工单)?` + issueLookup +
 		`|` + issueDecline + `(?:使用|用|调用|通过)\s*(?:kws|redmine)\b`)
-	indexOnly       = regexp.MustCompile(`(?:只|仅)(?:` + issueLookup + `)?` + sameClause + `(?:索引|本地快照|本地缓存|(?:本地|离线)\s*(?:[，,。？！?!；;]|$))|离线\s*` + issueLookup)
+	indexOnly       = regexp.MustCompile(`(?:只|仅)(?:` + issueLookup + `)?` + sameClause + `(?:` + issueIndex + `|(?:本地|离线)\s*(?:[，,。？！?!；;]|$))|离线\s*` + issueLookup)
 	statusRequest   = regexp.MustCompile(issueLookup + sameClause + issueStatus)
 	declinedDetails = regexp.MustCompile(`(?:^|[，,。；;\n])\s*(?:` +
 		issueDetails + `\s*(?:暂时|先)?` + issueDecline + issueLookup + `了?|` +
@@ -163,9 +171,11 @@ var (
 	textFiles   = regexp.MustCompile(`(?i)\.(?:log|txt)\b`)
 	// A clarification may ask about the site, but it has no citation with
 	// which to report a lookup, the contents of a file or a ticket status.
-	issueSubject       = regexp.MustCompile(`(?i)工单|redmine|[#＃]\s*\d|附件|正文|日志(?:显示|中有|里有)|处理记录|备注`)
+	issueSubject = regexp.MustCompile(`(?i)工单|redmine|[#＃]\s*\d|附件|正文|日志(?:显示|中有|里有)|处理记录|备注|` +
+		`(?:^|[，,。；;\n])\s*(?:` + issueRef + `|它)?\s*已经?(?:关闭|解决|处理|受理|修复)` + issueEnd)
 	issueClarification = regexp.MustCompile(issueSubject.String() + `|不存在|无权限|没有权限|` +
 		`(?:已经?|未能?|无法|没能|成功)(?:查|核验|确认|读|下载|关闭|解决|修复|受理)`)
+	issueClosure = regexp.MustCompile(`(?:是否|确定|确认|判断|工单|它)\s*(?:工单|它)?(?:已经?)?关闭(?:了吗?|吗|\s*[？?。]|$)`)
 )
 
 func singleTicket(message string) string {
@@ -179,14 +189,18 @@ func singleTicket(message string) string {
 // A separate "附件暂时不要查" clause can qualify an explicit status
 // request. Apply the same qualification to a preliminary index search.
 func issueStatusScope(message string) string {
-	if statusRequest.MatchString(message) {
+	if statusRequest.MatchString(message) || indexOnly.MatchString(message) {
 		return declinedDetails.ReplaceAllString(message, "。")
 	}
 	return message
 }
 
 func issueLookupWithdrawn(message string) bool {
-	return doNotQuery.MatchString(issueStatusScope(message)) && !indexOnly.MatchString(message)
+	scope := issueStatusScope(message)
+	if indexOnly.MatchString(message) {
+		return cancelLookup.MatchString(scope)
+	}
+	return doNotQuery.MatchString(scope)
 }
 
 // Tool parameters cannot request body or attachment access. Use only the
@@ -326,8 +340,14 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 				start--
 				continue
 			}
-			if item.ID == indexID && tools.rememberIssue(item.ID, "", "本地索引已匹配，未读取工单正文、附件或实时状态。", q.ID == "") {
-				tools.activity("issue_status", "index_only")
+			if item.ID == indexID {
+				note := "本地索引已匹配，未读取工单正文、附件或实时状态。"
+				if issueClosure.MatchString(tools.message) {
+					note = indexClosure + note
+				}
+				if tools.rememberIssue(item.ID, "", note, q.ID == "") {
+					tools.activity("issue_status", "index_only")
+				}
 			}
 			tools.issueReads(q, &item)
 			item.ID = r.Ref + "/" + item.ID

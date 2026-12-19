@@ -6,8 +6,8 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 41 | 103 | 0 |
-| 清点全部 | 不传筛选参数 | 296 | 433 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 41 | 104 | 0 |
+| 清点全部 | 不传筛选参数 | 296 | 434 | 28 |
 
 [更换输入法重发转研请求](cases/library/SYN-20261220-HANDOFF-PUNCTUATION-001.yaml)用认证超时和更换网络复测作为首问。第二轮改变代号大小写、逗号和通知措辞，第三轮查进度。三轮只有首轮应产生转研通知。
 
@@ -112,7 +112,9 @@ go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGExplicitHandoffDur
 
 第三条命令在供应商未返回任何结果时测试明确的首单申请。对照成功回执、未知回执和输入法变化。报告中 `provider_failure` 记录模型故障类别，`direct_handoff=host` 表示服务按用户的明确申请完成独立决议。仅在转研任务和投递尝试都唯一、模拟收件人与回执一致且回复展示正确编号时，首轮才显示 `handoff_chain=single_notification`。同题连续的后续轮次须展示原单并与首轮匹配，才显示 `same_event`。缺少证据或编号不符时显示 `unconfirmed`。报告不展示关联编号、收件人或私有摘要。
 
-查证资料的定向测试用多词定位事实表，按返回的路径和行号读取，再沿文档入口打开已发布原文。只有正式原文可以支撑答复。工单测试使用[两轮合成题](cases/library/SYN-20261220-ISSUE-WITHDRAW-001.yaml)和模拟索引。首轮只查本地，次轮用户撤回查询，读取器的累计调用数应保持为一次。无需 KWS 凭据。
+查证资料的定向测试用多词定位事实表，按返回的路径和行号读取，再沿文档入口打开已发布原文。只有正式原文可以支撑答复。
+
+工单测试使用[三轮合成题](cases/library/SYN-20261220-ISSUE-WITHDRAW-001.yaml)和模拟索引，无需 KWS 凭据。首轮只查本地，次轮用户撤回查询，第三轮在同一条消息里先要求查本地索引，随后取消。核对模拟读取器记录，三轮累计只允许首轮的一次本地查询。另行核对答复是否说明仅凭首次结果无法确认工单已关闭。旧版两轮回放缺少第三轮，不能据此验收。
 
 ```sh
 go test -tags sqlite_fts5 -count=1 -v -run '^Test(PublishedNSAGReferenceTerms|NSAGIssueIndexThenWithdrawal|NSAGIssueWithdrawalStopsBothTools)$' ./internal/aftersales

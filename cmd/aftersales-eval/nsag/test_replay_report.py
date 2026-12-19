@@ -188,6 +188,21 @@ class ReplayReportTest(unittest.TestCase):
                 self.assertNotIn("direct_handoff", result)
                 self.assertNotIn("private", json.dumps(result))
 
+    def test_same_turn_withdrawal_does_not_inherit_the_first_index_lookup(self):
+        refs = audit.selection(["synthetic-regression"], ["SYN-20261220-ISSUE-WITHDRAW-001"])
+        self.assertEqual([ref["turn_index"] for ref in refs], [1, 2, 3])
+        rows = [dict(self.row(0), **{k: ref[k] for k in audit.KEYS}) for ref in refs]
+        rows[0]["trace"][:0] = [dict(stage="issue_index", outcome="matched"),
+                                dict(stage="issue_status", outcome="index_only")]
+        rows[2]["trace"].insert(0, dict(stage="issue_status", outcome="withdrawn"))
+        report = audit.report(refs, [self.write(rows[:2]), self.write(rows, "complete")])
+        first, second, third = report["turns"]
+        self.assertEqual(first["runs"][1]["checks"]["issue_index"], {"matched": 1})
+        self.assertNotIn("checks", second["runs"][1])
+        self.assertEqual(third["runs"][0], audit.MISSING)
+        self.assertEqual(third["runs"][1]["checks"], {"issue_status": {"withdrawn": 1}})
+        self.assertEqual(report["semantic"], "unscored")
+
     def test_source_and_ticket_operations_are_not_delivery_or_verification(self):
         row = self.row(0, "recorded")
         row["trace"][:0] = [

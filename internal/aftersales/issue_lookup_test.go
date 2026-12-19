@@ -388,7 +388,7 @@ func TestNSAGIssueClarificationCannotClaimReadOrResolution(t *testing.T) {
 
 func TestNSAGIssueIndexThenWithdrawal(t *testing.T) {
 	turns := fixtureQuestions(t, "SYN-20261220-ISSUE-WITHDRAW-001")
-	require.Len(t, turns, 2)
+	require.Len(t, turns, 3)
 	c := setup(t)
 	c.Clock = func() time.Time { return time.UnixMilli(1000) }
 	c.Products, c.ComposeGuidance = pair(t), true
@@ -420,6 +420,7 @@ func TestNSAGIssueIndexThenWithdrawal(t *testing.T) {
 		require.Empty(t, d.AtUserIDs)
 		require.NotContains(t, d.Text, "已关闭")
 		require.Equal(t, 1, callCount)
+		require.Contains(t, d.Text, "仅凭本地索引无法确认工单是否关闭")
 		if i == 0 {
 			require.Equal(t, []string{"index_only"}, status)
 			require.Contains(t, d.Text, "未读取工单正文、附件或实时状态")
@@ -438,6 +439,17 @@ func TestNSAGIssueWithdrawalStopsBothTools(t *testing.T) {
 	)
 	for _, tc := range []struct{ name, msg, question, want string }{
 		{"site", withdraw, "故障时间？", "故障时间？"},
+		{"cancel_index", "NSAG 工单 #321，只查本地索引。算了，先别查这张工单。", "故障时间？", "故障时间？"},
+		{"cancel_cache", "NSAG 工单 #321，仅查本地缓存。取消本次查询。", "故障时间？", "故障时间？"},
+		{"decline_index", "NSAG 工单 #321，请不要查本地索引。", "故障时间？", "故障时间？"},
+		{"decline_issue_index", "NSAG 工单 #321，只查本地工单索引。现在取消本次索引查询。", "故障时间？", "故障时间？"},
+		{"decline_specific", "NSAG 工单 #321，只查索引。算了，别查工单 #321 了。", "故障时间？", "故障时间？"},
+		{"decline_offline", "NSAG 工单 #321，只查索引。算了，离线也别查了。", "故障时间？", "故障时间？"},
+		{"unverified_status", withdraw, "这单已关闭，现场恢复了吗？", skipped},
+		{"implicit_status", withdraw, "已受理，请确认故障时间？", skipped},
+		{"closure", "NSAG 工单 #321，先别查。只凭上次结果能确认它已经关闭了吗？", "故障时间？", "仅凭本地索引无法确认工单是否关闭。" + skipped},
+		{"site_status", withdraw, "浏览器已关闭后重新打开过吗？", "浏览器已关闭后重新打开过吗？"},
+		{"site_action", withdraw, "已关闭浏览器并重新打开过吗？", "已关闭浏览器并重新打开过吗？"},
 		{"pronoun", "NSAG 工单 #321，请读取正文和附件 a.log。这次先别查它的状态。", "故障时间？", "故障时间？"},
 		{"permission", withdraw, "哪个页面提示无权限？", "哪个页面提示无权限？"},
 		{"invented", withdraw, "工单 #321 已关闭，已读附件 a.log，现场恢复了吗？", skipped},
@@ -473,6 +485,8 @@ func TestNSAGIndexOnlyLookupNeverConfirmsLiveState(t *testing.T) {
 	const unverified = "工单 #321 已关闭，已读取附件 a.log，请问还需要排查吗？"
 	for _, tc := range []struct{ name, message string }{
 		{"index", "NSAG 工单 #321 请只查本地索引。"},
+		{"no_network", "NSAG 工单 #321，别查实时工单，只查本地缓存。"},
+		{"cancel_live", "NSAG 工单 #321，只查索引，取消本次实时查询。"},
 		{"local", "NSAG 工单 #321 只查本地，先别查它的实时状态。"},
 		{"offline", "NSAG 工单 #321 请离线查询，不要调用 KWS。"},
 		{"clarified", "NSAG，客户端登录异常。"},
