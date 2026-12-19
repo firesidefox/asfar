@@ -7,12 +7,18 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 )
 
 // A dedicated NSAG group may not have other gateways in its local catalog.
 // An explicit mention of one must still prevent a default-product lookup.
 var otherDiagnosticGateway = regexp.MustCompile(`(?i)\b(?:AISG|TBSG|SSL-?[56W]|SAG-W)\b`)
+
+var (
+	browserError   = regexp.MustCompile(`\bERR_[A-Z0-9_]+\b`)
+	otherHandshake = regexp.MustCompile(`管理(?:台|面|地址)|后端|PPS|插件|(?:没|未|并非|不是|不再).{0,8}ERR_`)
+)
 
 // Match explicit deductions from the switch or aggregate counters. A
 // separate, correlated observation at the receiving node is different.
@@ -58,6 +64,20 @@ const (
 func diagnosticLookup(message string) diagnosticTopic {
 	text := strings.ToUpper(message)
 	var topics []diagnosticTopic
+	// The code can also appear in an error index or on a different TLS leg.
+	// Prefer the runbook's applicability section over a matching table row.
+	proxy := strings.Contains(text, "反向代理") || strings.Contains(text, "反代")
+	clientCert := strings.Contains(text, "个人证书") || strings.Contains(text, "UKEY")
+	if proxy && clientCert && !otherHandshake.MatchString(text) {
+		if codes := browserError.FindAllString(text, 2); len(codes) == 1 && codes[0] == privacy.ClientAuthError {
+			topics = append(topics, diagnosticTopic{
+				privacy.ClientAuthError,
+				[]string{privacy.ClientAuthError, "适用场景", "反向代理", "前端 TLS", "个人证书"},
+				"## 只读证据",
+				"用一段 guidance 引用这两段原文。保留完整错误码，说明报错指向哪个握手阶段、还不能确定什么。针对本次连接列出只读核查，写清不同协议下接着看什么。仅凭报错不能确定硬件损坏或实际协议。不要写示例、网址、链接或原文出处，不建议改配置。",
+			})
+		}
+	}
 	if strings.Contains(text, "SPA") && absentClientProbe(message) {
 		topics = append(topics, diagnosticTopic{
 			spaAccess,
@@ -117,6 +137,9 @@ func diagnosticBoundary(product string, page []retrieval.Evidence, boundary stri
 
 func (topic diagnosticTopic) matches(q retrieval.Query, h *retrieval.Evidence) bool {
 	if !approvedNSAGDocument(q.ProductID, h) || h.ApplicableTo != cmp.Or(q.Version, "all") || len(topic.anchors) == 0 {
+		return false
+	}
+	if topic.query == privacy.ClientAuthError && !strings.HasPrefix(h.Title, privacy.ClientAuthError+"排查") {
 		return false
 	}
 	for _, term := range topic.anchors {

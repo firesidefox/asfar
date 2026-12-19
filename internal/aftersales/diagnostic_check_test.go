@@ -9,6 +9,50 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestBrowserErrorLookupScope(t *testing.T) {
+	const code = "ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS"
+	const report = "浏览器访问反向代理，选个人证书后报 " + code
+	for _, text := range []string{report, "HTTP 反代用 UKey 提示 " + code + "，先查什么？"} {
+		require.Equal(t, code, diagnosticLookup(text).query)
+	}
+	for _, text := range []string{
+		code, report + "_OTHER", report + " 和 ERR_CERT_INVALID",
+		"代理后端 SSL 握手报 " + code, "UKey 登录管理台报 " + code,
+		"反向代理使用个人证书，未出现 " + code, report + "，实际是后端 SSL",
+		"UKey 访问反代没报 " + code + "，只有空白页。",
+		report + "，另外是管理台登录", report + "，再查一下 SPA 没装客户端 telnet 端口能通",
+	} {
+		require.NotEqual(t, code, diagnosticLookup(text).query, text)
+	}
+	hit := retrieval.Evidence{Readable: true, SourceType: "document", ReviewStatus: "approved", ApplicableTo: "all", Title: code + "排查",
+		Excerpt: "适用场景 HTTP 反向代理 前端 TLS 个人证书 " + code}
+	q := retrieval.Query{ProductID: "nsag"}
+	topic := diagnosticLookup(report)
+	require.True(t, topic.matches(q, &hit))
+	hit.Title = "其他报错速查"
+	require.False(t, topic.matches(q, &hit))
+	hit.Title = code + "排查"
+	hit.Excerpt = code + " 其他资料"
+	require.False(t, topic.matches(q, &hit))
+}
+
+func TestBrowserErrorReviewNeedsReadOnlyRequestAndBothLimits(t *testing.T) {
+	const code = "ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS"
+	const request = "个人证书访问反代，出现 " + code
+	const first = "浏览器访问 NSAG HTTP 反向代理入口，浏览器名称不能代替个人证书算法或实际协议的确认。处置对象是浏览器到网关的前端 TLS。"
+	const second = "TLS 1.3 RSA 握手规则，CertificateVerify 使用 RSA-PSS。不能仅凭报错归责于某个 UKey、浏览器或网关组件。"
+	topic := diagnosticLookup(request)
+	ask := request + "，目前只能只读核对。"
+	require.Contains(t, topic.comparison(ask, first, second, "", true), "RSA-PSS")
+	require.Empty(t, topic.comparison(request+"，怎么调整配置？", first, second, "", true))
+	require.Empty(t, topic.comparison(request+"，能不能改配置？", first, second, "", true))
+	require.Empty(t, topic.comparison(request+"，不要只读检查，怎么改？", first, second, "", true))
+	require.Empty(t, topic.comparison(ask, strings.ReplaceAll(first, "不能", "可以"), second, "", true))
+	require.Empty(t, topic.comparison(ask, first, strings.ReplaceAll(second, "使用", "禁止使用"), "", true))
+	require.Empty(t, topic.comparison(ask, first, strings.ReplaceAll(second, "不能", "可以"), "", true))
+	require.Empty(t, topic.comparison(ask, first, second, "可信的有效答复", false))
+}
+
 func TestDiagnosticReviewRequiresTwoCurrentOriginals(t *testing.T) {
 	const question = "未安装 SPA 客户端，telnet 资源端口能通，如何验收？"
 	const first = "telnet 到目标端口成功只证明客户端到某个 TCP 监听或转发入口能建连。同一客户端、同一时间点的真实业务访问结果。缺省同网段放行名单，在线终端。"

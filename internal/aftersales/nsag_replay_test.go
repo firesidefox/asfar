@@ -66,6 +66,70 @@ func TestPublishedNSAGProbeProviderFailure(t *testing.T) {
 	checkProviderProbe(t, pilot(t), turns[0])
 }
 
+func TestPublishedNSAGBrowserError(t *testing.T) {
+	pilot := publishedPilot(t)
+	const code = "ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS"
+	question := fixtureQuestions(t, "SYN-20261219-TLS-CLIENT-AUTH-001")[0]
+	for _, scenario := range []string{"valid", "url", "claim"} {
+		t.Run(scenario, func(t *testing.T) {
+			c := pilot(t)
+			var checked bool
+			c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "diagnostic_check" {
+					require.Equal(t, "accepted", d.Outcome)
+					checked = true
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				require.False(t, in.Repair)
+				var p struct {
+					Message string
+					Manual  []struct {
+						ID   string `json:"evidence_id"`
+						Doc  string `json:"document_id"`
+						Text string `json:"passage"`
+					}
+				}
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				require.Equal(t, question, p.Message)
+				require.Len(t, p.Manual, 2)
+				require.NotEmpty(t, p.Manual[0].Doc)
+				require.Equal(t, p.Manual[0].Doc, p.Manual[1].Doc)
+				require.NotEqual(t, p.Manual[0].ID, p.Manual[1].ID)
+				require.Contains(t, p.Manual[0].Text, code)
+				require.Contains(t, p.Manual[0].Text, "适用场景")
+				require.Contains(t, p.Manual[1].Text, "只读证据")
+				require.Contains(t, p.Manual[1].Text, "签名")
+				r := guide(p.Manual[0].ID)
+				r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, p.Manual[1].ID)
+				r.AnswerItems[0].Text = "**" + code + " 不能证明 UKey 损坏。** 先保留配置，核对浏览器到网关前端的个人证书签名算法和同次握手实际协议。"
+				switch scenario {
+				case "url":
+					r.AnswerItems[0].Text += " 参考 https://example.invalid/test"
+				case "claim":
+					r.AnswerItems[0].Text += " 该型号完全兼容所有网关。"
+				}
+				return r, nil
+			})
+			s := open(t, c)
+			receive(t, s, message("tls", "one", question, c.Clock().UnixMilli()+1))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			require.Empty(t, d.AtUserIDs)
+			require.Contains(t, d.Text, code)
+			require.Contains(t, d.Text, "同次握手")
+			require.Contains(t, d.Text, "〔nsag · ")
+			require.Equal(t, scenario != "valid", checked)
+			if checked {
+				require.Contains(t, d.Text, "RSA-PSS")
+				require.NotContains(t, d.Text, "example.invalid")
+				require.NotContains(t, d.Text, "完全兼容")
+				require.NotContains(t, d.Text, "关闭")
+			}
+		})
+	}
+}
+
 func TestPublishedNSAGDiagnosticOriginals(t *testing.T) {
 	pilot := publishedPilot(t)
 	for _, tc := range []struct{ topic, title, passage, answer, explanation string }{

@@ -8,15 +8,17 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
 
 var (
-	portConnected    = regexp.MustCompile(`(?i)telnet[^，。；？\n否不没未非]{0,24}(?:能通|仍然通|连通|成功|连上了)`)
-	protectedRequest = regexp.MustCompile(`(?i)(?:访问|打开|请求|读取|查看|GET\s+)[^，。；\n]{0,20}(?:页面|路径|接口|文件|只读资源)`)
-	loadReceipt      = regexp.MustCompile(`(?:备节点|备机).{0,8}(?:收到|接到|实收|分到(?:了)?(?:请求|流量))`)
-	loadSample       = regexp.MustCompile(`(?:选(?:择|取|定)?|发起|进行|执行|记录|记下|找出|定位)(?:一[次条个笔]|同一[次条个笔])?.{0,12}(?:访问|请求|测试|时间|标识)`)
+	readOnlyHandshake = regexp.MustCompile(`(?:^|[^能是])不能改配置|不改配置|(?:^|[^非要别不])只读(?:检查|核对|排查|取证)`)
+	portConnected     = regexp.MustCompile(`(?i)telnet[^，。；？\n否不没未非]{0,24}(?:能通|仍然通|连通|成功|连上了)`)
+	protectedRequest  = regexp.MustCompile(`(?i)(?:访问|打开|请求|读取|查看|GET\s+)[^，。；\n]{0,20}(?:页面|路径|接口|文件|只读资源)`)
+	loadReceipt       = regexp.MustCompile(`(?:备节点|备机).{0,8}(?:收到|接到|实收|分到(?:了)?(?:请求|流量))`)
+	loadSample        = regexp.MustCompile(`(?:选(?:择|取|定)?|发起|进行|执行|记录|记下|找出|定位)(?:一[次条个笔]|同一[次条个笔])?.{0,12}(?:访问|请求|测试|时间|标识)`)
 )
 
 // A read-only comparison needs the observation and its limits. Both must
@@ -126,6 +128,18 @@ func hasDiagnosticTerms(text string, terms ...string) bool {
 // A new edition that changes either must go through ordinary review.
 func (topic diagnosticTopic) comparison(question, first, limit, draft string, rejected bool) string {
 	switch topic.query {
+	case privacy.ClientAuthError:
+		// Do not turn a diagnosis into a change or override a valid answer.
+		// Both the TLS leg and the protocol-specific rule must be explicit.
+		if !rejected || !readOnlyHandshake.MatchString(question) ||
+			!hasDiagnosticTerms(first, "浏览器名称不能代替个人证书算法或实际协议的确认", "浏览器到网关的前端 TLS") ||
+			!hasDiagnosticTerms(limit, "TLS 1.3 RSA 握手规则，CertificateVerify 使用 RSA-PSS", "不能仅凭报错归责于某个 UKey、浏览器或网关组件") {
+			return ""
+		}
+		return "**" + privacy.ClientAuthError + " 指向个人证书的握手签名算法协商，不能据此认定 UKey 损坏或已使用 TLS 1.3。**\n\n" +
+			"保持配置不变，先查浏览器到网关前端这一段。\n\n" +
+			"1. 按报错时间核对实际命中的反向代理资源、前端允许的协议和同次握手实际选择的协议。允许 TLS 1.3 不等于协商了 TLS 1.3。\n" +
+			"2. 核对所选个人证书的公钥算法。如果实际为 TLS 1.3 且使用 RSA 证书，再检查浏览器通过驱动调用 UKey 完成 RSA-PSS 签名的环节。若协议或证书类型不同，按实际握手核对双方的签名算法。"
 	case spaAccess:
 		webResult := reportedLoginPage(question)
 		example := webResult || strings.Contains(question, "请求") || strings.Contains(question, "对照")
