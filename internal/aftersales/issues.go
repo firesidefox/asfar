@@ -141,23 +141,30 @@ const (
 	issueDecline = `(?:不用|不要|不必|不需要|别|勿|禁止|无需|无须|不许|不能|不)\s*(?:再)?(?:去)?\s*`
 	issueLookup  = `(?:查询|查看|查阅|查|看下|看看|看|访问|读取?|核对|打开)(?:一下)?\s*`
 	issueStatus  = `(?:实时|当前|最新)?(?:状态|进度)`
+	issueRef     = `(?:工单|(?:(?:这|那)一?[张个条]?|该|本)(?:工单|单子?))`
+	issueDetails = `(?:(?:正文和)?附件(?:\s+[a-zA-Z0-9_.-]+)?|正文)`
 )
 
 var (
 	doNotQuery = regexp.MustCompile(`(?i)` + issueDecline +
-		`(?:联网|(?:` + issueLookup + `)?(?:实时|在线)?(?:工单|redmine|kws\b|[#＃]|/issues/)|` + issueLookup + `(?:` + issueStatus + `|了?\s*(?:[，,。？！?!；;]|$)))` +
+		`(?:联网|(?:` + issueLookup + `)?(?:实时|在线)?(?:` + issueRef + `|redmine|kws\b|[#＃]|/issues/)|` +
+		issueLookup + `(?:(?:它的?)?` + issueStatus + `|了?\s*(?:[，,。？！?!；;]|$)))` +
 		`|(?:取消|撤销|暂停|停止)\s*(?:这次|本次|本轮)?(?:实时|在线)?(?:工单)?` + issueLookup +
 		`|` + issueDecline + `(?:使用|用|调用|通过)\s*(?:kws|redmine)\b`)
-	indexOnly       = regexp.MustCompile(`(?:只|仅)(?:` + issueLookup + `)?` + sameClause + `(?:索引|本地快照|本地缓存)|离线\s*` + issueLookup)
+	indexOnly       = regexp.MustCompile(`(?:只|仅)(?:` + issueLookup + `)?` + sameClause + `(?:索引|本地快照|本地缓存|(?:本地|离线)\s*(?:[，,。？！?!；;]|$))|离线\s*` + issueLookup)
 	statusRequest   = regexp.MustCompile(issueLookup + sameClause + issueStatus)
-	declinedDetails = regexp.MustCompile(`(?:^|[，,。；;\n])\s*(?:(?:正文和)?附件(?:\s+[a-zA-Z0-9_.-]+)?|正文)\s*(?:暂时|先)?` + issueDecline + issueLookup + `了?\s*(?:[，,。？！?!；;]|$)`)
-	doNotRead       = regexp.MustCompile(`不用|不要|不必|不许|不需|不能|勿|禁止|无需|无须|(?:不|别)\s*(?:再|去)?(?:看|读|查|下载|访问|分析|核对|打开)|(?:只|仅)` + sameClause + `(?:状态|进度)|(?:状态|进度)(?:即可|就行|就好)`)
-	bodyRequest     = regexp.MustCompile(`(?:查看|读|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `(?:正文|处理记录|工单内容|处理经过|工单详情|公开备注)`)
-	fileRequest     = regexp.MustCompile(`(?:查看|读取|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `附件[\s：:「“]*([a-zA-Z0-9\p{Han}][a-zA-Z0-9\p{Han}_.-]{0,75}\.(?:log|txt))(?:[\s」”，。？！、,?!]|$)`)
-	textFiles       = regexp.MustCompile(`(?i)\.(?:log|txt)\b`)
+	declinedDetails = regexp.MustCompile(`(?:^|[，,。；;\n])\s*(?:` +
+		issueDetails + `\s*(?:暂时|先)?` + issueDecline + issueLookup + `了?|` +
+		`(?:请|先|暂时)?` + issueDecline + issueLookup + issueRef + `的?\s*` + issueDetails +
+		`)\s*(?:[，,。？！?!；;]|$)`)
+	doNotRead   = regexp.MustCompile(`不用|不要|不必|不许|不需|不能|勿|禁止|无需|无须|(?:不|别)\s*(?:再|去)?(?:看|读|查|下载|访问|分析|核对|打开)|(?:只|仅)` + sameClause + `(?:状态|进度)|(?:状态|进度)(?:即可|就行|就好)`)
+	bodyRequest = regexp.MustCompile(`(?:查看|读|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `(?:正文|处理记录|工单内容|处理经过|工单详情|公开备注)`)
+	fileRequest = regexp.MustCompile(`(?:查看|读取|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `附件[\s：:「“]*([a-zA-Z0-9\p{Han}][a-zA-Z0-9\p{Han}_.-]{0,75}\.(?:log|txt))(?:[\s」”，。？！、,?!]|$)`)
+	textFiles   = regexp.MustCompile(`(?i)\.(?:log|txt)\b`)
 	// A clarification may ask about the site, but it has no citation with
 	// which to report a lookup, the contents of a file or a ticket status.
-	issueClarification = regexp.MustCompile(`(?i)工单|redmine|[#＃]\s*\d|附件|正文|日志(?:显示|中有|里有)|处理记录|备注|不存在|无权限|没有权限|` +
+	issueSubject       = regexp.MustCompile(`(?i)工单|redmine|[#＃]\s*\d|附件|正文|日志(?:显示|中有|里有)|处理记录|备注`)
+	issueClarification = regexp.MustCompile(issueSubject.String() + `|不存在|无权限|没有权限|` +
 		`(?:已经?|未能?|无法|没能|成功)(?:查|核验|确认|读|下载|关闭|解决|修复|受理)`)
 )
 
@@ -169,16 +176,24 @@ func singleTicket(message string) string {
 	return ""
 }
 
+// A separate "附件暂时不要查" clause can qualify an explicit status
+// request. Apply the same qualification to a preliminary index search.
+func issueStatusScope(message string) string {
+	if statusRequest.MatchString(message) {
+		return declinedDetails.ReplaceAllString(message, "。")
+	}
+	return message
+}
+
+func issueLookupWithdrawn(message string) bool {
+	return doNotQuery.MatchString(issueStatusScope(message)) && !indexOnly.MatchString(message)
+}
+
 // Tool parameters cannot request body or attachment access. Use only the
 // current user's message, never an earlier turn, quote or model instruction.
 func (q *IssueQuery) request(message string) {
 	q.ReadBody, q.Attachment = false, ""
-	// A separate "附件暂时不要查" clause can qualify an explicit status
-	// request. It may never enable the body or attachment reader.
-	status := message
-	if statusRequest.MatchString(message) {
-		status = declinedDetails.ReplaceAllString(message, "。")
-	}
+	status := issueStatusScope(message)
 	q.Explicit = q.ID != "" && singleTicket(message) == q.ID && !doNotQuery.MatchString(status) && !indexOnly.MatchString(message)
 	if !q.Explicit || status != message || doNotRead.MatchString(message) {
 		return
@@ -193,9 +208,6 @@ func (q *IssueQuery) request(message string) {
 // the bare number from a product clarification. Never authorize live
 // access or issue a technical citation based on that match.
 func (tools *turnTools) indexTicket() string {
-	if doNotQuery.MatchString(tools.message) && !indexOnly.MatchString(tools.message) {
-		return ""
-	}
 	if bareIssue.MatchString(tools.question) && !ticketMention.MatchString(tools.message) {
 		return singleTicket(tools.question)
 	}
@@ -229,6 +241,12 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 	o, err := tools.site.Resolve(selection(req, ""))
 	if read == nil || err != nil {
 		return mcp.NewToolResultError("工单不可用或设备不明确"), nil
+	}
+	// Stop both lookup tools before selecting a reader. A withdrawal is
+	// not an empty search result. Explicit offline requests still use the index.
+	if product.ID == "nsag" && issueLookupWithdrawn(tools.message) {
+		tools.activity("issue_status", "withdrawn")
+		return mcp.NewToolResultError("用户已取消工单查询，本轮未读取工单。请按用户要求继续处理其他问题。"), nil
 	}
 	q := IssueQuery{ProductID: product.ID, Version: o.Version}
 	sanitize := privacy.Text

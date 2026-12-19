@@ -20,8 +20,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("39 题，98 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 294 题，428 轮，28 张图片", self.command())
+        self.assertIn("40 题，100 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 295 题，430 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -32,6 +32,7 @@ class RegisteredCasesTest(unittest.TestCase):
             ("PORT-ROLE", ["7.0.28.0", "7.0.28.1"], ["Kong", "APISIX", "listener-owner"]),
             ("SOURCE-SCOPE", ["源码快照", "不查快照", "只按手册"], ["login.go", "source-withdrawn"]),
             ("SOURCE-REPO", ["只查 spa-kernel 仓库"], ["spa-firewall", "no_source_files"]),
+            ("ISSUE-WITHDRAW", ["只查本地索引", "先别查这张工单"], ["index_only", "withdrawn", "未核实状态"]),
         ]:
             selected = registry.select(["synthetic-regression"], [f"SYN-20261220-{suffix}-001"])
             payload, images = registry.inputs(selected)
@@ -162,7 +163,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 3, 1, 1, 2, 2, 2])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 3, 1, 1, 2, 2, 2, 2])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]

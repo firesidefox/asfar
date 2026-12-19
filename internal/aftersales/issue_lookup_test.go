@@ -260,7 +260,7 @@ func TestNSAGIssueLookupNoMatch(t *testing.T) {
 		{"other-product", "CA 工单 #321", "没有适用的工单项目或工单"},
 		{"multiple", "NSAG 工单 #321 和 #123", "没有适用的工单项目或工单"},
 		{"unrequested", "NSAG 工单 #123", "没有适用的工单项目或工单"},
-		{"cancelled", "NSAG #321 不要再查状态，先排查配置。", "没有适用的工单项目或工单"},
+		{"cancelled", "NSAG #321 不要再查状态，先排查配置。", "用户已取消工单查询"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := setup(t)
@@ -287,9 +287,7 @@ func TestNSAGIssueLookupNoMatch(t *testing.T) {
 					case "wrong-project", "wrong-version":
 						t.Error("unexpected reader call")
 					case "cancelled":
-						require.False(t, q.Explicit)
-						require.False(t, q.ReadBody)
-						require.Empty(t, q.Attachment)
+						t.Error("withdrawn request reached the issue reader")
 					}
 					return nil, nil
 				}
@@ -321,6 +319,10 @@ func TestNSAGIssueLookupNoMatch(t *testing.T) {
 				text := deliver(t, s, "sent").Text
 				require.Contains(t, text, tc.want)
 				require.Contains(t, text, "故障时间？")
+				return
+			}
+			if tc.name == "cancelled" {
+				require.Equal(t, []string{"issue_status/withdrawn"}, events)
 				return
 			}
 			require.Empty(t, events)
@@ -384,10 +386,94 @@ func TestNSAGIssueClarificationCannotClaimReadOrResolution(t *testing.T) {
 	}
 }
 
+func TestNSAGIssueIndexThenWithdrawal(t *testing.T) {
+	turns := fixtureQuestions(t, "SYN-20261220-ISSUE-WITHDRAW-001")
+	require.Len(t, turns, 2)
+	c := setup(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}}}
+	callCount := 0
+	c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+		callCount++
+		require.False(t, q.Explicit || q.ReadBody || q.Attachment != "")
+		return []a.Issue{{ID: "321", Summary: "本地索引", StatusState: "index_only"}}, nil
+	}
+	var status []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "issue_status" {
+			require.Empty(t, d.Sources)
+			status = append(status, d.Outcome)
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		raw := toolResult(t, in, "search_issues", map[string]any{"product_id": "nsag", "query": "#321"})
+		require.NotContains(t, raw, "evidence_id")
+		return ask("time", "工单 #321 已关闭，故障时间？"), nil
+	})
+	s := open(t, c)
+	for i, question := range turns {
+		status = nil
+		receive(t, s, message(strconv.Itoa(i), "one", question, c.Clock().UnixMilli()+int64(i)+1))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Empty(t, d.AtUserIDs)
+		require.NotContains(t, d.Text, "已关闭")
+		require.Equal(t, 1, callCount)
+		if i == 0 {
+			require.Equal(t, []string{"index_only"}, status)
+			require.Contains(t, d.Text, "未读取工单正文、附件或实时状态")
+		} else {
+			require.Equal(t, []string{"withdrawn"}, status)
+			require.Contains(t, d.Text, "本轮未查询工单")
+		}
+		none(t, s)
+	}
+}
+
+func TestNSAGIssueWithdrawalStopsBothTools(t *testing.T) {
+	const (
+		withdraw = "NSAG 工单 #321，先不要查这张工单，只看产品手册。"
+		skipped  = "本轮未查询工单，未核实状态、正文或附件。"
+	)
+	for _, tc := range []struct{ name, msg, question, want string }{
+		{"site", withdraw, "故障时间？", "故障时间？"},
+		{"pronoun", "NSAG 工单 #321，请读取正文和附件 a.log。这次先别查它的状态。", "故障时间？", "故障时间？"},
+		{"permission", withdraw, "哪个页面提示无权限？", "哪个页面提示无权限？"},
+		{"invented", withdraw, "工单 #321 已关闭，已读附件 a.log，现场恢复了吗？", skipped},
+		{"no_tool", withdraw, "已读取附件 a.log，请确认故障时间？", skipped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := setup(t)
+			c.Products, c.ComposeGuidance = pair(t), true
+			c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}}}
+			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+				t.Errorf("unexpected issue lookup, live=%v", q.Explicit)
+				return nil, nil
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				if tc.name == "no_tool" {
+					return ask("time", tc.question), nil
+				}
+				get, _ := callTool(t, in.MCP, in.MCP.Token, "get_issue", map[string]any{"product_id": "nsag", "issue_id": "nsag-redmine/321"})
+				require.NotContains(t, get, "evidence_id")
+				require.Contains(t, get, "用户已取消工单查询")
+				require.Equal(t, "error", toolResult(t, in, "search_issues", map[string]any{"product_id": "nsag", "query": "#321"}))
+				return ask("time", tc.question), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("withdrawn", "one", tc.msg, 100))
+			process(t, s)
+			require.Equal(t, tc.want, deliver(t, s, "sent").Text)
+		})
+	}
+}
+
 func TestNSAGIndexOnlyLookupNeverConfirmsLiveState(t *testing.T) {
 	const unverified = "工单 #321 已关闭，已读取附件 a.log，请问还需要排查吗？"
 	for _, tc := range []struct{ name, message string }{
 		{"index", "NSAG 工单 #321 请只查本地索引。"},
+		{"local", "NSAG 工单 #321 只查本地，先别查它的实时状态。"},
 		{"offline", "NSAG 工单 #321 请离线查询，不要调用 KWS。"},
 		{"clarified", "NSAG，客户端登录异常。"},
 		{"search", "NSAG 工单 #321 当前进度？"},
@@ -457,6 +543,7 @@ func TestNSAGIssueSearchOnlyNotice(t *testing.T) {
 		{"timeout", request, "321", failed},
 		{"offline", "NSAG 工单 #321 只查本地索引。", "工单 #321", miss},
 		{"site_question", request, "Redmine 321", miss},
+		{"status_only", "NSAG 工单 #321 请只查状态，不要读这张工单的附件。", "#321", miss},
 		{"clarified", "NSAG，客户端登录异常。", "#321", miss},
 		{"other_user", "NSAG，客户端登录异常。", "#321", ""},
 		{"earlier_get", request, "#321", live},
@@ -485,6 +572,7 @@ func TestNSAGIssueSearchOnlyNotice(t *testing.T) {
 				}
 			}
 			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+				require.NotEqual(t, "cancelled", tc.name, "withdrawn search reached the index")
 				if q.ID != "" {
 					require.Equal(t, "321", q.ID)
 					require.True(t, q.Explicit)
@@ -516,7 +604,7 @@ func TestNSAGIssueSearchOnlyNotice(t *testing.T) {
 					args["start"] = 2
 				}
 				raw := toolResult(t, in, "search_issues", args)
-				if tc.name == "timeout" || tc.name == "unexpected_id" {
+				if tc.name == "timeout" || tc.name == "unexpected_id" || tc.name == "cancelled" {
 					require.Equal(t, "error", raw)
 				} else {
 					require.Equal(t, "[]", raw)
@@ -592,6 +680,7 @@ func TestNSAGIssueDiagnosticsRespectRequestedScope(t *testing.T) {
 		want                        []string
 	}{
 		{"只查状态，不要读正文和附件 a.log", "forbidden", "private", "private", []string{"issue_status/forbidden"}},
+		{"只查状态，不要读这张工单的附件 a.log。", "read", "private", "private", []string{"issue_status/read"}},
 		{"读取正文和附件 a.log", "read", "read", "unverified", []string{"issue_status/read", "issue_body/read", "issue_attachment/unverified"}},
 		{"查看处理记录", "forbidden", "forbidden", "", []string{"issue_status/forbidden", "issue_body/forbidden"}},
 		{"只查状态", "unavailable", "", "", []string{"issue_status/unavailable"}},
