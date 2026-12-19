@@ -80,15 +80,18 @@ python3 -B "$DIR/registered_cases.py" --suite field-regression --suite synthetic
 python3 -B "$DIR/registered_cases.py" --suite field-regression --suite synthetic-regression --verify "$OUT"
 ```
 
-## 使用已发布原文复验菜单和转研
+## 使用已发布原文复验菜单、主备探测和转研
 
 在仓库根目录设置 `WEKNORA_B10_SQLITE` 为本机已发布知识所在 SQLite 文件的绝对路径，`WEKNORA_B10_TENANT` 为对应的租户编号。运行以下检查。
 
 ```sh
 go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGMenuAndHandoff$' ./internal/aftersales
+go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGProbeProviderFailure$' ./internal/aftersales
 ```
 
 未指定数据库时测试会跳过。运行时须核对发布指纹和三个子项的结果。测试只读加载当前发布，取合成题中的提问，分别执行菜单五轮、独立的 403 补问和转研三轮。菜单回复必须依据当轮原文，任何模型调用都会令测试失败。转研模拟模型决策和一个值班人，检查登记、进度查询及重复提问是否只产生一次通知。测试会话和回执只写入临时数据库。全程不调用外部模型或钉钉，不计入实群成绩。
+
+第二条命令使用主备探测现场原问，模拟模型用量上限及服务不可用。先核对首轮原文和最终引用，再补充后端已发响应，最后更正回包属于备机。测试要求每轮都保留模型失败记录，连续两轮只根据已送达的上下文和现场反馈核对报文。两次合成补问不改变原题轮数。
 
 ## 回放与判分隔离
 
@@ -236,7 +239,7 @@ python3 -B -m unittest discover -s "$DIR" -p 'test_replay_report.py'
 报告按原套件分别计数。只用原题库的套件、题号、轮号、轮次和输入指纹匹配，禁止补猜缺失轮次。重复、乱序、混用快照、额外评分字段或指纹不一致会拒绝整份报告。JSON 中的运行编号按参数顺序排列，`file_sha256` 和 `snapshot_sha256` 可用于复核私有原件。另行记录代码提交和回放时间，原始答卷、诊断和评分材料保留在私有目录。
 
 - `sent` 只统计模拟发送端的回执。执行失败后发出固定提示也可能有回执。`failed` 统计执行或投递失败的轮次，与发送和合成计数可能交叠。
-- 执行失败时，`failure_reply` 区分通用重试、承载节点、菜单版本、接入条件和报文核对。即使成功送出针对性追问，仍按失败统计。旧记录没有该字段时保留未知。管理台接入方式和证书限制的原文在修订中是否保留，可分别核对 `citations` 下的 `management_direction` 和 `management_authentication`。
+- 执行失败时，`failure_reply` 区分通用重试、承载节点、菜单版本、接入条件和报文核对。模型服务失败时，`probe_check` 表示售后服务依据本轮已核实的原文组织了主备对照步骤，`packet` 表示根据现场反馈继续追问。即使成功送达，模型执行仍计失败。旧记录没有该字段时保留未知。管理台接入方式和证书限制的原文在修订中是否保留，可分别核对 `citations` 下的 `management_direction` 和 `management_authentication`。
 - `deployment_lookup` 记录热备部署章节补查，`interface_lookup` 记录相邻页接口核对。只有实际读到并核验适用原文，才可能给出带来源的答复。`clarification/unrelated_page` 表示无关页面追问已由适用原文对应的答复替换。
 - `checks.issue_lookup.no_match` 表示在适用项目中按明确单号查询成功，但当前可查范围没有匹配记录，不能据此判断实时状态或访问权限。
 - 逐轮的 `checks` 按事件次数统计。`source_tool` 标识可用的源码工具，`source` 区分命中、未命中、缺快照和读取失败。`issue_status`、`issue_body`、`issue_attachment` 分别记录工单查证、正文和附件状态。`source_reply`、`issue_reply` 只说明选用了位置或状态说明，仍需另看投递结果和回答是否解决问题。未记录的状态为未知。报告只输出约定的状态和计数。

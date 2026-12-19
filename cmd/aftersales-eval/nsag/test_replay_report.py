@@ -934,6 +934,19 @@ class ReplayReportTest(unittest.TestCase):
             self.assertEqual(result["output"], "failed")
             self.assertEqual(result["provider_failure"], action)
 
+    def test_probe_comparison_does_not_turn_an_outage_into_model_success(self):
+        row = self.row(0, "provider_usage_limit")
+        row.update(composed=True, execution_failed=True)
+        row["trace"][:0] = [
+            dict(stage="probe_check", outcome="accepted"),
+            dict(stage="failure_reply", outcome="probe_check"),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["output"], "failed")
+        self.assertEqual(result["provider_failure"], "provider_usage_limit")
+        self.assertEqual(result["failure_reply"], "probe_check")
+        self.assertNotIn("accepted_by", result)
+
     def test_probe_lookup_does_not_imply_final_citation(self):
         for lookup in ("probe_network_lookup", "probe_capture_lookup"):
             row = self.row(0, "fallback")

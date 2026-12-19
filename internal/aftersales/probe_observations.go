@@ -32,6 +32,22 @@ func gatewayEcho(inputs string) bool {
 	return pairedProbe.MatchString(inputs) && echoOnly(inputs) && probeOrigin(inputs) != "发起端" && !clientEcho.MatchString(inputs)
 }
 
+// A failed model call cannot resolve an ambiguous target or a second
+// incident. Require an explicit healthy peer testing the same backend.
+var sameProbeTarget = regexp.MustCompile(`(?i)(?:^|[，,。；;对向到测]|访问|ping)\s*(?:同一(?:个|台)?(?:后端|业务服务器|资源服务器)|后端同一(?:个|台)?(?:资源|地址|目标))`)
+var healthyProbeNode = regexp.MustCompile(`(?i)(?:^|[，,。；;\s])(?:而|但(?:是)?)?(主机|备机)\s*(?:(?:可以?|能)\s*)?(?:(?:ping|探测|检测)\s*)?(?:通|正常|成功|可达)(?:[，,。；;！!\s]|$)`)
+
+func comparableGatewayProbe(question string) bool {
+	if !gatewayEcho(question) || !sameProbeTarget.MatchString(question) || differentProbe.MatchString(question) ||
+		strings.Count(question, "主机") != 1 || strings.Count(question, "备机") != 1 ||
+		clusterLink.MatchString(question) || uncertainUpgrade.MatchString(question) || uncertainPacket.MatchString(question) ||
+		operationalChange.MatchString(question) || !observeProbe(question).initial() {
+		return false
+	}
+	peer := healthyProbeNode.FindAllStringSubmatch(question, 2)
+	return len(peer) == 1 && peer[0][1] != probeOrigin(question)
+}
+
 const echoSourceHint = "网关本机发起的 ping 按本次采集点实际看到的请求源与回包目的配对。不要套用客户端转发或 VPN 的地址转换规则，也不要假定两种流量的源地址一定不同。"
 
 var (

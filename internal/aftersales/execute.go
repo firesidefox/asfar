@@ -532,6 +532,22 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if reason := codex.ResultFailureReason(err); reason != "" {
 		tools.activity("model_result", reason)
 	}
+	// The provider failed before making any tool call. Preserve the error
+	// and discard the SDK state. Only a current, independently opened
+	// network row or the user's own packet observations can be used.
+	if providerFailure(err) && ctx.Err() == nil && tools.preloadQuery != "" && !m.Quoted &&
+		res.ThreadID == "" && len(res.AnswerItems)+len(res.Escalations)+len(res.Images) == 0 &&
+		(p.Previous == nil || prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m)) {
+		if check := tools.providerProbeCheck(ctx, p, observations, next); check != "" {
+			next.AcceptedSeq = t.Seq
+			if p.Previous == nil {
+				next.LastGuidance, next.LastComposed = check, true
+				return output{Next: &next, Snapshot: s.cfg.Snapshot, verifiedProbe: check}, err
+			}
+			next.ProbeRequest = check
+			return output{Next: &next, Snapshot: s.cfg.Snapshot}, err
+		}
+	}
 	if errors.Is(err, codex.ErrTurn) && ctx.Err() == nil && request.ComposeGuidance && !request.Handbook &&
 		len(res.AnswerItems)+len(res.Escalations)+len(res.Images)+len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
 		if check := tools.failedAccessPrompt(p, observations); check != "" {

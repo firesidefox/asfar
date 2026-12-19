@@ -447,6 +447,20 @@ func (tools *turnTools) selectedProbeOriginal(ids []string) bool {
 	return false
 }
 
+func (tools *turnTools) providerProbeCheck(ctx context.Context, p modelInput, inputs string, next conversation) string {
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	if tools.called || tools.skipRecovery(p) || sourceRequest.MatchString(inputs) || ticketMention.MatchString(inputs) ||
+		strings.Contains(inputs, "工单") || !p.onlyProduct("nsag", inputs) || !comparableGatewayProbe(next.Original) ||
+		tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
+		return ""
+	}
+	if p.Previous != nil {
+		return next.packetFollowup()
+	}
+	return tools.checkedGatewayComparison(p)
+}
+
 // Only the host's initial, version-checked original can support this
 // explanation. Discard the rejected text and do not expand the citation set.
 func (tools *turnTools) checkedGatewayComparison(p modelInput) string {

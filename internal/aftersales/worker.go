@@ -108,6 +108,10 @@ func (s *Service) current(ctx context.Context, t turn) error {
 	return nil
 }
 
+func providerFailure(err error) bool {
+	return errors.Is(err, codex.ErrProviderUsageLimit) || errors.Is(err, codex.ErrProviderUnavailable)
+}
+
 // Process runs one available turn. The caller can drain this method after a
 // restart. No database lock is held during media, tool or SDK operations.
 func (s *Service) Process(ctx context.Context) (bool, error) {
@@ -178,7 +182,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		default:
 			failure = "execution_failed"
 		}
-		next := out.Next
+		next, verifiedProbe := out.Next, out.verifiedProbe
 		caseID := out.TicketCaseID
 		if next != nil {
 			caseID = next.CaseID
@@ -194,6 +198,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			// plan blocks a failed turn with a pending registration. Only a
 			// turn with no registration can deliver this failure message.
 			out.Body = handoffFailure
+		} else if providerFailure(runErr) && verifiedProbe != "" && next != nil &&
+			next.LastGuidance == verifiedProbe && next.Snapshot != "" && s.accepts(run, next.Snapshot) {
+			out = output{Body: verifiedProbe, Composed: true, Next: next, Snapshot: next.Snapshot}
 		} else if failure == "timeout" && next != nil && next.ProbeRequest != "" && next.ProbeRequest == next.packetFollowup() &&
 			ctx.Err() == nil && s.accepts(ctx, next.Snapshot) {
 			// The execution deadline has expired. Revalidate the snapshot
@@ -201,8 +208,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
 		} else if (failure == "invalid_model_result" || errors.Is(runErr, codex.ErrTurn) || failure == "unverified_output") &&
 			next != nil && next.ProbeRequest != "" && s.accepts(run, next.Snapshot) {
-			if accessPrompt(next.ProbeRequest) || failure == "invalid_model_result" &&
-				(next.ProbeRequest == next.packetFollowup() || next.ProbeRequest == loadCheck || next.ProbeRequest == menuReleaseCheck) {
+			invalid := failure == "invalid_model_result"
+			packet := (invalid || providerFailure(runErr)) && next.ProbeRequest == next.packetFollowup()
+			if accessPrompt(next.ProbeRequest) || packet || invalid && (next.ProbeRequest == loadCheck || next.ProbeRequest == menuReleaseCheck) {
 				out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
 			}
 		}
@@ -343,6 +351,8 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		kind := "retry"
 		if out.Body == handoffFailure {
 			kind = "handoff"
+		} else if out.Composed && providerFailure(runErr) {
+			kind = "probe_check"
 		} else if out.Next != nil && out.Next.ProbeRequest != "" && out.Body == out.Next.ProbeRequest {
 			switch {
 			case out.Body == loadCheck:

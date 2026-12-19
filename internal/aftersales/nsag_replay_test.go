@@ -24,7 +24,8 @@ import (
 // Exercise the published NSAG knowledge with the real service and only the
 // user turns from the fixtures. The model, directory and receipts are local
 // doubles. The source database never receives test turns or notifications.
-func TestPublishedNSAGMenuAndHandoff(t *testing.T) {
+func publishedPilot(t *testing.T) func(*testing.T) a.Config {
+	t.Helper()
 	file := os.Getenv("WEKNORA_B10_SQLITE")
 	if file == "" {
 		t.Skip("set WEKNORA_B10_SQLITE and WEKNORA_B10_TENANT to inspect a local publication")
@@ -35,26 +36,38 @@ func TestPublishedNSAGMenuAndHandoff(t *testing.T) {
 	bundle, err := publication.Load(t.Context(), openNSAGReplayDB(t, file), tenant, "D")
 	require.NoError(t, err)
 	t.Logf("publication=%.12s", bundle.ID)
-	pilot := func(t *testing.T) a.Config {
+	return func(t *testing.T) a.Config {
 		c := nsagPilotConfig(t)
 		c.Knowledge, c.Products, c.Snapshot = bundle.Engine, bundle.Products, bundle.ID
 		c.Groups = map[string][]string{"room": {"nsag"}}
 		c.ComposeGuidance = true
 		return c
 	}
-	questions := func(t *testing.T, topic string) []string {
-		t.Helper()
-		raw, err := os.ReadFile(filepath.Join("../../cmd/aftersales-eval/nsag/cases/library", "SYN-20261219-"+topic+"-001.yaml"))
-		require.NoError(t, err)
-		var fixture struct{ Turns []struct{ User string } }
-		require.NoError(t, yaml.Unmarshal(raw, &fixture))
-		var turns []string
-		for _, row := range fixture.Turns {
-			require.NotEmpty(t, row.User)
-			turns = append(turns, row.User)
-		}
-		return turns
+}
+
+func fixtureQuestions(t *testing.T, id string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("../../cmd/aftersales-eval/nsag/cases/library", id+".yaml"))
+	require.NoError(t, err)
+	var fixture struct{ Turns []struct{ User string } }
+	require.NoError(t, yaml.Unmarshal(raw, &fixture))
+	var turns []string
+	for _, row := range fixture.Turns {
+		require.NotEmpty(t, row.User)
+		turns = append(turns, row.User)
 	}
+	return turns
+}
+
+func TestPublishedNSAGProbeProviderFailure(t *testing.T) {
+	pilot := publishedPilot(t)
+	turns := fixtureQuestions(t, "FIELD-20261218-HA-PING-001")
+	require.Len(t, turns, 1)
+	checkProviderProbe(t, pilot(t), turns[0])
+}
+
+func TestPublishedNSAGMenuAndHandoff(t *testing.T) {
+	pilot := publishedPilot(t)
 	denial := []string{"不能确定", "页面跳转", "具体请求", "脱敏路径", "请求方法", "状态码", "发生时间"}
 	for _, tc := range []struct {
 		topic string
@@ -76,7 +89,7 @@ func TestPublishedNSAGMenuAndHandoff(t *testing.T) {
 				return codex.Result{}, codex.ErrResult
 			})
 			s := open(t, c)
-			turns := questions(t, tc.topic)
+			turns := fixtureQuestions(t, "SYN-20261219-"+tc.topic+"-001")
 			require.Len(t, turns, len(tc.want))
 			for i, text := range turns {
 				t.Logf("turn %d", i+1)
@@ -93,7 +106,7 @@ func TestPublishedNSAGMenuAndHandoff(t *testing.T) {
 		})
 	}
 	t.Run("HANDOFF", func(t *testing.T) {
-		checkHandoffAvailableSteps(t, pilot(t), questions(t, "HANDOFF"))
+		checkHandoffAvailableSteps(t, pilot(t), fixtureQuestions(t, "SYN-20261219-HANDOFF-001"))
 	})
 }
 

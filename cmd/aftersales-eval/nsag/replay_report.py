@@ -347,7 +347,7 @@ def outcome(row):
     if row["execution_failed"] or (action and action not in ("composed", "recorded", "clarify", "escalation")):
         result["output"] = "failed"
         replies = [v for k, v in stages if k == "failure_reply"]
-        if len(replies) == 1 and replies[0] in ("active_node", "menu_version", "access", "packet", "retry", "handoff", "provider"):
+        if len(replies) == 1 and replies[0] in ("active_node", "menu_version", "access", "packet", "probe_check", "retry", "handoff", "provider"):
             result["failure_reply"] = replies[0]
         if action in ("provider_unavailable", "provider_usage_limit"):
             result["provider_failure"] = action
