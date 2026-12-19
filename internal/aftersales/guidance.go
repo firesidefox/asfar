@@ -271,7 +271,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	switch reason {
 	case "menu_route":
 		p.RepairHint = "菜单入口和开关设置页是两个页面。若要打开页面，写明具体页面名。不要用“该路由”指代多个页面，也不要把通用的路由检查说成某一页必然执行的步骤。"
-	case "menu_inference":
+	case "menu_inference", "menu_change":
 		p.RepairHint = "按同一条原文保留角色、完整菜单路径和开关。只说明显示条件与只读核对方法，不从菜单缺失推断开关状态，不把一个条件当成唯一原因。"
 	case "build_inference":
 		p.RepairHint = "选段含相邻版本反例或源码分支的交付限制。省略自动校验和报错预测，只写进场前要逐台核对的字段和停止条件。"
@@ -320,6 +320,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		if wiringPlan.MatchString(tools.message) {
 			p.RepairHint += "将原文中“可用于”等用途说明改写为进场前的核对项。按所选模式和原文列出两端接口、地址与创建前提，交代同步方向、接管验证和回退安排。缺依据的项目明确待确认。"
 		}
+	}
+	if tools.simpleMenuDisplay() {
+		p.RepairHint += "本轮只解释右上角展示值的局限，给一个核实实际版本的最短查法。不重复确认登录身份，不要求补丁清单。"
 	}
 	if namedClient.MatchString(tools.question) && strings.Contains(tools.question, "登录") {
 		p.RepairHint += "有关认证方式的提问，说明本次要用哪种输入。在同一客户端已读原文有明确说明时，逐字保留含主要认证、二次认证的完整句和适用范围。标明对应客户端和新旧版范围，具体界面及起始版本按目标平台发布包核实。不推断具体发行版能力。缺少对应资料时，只问目标客户端的平台与版本。"
@@ -595,7 +598,15 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	if !tools.loginScope(plain, item.EvidenceIDs) {
 		return "", "login_scope"
 	}
+	if first.product == "nsag" && tools.menuLocationOnly() && proposesMenuChange(plain) {
+		return "", "menu_change"
+	}
 	if first.product == "nsag" && missingMenu.MatchString(strings.ReplaceAll(tools.question, " ", "")) {
+		for _, route := range oemRoute.FindAllString(plain, -1) {
+			if route != customFunctionsRoute || tools.menuTab(item.EvidenceIDs) == "" {
+				return "", "menu_route"
+			}
+		}
 		if unverifiedMenuCause(plain) {
 			return "", "menu_inference"
 		}

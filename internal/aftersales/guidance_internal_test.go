@@ -239,6 +239,21 @@ func TestMenuVisibilityDoesNotDetermineTheCause(t *testing.T) {
 		{"若显示关闭，菜单缺失即属预期，这是需要处理的唯一原因。", "menu_inference"},
 		{"没看到入口，一定是开关关闭了。", "menu_inference"},
 		{"开关关闭是唯一的根因。", "menu_inference"},
+		{"若关闭，只改这一项后保存并发布，再刷新页面查看。", "menu_change"},
+		{"请把开关打开，刷新页面。", "menu_change"},
+		{"先将开关设为开启，再核对菜单。", "menu_change"},
+		{"如未启用，勾选后点击「保存」。", "menu_change"},
+		{"建议启用链路检测。", "menu_change"},
+		{"把“启用链路检测”切换到开启。", "menu_change"},
+		{"打开“启用链路检测”。", "menu_change"},
+		{"请保存一张脱敏截图。", ""},
+		{"请只查看是否勾选，不必保存。", ""},
+		{"如果关闭，请开启该开关。", "menu_change"},
+		{"不要修改配置，随后保存并发布。", "menu_change"},
+		{"暂不改动或保存。", ""},
+		{"只读核对“启用链路检测”的状态，不要保存或发布。", ""},
+		{"请确认是开启还是关闭。不要点击「保存」。", ""},
+		{"关闭时入口会隐藏，资源发布页也会隐藏诊断入口。", ""},
 		{"入口是 /check/link，开关在 /system/settings。请直接访问该路由，观察结果。", "menu_route"},
 		{"入口是 /check/link，开关在 /system/settings。请直接访问 /check/link，观察结果。", ""},
 		{"入口是 /check/link，确认 /check/link 后访问该路由。", ""},
@@ -251,6 +266,60 @@ func TestMenuVisibilityDoesNotDetermineTheCause(t *testing.T) {
 		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**请核对启用链路检测。** " + tc.text, EvidenceIDs: []string{"x"}})
 		require.Equal(t, tc.want, reason, tc.text)
 	}
+	for _, tc := range []struct{ original, current, want string }{
+		{"系统管理员的链路检测入口在哪里？", "", "menu_change"},
+		{"系统管理员看不到链路检测如何开启？", "", ""},
+		{question, "已获批准，如何开启并保存该开关？", ""},
+		{question, "开关已开启，还是看不到链路检测。", "menu_change"},
+		{question, "开关是否开启还不清楚。", "menu_change"},
+	} {
+		tools.question, tools.message = tc.original, tc.current
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**核对链路检测。** 请保存并发布。", EvidenceIDs: []string{"x"}})
+		require.Equal(t, tc.want, reason, tc)
+	}
+}
+
+func TestMenuCheckShowsSettingsOnlyFromSameCitedMatrix(t *testing.T) {
+	const target = "/system/oem?tab=customFunctions"
+	const settings = "| /system/oem | 高级配置 | requiresAuth: true；[admin, sys] | 支持 ?tab=<TabName> | customFunctions（自定义功能开关）。须拼到当前实例管理协议+主机+端口，勿描述为侧边栏菜单。 |"
+	row := citation{product: "nsag", role: "current", item: retrieval.Evidence{
+		DocumentID: "matrix", Title: "菜单权限矩阵.md", SourceType: "document", Readable: true, ReviewStatus: "approved", ApplicableTo: "all", Excerpt: lookupRow,
+	}}
+	tools := turnTools{service: &Service{}, question: lookupQuestion, message: lookupQuestion, evidence: map[string]citation{"x": row, "y": row}}
+	ids := []string{"x", "y"}
+	for _, tc := range []struct {
+		doc, text string
+		ok        bool
+	}{
+		{"matrix", settings, true},
+		{"other", settings, false},
+		{"matrix", strings.Replace(settings, "[admin, sys]", "[admin]", 1), false},
+		{"matrix", strings.Replace(settings, "customFunctions", "other", 1), false},
+		{"matrix", "此处不能使用 " + target, false},
+	} {
+		c := row
+		c.item.DocumentID, c.item.Excerpt = tc.doc, tc.text
+		tools.evidence["y"] = c
+		got := tools.menuCheck(ids)
+		require.Contains(t, got, "维护 → 链路检测")
+		require.Equal(t, tc.ok, strings.Contains(got, target), tc.text)
+		require.NotContains(t, tools.menuCheck(ids[:1]), target)
+		for _, route := range []string{target, "/system/oem?tab=admin", target + "Extra"} {
+			_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**核对链路检测。** 请只读查看 " + route + "。", EvidenceIDs: ids})
+			if tc.ok && route == target {
+				require.Empty(t, reason)
+			} else {
+				require.Equal(t, "menu_route", reason)
+			}
+		}
+	}
+	// A standalone tab lookup is not a missing feature's switch diagnosis.
+	tools.question, tools.message = "自定义功能开关入口在哪里？", "自定义功能开关入口在哪里？"
+	c := row
+	c.item.Excerpt = "自定义功能开关路径是 " + target
+	tools.evidence["y"] = c
+	_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**自定义功能开关路径是 " + target + "。**", EvidenceIDs: []string{"y"}})
+	require.Empty(t, reason)
 }
 
 func TestMenuSentenceOnlyVerifiesTheOpeningAndKeepsOtherChecks(t *testing.T) {

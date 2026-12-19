@@ -21,12 +21,43 @@ var (
 	menuChild     = regexp.MustCompile(`[「“]([^「」“”\n]+→[^「」“”\n]+)[」”](?:下的?|中的?|里的?|的)[「“]([^「」“”\n]+)[」”](?:页|选项卡|菜单|子项)`)
 	menuCause     = regexp.MustCompile(`唯一的?(?:根因|原因)|(?:一定|必然|肯定|只能)是[^，,。；;！？\n]{0,16}开关(?:被|已|被人)?关闭`)
 	menuCaution   = regexp.MustCompile(`(?:不能|不一定|无法|尚未|并非|不是|不代表|未必|是否|不可)[^，,。；;！？\n]{0,12}$`)
-	switchState   = regexp.MustCompile(`^开关(?:(?:已(?:经)?|是)?(?:开启|打开|关闭)|读取失败)$`)
-	menuRoute     = regexp.MustCompile(`/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)+`)
-	vagueRoute    = regexp.MustCompile(`(?:访问|打开|进入)(?:该|此|这个)路由(?:[，,。；;！？\n]|$)`)
-	missingMenu   = regexp.MustCompile(`^(?:我)?(?:用|以)?(?:系统管理员|sys)(?:登录后?)?(?:没(?:有)?看到|看不到|找不到)[「“]?([\p{Han}]{2,24})[」”]?(?:[，,]它?在(?:什么位置|哪里|哪儿))?[。？?]?$`)
-	visibilityRow = regexp.MustCompile(`^\| *[0-9]+ *\| *([a-z][A-Za-z0-9]{1,40}) *\| *(启用[\p{Han}]{2,24}) *\| *(?:true|false) *\| *sys「([\p{Han}]+ *→ *([\p{Han}]+))」（/[A-Za-z0-9_/.-]+）(?:及[\p{Han}]{1,24}入口)? *\| *共有 *\|$`)
+	menuLocation  = regexp.MustCompile(`(?:入口|菜单)(?:在)?(?:哪里|哪儿|什么位置|怎么找)[？?。]?$|(?:找不到|看不到|没看到).{1,24}(?:菜单|入口)[。？?]?$`)
+	askMenuChange = regexp.MustCompile(`(?:如何|怎样|怎么|请(?:帮我)?|需要)(?:将其|把它)?(?:开启|关闭|启用|停用|修改|保存|发布|设置)`)
+	menuChange    = regexp.MustCompile(`保存(?:并|后|再)?发布|保存|发布配置|勾选|修改(?:配置|权限|开关)|改(?:为|成)|设为|置为|切换到(?:开启|关闭)|` +
+		`开启(?:该|此|这个)?开关|打开(?:(?:该|此|这个)开关|[「“]启用)|把[^，,。；;！？\n]{0,12}开关打开|(?:请|建议|直接|尝试|点击|先|再)(?:将其)?[「“]?(?:开启|关闭|启用|停用|发布)`)
+	menuWarning    = regexp.MustCompile(`(?:不要|无需|不用|不需要|不建议|不应|不能|禁止|切勿|勿|不必|不)(?:保存|改动|修改|开启|关闭)?(?:或|和|、)?(?:直接|点击|按下)?[「“]?$`)
+	menuAttachment = regexp.MustCompile(`^(?:一张|一份)?(?:脱敏(?:后|的)?)?(?:截图|提示|输出|日志|证据|记录)`)
+	oemRoute       = regexp.MustCompile(`/system/oem[a-zA-Z0-9/_?&=#%.-]*`)
+	switchState    = regexp.MustCompile(`^开关(?:(?:已(?:经)?|是)?(?:开启|打开|关闭)|读取失败)$`)
+	menuRoute      = regexp.MustCompile(`/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)+`)
+	vagueRoute     = regexp.MustCompile(`(?:访问|打开|进入)(?:该|此|这个)路由(?:[，,。；;！？\n]|$)`)
+	missingMenu    = regexp.MustCompile(`^(?:我)?(?:用|以)?(?:系统管理员|sys)(?:登录后?)?(?:没(?:有)?看到|看不到|找不到)[「“]?([\p{Han}]{2,24})[」”]?(?:[，,]它?在(?:什么位置|哪里|哪儿))?[。？?]?$`)
+	visibilityRow  = regexp.MustCompile(`^\| *[0-9]+ *\| *([a-z][A-Za-z0-9]{1,40}) *\| *(启用[\p{Han}]{2,24}) *\| *(?:true|false) *\| *sys「([\p{Han}]+ *→ *([\p{Han}]+))」（/[A-Za-z0-9_/.-]+）(?:及[\p{Han}]{1,24}入口)? *\| *共有 *\|$`)
 )
+
+// Looking for a menu does not request a configuration change. Check each
+// action separately so a warning cannot mask a later instruction.
+func proposesMenuChange(text string) bool {
+	text = strings.ReplaceAll(text, " ", "")
+	for _, m := range menuChange.FindAllStringIndex(text, -1) {
+		if menuWarning.MatchString(text[:m[0]]) {
+			continue
+		}
+		action := text[m[0]:m[1]]
+		if action == "保存" && menuAttachment.MatchString(text[m[1]:]) ||
+			action == "勾选" && strings.HasSuffix(text[:m[0]], "是否") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func (tools *turnTools) menuLocationOnly() bool {
+	original := strings.ReplaceAll(tools.question, " ", "")
+	return (missingMenu.MatchString(original) || menuLocation.MatchString(original)) &&
+		!askMenuChange.MatchString(original) && !askMenuChange.MatchString(tools.message)
+}
 
 // A settings page and the feature that it controls can have different
 // access rules. The next check must say which page to open.
@@ -137,6 +168,44 @@ func (tools *turnTools) includeMenuRow(ctx context.Context, q retrieval.Query, r
 	})
 }
 
+const customFunctionsRoute = "/system/oem?tab=customFunctions"
+
+// The switch and the page used to inspect it have separate role rules.
+// Require the tab and a matching visibility row in the same cited matrix.
+func (tools *turnTools) menuTab(ids []string) string {
+	name := tools.missingMenuName()
+	product, scope := tools.menuScope()
+	if name == "" || product != "nsag" {
+		return ""
+	}
+	var doc, tab string
+	for _, id := range ids {
+		e := tools.evidence[id].item
+		if !e.Readable || e.ApplicableTo != scope || e.DocumentID == "" {
+			continue
+		}
+		for _, line := range strings.Split(inlineText(e.Excerpt), "\n") {
+			if matchingMenuRow(line, name) != nil && !menuQualifier.MatchString(line) {
+				if doc != "" && doc != e.DocumentID {
+					return ""
+				}
+				doc = e.DocumentID
+			}
+			if strings.HasPrefix(line, "| /system/oem | 高级配置 | requiresAuth: true；[admin, sys] | 支持 ?tab=<TabName> |") &&
+				strings.Contains(line, "customFunctions（自定义功能开关）") && strings.Contains(line, "须拼到当前实例管理协议+主机+端口") {
+				if tab != "" && tools.evidence[tab].item.DocumentID != e.DocumentID {
+					return ""
+				}
+				tab = id
+			}
+		}
+	}
+	if tab != "" && doc != "" && doc == tools.evidence[tab].item.DocumentID {
+		return tab
+	}
+	return ""
+}
+
 // Retain one unambiguous visibility row from the cited NSAG console
 // matrix. A default is not an observation of this device. Never use the
 // rejected draft, a role from a different row, or an inferred submenu.
@@ -181,6 +250,12 @@ func (tools *turnTools) menuCheck(ids []string) string {
 	}
 	if check.Text == "" || !verifiedMenuPath(path, true, passages) {
 		return ""
+	}
+	if tab := tools.menuTab(ids); tab != "" {
+		check.Text += "\n\n保留当前管理台的协议、主机和端口，将路径和查询参数替换为 `" + customFunctionsRoute + "`，只查看“自定义功能开关”，不保存。"
+		if tab != check.EvidenceIDs[0] {
+			check.EvidenceIDs = append(check.EvidenceIDs, tab)
+		}
 	}
 	body, _ := tools.publishedGuidance(check)
 	if body != "" {

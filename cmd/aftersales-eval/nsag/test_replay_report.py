@@ -83,6 +83,7 @@ class ReplayReportTest(unittest.TestCase):
             dict(stage="model_result", outcome="answer_schema"),
             dict(stage="model_result", outcome="unexpected_shape"),
             dict(stage="guidance", outcome="absent_client"),
+            dict(stage="guidance", outcome="menu_change"),
             dict(stage="repair", outcome="reachability_inference"),
             dict(stage="repair_result", outcome="trailing_data"),
             dict(stage="repair_result", outcome="unexpected_shape"),
@@ -90,7 +91,7 @@ class ReplayReportTest(unittest.TestCase):
             dict(stage="repair_result", outcome="private-response"),
         ]
         self.assertEqual(audit.outcome(row)["validation"], [
-            "model_result/answer_schema", "guidance/absent_client", "repair/reachability_inference",
+            "model_result/answer_schema", "guidance/absent_client", "guidance/menu_change", "repair/reachability_inference",
             "repair_result/trailing_data", "repair_result/unexpected_shape", "verification/unknown_evidence",
         ])
 

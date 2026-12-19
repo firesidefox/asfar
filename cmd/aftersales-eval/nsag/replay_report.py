@@ -19,7 +19,7 @@ PROBE_REJECTIONS = {"target_mismatch", "probe_change", "probe_neighbor", "probe_
 REJECTIONS = frozenset("""
     format private_or_invalid restricted_markup reserved unverified_claim unsupported_value
     management_access mode_mismatch build_inference passage_not_used missing_argument unsupported_block incomplete_plan
-    command_inference listener_inference port_inference menu_order menu_route menu_inference unsafe_operation
+    command_inference listener_inference port_inference menu_order menu_route menu_inference menu_change unsafe_operation
     response_body_inference handshake_inference login_scope absent_client reachability_inference
 """.split()) | PROBE_REJECTIONS
 MODEL_RESULTS = frozenset("""

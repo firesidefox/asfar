@@ -59,6 +59,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 				require.Contains(t, in.Prompt, original)
 				require.Contains(t, in.Prompt, display)
 				require.Contains(t, in.Prompt, "查法")
+				require.Contains(t, in.Prompt, "不重复确认登录身份")
 				require.NotContains(t, in.Prompt, "9.8.7.6")
 				out := guide("ev_1")
 				out.AnswerItems[0].Text = "**右上角展示值不足以确认完整版本。** 请核对升级历史最近的成功记录。"
@@ -171,7 +172,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 				return ask("affected_object", "请发当前页面的脱敏截图。"), nil
 			}
 		}
-		if mode == "checked-menu" && (turn == 1 || turn == 3) {
+		if (mode == "checked-menu" || mode == "readonly-menu") && (turn == 1 || turn == 3) {
 			id, body = "visibility", row
 		}
 		read := toolResult(t, in, "read_document", map[string]any{"product_id": product, "document_id": id})
@@ -190,6 +191,9 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 			r.AnswerItems[0].Text = "**请进入「错误的入口 → 网络诊断」。**"
 			if turn == 3 {
 				r.AnswerItems[0].Text = "**请核对启用网络诊断工具。** 若显示关闭，菜单缺失即属预期，这是需要处理的唯一原因。"
+			}
+			if mode == "readonly-menu" {
+				r.AnswerItems[0].Text = "**请核对启用网络诊断工具。** 如果关闭，只改这一项后保存并发布，再刷新页面查看。"
 			}
 		}
 		if mode == "requested" && turn == 2 {
@@ -217,6 +221,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		{"bare-unrequested", original, "7.0.29.2", false},
 		{"patch-display", "需要确认补丁是否已经成功安装，升级历史在哪里？", "7.0.29.2", false},
 		{"checked-menu", original, report, true},
+		{"readonly-menu", original, report, true},
 		{"direct", original, report, true},
 		{"reversed", original, "我确认登录的是 sys，还是没看到网络诊断，后台输出里 upgradeVersion=7.0.29.2。", true},
 		{"requested", original, "upgradeVersion: 7.0.29.2", true},
@@ -262,8 +267,9 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 				receive(t, s, m)
 				process(t, s)
 				d := deliver(t, s, status)
-				if mode == "checked-menu" && turn != 2 {
+				if (mode == "checked-menu" || mode == "readonly-menu") && turn != 2 {
 					require.True(t, d.Composed, d.Text)
+					require.NotContains(t, d.Text, "保存并发布")
 					require.Contains(t, d.Text, "网络配置 → 网络诊断")
 					if turn == 3 {
 						require.Contains(t, d.Text, "已确认用 sys 登录")
