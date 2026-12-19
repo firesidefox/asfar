@@ -108,6 +108,9 @@ func TestPublishedNSAGMenuAndHandoff(t *testing.T) {
 	t.Run("HANDOFF", func(t *testing.T) {
 		checkHandoffAvailableSteps(t, pilot(t), fixtureQuestions(t, "SYN-20261219-HANDOFF-001"))
 	})
+	t.Run("HANDOFF-REPEAT", func(t *testing.T) {
+		checkHandoffAvailableSteps(t, pilot(t), fixtureQuestions(t, "SYN-20261220-HANDOFF-REPEAT-001"))
+	})
 }
 
 func TestNSAGReplayMiniMax(t *testing.T) {

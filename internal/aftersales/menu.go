@@ -38,7 +38,7 @@ var (
 	menuRoute      = regexp.MustCompile(`/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)+`)
 	appendToPage   = regexp.MustCompile(`在?(?:当前|现有)?(?:管理台|页面)地址后(?:直接)?拼接\s*/`)
 	vagueRoute     = regexp.MustCompile(`(?:访问|打开|进入)(?:该|此|这个)路由(?:[，,。；;！？\n]|$)`)
-	missingMenu    = regexp.MustCompile(`^(?:我)?(?:用|以)?(?:系统管理员|sys)(?:登录后?)?(?:没(?:有)?看到|看不到|找不到)[「“]?([\p{Han}]{2,24})[」”]?(?:[，,]它?在(?:什么位置|哪里|哪儿))?[。？?]?$`)
+	missingMenu    = regexp.MustCompile(`^(?:我)?(?:用|以)?(?:系统管理员|sys)(?:登录后?)?(?:没(?:有)?看到|看不到|找不到)[「“]?([\p{Han}]{2,24})[」”]?(?:[，,]它?在(?:什么位置|哪[里儿]?))?[。？?]?$`)
 	visibilityRow  = regexp.MustCompile(`^\| *[0-9]+ *\| *([a-z][A-Za-z0-9]{1,40}) *\| *(启用[\p{Han}]{2,24}) *\| *(?:true|false) *\| *sys「([\p{Han}]+ *→ *([\p{Han}]+))」（/[A-Za-z0-9_/.-]+）(?:及[\p{Han}]{1,24}入口)? *\| *共有 *\|$`)
 )
 
@@ -121,6 +121,8 @@ func switchLabels(body string) [][]string {
 	return switchLabel.FindAllStringSubmatch(switchKeyFirst.ReplaceAllString(body, "启用${2}（${1}）"), 2)
 }
 
+var menuSwitchSeparator = strings.NewReplacer(",", "，", "。", "，")
+
 func menuSwitchReport(original, lastReply, text string) (string, string) {
 	target := missingMenu.FindStringSubmatch(strings.ReplaceAll(original, " ", ""))
 	if target == nil {
@@ -131,7 +133,7 @@ func menuSwitchReport(original, lastReply, text string) (string, string) {
 	if !strings.Contains(body, "启用"+target[1]) {
 		return "", ""
 	}
-	state, rest, more := strings.Cut(strings.ReplaceAll(strings.TrimRight(text, "。！!"), ",", "，"), "，")
+	state, rest, more := strings.Cut(menuSwitchSeparator.Replace(strings.TrimRight(text, "。！!")), "，")
 	if !switchState.MatchString(state) {
 		// Only a value for the field paired with this menu in the delivered
 		// reply is a continuation. A field assignment is not a change request.
@@ -307,9 +309,9 @@ func (tools *turnTools) enabledMenuCheck(p modelInput, ids []string) string {
 	return tools.menuVisibilityCheck(ids, name, label)
 }
 
-var observedForbidden = regexp.MustCompile(`(?:看到|显示|出现|报错|提示)(?:了|的是|为)?\s*403\b`)
+var observedForbidden = regexp.MustCompile(`(?:看到|显示|出现|报错?|提示|页面返回)(?:了|的是|为)?\s*403\b`)
 var otherMenuScenario = regexp.MustCompile(`如果|假如|假设|要是|是否|另一台|其他设备|没|并非|未|不再`)
-var denialDetails = regexp.MustCompile(`(?i)XHR|fetch|Network|HTTP|F12|网络面板|开发者工具|请求|响应|接口|状态码|日志|地址栏|/403|跳转|改权限|修改|切换`)
+var denialDetails = regexp.MustCompile(`(?i)XHR|fetch|\bNetwork\b|HTTP|F12|网络面板|开发者工具|请求|响应|接口|状态码|日志|地址栏|/403|跳转|改权限|修改|切换`)
 
 // A short follow-up may mention only the menu and its visible status.
 // Neither an HTTP status alone nor a hypothetical opens a previous case.

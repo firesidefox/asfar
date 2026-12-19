@@ -70,6 +70,9 @@ func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (
 	if _, ok := catalog.Find(s.cfg.Products, r.ProductID); !ok {
 		return mcp.NewToolResultError("责任产品未启用"), nil
 	}
+	if tools.transferDeclined(r.ProductID) {
+		return mcp.NewToolResultError("本轮对此产品仅查证，不得新增研发通知"), nil
+	}
 	// A repeat request authorizes replacement of one server-selected matter.
 	// Omitting its reference must not turn the request into a new registration.
 	if tools.renewRef != "" && r.MatterRef != tools.renewRef {
@@ -338,8 +341,40 @@ const repeatEscalation = `(?:再次|重新|再一次)(?:申请)?(?:升级|转研
 const repeatDevice = `(?:(?:仅|只)?(?:为|给|针对)?(主机|备机))?`
 
 var renewRequest = regexp.MustCompile(`(?i)^(?:([a-z0-9_-]+)[，,\s]*)?(?:请|麻烦)?(?:帮我|帮忙)?` + repeatDevice + repeatEscalation + `[。.!！]?$`)
-var statusQuery = regexp.MustCompile(`(?i)^(?:请问\s*)?(?:([a-z0-9_-]+)\s*(?:的)?(?:问题)?)?(?:研发)?(?:通知了吗|已通知了吗|通知了没|通知研发了吗|转研发了吗|转研了吗|转研进度|转研状态|进度如何|处理进度|帮我再看看|再看看|再通知一下|补发|申请补发|再发给研发|` +
+
+const transferStatus = `(?:(?:已(?:经)?)?(?:转(?:给)?研(?:发)?|通知研发|联系研发)(?:了吗|了没|了没有)|(?:转研(?:发)?|研发)的?(?:处理)?(?:有进展吗|(?:进度|进展|状态)(?:如何|怎么样了?|到哪一步了)?))`
+const declineTransfer = `(?:请)?(?:暂时|先)?(?:不要|不用|无需|不需要|别)(?:再)?(?:转(?:给)?研(?:发)?|通知研发|联系研发)(?:了)?`
+
+// “请分别转研” contains “别转研” but explicitly requests multiple handoffs.
+var readOnlyTransfer = regexp.MustCompile(`(?:` + transferStatus + `|(?:^|[^分])` + declineTransfer + `)\s*(?:[，,。.!！?？；;\n]|$)`)
+var statusQuery = regexp.MustCompile(`(?i)^(?:请问\s*)?(?:([a-z0-9_-]+)\s*(?:的)?(?:问题)?)?(?:(?:刚才|上面|之前|前面)?(?:的|这个|那个)?问题[，,\s]*)?(?:` +
+	transferStatus + `|(` + declineTransfer + `)|(?:研发)?(?:通知了吗|已通知了吗|通知了没|进度如何|处理进度|帮我再看看|再看看|再通知一下|补发|申请补发|再发给研发)|` +
 	`(?:请)?(?:不要|不用|无需|别)` + repeatDevice + repeatEscalation + `|(?:请)?` + repeatDevice + repeatEscalation + `(?:了吗|了没|吗|[？?]))[？?。！!]?$`)
+
+// Even a technical question can include a refusal or a status query.
+// In a mixed request allow only a separate, explicit request for a
+// different product. An unscoped refusal applies to the whole message.
+func (tools *turnTools) transferDeclined(product string) bool {
+	if !readOnlyTransfer.MatchString(tools.message) {
+		return false
+	}
+	requested := false
+	for _, part := range strings.FieldsFunc(tools.message, func(r rune) bool {
+		return strings.ContainsRune("，,。！？?!；;\n", r)
+	}) {
+		part = strings.TrimSpace(part)
+		if readOnlyTransfer.MatchString(part) {
+			scope := catalog.Observe(tools.service.cfg.Products, part, "", 0)
+			if len(scope) != 1 || scope[0].ProductID == product {
+				return true
+			}
+		} else if id := transferProduct.FindString(part); strings.EqualFold(id, product) &&
+			quotedTransfer.MatchString(strings.TrimLeft(part[len(id):], " \t：:")) {
+			requested = true
+		}
+	}
+	return !requested
+}
 
 func renewable(m duty.Registration) bool {
 	return m.Mode == "existing" && (m.Status == "failed" || m.Status == "sent" || m.Status == "resolved" || m.Status == "cancelled")

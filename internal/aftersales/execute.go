@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/duty"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
@@ -127,24 +128,33 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		text := strings.TrimSpace(m.Text)
 		renew := renewRequest.FindStringSubmatch(text)
 		query := statusQuery.FindStringSubmatch(text)
+		const declined = "本轮不新增研发通知。"
+		refused := query != nil && query[2] != ""
 		if prior.CaseID != "" && prior.Revision == t.BindingRevision && (!m.Quoted || m.ReplyToBot && m.QuotedID != "" && m.QuotedID == prior.ReplyID) && len(m.Images) == 0 {
 			related := prior.handoffRequest(m)
 			linked = related && (prior.LastGuidance != "" || prior.ProbeRequest != "" || prior.HandoffOnly) &&
 				prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == t.Seq-1
-			if query != nil || renew != nil || text == prior.Original || related {
+			product, reference := handoffReference(m)
+			repeat := sameHandoff(prior.Original, text) || reference
+			if query != nil || renew != nil || repeat {
 				regs, err := registrations(s.cfg.DB.WithContext(ctx), t, prior.CaseID)
 				if err != nil {
 					return output{}, err
 				}
-				if query != nil && query[1] != "" {
-					for i := len(regs) - 1; i >= 0; i-- {
-						if !strings.EqualFold(regs[i].ProductID, query[1]) {
-							regs = slices.Delete(regs, i, i+1)
-						}
+				if query != nil || len(regs) > 0 && repeat && renew == nil {
+					if query != nil {
+						product = query[1]
 					}
-				}
-				if query != nil || len(regs) > 0 && (text == prior.Original || related) && renew == nil {
-					return output{Body: progress(regs), Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
+					if product != "" {
+						regs = slices.DeleteFunc(regs, func(r duty.Registration) bool {
+							return !strings.EqualFold(r.ProductID, product)
+						})
+					}
+					body := progress(regs)
+					if refused && len(regs) == 0 {
+						body = declined
+					}
+					return output{Body: body, Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
 				}
 				if renew != nil {
 					if prior.Snapshot != s.cfg.Snapshot {
@@ -160,6 +170,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 					p.Site = prior.Site
 				}
 			}
+		} else if refused {
+			return output{Body: declined, Snapshot: s.cfg.Snapshot}, nil
 		} else if renew != nil || query != nil {
 			return output{Body: "当前会话未找到可关联的转研事项。", Snapshot: s.cfg.Snapshot}, nil
 		}

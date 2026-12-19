@@ -86,18 +86,26 @@ func TestConfiguredGroupDisplayLabelNeedsOriginalAndRecentMenu(t *testing.T) {
 func TestConfiguredGroupVerifiesMenuRowBeforeDraft(t *testing.T) {
 	c := configuredMenuPilot(t, "")
 	s := open(t, c)
-	for i, text := range []string{
-		"系统管理员登录后找不到链路检测",
-		"后台输出里 upgradeVersion 是 7.0.29.2。我确认登录的是 sys，还是没看到链路检测。",
-		"开关已开启，还是看不到链路检测。",
+	for _, tc := range []struct{ user, intro, feedback string }{
+		{"me", "系统管理员登录后找不到链路检测", "开关已开启，还是看不到链路检测。"},
+		{"short", "我用系统管理员登录后没看到“链路检测”，它在哪？", "开关已开启，还是看不到链路检测。"},
+		{"split", "系统管理员登录后找不到链路检测", "开关已开启。还是看不到链路检测。"},
 	} {
-		receive(t, s, message(string(rune('a'+i)), "me", text, c.Clock().UnixMilli()+int64(i)*100))
-		process(t, s)
-		d := deliver(t, s, "sent")
-		require.Contains(t, d.Text, "维护 → 链路检测", i)
-		require.Contains(t, d.Text, "菜单权限矩阵.md")
-		require.Equal(t, i > 0, strings.Contains(d.Text, "7.0.29.2"))
-		require.Equal(t, i == 2, strings.Contains(d.Text, "你反馈"))
+		t.Run(tc.user, func(t *testing.T) {
+			for i, text := range []string{
+				tc.intro,
+				"后台输出里 upgradeVersion 是 7.0.29.2。我确认登录的是 sys，还是没看到链路检测。",
+				tc.feedback,
+			} {
+				receive(t, s, message(tc.user+string(rune('a'+i)), tc.user, text, c.Clock().UnixMilli()+int64(i)*100))
+				process(t, s)
+				d := deliver(t, s, "sent")
+				require.Contains(t, d.Text, "维护 → 链路检测", i)
+				require.Contains(t, d.Text, "菜单权限矩阵.md")
+				require.Equal(t, i > 0, strings.Contains(d.Text, "7.0.29.2"))
+				require.Equal(t, i == 2, strings.Contains(d.Text, "你反馈"))
+			}
+		})
 	}
 	receive(t, s, message("other", "other", "系统管理员登录后找不到其他入口", c.Clock().UnixMilli()))
 	process(t, s)

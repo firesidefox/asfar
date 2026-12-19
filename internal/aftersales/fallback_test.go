@@ -106,7 +106,11 @@ func TestFallbackDoesNotReuseWrongCase(t *testing.T) {
 			d := deliver(t, s, "sent")
 			require.Empty(t, d.AtUserIDs)
 			require.NotContains(t, d.Text, follow)
-			require.Contains(t, d.Text, "哪个产品")
+			if tc.who == "decline" {
+				require.Equal(t, "本轮不新增研发通知。", d.Text)
+			} else {
+				require.Contains(t, d.Text, "哪个产品")
+			}
 			none(t, s)
 		})
 	}

@@ -60,10 +60,16 @@ func TestStandaloneMenuDenialUsesPublishedRouteBeforeAssigningBlame(t *testing.T
 	process(t, s)
 	require.Contains(t, deliver(t, s, "sent").Text, "控制台路由.md")
 	require.False(t, called)
+	receive(t, s, message("denial-field", "three", "NSAG 7.0.29.2 sys 登录，networkDiagnosis=true，打开网络诊断页面报 403，能确定是权限不够吗？", 100))
+	process(t, s)
+	require.Contains(t, deliver(t, s, "sent").Text, "控制台路由.md")
+	require.False(t, called)
 	other = true
 	const report = "NSAG 7.0.29.2 sys 登录，打开链路检测页面看到 403。"
 	for _, tc := range []struct{ name, msg string }{
 		{"xhr", report + "网络面板 XHR 请求返回 HTTP 403。"},
+		{"xhr-status", report + "F12 里 XHR 请求返回了 403。"},
+		{"network-panel", report + "Network 里怎么核对？"},
 		{"probe", report + "后端资源 ping 不通。"},
 		{"no-version", "NSAG sys 登录，打开链路检测页面看到 403。"},
 		{"quote", report},

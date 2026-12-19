@@ -9,10 +9,11 @@ var (
 	consoleContext     = regexp.MustCompile(`(?i)\bsys\b|系统管理员|管理台|控制台|菜单`)
 	otherConsoleTarget = regexp.MustCompile(`(?i)资源|业务|反代|代理|客户端|另问|工单|附件|例如|样例|其他设备|另一台|traceroute|探测|连通`)
 	consolePage        = regexp.MustCompile(`(?:打开|点击|进入|访问)[^。！？\n]{0,40}(?:页面|入口|菜单)|(?:管理台|控制台|菜单)页面`)
-	denialStatus       = regexp.MustCompile(`(?i)(?:\bHTTP\s*|/|状态码(?:为|是)?\s*|请求返回\s*)403\b`)
+	denialStatus       = regexp.MustCompile(`(?i)(?:\bHTTP|/|状态码(?:为|是)?|(?:请求|接口|XHR)\s*返回(?:了|的是|为)?)\s*[:：]?\s*403\b`)
+	denialQualifier    = regexp.MustCompile(`(?:不|可能|若|如果|假如)$`)
 	denialCause        = regexp.MustCompile(`(?i)(?:说明|表明|证明|确定|确认|就是|属于?|是|由|被)(?:为|是|被)?` +
 		`(?:前端|后端|后台|代理|网关|路由|守卫|角色|许可|License|账号|用户|权限)(?:路由|前置|守卫|接口|服务|层|权限|的){0,4}` +
-		`(?:拒绝|拦截|不足|导致|问题|限制|异常)|(?:角色|许可|License|账号权限)(?:基本|均|都|都已)?(?:正常|没问题|无异常)`)
+		`(?:拒绝|拦截|拦下|返回的|不足|不够|导致|问题|限制|异常)|(?:角色|许可|License|账号权限)(?:基本|均|都|都已)?(?:正常|没问题|无异常)`)
 )
 
 // A full report can identify a console page independently of a previous
@@ -45,7 +46,7 @@ func unsupportedDenialCause(message, plain string) bool {
 	text := strings.ReplaceAll(plain, " ", "")
 	for _, m := range denialCause.FindAllStringIndex(text, -1) {
 		prefix := text[:m[0]]
-		if !menuCaution.MatchString(prefix) && !strings.HasSuffix(prefix, "可能") && !strings.HasSuffix(prefix, "不") {
+		if !menuCaution.MatchString(prefix) && !denialQualifier.MatchString(prefix) {
 			return true
 		}
 	}

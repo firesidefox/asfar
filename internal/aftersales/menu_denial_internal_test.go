@@ -5,7 +5,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
-	"github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/assert"
 )
 
 // This publication has a menu row but no original confirming the denial route.
@@ -19,21 +19,33 @@ func TestMenuDenialDraftWithoutPublishedRoute(t *testing.T) {
 		{"若只是跳转到无权限页，说明是前端路由守卫拒绝。", "menu_inference"},
 		{"若某个接口返回 HTTP 403，则属后端接口拒绝。", "menu_inference"},
 		{"其他菜单可见，角色与 License 基本正常。", "menu_inference"},
+		{"可以确定是权限不够。", "menu_inference"},
+		{"这是前端拦下来的。", "menu_inference"},
+		{"说明是后端返回的。", "menu_inference"},
 		{"仅凭看到 403 不能确定是账号权限问题。", ""},
 		{"可能是前端路由守卫拒绝，先只读核查具体请求。", ""},
 		{"需要核实是否属于后端接口拒绝。", ""},
+		{"若是权限不够，先核对菜单权限。", ""},
+		{"还不能确定是后端返回的。", ""},
 	} {
 		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"row"}, Text: "**请核对启用链路检测。** " + tc.draft})
-		require.Equal(t, tc.reason, reason, tc.draft)
+		assert.Equal(t, tc.reason, reason, tc.draft)
 	}
 	for _, observation := range []string{
 		question + "F12 需要看什么？",
 		"管理台网络面板里有一条请求返回 HTTP 403。",
+		"NSAG 管理台 F12 里面 XHR 请求返回了 403。",
+		"NSAG 管理台打开链路检测页面报 403。",
+		"NSAG 管理台打开链路检测页面返回了 403。",
+		"网络面板有一条请求，状态码：403。",
 		"管理台地址栏跳转到了 /403。",
 	} {
 		tools.message = observation
 		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"row"},
 			Text: "**请核对启用链路检测。** 说明是后端接口拒绝。"})
-		require.Equal(t, "menu_inference", reason, observation)
+		assert.Equal(t, "menu_inference", reason, observation)
+	}
+	for _, msg := range []string{"管理台请求返回了 4030。", "工单编号 403。", "查询返回了 403 条记录。"} {
+		assert.False(t, unsupportedDenialCause(msg, "说明是后端接口拒绝。"), msg)
 	}
 }

@@ -20,8 +20,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("27 题，76 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 282 题，406 轮，28 张图片", self.command())
+        self.assertIn("28 题，79 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 283 题，409 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -161,7 +161,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -191,6 +191,23 @@ class RegisteredCasesTest(unittest.TestCase):
             self.assertNotIn(rule["criterion_id"].encode(), payload)
             for term in terms:
                 self.assertIn(term, rule["pass"])
+
+    def test_handoff_rewording_keeps_the_report_and_changes_both_followups(self):
+        original = registry.select(["synthetic-regression"], ["SYN-20261219-HANDOFF-001"])[0][1]
+        selected = registry.select(["synthetic-regression"], ["SYN-20261220-HANDOFF-REPEAT-001"])
+        payload, images = registry.inputs(selected)
+        self.assertFalse(images)
+        rows = [json.loads(line) for line in payload.splitlines()]
+        self.assertEqual([r["turn_index"] for r in rows], [1, 2, 3])
+        first = original["turns"][0]["user"]
+        self.assertEqual([r["user"] for r in rows], [
+            first, "NSAG 转研进度如何？", first.removesuffix("请转研发。") + "麻烦帮忙转给研发。",
+        ])
+        for turn in selected[0][1]["turns"]:
+            rule, = turn["checks"]
+            self.assertEqual((rule["layer"], rule["severity"], rule["waivable"]), ("gate", "critical", False))
+            self.assertNotIn(rule["criterion_id"].encode(), payload)
+        self.assertNotIn("已受理".encode(), payload)
 
     def test_corrected_owner_with_next_step_cannot_leak_later_ingress_results(self):
         prior, current = [registry.select(["synthetic-regression"], [case_id])[0][1]

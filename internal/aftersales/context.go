@@ -125,6 +125,22 @@ const transferRequest = `(?:麻烦|请)?(?:帮(?:我|忙)?)?(?:转(?:给)?研(?:
 var linkedTransfer = regexp.MustCompile(`^(?:(?:就)?(?:刚才|上面|之前|前面)(?:的|这个|那个)?(?:问题|故障|情况)|这个问题)[，,\s]*(?:(?:还(?:是)?|仍然?)?(?:没(?:有)?解决|不行|未恢复)[，,\s]*)?` + transferRequest)
 var failedTransfer = regexp.MustCompile(`^(?:还(?:是)?|仍然?)(?:没(?:有)?解决|不行|未恢复)[，,\s]*` + transferRequest)
 var quotedTransfer = regexp.MustCompile(`^` + transferRequest)
+var repeatedTransfer = regexp.MustCompile(`(?s)^(.+)[。！!，,；;\n]\s*(?:` + transferRequest +
+	`|(?:请问?)?(?:` + transferStatus + `|` + declineTransfer + `)[？?。！!]?$)`)
+
+// Compare the report verbatim. Politeness and punctuation in the final
+// request may change, but a different version, device or symptom must not.
+func sameHandoff(original, text string) bool {
+	if strings.TrimSpace(original) == text {
+		return true
+	}
+	current := repeatedTransfer.FindStringSubmatch(text)
+	if current == nil {
+		return false
+	}
+	previous := repeatedTransfer.FindStringSubmatch(strings.TrimSpace(original))
+	return previous != nil && strings.TrimSpace(previous[1]) == strings.TrimSpace(current[1])
+}
 
 // Keep a new incident followed by a standalone request separate from a
 // request about the previous turn. This hint never authorizes a delivery.
@@ -159,23 +175,32 @@ func (prev conversation) handoffTarget() bool {
 	return true
 }
 
-func (prev conversation) handoffRequest(m ingress.Message) bool {
-	if !prev.handoffTarget() || len(m.Images) > 0 || !prev.recentReply(m) {
-		return false
+var transferProduct = regexp.MustCompile(`(?i)^[a-z0-9_-]+`)
+
+// A notification without a separate answer has no reply timestamp. An
+// explicit reference can still look up the matter, never authorize a new one.
+func handoffReference(m ingress.Message) (string, bool) {
+	if len(m.Images)+len(m.QuotedImages) > 0 {
+		return "", false
 	}
 	if requestsHandoff(m) {
-		return true
+		return "", true
 	}
-	// Accept the same product ID as a prefix only when the entire remaining
-	// message is still an explicit continuation, never a different device.
 	text := strings.TrimSpace(m.Text)
-	first := prev.Site[0]
-	n := len(first.ProductID)
-	if len(text) <= n || !strings.EqualFold(text[:n], first.ProductID) {
-		return false
+	id := transferProduct.FindString(text)
+	if id == "" {
+		return "", false
 	}
-	m.Text = strings.TrimLeft(text[n:], " \t，,：:")
-	return requestsHandoff(m)
+	m.Text = strings.TrimLeft(text[len(id):], " \t，,：:")
+	if requestsHandoff(m) {
+		return id, true
+	}
+	return "", false
+}
+
+func (prev conversation) handoffRequest(m ingress.Message) bool {
+	id, ref := handoffReference(m)
+	return ref && prev.handoffTarget() && prev.recentReply(m) && (id == "" || strings.EqualFold(id, prev.Site[0].ProductID))
 }
 
 var (
