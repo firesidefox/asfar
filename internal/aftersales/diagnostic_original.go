@@ -165,7 +165,11 @@ func (tools *turnTools) preloadDiagnostic(ctx context.Context, p *modelInput) {
 	}
 	topic := p.lookupDiagnostic(tools.message)
 	scope := tools.question + "\n" + tools.message
-	if topic.query == "" || certificateIssuer.MatchString(scope) || otherDiagnosticGateway.MatchString(scope) {
+	if certificateIssuer.MatchString(scope) || otherDiagnosticGateway.MatchString(scope) {
+		return
+	}
+	if topic.query == "" {
+		tools.preloadCommand(ctx, p)
 		return
 	}
 	o, err := tools.site.Resolve(catalog.Selection{ProductID: "nsag"})

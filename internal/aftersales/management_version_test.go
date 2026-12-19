@@ -186,6 +186,7 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 		}
 		data := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "远程运维 管理页面"})
 		require.NoError(t, json.Unmarshal([]byte(data), &got))
+		require.NotContains(t, data, "source_revision")
 		if p.Message == choose {
 			require.NotNil(t, got.Authentication)
 			require.Equal(t, auth, got.Authentication.Excerpt)

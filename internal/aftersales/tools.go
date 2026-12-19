@@ -143,6 +143,33 @@ func toolJSON(x any) (*mcp.CallToolResult, error) {
 	return mcp.NewToolResultText(string(data)), nil
 }
 
+// A Git document is opened by document_id and match_start. Keep the chunk
+// identity, revision and ranking routes on the retained citation, not in
+// the model's search result. Wiki and other retrieval modes keep their
+// original source references.
+func searchHitView(hit *retrieval.Evidence, published bool) any {
+	if hit == nil {
+		return nil
+	}
+	if !published || !hit.Readable || hit.SourceType != "document" || hit.PageRef != "" {
+		return hit
+	}
+	return struct {
+		*retrieval.Evidence
+		SourceRef      string   `json:"source_ref,omitempty"`
+		SourceRevision string   `json:"source_revision,omitempty"`
+		MatchedBy      []string `json:"matched_by,omitempty"`
+	}{Evidence: hit}
+}
+
+func searchHitViews(hits []retrieval.Evidence, published bool) []any {
+	views := make([]any, len(hits))
+	for i := range hits {
+		views[i] = searchHitView(&hits[i], published)
+	}
+	return views
+}
+
 func (tools *turnTools) call(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if !tools.service.publicationCurrent(ctx) {
 		return mcp.NewToolResultError("资料发布已变更，请重新核查"), nil
@@ -333,13 +360,20 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		}
 		return toolJSON(struct {
 			retrieval.Result
-			Images         map[string][]string  `json:"images_by_evidence,omitempty"`
-			Manual         []manualSection      `json:"manual,omitempty"`
-			Direction      *retrieval.Evidence  `json:"management_direction,omitempty"`
-			Authentication *retrieval.Evidence  `json:"management_authentication,omitempty"`
-			Steps          []retrieval.Evidence `json:"management_procedure,omitempty"`
-			Listener       *retrieval.Evidence  `json:"management_listener,omitempty"`
-		}{result, images, tools.manualSearch(q), direction, auth, steps, listener})
+			Evidence       []any               `json:"evidence"`
+			Leads          []any               `json:"leads"`
+			Images         map[string][]string `json:"images_by_evidence,omitempty"`
+			Manual         []manualSection     `json:"manual,omitempty"`
+			Direction      any                 `json:"management_direction,omitempty"`
+			Authentication any                 `json:"management_authentication,omitempty"`
+			Steps          []any               `json:"management_procedure,omitempty"`
+			Listener       any                 `json:"management_listener,omitempty"`
+		}{
+			Result: result, Evidence: searchHitViews(result.Evidence, published), Leads: searchHitViews(result.Leads, published),
+			Images: images, Manual: tools.manualSearch(q),
+			Direction: searchHitView(direction, published), Authentication: searchHitView(auth, published),
+			Steps: searchHitViews(steps, published), Listener: searchHitView(listener, published),
+		})
 	}
 	return tools.product(ctx, req)
 }

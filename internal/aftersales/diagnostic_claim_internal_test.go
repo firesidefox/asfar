@@ -58,6 +58,34 @@ func TestDiagnosticGuidanceRequiresOpenedCitation(t *testing.T) {
 	}
 }
 
+func TestCitedSignatureCheckPreservesSeparateClaims(t *testing.T) {
+	const original = "请保留同次握手记录。根据个人证书核对签名算法。"
+	const step = "先排查签名算法兼容性问题。"
+	q := retrieval.Query{ProductID: "nsag", VersionRole: "current"}
+	tools := turnTools{service: &Service{}, question: "个人证书异常，怎么核对？", evidence: map[string]citation{}}
+	e := retrieval.Evidence{ID: "1", DocumentID: "doc", Readable: true, SourceType: "document", ReviewStatus: "approved", Title: "签名算法兼容性", Excerpt: original}
+	check := func(text, id string) string {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**请保留同次握手记录。** " + text, EvidenceIDs: []string{id}})
+		return reason
+	}
+	tools.retainEvidence(q, &e)
+	require.Equal(t, "unverified_claim", check(step, e.ID))
+	tools.retainOriginal(q, &e)
+	for _, text := range []string{step, "请核对签名算法兼容性，记录实际协商结果。", "检查签名算法兼容性。"} {
+		require.Empty(t, check(text, e.ID), text)
+	}
+	for _, text := range []string{
+		"问题就是签名算法不兼容。", "签名算法兼容性已确认。", "核对签名算法兼容性良好。",
+		"无需检查签名算法兼容性问题。", "先排查签名算法兼容性问题已经消失。",
+		step + "所有版本都兼容。", step + "该网关支持此证书登录。", step + "问题已修复。",
+	} {
+		require.Equal(t, "unverified_claim", check(text, e.ID), text)
+	}
+	e.ID, e.Excerpt = "2", "请保留同次握手记录。"
+	tools.retainOriginal(q, &e)
+	require.Equal(t, "unverified_claim", check(step, e.ID))
+}
+
 func TestDiagnosticSupportClaimContext(t *testing.T) {
 	for _, tc := range []struct{ text, category string }{
 		{"参见《代理支持边界与证书验证》。", "support_title"},
@@ -74,6 +102,14 @@ func TestDiagnosticSupportClaimContext(t *testing.T) {
 		{"参见《代理手册》。所有设备均支持。", "support"},
 		{"参见《未闭合标题。所有设备均支持。", "support"},
 		{"All versions are supported.", "support"},
+		{"驱动与该型号不兼容。", "compatibility_negative"},
+		{"此版本无法适配。", "compatibility_negative"},
+		{"此版本是否兼容？", "compatibility_question"},
+		{"该设备是不是不兼容？", "compatibility_question"},
+		{"本次已兼容，另一款是否兼容？", "compatibility"},
+		{"签名算法兼容性问题已经存在。", "compatibility"},
+		{"Vendors are compatible.", "compatibility"},
+		{"能否通过认证？", "question"},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
 			var events []Diagnostic

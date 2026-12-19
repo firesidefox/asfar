@@ -67,7 +67,7 @@ VALIDATION = {
     "privacy_check": {"placeholder", "address", "url", "redaction", "citation", "receipt"},
     "claim_check": {"ha_term", "intended_use", "availability", "availability_question", "usage_phrase", "support", "question",
                     "support_title", "support_role", "support_question", "support_negative",
-                    "compatibility", "login", "version", "release"},
+                    "compatibility", "compatibility_question", "compatibility_negative", "login", "version", "release"},
     "operation_check": {"service_state", "destructive", "force", "bypass", "command"},
     "management_check": {"already_given", "premature_promise", "tcp_mandate", "public_exposure",
                          "authentication_inference", "scope_missing", "certificate_change", "intranet_inference",

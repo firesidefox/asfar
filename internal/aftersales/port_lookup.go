@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
 
 var explicitPort = regexp.MustCompile(`\b([1-9][0-9]{0,4})[ \t]*端口|端口[ \t]*[：:]?[ \t]*([1-9][0-9]{0,4})\b`)
@@ -123,24 +124,28 @@ var containerExec = regexp.MustCompile(`(?i)\b(?:docker|podman|kubectl)[ \t]+exe
 
 // A mention of a container is not a version boundary. Require a single
 // release line that assigns it elsewhere and identifies the current owner.
-func commandBoundary(text, version, component string) bool {
+func commandOwner(text, version, component string) string {
 	for line := range strings.SplitSeq(text, "\n") {
 		if !strings.Contains(line, "适用版本线") {
 			continue
 		}
-		var named, current bool
+		var named bool
+		var current string
 		for _, fact := range documentedOwner.FindAllStringSubmatch(inlineText(line), -1) {
 			if strings.EqualFold(fact[5], component) {
 				named = true
 			} else if supportsListenerOwner(line, version, fact[5]) {
-				current = true
+				if current != "" && !strings.EqualFold(current, fact[5]) {
+					return ""
+				}
+				current = fact[5]
 			}
 		}
-		if named && current && !supportsListenerOwner(line, version, component) {
-			return true
+		if named && current != "" && !supportsListenerOwner(line, version, component) {
+			return current
 		}
 	}
-	return false
+	return ""
 }
 
 func (tools *turnTools) failedContainer() string {
@@ -148,11 +153,185 @@ func (tools *turnTools) failedContainer() string {
 		listenerRelease(tools.site[0].Version) == nil || strings.Contains(tools.message, "端口") {
 		return ""
 	}
-	cmd := containerExec.FindAllStringSubmatch(tools.message, 2)
-	if len(cmd) != 1 || !strings.Contains(commandFailure.FindString(tools.message), cmd[0][0]) {
+	return failedContainerName(tools.message)
+}
+
+func failedContainerName(text string) string {
+	cmd := containerExec.FindAllStringSubmatch(text, 2)
+	if len(cmd) != 1 || !strings.Contains(commandFailure.FindString(text), cmd[0][0]) {
 		return ""
 	}
 	return cmd[0][1]
+}
+
+func commandMatch(component string) func(retrieval.Query, *retrieval.Evidence) bool {
+	return func(q retrieval.Query, h *retrieval.Evidence) bool {
+		return approvedNSAGDocument(q.ProductID, h) && h.ApplicableTo == q.Version && h.MatchStart > 0 &&
+			h.DocumentID != "" && commandOwner(h.Excerpt, q.Version, component) != ""
+	}
+}
+
+const (
+	commandImpactHint  = "本轮仅该命令报错。用本轮所引原文简述命令是否适用于实际组件。明确成功只说明本次请求正常，不能判定其他路由或整机状态。不要写“不是故障”。无需因为这条报错改动服务。若原问题查路由，只读核对对应组件、目标路由和该次请求结果。省略命令、端口列表和版本演进。"
+	commandReleaseHint = "用户给出的版本是排查条件，不能当成已核实的实际安装版本。按原文说明这个版本标准部署使用的组件和原命令适用范围。缺少版本依据时请核实现有组件。原文写明新旧组件的分界时，用“截至…使用…，从…起使用…”分别写明两个边界，不断言现场版本，不自行推算。用“请核对”直接写只读动作，避免“可用”“支持”等措辞，不复制命令或原文里的比较符。"
+)
+
+// A failed command and an explicit management port can be resolved together
+// when a single port search finds both the release rule and the listener table.
+// Do not grant partial results or infer the owner from the table alone.
+func (tools *turnTools) preloadCommand(ctx context.Context, p *modelInput) {
+	if !tools.singleCurrentNSAG() || tools.service.cfg.Handbook != nil || p.Previous != nil && !tools.commandOnlyFailure() {
+		return
+	}
+	o := tools.site[0]
+	msg := tools.question
+	port := commandPort(msg)
+	if port == "" || o.VersionStatus != "confirmed" || listenerRelease(o.Version) == nil || !managementPortQuestion.MatchString(msg) {
+		return
+	}
+	component := failedContainerName(msg)
+	if component == "" {
+		return
+	}
+	match := commandMatch(component)
+	if p.Previous != nil {
+		q := tools.knowledgeQuery(o, "answer", component+" 适用版本线")
+		if tools.preloadOriginal(ctx, p, q, "command_version_lookup", match, "") != "" {
+			p.DiagnosticFocus = commandImpactHint
+		}
+		return
+	}
+	q := tools.knowledgeQuery(o, "answer", port)
+	s := tools.service
+	if len(q.AllowedKBs) == 0 || !s.publicationCurrent(ctx) {
+		return
+	}
+	start := time.Now()
+	r, err := s.cfg.Knowledge.Search(ctx, q)
+	if err != nil || r.Status != "ok" || r.Verification != "clear" || r.NoEligibleSources {
+		return
+	}
+	row := portRow(r.Evidence, port)
+	index := slices.IndexFunc(r.Evidence, func(h retrieval.Evidence) bool { return match(q, &h) })
+	if row == nil || index < 0 || row.DocumentID == r.Evidence[index].DocumentID {
+		return
+	}
+	hit := r.Evidence[index]
+	tools.extraLookup.Do(func() {
+		tools.documentsRead("retrieval", "ok", start, []retrieval.Evidence{hit, *row}, 0, 0)
+		start = time.Now()
+		page, err := s.cfg.Knowledge.ReadGitDocument(ctx, q, hit.DocumentID, hit.MatchStart)
+		if err != nil || len(page.Passages) == 0 || page.Passages[0].ID != hit.ID || !match(q, &page.Passages[0]) {
+			return
+		}
+		owner := commandOwner(page.Passages[0].Excerpt, q.Version, component)
+		pair := tools.openManagementListeners(ctx, q, row, port, component, owner)
+		if len(pair) != 2 || s.current(ctx, tools.turn) != nil || !s.publicationCurrent(ctx) {
+			return
+		}
+		parts := append(page.Passages[:1:1], pair...)
+		tools.documentsRead("read_document", "ok", start, parts, 0, 0)
+		for _, e := range parts {
+			tools.retainOriginal(q, &e)
+			p.Manual = append(p.Manual, manualSection{ID: e.ID, DocumentID: e.DocumentID, Title: e.Title, Text: e.Excerpt})
+		}
+		tools.listenerPair = [2]string{p.Manual[1].ID, p.Manual[2].ID}
+		p.DiagnosticFocus = "用一段 guidance 引用三段原文。" + commandReleaseHint +
+			"分别写明本机管理端口与管理 HTTPS 入口的号码和用途。仅凭命令报错不能判断安装或服务状态。只读核对实际组件和路由。"
+		tools.activity("command_version_lookup", "matched")
+	})
+}
+
+// Render only adjacent, explicitly documented release bounds. Never
+// calculate a missing endpoint or rewrite comparison operators in a draft.
+func commandTransition(text, current, requested string) (string, string) {
+	for line := range strings.SplitSeq(text, "\n") {
+		if !strings.Contains(line, "适用版本线") {
+			continue
+		}
+		var last, first string
+		for _, fact := range documentedOwner.FindAllStringSubmatch(inlineText(line), -1) {
+			switch {
+			case strings.EqualFold(fact[5], current) && (fact[1] == "<=" || fact[1] == "≤" || fact[3] == "及以前"):
+				if last != "" {
+					return "", ""
+				}
+				last = fact[2]
+			case strings.EqualFold(fact[5], requested) && (fact[4] != "" || fact[3] == "+" || fact[3] == "起"):
+				if first == "" || slices.Compare(listenerRelease(fact[2]), listenerRelease(first)) < 0 {
+					first = fact[2]
+				}
+			}
+		}
+		a, b := listenerRelease(last), listenerRelease(first)
+		if a != nil && b != nil && slices.Equal(a[:3], b[:3]) && a[3]+1 == b[3] {
+			return last, first
+		}
+	}
+	return "", ""
+}
+
+var installQuestion = regexp.MustCompile(`(?:容器|安装)(?:挂了|异常|坏了|故障)|安装有问题`)
+var missingContainer = regexp.MustCompile(`(?i)(?:提示|显示|返回)[：:\s]*(?:没有|找不到|不存在)\s*` + listenerComponent + `?\s*容器`)
+
+// A missing container has a narrow answer when the installed release,
+// command and listener roles can all be checked against opened originals.
+func (tools *turnTools) commandComparison(p modelInput) string {
+	if p.DiagnosticFocus == "" || !tools.singleCurrentNSAG() || !installQuestion.MatchString(tools.question) ||
+		!strings.Contains(tools.question, "路由") || strings.ContainsAny(strings.TrimRight(tools.question, "？?。"), "。；;？?\n") ||
+		len(deploymentRelease.FindAllString(tools.question, 2)) != 1 {
+		return ""
+	}
+	component := failedContainerName(tools.question)
+	missing := missingContainer.FindStringSubmatch(tools.question)
+	if component == "" || missing == nil || missing[1] != "" && !strings.EqualFold(missing[1], component) {
+		return ""
+	}
+	follow := p.Previous != nil && tools.commandOnlyFailure()
+	if follow && len(p.Manual) != 1 || !follow && (len(p.Manual) != 3 ||
+		tools.listenerPair != [2]string{p.Manual[1].ID, p.Manual[2].ID}) {
+		return ""
+	}
+	version := tools.site[0].Version
+	var ids []string
+	for _, section := range p.Manual {
+		c := tools.evidence[section.ID]
+		if !c.original || !approvedNSAGDocument(c.product, &c.item) || c.item.ApplicableTo != version ||
+			c.object != tools.site[0].ObjectRef || c.role != "current" {
+			return ""
+		}
+		ids = append(ids, section.ID)
+	}
+	rule := tools.evidence[ids[0]].item.Excerpt
+	owner := commandOwner(rule, version, component)
+	last, first := commandTransition(rule, owner, component)
+	if owner == "" || last == "" {
+		return ""
+	}
+	body := "**按 " + version + " 标准部署，管理面使用 " + owner + "，这条 " + component + " 命令不适用。**"
+	if follow {
+		body += "\n\n成功只说明本次请求正常，不能据此判断其他路由。无需因这条命令报错变更服务。若仍需查管理路由，请只读核对 " + owner + " 的目标路由和对应请求。"
+	} else {
+		var entry string
+		for _, row := range documentedListener.FindAllStringSubmatch(tools.evidence[ids[2]].item.Excerpt, -1) {
+			if strings.HasPrefix(row[0], "通配监听端口") {
+				entry = row[1]
+			}
+		}
+		if entry == "" {
+			return ""
+		}
+		body += "\n\n" + last + " 及以前使用 " + owner + "，从 " + first + " 起使用 " + component + "。仅凭找不到容器不能判断安装或服务异常。\n\n" +
+			"1. " + commandPort(tools.question) + " 是网关本机管理端口，" + entry + " 是管理 Web/API HTTPS 入口。\n" +
+			"2. 请先只读核对 " + owner + " 容器状态、本机实际监听进程和目标管理路由。管理台登录或业务访问也受影响吗？"
+	}
+	answer, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: body, EvidenceIDs: ids})
+	if reason != "" {
+		tools.activity("diagnostic_check", reason)
+		return ""
+	}
+	tools.citations("diagnostic_check", "accepted", time.Time{}, ids)
+	return answer
 }
 
 func (tools *turnTools) includeCommandBoundary(ctx context.Context, q retrieval.Query, r *retrieval.Result) {
@@ -164,10 +343,11 @@ func (tools *turnTools) includeCommandBoundary(ctx context.Context, q retrieval.
 	if q.ProductID != o.ProductID || q.ObjectRef != o.ObjectRef || q.Version != o.Version {
 		return
 	}
+	match := commandMatch(component)
 	tools.includePassage(ctx, q, r, component+" 适用版本线", "command_version_lookup", func(hits []retrieval.Evidence) *retrieval.Evidence {
 		for i := range hits {
 			h := &hits[i]
-			if !approvedNSAGDocument(q.ProductID, h) || h.ApplicableTo != q.Version || h.MatchStart < 1 || h.DocumentID == "" || !commandBoundary(h.Excerpt, q.Version, component) {
+			if !match(q, h) {
 				continue
 			}
 			// Search excerpts can include text from a previous passage. Verify
@@ -178,7 +358,7 @@ func (tools *turnTools) includeCommandBoundary(ctx context.Context, q retrieval.
 				continue
 			}
 			part := page.Passages[0]
-			if part.ID == h.ID && part.MatchStart == h.MatchStart && commandBoundary(part.Excerpt, q.Version, component) {
+			if part.ID == h.ID && part.MatchStart == h.MatchStart && match(q, &part) {
 				tools.documentsRead("command_version", "matched", begin, page.Passages[:1], 0, 0)
 				return h
 			}
@@ -203,6 +383,15 @@ func (tools *turnTools) includeCommandPort(ctx context.Context, q retrieval.Quer
 	row := tools.includeRankedPassage(ctx, q, r, port, "port_lookup", func(hits []retrieval.Evidence) (*retrieval.Evidence, *retrieval.Evidence) {
 		return portRow(hits, port), nil
 	})
+	pair := tools.openManagementListeners(ctx, q, row, port)
+	if len(pair) != 0 {
+		// includeRankedPassage prepended the overlapping search result.
+		r.Evidence[0] = pair[0]
+	}
+	return pair
+}
+
+func (tools *turnTools) openManagementListeners(ctx context.Context, q retrieval.Query, row *retrieval.Evidence, port string, owners ...string) []retrieval.Evidence {
 	o := tools.site[0]
 	if row == nil || !tools.singleCurrentNSAG() || !managementPortQuestion.MatchString(tools.message) ||
 		o.VersionStatus != "confirmed" || q.ProductID != o.ProductID || q.ObjectRef != o.ObjectRef || q.Version != o.Version ||
@@ -220,12 +409,9 @@ func (tools *turnTools) includeCommandPort(ctx context.Context, q retrieval.Quer
 	if local.ID != row.ID || local.DocumentID != row.DocumentID || local.ApplicableTo != q.Version || !approvedNSAGDocument(q.ProductID, &local) ||
 		local.MatchStart != row.MatchStart || entry.MatchStart != local.MatchStart+1 ||
 		entry.DocumentID != row.DocumentID || entry.ApplicableTo != q.Version || !approvedNSAGDocument(q.ProductID, &entry) ||
-		!pairedManagementListeners(local.Excerpt, entry.Excerpt, port) {
+		!pairedManagementListeners(local.Excerpt, entry.Excerpt, port, owners...) {
 		return nil
 	}
-	// includeRankedPassage prepended the hit. Replace the overlapping
-	// search excerpt with exactly the original before compaction.
-	r.Evidence[0] = local
 	tools.documentsRead("management_listener", "matched", begin, page.Passages[1:2], 0, 0)
 	return page.Passages[:2]
 }
@@ -421,7 +607,7 @@ func sharedListenerInference(body, port, table string) bool {
 
 // Only the six-column listener table can link a local admin API and a
 // management HTTPS entry. A different container or a table break ends it.
-func pairedManagementListeners(local, next, port string) bool {
+func pairedManagementListeners(local, next, port string, owners ...string) bool {
 	var owner, entry string
 	for i, part := range []string{local, next} {
 		for line := range strings.SplitSeq(strings.TrimSuffix(part, "\n"), "\n") {
@@ -455,5 +641,13 @@ func pairedManagementListeners(local, next, port string) bool {
 			}
 		}
 	}
-	return owner != "" && owner == entry
+	if owner == "" || owner != entry {
+		return false
+	}
+	for _, required := range owners {
+		if !slices.Contains(strings.Split(strings.ToLower(owner), "/"), strings.ToLower(required)) {
+			return false
+		}
+	}
+	return true
 }

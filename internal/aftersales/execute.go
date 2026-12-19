@@ -533,6 +533,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 			if len(next.Pictures) == 0 {
 				tools.preloadDiagnostic(ctx, &p)
+				if body := tools.commandComparison(p); body != "" {
+					next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
+					return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+				}
 			}
 		}
 		tools.attachGuide(&p)

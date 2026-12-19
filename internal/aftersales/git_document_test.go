@@ -751,6 +751,56 @@ func TestDeploymentInterfaceFromSearchPositionStaysInChapter(t *testing.T) {
 	}
 }
 
+func TestPublishedGitSearchProjectsHitsAndLeads(t *testing.T) {
+	const kb = "11111111-2222-3333-4444-555555555555"
+	c := setup(t)
+	c.ComposeGuidance, c.Products = true, pair(t)
+	all := catalog.Scope{All: true}
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: kb, Scope: all}}
+	items := make([]retrieval.Item, 10)
+	for i := range items {
+		n := strconv.Itoa(i)
+		text := "核对诊断日志。" + strings.Repeat("日志记录。", 60)
+		items[i] = retrieval.Item{ID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee" + n, Title: "诊断日志" + n,
+			DocumentID: "document" + n, GitPath: n + ".md", GitPart: 1, Revision: strings.Repeat(n, 64),
+			Content: text, Original: text, Approved: true, Scope: all}
+	}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []retrieval.Binding{{KBID: kb, Scope: all, Items: items}}}})
+	require.NoError(t, err)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "诊断日志"})
+		var result retrieval.Result
+		require.NoError(t, json.Unmarshal([]byte(raw), &result))
+		t.Logf("search reply bytes=%d evidence=%d leads=%d", len(raw), len(result.Evidence), len(result.Leads))
+		require.NotEmpty(t, result.Evidence)
+		require.NotEmpty(t, result.Leads)
+		hit := result.Evidence[0]
+		require.Regexp(t, "^ev_[0-9]{15}$", hit.ID)
+		require.Equal(t, items[0].Content, hit.Excerpt)
+		lead := result.Leads[0]
+		require.Empty(t, lead.ID)
+		require.Empty(t, lead.Excerpt)
+		for _, e := range []retrieval.Evidence{hit, lead} {
+			require.True(t, e.Readable)
+			require.Equal(t, 1, e.MatchStart)
+			require.Equal(t, "all", e.ApplicableTo)
+			page := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": e.DocumentID, "start": e.MatchStart})
+			require.Contains(t, page, "核对诊断日志")
+		}
+		for _, key := range []string{"source_ref", "source_revision", "matched_by", kb, items[0].ID, items[0].Revision} {
+			require.False(t, strings.Contains(raw, key), "internal metadata %s", key)
+		}
+		r := guide(hit.ID)
+		r.AnswerItems[0].Text = "**核对诊断日志。**"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("project", "one", "NSAG 诊断日志怎么查？", 100))
+	process(t, s)
+	require.Contains(t, deliver(t, s, "sent").Text, "核对诊断日志")
+}
+
 func TestPublishedDocumentAndLinkedEvidenceInOneTurn(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) { checkPublishedLinks(t, false) })
 	t.Run("redacted", func(t *testing.T) { checkPublishedLinks(t, true) })

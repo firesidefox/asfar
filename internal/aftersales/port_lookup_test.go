@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -39,6 +40,115 @@ func commandListenerConfig(t *testing.T) (a.Config, retrieval.Item, retrieval.It
 	return c, local, component, next
 }
 
+func TestPublishedNSAGCommandOriginals(t *testing.T) {
+	c := publishedPilot(t)(t)
+	questions := fixtureQuestions(t, "SYN-20261219-KONG-COMMAND-001")
+	require.Len(t, questions, 2)
+	var opened, cited []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "read_document" && d.Outcome == "ok" {
+			opened = d.Sources
+		}
+		if d.Stage == "diagnostic_check" && d.Outcome == "accepted" {
+			cited = d.Sources
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, _ codex.Input) (codex.Result, error) {
+		t.Fatal("the published release rule and exact listener pair suffice")
+		return codex.Result{}, nil
+	})
+	s := open(t, c)
+	for i, q := range questions {
+		opened, cited = nil, nil
+		receive(t, s, message(fmt.Sprint(i), "command", q, c.Clock().UnixMilli()+1))
+		process(t, s)
+		reply := deliver(t, s, "sent")
+		require.True(t, reply.Composed, reply.Text)
+		require.Empty(t, reply.AtUserIDs)
+		require.Contains(t, reply.Text, "〔nsag · ")
+		require.Contains(t, strings.ToLower(reply.Text), "kong")
+		require.Contains(t, strings.ToLower(reply.Text), "apisix")
+		require.Contains(t, reply.Text, "只读核对")
+		require.Contains(t, reply.Text, "路由")
+		require.Len(t, opened, []int{3, 1}[i])
+		require.ElementsMatch(t, opened, cited)
+		if i == 0 {
+			for _, term := range []string{"7.0.21.27", "7.0.28.0", "7.0.28.1", "本机管理端口", "60000", "HTTPS 入口", "60443", "不能"} {
+				require.Contains(t, reply.Text, term)
+			}
+		} else {
+			require.Contains(t, reply.Text, "本次请求")
+			require.NotContains(t, reply.Text, "60000")
+			require.NotContains(t, reply.Text, "？")
+		}
+		none(t, s)
+	}
+}
+
+func TestCommandPreloadRequiresLinkedOriginals(t *testing.T) {
+	const question = "NSAG 7.0.29.2 执行 docker exec new 和 54123 端口查管理面路由，提示没有容器，是安装异常吗？"
+	for _, scenario := range []string{"adjacent", "matched", "different-error", "other-component", "overlap", "different-entry", "same-release", "two-commands", "other-product"} {
+		t.Run(scenario, func(t *testing.T) {
+			c, local, component, entry := commandListenerConfig(t)
+			component.GitPart = 1
+			component.Original = "适用版本线：7.0.30.1+ 使用 NEW，7.0.29.2 及以前使用 OLD。管理端口 54123。"
+			component.Content = component.Original
+			q := question
+			switch scenario {
+			case "adjacent", "different-error":
+				component.Original = strings.Replace(component.Original, "7.0.30.1", "7.0.29.3", 1)
+				component.Content = component.Original
+				if scenario == "different-error" {
+					q = strings.Replace(q, "提示没有容器", "提示错误，连接超时", 1)
+				}
+			case "other-component":
+				for _, e := range []*retrieval.Item{&local, &entry} {
+					e.Original = strings.ReplaceAll(e.Original, "old/new", "alpha/beta")
+					e.Content = e.Original
+				}
+			case "overlap":
+				component.Original = "管理端口 54123。"
+			case "different-entry":
+				entry.DocumentID = "other"
+			case "same-release":
+				q = strings.Replace(q, "exec new", "exec old", 1)
+			case "two-commands":
+				q += "docker exec old 也报错。"
+			case "other-product":
+				q += "和 AISG 有关吗？"
+			}
+			var err error
+			c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{
+				{KBID: "kb", Scope: retrieval.Scope{All: true}, Items: []retrieval.Item{component, local, entry}},
+			}}})
+			require.NoError(t, err)
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				var p struct{ Manual []json.RawMessage }
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				if scenario == "matched" || scenario == "different-error" {
+					require.Len(t, p.Manual, 3)
+				} else {
+					require.Empty(t, p.Manual)
+				}
+				return codex.Result{}, codex.ErrResult
+			})
+			s := open(t, c)
+			receive(t, s, message("check", "me", q, 100))
+			if scenario == "adjacent" {
+				process(t, s)
+				reply := deliver(t, s, "sent")
+				for _, term := range []string{"OLD", "new", "7.0.29.2", "7.0.29.3", "54123", "54234"} {
+					require.Contains(t, reply.Text, term)
+				}
+				return
+			}
+			ok, err := s.Process(t.Context())
+			require.True(t, ok)
+			require.ErrorIs(t, err, codex.ErrResult)
+		})
+	}
+}
+
 func TestCommandPortLookupOpensAdjacentManagementListener(t *testing.T) {
 	c, local, component, next := commandListenerConfig(t)
 	var opened, accepted []string
@@ -61,6 +171,7 @@ func TestCommandPortLookupOpensAdjacentManagementListener(t *testing.T) {
 		query := map[string]any{"product_id": "nsag", "query": "controlplane"}
 		raw := toolResult(t, in, "search_product_knowledge", query)
 		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		require.NotContains(t, raw, "source_revision")
 		require.Len(t, hits.Evidence, 2)
 		require.Equal(t, local.Content, hits.Evidence[0].Excerpt)
 		require.Equal(t, component.Content, hits.Evidence[1].Excerpt)

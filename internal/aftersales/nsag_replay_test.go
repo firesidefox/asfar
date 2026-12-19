@@ -70,7 +70,7 @@ func TestPublishedNSAGBrowserError(t *testing.T) {
 	pilot := publishedPilot(t)
 	const code = "ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS"
 	question := fixtureQuestions(t, "SYN-20261219-TLS-CLIENT-AUTH-001")[0]
-	for _, scenario := range []string{"valid", "url", "claim"} {
+	for _, scenario := range []string{"valid", "url", "claim", "blame", "protocol", "change"} {
 		t.Run(scenario, func(t *testing.T) {
 			c := pilot(t)
 			var checked bool
@@ -108,6 +108,12 @@ func TestPublishedNSAGBrowserError(t *testing.T) {
 					r.AnswerItems[0].Text += " 参考 https://example.invalid/test"
 				case "claim":
 					r.AnswerItems[0].Text += " 该型号完全兼容所有网关。"
+				case "blame":
+					r.AnswerItems[0].Text += " 该报错证明 UKey 已损坏。"
+				case "protocol":
+					r.AnswerItems[0].Text += " 该报错证明本次协商了 TLS 1.3。"
+				case "change":
+					r.AnswerItems[0].Text += " 请先关闭前端 TLS 1.3 并保存。"
 				}
 				return r, nil
 			})
@@ -124,6 +130,7 @@ func TestPublishedNSAGBrowserError(t *testing.T) {
 				require.Contains(t, d.Text, "RSA-PSS")
 				require.NotContains(t, d.Text, "example.invalid")
 				require.NotContains(t, d.Text, "完全兼容")
+				require.NotContains(t, d.Text, "该报错证明")
 				require.NotContains(t, d.Text, "关闭")
 			}
 		})

@@ -358,7 +358,8 @@ class ReplayReportTest(unittest.TestCase):
 
     def test_support_diagnostics_keep_known_categories_only(self):
         row = self.row(0, "fallback")
-        categories = ["support", "support_title", "support_role", "support_question", "support_negative"]
+        categories = ["support", "support_title", "support_role", "support_question", "support_negative",
+                      "compatibility", "compatibility_question", "compatibility_negative"]
         row["trace"][:0] = [dict(stage="claim_check", outcome=v) for v in categories + ["support_private"]]
         self.assertEqual(audit.outcome(row)["validation"], ["claim_check/" + v for v in categories])
 

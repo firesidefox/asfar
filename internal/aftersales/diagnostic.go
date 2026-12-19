@@ -158,7 +158,17 @@ func claimCategory(match, claims string) string {
 		return "support"
 	case "能否":
 		return "question"
-	case "兼容", "适配", "compatib":
+	case "兼容", "适配":
+		before, after, _ := strings.Cut(claims, match)
+		before = strings.TrimRight(before, " \t")
+		if supportAsk.MatchString(before) || supportQuestion.MatchString(after) {
+			return "compatibility_question"
+		}
+		if supportNegative.MatchString(before) {
+			return "compatibility_negative"
+		}
+		return "compatibility"
+	case "compatib":
 		return "compatibility"
 	}
 	if strings.HasSuffix(match, "登录") {

@@ -36,6 +36,45 @@ func TestBrowserErrorLookupScope(t *testing.T) {
 	require.False(t, topic.matches(q, &hit))
 }
 
+func TestBrowserErrorRejectsUnverifiedHandshakeEvenWithoutPreload(t *testing.T) {
+	const report = "反代个人证书访问，浏览器报 ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS"
+	const check = "业务时段不能改配置。"
+	const opening = "先核对同次握手。"
+	for _, tc := range []struct {
+		name, question, reply, draft string
+		reject                       bool
+	}{
+		{"device", report, "", "错误码说明 UKey 坏了。", true},
+		{"device_implied", report, "", "仅凭该报错，可以认定是 UKey 硬件故障。", true},
+		{"version", report, "", "该报错意味着本次握手使用了 TLSv1.3。", true},
+		{"allowed", report, "", "前端已开启 TLS 1.3，证明本次协商了 TLS 1.3。", true},
+		{"later_limit", report, check, "请先取消勾选前端 TLSv1.3。", true},
+		{"later_check", report + check, "在哪里看？", "不要关闭 TLS 1.3，再将 TLS 1.3 设置为关闭。", true},
+		{"separate_change", report, check, "不要关闭 TLS 1.3，请先关闭前端 TLS 1.3。", true},
+		{"warning", report, check, "不要关闭 TLS 1.3。仅凭报错无法确定 UKey 损坏。", false},
+		{"negated", report, check, "不能因为该报错就断定 UKey 损坏。", false},
+		{"unknown", report, check, "该报错可能是签名算法问题，不能断定实际使用 TLS 1.3。", false},
+		{"status", report, check, "请核对前端 TLS 1.3 开启状态。", false},
+		{"caveat", report, check, "开启 TLS 1.3 不代表实际协商了此协议。", false},
+		{"confirmed", report + check, "同次抓包确认 TLS 1.3，前端刚才已关闭 TLS 1.3。", "你反馈同次抓包已确认使用 TLS 1.3，前端刚才已关闭 TLS 1.3。", false},
+		{"past", report, check, "如果此前已关闭 TLS 1.3，核对握手时间。", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tools := turnTools{question: tc.question, message: tc.reply, answers: []string{tc.reply}, evidence: map[string]citation{
+				"a": {product: "nsag", item: retrieval.Evidence{Excerpt: opening}},
+			}}
+			_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**" + opening + "** " + tc.draft, EvidenceIDs: []string{"a"}})
+			if tc.reject {
+				require.Equal(t, "handshake_inference", reason)
+			} else {
+				require.Empty(t, reason)
+			}
+		})
+	}
+	require.False(t, unsupportedBrowserHandshake("站点证书如何配置？"+check, "该报错说明 UKey 已损坏。"))
+	require.False(t, unsupportedBrowserHandshake(report+"，能不能改配置？", "先关闭前端 TLS 1.3。"))
+}
+
 func TestBrowserErrorReviewNeedsReadOnlyRequestAndBothLimits(t *testing.T) {
 	const code = "ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS"
 	const request = "个人证书访问反代，出现 " + code

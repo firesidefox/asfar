@@ -47,6 +47,7 @@ var (
 		`[，,]?\s*(?:就)?(?:证明|说明|属于|意味着|是因为)\s*` +
 		`(?:(?:客户端|浏览器)(?:未|没有)发起国密握手|SM2\s*(?:站点证书|证书)?(?:配置)?(?:已经?)?(?:失效|生效|配错))`)
 	browserStep     = regexp.MustCompile(`(改用|使用)支持国密模式的浏览器`)
+	signatureCheck  = regexp.MustCompile(`(^|[。；！？\n])\s*(?:[0-9]+[.、]\s*)?(?:请|建议)?(?:先|优先)?(?:核查|检查|排查|核对)签名算法兼容性(?:问题)?([，。；\n]|$)`)
 	hypothesis      = regexp.MustCompile(`支持(\s*(?:该|这个|这一|上述|[A-Za-z0-9_-]+\s*(?:方向)?的)假设)`)
 	commandTemplate = regexp.MustCompile(`\x60([\w./-]+(?:[ \t]+[\w./-]+)*)[ \t]+<([^<>\x60\n]+)>`)
 	runCommand      = regexp.MustCompile(`(?:执行|运行|查看|看)[ \t:：]*(?:\x60[^\x60\n]+\x60[ \t、，,和]+)*$`)
@@ -102,6 +103,17 @@ func (tools *turnTools) maskCitedLabels(text string, ids []string) string {
 			c := tools.evidence[id]
 			if c.original && approvedNSAGDocument(c.product, &c.item) && browserStep.MatchString(c.item.Excerpt) {
 				text = browserStep.ReplaceAllString(text, "${1}国密浏览器")
+				break
+			}
+		}
+	}
+	// A request to inspect the signature algorithms is not a verdict.
+	// Only mask the complete check clause and only for a cited original.
+	if signatureCheck.MatchString(text) {
+		for _, id := range ids {
+			c := tools.evidence[id]
+			if c.original && approvedNSAGDocument(c.product, &c.item) && strings.Contains(c.item.Excerpt, "签名算法") {
+				text = signatureCheck.ReplaceAllString(text, "${1}核对签名算法${2}")
 				break
 			}
 		}
@@ -430,11 +442,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint += "测试机没有安装客户端。只回答端口连通能证明什么，再给同一终端向同一目标发起真实业务请求的做法和判据。核对是否拿到预期的受保护内容。登录页或表单不能作为成功示例。拒绝、复位或超时不能证明是谁拦截。省略菜单、发包、容器和内核检查。"
 	}
 	if tools.commandOnlyFailure() {
-		p.RepairHint += "本轮仅该命令报错。用本轮所引原文简述命令是否适用于实际组件。明确成功只说明本次请求正常，不能判定其他路由或整机状态。不要写“不是故障”。无需因为这条报错改动服务。若原问题查路由，只读核对对应组件、目标路由和该次请求结果。省略命令、端口列表和版本演进。"
+		p.RepairHint += commandImpactHint
 	} else if commandFailure.MatchString(tools.question) && commandImpact.MatchString(strings.TrimSpace(tools.message)) {
 		p.RepairHint += "这是命令报错后的现场反馈。只回答新增结果，沿用本轮原文能验证的组件判断。成功只说明本次请求正常，不能推断其他路由。若只有命令报错，保留服务现状，只读核对对应组件和目标路由。若实际访问也失败，核对该次失败请求。不要复述端口表、命令或已知条件，不评价整体可用性。"
 	} else if commandFailure.MatchString(tools.message) {
-		p.RepairHint += "用户给出的版本是排查条件，不能当成已核实的实际安装版本。按原文说明这个版本标准部署使用的组件和原命令适用范围。缺少版本依据时请核实现有组件。原文写明新旧组件的分界时，用“截至…使用…，从…起使用…”分别写明两个边界，不断言现场版本，不自行推算。用“请核对”直接写只读动作，避免“可用”“支持”等措辞，不复制命令或原文里的比较符。"
+		p.RepairHint += commandReleaseHint
 		if strings.Contains(tools.message, "端口") {
 			p.RepairHint += "分别保留组件的版本分界与端口用途。仅列与提问相关且有原文依据的端口号和引用。只有组件依据时明确端口用途待核实，建议只读核对实际监听进程。"
 		}
@@ -873,7 +885,8 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	if bodyFromHeaders.MatchString(plain) {
 		return "", "response_body_inference"
 	}
-	if offerFromCert.MatchString(plain) {
+	if offerFromCert.MatchString(plain) || (len(item.EvidenceIDs) > 0 &&
+		tools.evidence[item.EvidenceIDs[0]].product == "nsag" && unsupportedBrowserHandshake(inputs, plain)) {
 		return "", "handshake_inference"
 	}
 	if strings.Contains(inputs, "自负载") && loadStatusVerdict.MatchString(plain) {
