@@ -25,6 +25,16 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+func TestRefreshLinksRequiresExplicitPublicationOnly(t *testing.T) {
+	for _, o := range []options{
+		{}, {publishFull: true, template: "template"}, {publishFull: true, refresh: []string{"blob"}},
+		{publishFull: true, bindIssues: true}, {publishFull: true, listSources: true},
+	} {
+		o.refreshLinks = true
+		require.ErrorContains(t, run(t.Context(), o), "-refresh-links")
+	}
+}
+
 func TestSyncExistingTenant(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(root, "sources"), 0700))
@@ -168,6 +178,9 @@ func TestSyncExistingTenant(t *testing.T) {
 			require.EqualValues(t, 1, report["git_references"])
 		}
 		publish(true, 1)
+		opt.refreshLinks = true
+		publish(false, 1)
+		opt.refreshLinks = false
 		recheck := opt
 		recheck.refresh = []string{"short"}
 		require.ErrorContains(t, run(ctx, recheck), "未在当前知识库跟踪")
@@ -225,6 +238,9 @@ func TestSyncExistingTenant(t *testing.T) {
 		put("20_研发工作/private.md", "excludedtext")
 		put("00_产品事实/guide.md", "revisedtext")
 		change()
+		opt.refreshLinks = true
+		require.ErrorContains(t, run(ctx, opt), "普通同步")
+		opt.refreshLinks = false
 		publish(true, 2)
 		require.Empty(t, search("运行状态", "7.0.21.1"))
 		require.Len(t, search("revisedtext", "7.0.21.1"), 1)

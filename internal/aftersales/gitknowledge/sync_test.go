@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/database"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -84,6 +85,86 @@ func (f *fixture) document(id string) types.Knowledge {
 	var doc types.Knowledge
 	require.NoError(f.t, f.db.Take(&doc, "id=?", id).Error)
 	return doc
+}
+
+func TestGitLinkImportAndRefresh(t *testing.T) {
+	f := setup(t)
+	const target = "00_产品事实/密码安全/诊断.md"
+	raw := strings.Repeat("操作前请先确认设备状态。\n\n", 220) + "[关联](诊断.md#定位) [越界](../../20_研发工作/内部.md)"
+	f.write(manual, raw)
+	f.write(target, "# 定位\n查看设备信息")
+	sha := f.commit()
+	first, err := f.sync(sha)
+	require.NoError(t, err)
+	id := first.Paths[manual]
+	parts := func() []types.Chunk {
+		var chunks []types.Chunk
+		require.NoError(t, f.db.Where("knowledge_id=?", id).Order("chunk_index").Find(&chunks).Error)
+		return chunks
+	}
+	expected := types.JSON(gitlinks.Encode(manual, []byte("[关联](诊断.md#定位)"), documentPath))
+	require.NotEmpty(t, expected)
+	current := parts()
+	require.Greater(t, len(current), 1)
+	require.Equal(t, expected, current[0].Metadata)
+	for _, c := range current[1:] {
+		require.Empty(t, c.Metadata)
+	}
+
+	// Simulate the legacy importer, including the fingerprint it would have saved.
+	var tracked source
+	require.NoError(t, f.db.Take(&tracked, "knowledge_id=?", id).Error)
+	setMetadata := func(meta types.JSON) {
+		require.NoError(t, f.db.Model(&current[0]).UpdateColumn("metadata", meta).Error)
+		hash, err := tracked.fingerprint(f.db)
+		require.NoError(t, err)
+		require.NoError(t, f.db.Model(&tracked).UpdateColumn("fingerprint", hash).Error)
+	}
+	setMetadata(nil)
+	f.summarize(id)
+	doc, before := f.document(id), parts()
+	require.Empty(t, before[0].Metadata)
+	again, err := f.sync(sha)
+	require.NoError(t, err)
+	require.Equal(t, 2, again.Unchanged)
+	require.Equal(t, before, parts())
+	refresh := func(commit string) (out Report, err error) {
+		err = f.db.Transaction(func(tx *gorm.DB) error {
+			var e error
+			out, e = RefreshLinks(f.ctx, tx, "kb", f.repo, commit)
+			return e
+		})
+		return
+	}
+	f.write(target, "另一个版本")
+	_, err = refresh(f.commit())
+	require.Error(t, err)
+	require.Equal(t, before, parts())
+	updated, err := refresh(sha)
+	require.NoError(t, err)
+	require.Equal(t, Report{Paths: first.Paths, Blobs: first.Blobs, Updated: 1, Unchanged: 1}, updated)
+	before[0].Metadata = expected
+	require.Equal(t, before, parts())
+	require.Equal(t, doc, f.document(id))
+	for _, check := range []func(string) (Report, error){refresh, f.sync} {
+		got, err := check(sha)
+		require.NoError(t, err)
+		require.Equal(t, again, got)
+	}
+	custom := types.JSON(`{"custom":"preserve"}`)
+	setMetadata(custom)
+	_, err = refresh(sha)
+	require.ErrorIs(t, err, ErrConflict)
+	require.Equal(t, custom, parts()[0].Metadata)
+	require.NoError(t, f.db.Model(&current[0]).UpdateColumn("metadata", nil).Error)
+	_, err = refresh(sha)
+	require.ErrorIs(t, err, ErrConflict)
+	setMetadata(expected)
+	f.write(manual, "已经没有关联文档")
+	changed, err := f.sync(f.commit())
+	require.NoError(t, err)
+	require.Equal(t, 2, changed.Updated)
+	require.Empty(t, parts()[0].Metadata)
 }
 
 func TestIncrementalSync(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
@@ -167,6 +168,11 @@ func TestDeploymentInterfaceSupplementPreservesPageAndScope(t *testing.T) {
 }
 
 func TestPublishedDocumentAndLinkedEvidenceInOneTurn(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { checkPublishedLinks(t, false) })
+	t.Run("redacted", func(t *testing.T) { checkPublishedLinks(t, true) })
+}
+
+func checkPublishedLinks(t *testing.T, redacted bool) {
 	c := setup(t)
 	var read [][]string
 	var cited []string
@@ -195,6 +201,15 @@ func TestPublishedDocumentAndLinkedEvidenceInOneTurn(t *testing.T) {
 	older := doc("old", "deprecated", "TRP/old.md", "旧版内部操作。")
 	older.Scope = catalog.Scope{Include: []string{"7.1.0"}}
 	extra := doc("extra", "secret", "TRP/cross.md", "别库资料。")
+	if redacted {
+		menu.GitLinks = []gitlinks.Link{
+			{Target: gitlinks.Key(linked.GitPath)},
+			{Target: gitlinks.Key(older.GitPath)},
+			{Target: gitlinks.Key(extra.GitPath)},
+		}
+		publish.Content = "自定义 Host 字段保存后核对目标节点是否接收。见[运行侧](../TRP/【已隐藏】、[外部](【已隐藏】。\n另见[完整链接](other.md) 或仅供说明的[示例](example/【已隐藏】.md)。"
+		publish.Original = publish.Content
+	}
 	var err error
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{
 		{KBID: "kb", Scope: all, Items: []retrieval.Item{menu, publish, linked, older}}, {KBID: "kb2", Scope: all, Items: []retrieval.Item{extra}},
@@ -248,6 +263,10 @@ func TestPublishedDocumentAndLinkedEvidenceInOneTurn(t *testing.T) {
 		require.NotEqual(t, first.Passages[0].ID, first.Passages[1].ID)
 		require.Equal(t, menu.Content, first.Passages[0].Text)
 		require.Contains(t, first.Passages[1].Text, "核对目标节点是否接收")
+		if redacted {
+			require.Contains(t, first.Passages[1].Text, "见[运行侧]【已隐藏】、[外部]【已隐藏】。\n另见[完整链接](other.md) 或仅供说明的[示例](example/【已隐藏】.md)。")
+			require.NotContains(t, raw, gitlinks.Key(linked.GitPath))
+		}
 		require.NotContains(t, raw, "https://")
 		require.Len(t, first.Related, 1)
 		require.Equal(t, "trp.md", first.Related[0].Title)

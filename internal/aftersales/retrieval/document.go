@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"net/url"
 	"path"
 	"regexp"
 	"strings"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/yuin/goldmark"
@@ -102,7 +102,9 @@ func (e *Engine) ReadGitDocument(ctx context.Context, q Query, id string, start 
 		var body strings.Builder
 		size := 0
 		for j, doc := range parts {
-			body.WriteString(doc.Original)
+			if len(parts[0].GitLinks) == 0 {
+				body.WriteString(doc.Original)
+			}
 			if j < start-1 || page.Next != 0 {
 				continue
 			}
@@ -123,36 +125,40 @@ func (e *Engine) ReadGitDocument(ctx context.Context, q Query, id string, start 
 
 func linkedDocuments(source *Item, body []byte, byPath map[string][]*Item) []RelatedDocument {
 	var related []RelatedDocument
-	root := goldmark.DefaultParser().Parse(text.NewReader(body))
 	seen := map[string]bool{source.DocumentID: true}
-	_ = ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
-		link, ok := n.(*ast.Link)
-		if !ok || !entering {
-			return ast.WalkContinue, nil
+	add := func(target []*Item, fragment, headingKey string) {
+		if len(target) == 0 || seen[target[0].DocumentID] {
+			return
 		}
-		u, err := url.Parse(string(link.Destination))
-		if err != nil || u.IsAbs() || u.Host != "" || u.User != nil || u.Path == "" || path.IsAbs(u.Path) || strings.Contains(u.Path, "\\") || u.RawQuery != "" {
-			return ast.WalkContinue, nil
-		}
-		dest := path.Join(path.Dir(source.GitPath), u.Path)
-		target := byPath[dest]
-		if len(target) > 0 && !seen[target[0].DocumentID] && !strings.HasPrefix(dest, "../") {
-			doc := target[0]
-			related = append(related, RelatedDocument{
-				DocumentID: doc.DocumentID, Title: doc.documentTitle(), Anchor: u.Fragment, Start: anchorStart(target, u.Fragment),
-			})
-			seen[doc.DocumentID] = true
-		}
-		return ast.WalkContinue, nil
-	})
+		doc := target[0]
+		anchor, start := anchorStart(target, fragment, headingKey)
+		related = append(related, RelatedDocument{
+			DocumentID: doc.DocumentID, Title: doc.documentTitle(), Anchor: anchor, Start: start,
+		})
+		seen[doc.DocumentID] = true
+	}
+	if len(source.GitLinks) == 0 {
+		// Older imports only have the approved, redacted Markdown.
+		gitlinks.Walk(source.GitPath, body, func(dest, fragment string) { add(byPath[dest], fragment, "") })
+		return related
+	}
+	// Match only against this request's already readable full documents.
+	// Never fall back to another path if an approved target disappears.
+	byKey := make(map[string][]*Item, len(byPath))
+	for name, parts := range byPath {
+		byKey[gitlinks.Key(name)] = parts
+	}
+	for _, ref := range source.GitLinks {
+		add(byKey[ref.Target], "", ref.Heading)
+	}
 	return related
 }
 
 // Match headings in the reconstructed Markdown, not in overlapping search
 // excerpts. Goldmark offsets and len(Original) both count bytes.
-func anchorStart(parts []*Item, fragment string) int {
-	if fragment == "" {
-		return 0
+func anchorStart(parts []*Item, fragment, headingKey string) (string, int) {
+	if fragment == "" && headingKey == "" {
+		return "", 0
 	}
 	var body bytes.Buffer
 	for _, part := range parts {
@@ -163,7 +169,17 @@ func anchorStart(parts []*Item, fragment string) int {
 	start := 0
 	_ = ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		h, ok := n.(*ast.Heading)
-		if !ok || !entering || h.Lines().Len() == 0 || !strings.EqualFold(headingSlug(h.Lines().Value(src)), fragment) {
+		if !ok || !entering || h.Lines().Len() == 0 {
+			return ast.WalkContinue, nil
+		}
+		slug := headingSlug(h.Lines().Value(src))
+		if headingKey != "" {
+			// Only a heading in the visible target can supply the text.
+			if gitlinks.Key(slug) != headingKey {
+				return ast.WalkContinue, nil
+			}
+			fragment = slug
+		} else if !strings.EqualFold(slug, fragment) {
 			return ast.WalkContinue, nil
 		}
 		// Lines starts after the heading marker. Include it even if a chunk
@@ -178,7 +194,7 @@ func anchorStart(parts []*Item, fragment string) int {
 		}
 		return ast.WalkStop, nil
 	})
-	return start
+	return fragment, start
 }
 
 func headingSlug(title []byte) string {

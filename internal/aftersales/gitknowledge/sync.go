@@ -3,6 +3,7 @@
 package gitknowledge
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
 	"github.com/Tencent/WeKnora/internal/application/repository/retriever/sqlite"
 	"github.com/Tencent/WeKnora/internal/infrastructure/chunker"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -44,21 +46,35 @@ type source struct {
 
 func (source) TableName() string { return "support_git_documents" }
 
+type syncMode int
+
+const (
+	syncSnapshot syncMode = iota
+	checkSnapshot
+	refreshLinks
+)
+
 // Sync applies a full immutable snapshot to the caller's SQLite transaction.
 // Return the error to the transaction owner so all changes (including native
 // FTS and any publication updates made by the caller) roll back together.
 // Optional full blob IDs reapply the importer to verified unchanged files.
 func Sync(ctx context.Context, db *gorm.DB, kbID, repo, commit string, refresh ...string) (Report, error) {
-	return syncDocuments(ctx, db, kbID, repo, commit, false, refresh...)
+	return syncDocuments(ctx, db, kbID, repo, commit, syncSnapshot, refresh...)
 }
 
 // Check verifies the same fingerprints and paths as Sync on a read snapshot.
 // On ErrNeedsWrite the caller must run Sync again inside its write transaction.
 func Check(ctx context.Context, db *gorm.DB, kbID, repo, commit string) (Report, error) {
-	return syncDocuments(ctx, db, kbID, repo, commit, true)
+	return syncDocuments(ctx, db, kbID, repo, commit, checkSnapshot)
 }
 
-func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, checkOnly bool, refresh ...string) (Report, error) {
+// RefreshLinks backfills missing first-chunk links for an unchanged Git snapshot.
+// As with Sync, the caller must roll back the publication transaction on error.
+func RefreshLinks(ctx context.Context, db *gorm.DB, kbID, repo, commit string) (Report, error) {
+	return syncDocuments(ctx, db, kbID, repo, commit, refreshLinks)
+}
+
+func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, mode syncMode, refresh ...string) (Report, error) {
 	tenant, ok := types.TenantIDFromContext(ctx)
 	if !ok || tenant == 0 || kbID == "" || db == nil || db.Dialector.Name() != "sqlite" {
 		return Report{}, errors.New("tenant and SQLite knowledge base required")
@@ -76,7 +92,7 @@ func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, 
 		return Report{}, err
 	}
 	if !db.Migrator().HasTable(&source{}) {
-		if checkOnly {
+		if mode != syncSnapshot {
 			return Report{}, ErrNeedsWrite
 		}
 		if err := db.Migrator().CreateTable(&source{}); err != nil {
@@ -115,6 +131,34 @@ func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, 
 		prior[s.Path] = s
 	}
 	result := Report{Paths: make(map[string]string), Blobs: make(map[string]string)}
+	if mode == refreshLinks {
+		stale := errors.New("Git 文档有变化，请先执行普通同步")
+		err := readChanges(ctx, repo, files, func(f file, raw []byte, _ string) error {
+			s, ok := prior[f.path]
+			if !ok || s.Blob != f.blob {
+				return stale
+			}
+			changed, err := s.addLinks(db, gitlinks.Encode(f.path, raw, documentPath))
+			if err != nil {
+				return err
+			}
+			if changed {
+				result.Updated++
+			} else {
+				result.Unchanged++
+			}
+			result.Paths[f.path], result.Blobs[f.path] = s.KnowledgeID, s.Blob
+			delete(prior, f.path)
+			return nil
+		})
+		if err != nil {
+			return Report{}, err
+		}
+		if len(prior) != 0 {
+			return Report{}, stale
+		}
+		return result, nil
+	}
 	var pending []file
 	recheck := make(map[string]string)
 	for _, f := range files {
@@ -152,7 +196,7 @@ func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, 
 	if len(prior) == 0 && len(pending) == 0 {
 		return result, nil
 	}
-	if checkOnly {
+	if mode == checkSnapshot {
 		if len(prior) > 0 {
 			return Report{}, ErrNeedsWrite
 		}
@@ -215,6 +259,31 @@ func syncDocuments(ctx context.Context, db *gorm.DB, kbID, repo, commit string, 
 		result.Removed++
 	}
 	return result, nil
+}
+
+func (s source) addLinks(db *gorm.DB, links types.JSON) (bool, error) {
+	if len(links) == 0 {
+		return false, nil
+	}
+	var first types.Chunk
+	if err := db.Select("id, metadata").Where("tenant_id=? AND knowledge_base_id=? AND knowledge_id=? AND chunk_type=?",
+		s.TenantID, s.KBID, s.KnowledgeID, types.ChunkTypeText).Order("chunk_index, id").Take(&first).Error; err != nil {
+		return false, err
+	}
+	if bytes.Equal(first.Metadata, links) {
+		return false, nil
+	}
+	if len(first.Metadata) != 0 {
+		return false, fmt.Errorf("%w (%s)", ErrConflict, s.KnowledgeID)
+	}
+	if err := db.Model(&first).UpdateColumn("metadata", links).Error; err != nil {
+		return false, err
+	}
+	hash, err := s.fingerprint(db)
+	if err != nil {
+		return false, err
+	}
+	return true, db.Model(&s).UpdateColumn("fingerprint", hash).Error
 }
 
 func (s source) fingerprint(db *gorm.DB) (string, error) {
@@ -340,6 +409,7 @@ func (s source) write(ctx context.Context, db *gorm.DB, index interfaces.Retriev
 	if len(chunks) == 0 {
 		return errors.New("could not split Git document")
 	}
+	chunks[0].Metadata = gitlinks.Encode(s.Path, raw, documentPath)
 	if err := db.CreateInBatches(&chunks, 100).Error; err != nil {
 		return err
 	}

@@ -1,6 +1,9 @@
 package publication
 
 import (
+	"encoding/json"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"gorm.io/gorm"
 )
@@ -14,11 +17,12 @@ func (s sheet) attachOriginals(tx *gorm.DB, tenant uint64) error {
 	}
 	type segment struct {
 		ID, Path, Content string
+		Metadata          []byte
 		StartAt, EndAt    int
 	}
 	var rows []segment
 	if err := tx.Table("support_git_documents AS g").
-		Select("c.id,g.path,c.content,c.start_at,c.end_at").
+		Select("c.id,g.path,c.content,c.start_at,c.end_at,c.metadata").
 		Joins("JOIN chunks AS c ON c.tenant_id=g.tenant_id AND c.knowledge_base_id=g.kb_id AND c.knowledge_id=g.knowledge_id").
 		Where("g.tenant_id=? AND g.kb_id=? AND c.deleted_at IS NULL AND c.chunk_type='text'", tenant, s.binding.KBID).
 		Scan(&rows).Error; err != nil {
@@ -44,6 +48,15 @@ func (s sheet) attachOriginals(tx *gorm.DB, tenant uint64) error {
 		item.GitPath = seg.Path
 		parts[item.DocumentID]++
 		item.GitPart = parts[item.DocumentID]
+		// ReadDraft includes the chunk metadata in the approved revision.
+		// Never attach links from an excerpt or an editable document field.
+		if item.GitPart == 1 && len(seg.Metadata) > 0 {
+			var meta gitlinks.Metadata
+			if err := json.Unmarshal(seg.Metadata, &meta); err != nil {
+				return errChanged
+			}
+			item.GitLinks = meta.Links
+		}
 		// Only a fully approved Git document may use the publication
 		// filter. The search chunk keeps its overlapping table headers.
 		item.Content = privacy.PublishedText(seg.Content)

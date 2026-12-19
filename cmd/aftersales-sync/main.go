@@ -40,6 +40,7 @@ type options struct {
 	path, root, kb, template string
 	tenant                   uint64
 	publishFull              bool
+	refreshLinks             bool
 	bindIssues               bool
 	listSources              bool
 	refresh                  []string
@@ -54,6 +55,7 @@ func main() {
 	flag.StringVar(&o.kb, "kb", "", "Dedicated Git document knowledge base UUID")
 	flag.StringVar(&o.template, "create-from", "", "First run only: bound NSAG document KB to copy storage and model settings from")
 	flag.BoolVar(&o.publishFull, "publish-full", false, "Publish all tracked NSAG Git documents for answers, including previously excerpt-only documents")
+	flag.BoolVar(&o.refreshLinks, "refresh-links", false, "Backfill document links on an unchanged Git snapshot (requires -publish-full)")
 	flag.Func("refresh-blob", "Reprocess one unchanged Git blob by full SHA-1 (repeatable, requires -publish-full)", func(id string) error {
 		o.refresh = append(o.refresh, id)
 		return nil
@@ -110,6 +112,9 @@ func listSourceModules(ctx context.Context, o options, out io.Writer) error {
 }
 
 func run(ctx context.Context, o options) error {
+	if o.refreshLinks && (!o.publishFull || len(o.refresh) != 0 || o.template != "" || o.listSources || o.bindIssues) {
+		return errors.New("-refresh-links 仅可用于已绑定的 Git 知识库，须与 -publish-full 单独使用")
+	}
 	if len(o.refresh) > 0 && (!o.publishFull || o.template != "" || o.listSources || o.bindIssues) {
 		return errors.New("重新处理指定对象需要已有知识库和 -publish-full")
 	}
@@ -160,7 +165,7 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 	var docs gitknowledge.Report
 	var publicationChanged bool
 	var referenceCount int
-	checkOnly := o.template == "" && len(o.refresh) == 0
+	checkOnly := o.template == "" && len(o.refresh) == 0 && !o.refreshLinks
 	syncOnce := func(tx *gorm.DB) error {
 		// A document-only publication leaves the product revision unchanged.
 		// Recheck main after acquiring the writer slot so a delayed job
@@ -200,6 +205,9 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 			return err
 		}
 		if !bytes.Equal(before, after) {
+			if o.refreshLinks {
+				return errors.New("产品版本有变化，请先执行普通同步")
+			}
 			if checkOnly {
 				return gitknowledge.ErrNeedsWrite
 			}
@@ -228,7 +236,9 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 				return errors.New("指定的完整 Git 对象未在当前知识库跟踪")
 			}
 		}
-		if checkOnly {
+		if o.refreshLinks {
+			docs, err = gitknowledge.RefreshLinks(ctx, tx, o.kb, repo, sha)
+		} else if checkOnly {
 			docs, err = gitknowledge.Check(ctx, tx, o.kb, repo, sha)
 		} else {
 			docs, err = gitknowledge.Sync(ctx, tx, o.kb, repo, sha, o.refresh...)
@@ -240,7 +250,12 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 			return errors.New("Git 目录没有可导入的文档，拒绝清空知识库")
 		}
 		if o.publishFull {
-			referenceCount, err = gitknowledge.SyncReferences(ctx, tx, o.tenant, o.kb, repo, sha, o.refresh...)
+			if o.refreshLinks {
+				refs, readErr := gitknowledge.ReadReferences(ctx, tx, o.tenant, o.kb)
+				referenceCount, err = len(refs), readErr
+			} else {
+				referenceCount, err = gitknowledge.SyncReferences(ctx, tx, o.tenant, o.kb, repo, sha, o.refresh...)
+			}
 			if err != nil {
 				return fmt.Errorf("同步 Git 参考资料: %w", err)
 			}

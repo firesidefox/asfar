@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -129,6 +131,19 @@ func (tools *turnTools) retainLead(q retrieval.Query, e *retrieval.Evidence) {
 	e.ID, e.Excerpt = "", ""
 }
 
+// Redaction can consume the closing parenthesis of a Markdown destination.
+// Keep the label and the mask in tool text. Navigation comes from the
+// approved document, never from a reconstructed path in this excerpt.
+var maskedDestination = regexp.MustCompile(`(\[[^\[\]\r\n]{1,160}\])\([^\s()【】\[\]|、，。；]*` +
+	regexp.QuoteMeta(types.RedactedMemoryPlaceholder) + `([\s|、，。；：]|$)`)
+
+func publishedGitExcerpt(s string) string {
+	if !strings.Contains(s, types.RedactedMemoryPlaceholder) || !strings.Contains(s, "](") {
+		return s
+	}
+	return maskedDestination.ReplaceAllString(s, "$1"+types.RedactedMemoryPlaceholder+"$2")
+}
+
 func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence) {
 	if tools.evidenceRefs == nil {
 		tools.evidenceRefs = make(map[string]string)
@@ -148,7 +163,8 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 	}
 	ref := sourceHash(*e)
 	e.ID = tools.evidenceRefs[key]
-	if q.ProductID == "nsag" && e.Readable && e.SourceType == "document" && e.ReviewStatus == "approved" {
+	approvedGit := q.ProductID == "nsag" && e.Readable && e.SourceType == "document" && e.ReviewStatus == "approved"
+	if approvedGit {
 		e.Excerpt = privacy.PublishedText(e.Excerpt)
 		e.Title = gitTitle(q, e.Title)
 	} else {
@@ -163,6 +179,11 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 	prev := tools.evidence[e.ID]
 	opened := prev.openedHit || e.Readable && len(e.MatchedBy) == 0 && len(prev.item.MatchedBy) != 0
 	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef, sourceHash: ref, openedHit: opened, original: prev.original}
+	// replyLink needs the exact masked marker in the retained citation.
+	// Only simplify the copy returned to the model.
+	if approvedGit {
+		e.Excerpt = publishedGitExcerpt(e.Excerpt)
+	}
 }
 
 func (tools *turnTools) retainOriginal(q retrieval.Query, e *retrieval.Evidence) {

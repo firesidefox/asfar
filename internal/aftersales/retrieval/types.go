@@ -3,7 +3,11 @@
 // the engine when a publication or resource binding changes.
 package retrieval
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
+)
 
 // ProductInfo is the model-visible subset of the product catalog.
 type ProductInfo struct {
@@ -71,20 +75,21 @@ type Item struct {
 	DocumentID string `json:"document_id,omitempty"`
 	// Only a full Git publication provides these. Original omits overlapping
 	// context and table headers inserted by the chunker.
-	GitPath    string        `json:"git_path,omitempty"`
-	GitPart    int           `json:"git_part,omitempty"`
-	Original   string        `json:"original,omitempty"`
-	Title      string        `json:"title"`
-	Content    string        `json:"content"`
-	Revision   string        `json:"revision"`
-	Scope      Scope         `json:"scope"`
-	Approved   bool          `json:"approved"`
-	Aliases    []string      `json:"aliases,omitempty"`
-	Negatives  []string      `json:"negatives"`
-	Sources    []Source      `json:"sources,omitempty"` // full Wiki source set
-	PassageRef string        `json:"passage_ref,omitempty"`
-	SourceID   string        `json:"source_id,omitempty"` // optional Wiki passage → exact source
-	Passages   []WikiPassage `json:"passages,omitempty"`
+	GitPath    string          `json:"git_path,omitempty"`
+	GitPart    int             `json:"git_part,omitempty"`
+	GitLinks   []gitlinks.Link `json:"git_links,omitempty"`
+	Original   string          `json:"original,omitempty"`
+	Title      string          `json:"title"`
+	Content    string          `json:"content"`
+	Revision   string          `json:"revision"`
+	Scope      Scope           `json:"scope"`
+	Approved   bool            `json:"approved"`
+	Aliases    []string        `json:"aliases,omitempty"`
+	Negatives  []string        `json:"negatives"`
+	Sources    []Source        `json:"sources,omitempty"` // full Wiki source set
+	PassageRef string          `json:"passage_ref,omitempty"`
+	SourceID   string          `json:"source_id,omitempty"` // optional Wiki passage → exact source
+	Passages   []WikiPassage   `json:"passages,omitempty"`
 }
 
 // Query is assembled by the caller. OriginalQuestion is the redacted user
