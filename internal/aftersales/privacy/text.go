@@ -57,7 +57,10 @@ func ScreenText(s string) string {
 
 const loginNoun = `(?:密码|口令)登录|口令认证|口令 vs UKey|密码/(?:UKey|证书)/(?:外部 )?SSO|(?:密码|口令)与证书|密码且已绑证书`
 const deviceNoun = `(?:密码机|密钥不落地)(?:[ \t]*(?:SSL|TLS)|[ \t]+(?:PFX|CSR|SM[12]|Index|SDK))?`
-const noun = loginNoun + "|" + deviceNoun + `|密码(?:策略|设备|安全|算法|代填|找回|重置|审计|卡|认证|错误)|口令(?:错误|策略)|密钥(?:交换|协商|管理|长度|对|用法|文件)`
+
+// Match the whole manual label before the shorter device name. This also
+// lets technicalAssignment remove values assigned to the label.
+const noun = loginNoun + "|密码机诊断日志|" + deviceNoun + `|密码(?:策略|设备|安全|算法|代填|找回|重置|审计|卡|认证|错误)|口令(?:错误|策略)|密钥(?:交换|协商|管理|长度|对|用法|文件)`
 
 // ClientAuthError is the complete public identifier in the NSAG browser guide.
 const ClientAuthError = "ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS"
@@ -88,7 +91,8 @@ var technicalAssignment = regexp.MustCompile(`(?i)(?:` + noun + `)[*_\x60\s]*(?:
 var deviceAssignment = regexp.MustCompile(`(?i)(?:密码机|密钥不落地)[\p{Han}\w*\x60 \t()（）【】「」-]*` +
 	`(?:[=＝]|(?:值|内容|pin码?|密码|口令|密钥|秘钥|token|配置|账号|用户名|key)[*\x60\s)）】」]*[:：是为])` + assignedValue)
 var deviceQuestion = regexp.MustCompile(`^(?:密码机|密钥不落地)(?:配置)?是否[\p{Han}]*[？?”」]*$`)
-var deviceValue = regexp.MustCompile(`(?:密码机|密钥不落地)[ \t]+[a-zA-Z0-9_-][^\s,;，。、；！？]*`)
+var deviceValue = regexp.MustCompile(`密码机密钥\s+` + assignedValue +
+	`|(?:密码机(?:诊断日志)?|密钥不落地)[ \t]+[a-zA-Z0-9_-][^\s,;，。、；！？]*`)
 
 // ManualText preserves technical nouns in product manuals. The general
 // memory filter also treats unlabelled Chinese password values as secrets.

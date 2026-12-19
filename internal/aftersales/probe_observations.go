@@ -20,6 +20,10 @@ type probeObservations struct {
 
 const checkedOnly = "已核对，未说明结果"
 
+func (o probeObservations) initial() bool {
+	return !o.RequestSeen && !o.ReplySent && o.Ingress == "" && o.MissedAt == "" && o.OtherReply == "" && len(o.Path) == 0
+}
+
 // A healthy VPN access test is a comparison, not the sender of the ping.
 // Leave client-originated and ambiguous tests to normal clarification.
 var clientEcho = regexp.MustCompile(`(?i)(?:客户端|终端|用户|电脑|PC)(?:(?:经由?|通过)[^，,。；;\n]{0,48}|[^，,。；;\n]{0,18})(?:ping|icmp)|(?:ping|icmp).{0,10}(?:由|是)(?:用户|客户端|终端)`)
@@ -120,6 +124,10 @@ var (
 	captureSubject  = regexp.MustCompile(`回包|应答|响应|发包|[Ee]cho [Rr]eply`)
 	captureQuestion = regexp.MustCompile(`能否|能不能|能(?:证明|判定|断定|确定)|说明|代表|意味着|是否|是不是`)
 	pathDiagnosis   = regexp.MustCompile(`(?:出口|出接口|路由|选路|源地址)(?:并不|不|有)(?:同|一样|一致|差异)时?[，,]?\s*(?:则|就|说明|因此)?(?:问题|故障|根因)(?:就)?(?:在|定位|确定)`)
+	peerVerdict     = regexp.MustCompile(`(?i)(?:(?:与|和|跟)(?:主机|备机|对端)|(?:出接口|出口|源地址|源\s*IP|网段|路由|下一跳))(?:不同|不一致|有差异)|不同段(?:或未配置)?`)
+	peerWarning     = regexp.MustCompile(`(?:不能|不要|不可|不得|无法)(?:仅|只)?(?:因为?|凭|根据)(?:两台|主备|两端)?$`)
+	peerConclusion  = regexp.MustCompile(`^[，,]?\s*(?:就|即|便|则|就能|即可|足以|可以|可)(?:判定|视为|证明|解释|说明|认定)?(?:是|为)?(?:主机|备机|本机|网络|网关|配置|路由)?(?:有故障|故障|异常|有问题|不通|错误)`)
+	copyPeer        = regexp.MustCompile(`(?:按|参照|照搬|套用)(?:主机|备机|对端)(?:的|同项|配置|设置|路由){0,3}(?:补齐|修改|调整|配置|设置)(?:主机|备机|本机|网卡|路由|地址|参数|设置)|(?:主机|备机|对端)的?(?:网络)?(?:配置|路由|设置|地址)(?:直接)?(?:复制|同步|照搬)到(?:主机|备机|本机)`)
 	replyAssertion  = regexp.MustCompile(`(?:^|[。；;\n])\s*(?:后端|目标端|服务器)(?:确认)?(?:已经?收到.{0,10}?请求[，,])?(?:确认)?已经?(?:向|给)?(主机|备机)?(?:发出|发送|返回)了?(?:应答|回包|响应)(?:[。；;，,\n]|$)`)
 )
 
@@ -190,11 +198,28 @@ func (o probeObservations) checkedWithoutResult() string {
 	return strings.Join(keys, "、") + "已核对，尚未说明结果。"
 }
 
+var repeatSendCheck = regexp.MustCompile(`(?:核实|核对|确认|检查)[^，,。；;\n]{0,15}(?:是否|有没有|有无)(?:已|已经)?(?:发出|发送|返回)(?:了)?(?:响应|回包|应答)`)
+
 func (o probeObservations) unsupportedClaim(text string) string {
 	if pathDiagnosis.MatchString(text) {
 		return "probe_inference"
 	}
-	if o.RequestSeen && !o.ReplySent {
+	// Peers have independent addressing and routing. A difference alone
+	// neither proves a fault nor makes the other node a configuration template.
+	for _, pos := range peerVerdict.FindAllStringIndex(text, -1) {
+		if peerConclusion.MatchString(text[pos[1]:]) && !peerWarning.MatchString(text[:pos[0]]) {
+			return "probe_inference"
+		}
+	}
+	for _, part := range probeClause.FindAllString(text, -1) {
+		for _, pos := range copyPeer.FindAllStringIndex(part, -1) {
+			prefix := strings.TrimRight(strings.TrimSpace(part[:pos[0]]), "把将")
+			if !peerSourceCaution.MatchString(prefix) {
+				return "probe_change"
+			}
+		}
+	}
+	if (o.RequestSeen || o.Ingress == ingressMiss) && !o.ReplySent {
 		for _, claim := range replyAssertion.FindAllStringSubmatch(text, -1) {
 			if claim[1] == "" || claim[1] == o.Node {
 				return "probe_capture"
@@ -202,6 +227,13 @@ func (o probeObservations) unsupportedClaim(text string) string {
 		}
 	}
 	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;\n", r) }) {
+		// A new probe needs its own evidence. For the current probe, move
+		// on to the return path once the server's transmission is confirmed.
+		if o.ReplySent && o.Ingress == ingressMiss && strings.Contains(sentence, "后端") &&
+			repeatSendCheck.MatchString(sentence) && !captureCaution.MatchString(sentence) &&
+			!strings.Contains(sentence, "复测") && !strings.Contains(sentence, "重新探测") {
+			return "probe_capture"
+		}
 		// “入口没看到响应，不能据此判定…” explains a limit, not a measurement.
 		if claim := gatewayObservation(o.Node, sentence); claim != "" && claim != o.Ingress && !(claim == ingressSeen && o.Ingress == ingressHit) &&
 			!(claim == ingressMiss && strings.Contains(sentence, "不能据此")) {
@@ -272,7 +304,9 @@ func observeProbe(question string) probeObservations {
 			}
 			if observed := gatewayObservation(node, clause); observed != "" {
 				obs.Ingress = observed
-				if observed != ingressMiss && obs.MissedAt == node+"入口" {
+				if observed == ingressMiss {
+					obs.MissedAt = node + "入口"
+				} else if obs.MissedAt == node+"入口" {
 					obs.MissedAt = ""
 				}
 			}
@@ -285,6 +319,11 @@ func observeProbe(question string) probeObservations {
 			if response := endpointReplied.FindStringSubmatch(clause); response != nil {
 				if response[1] == node || response[1] == "" && (requestOwner == "" || requestOwner == node) {
 					obs.ReplySent, obs.MissedAt, obs.OtherReply = true, "", ""
+					// A confirmed transmission resolves the server-side question
+					// independently of a capture at the receiving gateway.
+					if obs.Ingress == ingressMiss {
+						obs.MissedAt = node + "入口"
+					}
 				}
 			}
 		}

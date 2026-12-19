@@ -45,3 +45,20 @@ func TestPublishedDeviceLinkLabel(t *testing.T) {
 	require.NotContains(t, privacy.PublishedText("内置密码卡与外接密码机 PIN=DemoValue"), "DemoValue")
 	require.NotContains(t, privacy.PublishedText("密码卡=DemoValue"), "DemoValue")
 }
+
+func TestManualDeviceLogLabelDoesNotAllowValues(t *testing.T) {
+	const label = "密码机诊断日志"
+	for _, input := range []string{
+		"密码机密钥：DemoValue", "密码机密钥 DemoValue", "密码：机诊断日志DemoValue", "密码：机DemoValue",
+		"密码机密钥 @DemoValue", "密码机密钥 \"a DemoValue\"", "密码机密钥\nDemoValue",
+		label + "DemoValue", label + "_DemoValue", label + "：DemoValue", label + "是DemoValue",
+		label + " DemoValue", label + " PIN = DemoValue", label + "密钥为DemoValue",
+	} {
+		require.NotContains(t, privacy.ManualText(input), "DemoValue", input)
+	}
+	require.Equal(t, label, privacy.ManualText(label))
+	require.Equal(t, "请核对"+label+"。", privacy.ManualText("请核对"+label+"。"))
+	require.NotContains(t, privacy.ManualText("密码机密钥"), "密码机密钥")
+	require.NotContains(t, privacy.ManualText("密码：机诊断日志"), "机诊断日志")
+	require.NotContains(t, privacy.Text(label), label)
+}

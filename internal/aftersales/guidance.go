@@ -400,6 +400,12 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			tools.activity("guidance", "repair_failed")
 			tools.service.observe(tools.turn, start, Diagnostic{Stage: "repair", Outcome: failure})
 		}
+		// The isolated rewrite has its own deadline. Do not reuse a canceled
+		// turn or broaden an invalid set of citations.
+		if failure == "timeout" && tools.selectedProbeOriginal(item.EvidenceIDs) &&
+			ctx.Err() == nil && tools.service.current(ctx, tools.turn) == nil && tools.service.publicationCurrent(ctx) {
+			return tools.checkedGatewayComparison(p), 0, nil
+		}
 		return "", 0, nil
 	}
 	item = res.AnswerItems[0]
@@ -417,7 +423,60 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	return body, tools.replyLink(item.EvidenceIDs, item.Text), item.EvidenceIDs
 }
 
+const peerPlanHint = "主备网卡、路由独立配置，分别对照各自的网络规划。地址、网段或下一跳不同本身不说明故障，不以对端为配置模板。只写只读核查与判断依据，不列调整动作。"
+
+func (tools *turnTools) selectedProbeOriginal(ids []string) bool {
+	if tools.probeNetwork == "" {
+		return false
+	}
+	for _, id := range ids {
+		if original, _ := tools.openedOriginal(id); original == tools.probeNetwork {
+			if id != original {
+				tools.activity("probe_source", "opened_overlap")
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// Only the host's initial, version-checked original can support this
+// explanation. Discard the rejected text and do not expand the citation set.
+func (tools *turnTools) checkedGatewayComparison(p modelInput) string {
+	id := tools.probeNetwork
+	if id == "" || tools.probe != applicationEndpoint || p.Previous != nil || len(tools.answers) > 0 ||
+		len(p.Manual) != 1 || p.Manual[0].ID != id || tools.preloadQuery != networkKeywords ||
+		!gatewayEcho(tools.question) || tools.skipRecovery(p) || tools.otherCall || tools.clientLookup ||
+		len(p.Images)+len(tools.sources)+len(tools.issueNotices)+len(tools.history)+len(tools.facts) != 0 {
+		return ""
+	}
+	o, ok := probeDevice(tools.site)
+	c := tools.evidence[id]
+	if !ok || !c.original || c.role != "current" || c.object != o.ObjectRef || !approvedNSAGDocument(c.product, &c.item) ||
+		c.item.ApplicableTo != o.Version || !independentNetworkRow(c.item.Excerpt, o.Version) {
+		return ""
+	}
+	if !observeProbe(tools.question).initial() {
+		return ""
+	}
+	check := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{id},
+		Text: "**主备机的网卡、IP 和路由各自独立配置。先核对各自的网络规划，不要照搬另一台的设置。** 两端取值不同还不能说明故障原因。\n\n" +
+			"1. 保留当前配置和运行状态。两台网关在同一时段对同一后端 IP 做相同检测，按主备角色回传时间和完整结果，包括报错或丢包。\n" +
+			"2. 逐台核对命中路由、出接口、实际源 IP 和下一跳。直连查目标 IP 的邻居解析，经路由查下一跳的邻居解析。先标出与各自规划不符的项。\n" +
+			"3. 若选路符合规划，核实故障端出口是否发出请求、后端是否收到请求和是否发出响应，再对照故障端入口。按时间、地址、ICMP 标识和序号匹配同一次探测。请只回传脱敏结果。"}
+	body, _ := tools.publishedGuidance(check)
+	if body != "" {
+		tools.citations("probe_check", "accepted", time.Time{}, check.EvidenceIDs)
+	}
+	return body
+}
+
 func (tools *turnTools) checkedAfterRepair(p modelInput, item codex.AnswerItem, reason string) string {
+	if tools.selectedProbeOriginal(item.EvidenceIDs) {
+		if body := tools.checkedGatewayComparison(p); body != "" {
+			return body
+		}
+	}
 	// A failed revision can omit the display-label procedure even when
 	// this turn returned it. Use only one unambiguous, same-object grant
 	// for the host's version question. Never extend a model's citations.
@@ -531,7 +590,7 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 		labels = append(labels, label)
 		byLabel[label] = id
 		if id == tools.probeNetwork {
-			p.RepairHint += "请按 " + label + " 中当前版本的主备机网卡与路由说明，解释为何要各自独立核对，并引用该段。仅凭客户端转发资料不能指导本机探测。"
+			p.RepairHint += "请按 " + label + " 中当前版本的主备机网卡与路由说明，解释为何要各自独立核对，并引用该段。仅凭客户端转发资料不能指导本机探测。" + peerPlanHint
 		}
 		if id == tools.listenerPair[1] {
 			listenerLabel = label

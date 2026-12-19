@@ -432,8 +432,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 					tools.preloadProbe(ctx, &p, true)
 				} else if !capture && p.Previous == nil && gatewayEcho(observations) {
 					tools.preloadProbe(ctx, &p, false)
-					if tools.probeNetwork != "" {
-						p.ProbeTarget += "本轮已打开主备网络原文。原文未给出完整命令时，用文字说明逐台核对的字段、比较方法和下一步，省略命令和代码块。"
+					if tools.probeNetwork != "" && report.initial() {
+						// Focus the first comparison on the opened version row. Packet
+						// correlation and corrections belong to later observations.
+						p.ProbeTarget = "目标链路是到业务后端。本轮先做两台网关本机的 ICMP 对照。manual 已打开本版本的主备网络原文，优先直接引用。原文未给出完整命令时省略命令。没有问菜单时不展开页面、端口和抓包细节。" +
+							peerPlanHint + "说明怎样核对两端实际源地址、出接口、路由和邻居，再看同次请求在后端是否收到、是否发出响应。询问实际业务影响，区分本机与转发路径。尽量在 300 字以内写清。"
 					}
 				}
 			}

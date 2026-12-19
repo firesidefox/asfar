@@ -173,7 +173,7 @@ func (l *Library) readFile(name string, start, limit int, completeOnly bool) (st
 // SearchFiles matches filenames and lines, ignoring case. By default "|" joins
 // up to ten literal alternatives. Only an explicit "re:" opts into Go regexp.
 func (l *Library) SearchFiles(scope, query string, limit int) (string, error) {
-	text, _, err := l.SearchReferences(scope, query, limit)
+	text, _, err := l.searchReferences(scope, query, limit, false)
 	return text, err
 }
 
@@ -192,72 +192,121 @@ func (f libraryFile) readableLine(start int) bool {
 		utf8.RuneCountInString(line)+len(strconv.Itoa(start))+1 <= libraryCap
 }
 
-// SearchReferences adds at most one read position per visible file.
+// SearchReferences prioritizes a readable preview for each literal alternative
+// and adds at most one read position per visible file.
 // Use the snapshot path and line number, never parse the preview text.
 func (l *Library) SearchReferences(scope, query string, limit int) (string, []ReferenceLocation, error) {
+	return l.searchReferences(scope, query, limit, true)
+}
+
+func (l *Library) searchReferences(scope, query string, limit int, balance bool) (string, []ReferenceLocation, error) {
 	scope, err := libraryPath(scope)
 	if l == nil || err != nil || !libraryArg(query) || !libraryNumber(limit) {
 		return "", nil, errLibraryInput
 	}
-	match, err := libraryMatcher(strings.TrimSpace(query))
+	match, words, err := libraryMatcher(strings.TrimSpace(query))
 	if err != nil {
 		return "", nil, err
 	}
-	out := libraryOutput{left: min(limit, 70)}
+	limit = min(limit, 70)
+	var pending []string
+	if balance && len(words) > 1 {
+		pending = slices.Clone(words)
+	}
+	hits := l.referenceMatches(scope, limit, match, pending)
+	out := libraryOutput{left: limit}
 	var locations []ReferenceLocation
-	for _, name := range l.paths {
-		if scope != "" && name != scope && !strings.HasPrefix(name, scope+"/") {
-			continue
+	for _, hit := range hits {
+		f := l.files[hit.Path]
+		var more bool
+		if hit.Start == 0 {
+			more = out.add("", hit.Path, libraryCap)
+		} else {
+			more = out.add(fmt.Sprintf("%s:%d: ", hit.Path, hit.Start), f.lines[hit.Start-1], referencePreviewRunes)
 		}
-		more, matchedName := true, false
-		if match(name, strings.ToLower(name)) {
-			more = out.add("", name, libraryCap)
-			matchedName = !out.clipped
-		}
-		f := l.files[name]
-		start := 0
-		for i, line := range f.lines {
-			if !more {
-				break
+		// A clipped preview is fine, but a truncated path is not.
+		if (!out.clipped || len(out.text) < libraryCap) && f.readableLine(max(hit.Start, 1)) {
+			idx := slices.IndexFunc(locations, func(pos ReferenceLocation) bool { return pos.Path == hit.Path })
+			if idx < 0 && len(locations) < 8 {
+				locations = append(locations, hit)
+			} else if idx >= 0 && locations[idx].Start == 0 {
+				locations[idx] = hit
 			}
-			if match(line, f.folded[i]) {
-				more = out.add(fmt.Sprintf("%s:%d: ", name, i+1), line, 350)
-				// A clipped preview is fine, but a truncated path is not.
-				if start == 0 && (!out.clipped || len(out.text) < libraryCap) && f.readableLine(i+1) {
-					start = i + 1
-				}
-			}
-		}
-		if start == 0 && matchedName && f.readableLine(1) {
-			start = 1
-		}
-		if start > 0 && len(locations) < 8 {
-			locations = append(locations, ReferenceLocation{Path: name, Start: start})
 		}
 		if !more {
 			break
 		}
 	}
+	for i := range locations {
+		locations[i].Start = max(locations[i].Start, 1)
+	}
 	return string(out.text), locations, nil
 }
 
-func libraryMatcher(query string) (func(string, string) bool, error) {
+const referencePreviewRunes = 350
+
+// Scan the scope once. After filling the page in grep order, only look for
+// uncovered alternatives. A filename match uses zero until rendering.
+func (l *Library) referenceMatches(scope string, limit int, match func(string, string) bool, pending []string) []ReferenceLocation {
+	var preferred, ordinary []ReferenceLocation
+	collect := func(name string, line int, raw, folded string) bool {
+		space := len(preferred)+len(ordinary) < limit
+		if space && !match(raw, folded) {
+			return true
+		}
+		hit := ReferenceLocation{Path: name, Start: line}
+		before := len(pending)
+		if before > 0 {
+			pending = slices.DeleteFunc(pending, func(term string) bool {
+				at := strings.Index(folded, term)
+				if at < 0 || line > 0 && utf8.RuneCountInString(folded[:at+len(term)]) > referencePreviewRunes {
+					return false
+				}
+				return l.files[name].readableLine(max(line, 1))
+			})
+		}
+		if len(pending) < before {
+			preferred = append(preferred, hit)
+		} else if space {
+			ordinary = append(ordinary, hit)
+		}
+		return len(preferred) < limit && (len(pending) > 0 || len(preferred)+len(ordinary) < limit)
+	}
+scan:
+	for _, name := range l.paths {
+		if scope != "" && name != scope && !strings.HasPrefix(name, scope+"/") {
+			continue
+		}
+		if !collect(name, 0, name, strings.ToLower(name)) {
+			break
+		}
+		f := l.files[name]
+		for i, line := range f.lines {
+			if !collect(name, i+1, line, f.folded[i]) {
+				break scan
+			}
+		}
+	}
+	return append(preferred, ordinary...)
+}
+
+func libraryMatcher(query string) (func(string, string) bool, []string, error) {
 	if pattern, ok := strings.CutPrefix(query, "re:"); ok {
 		// Counted repetitions can expand even a short pattern into thousands
 		// of instructions per input character across the entire collection.
 		expr, err := syntax.Parse("(?i)"+pattern, syntax.Perl)
 		if err != nil || strings.TrimSpace(pattern) == "" {
-			return nil, errLibraryInput
+			return nil, nil, errLibraryInput
 		}
 		program, err := syntax.Compile(expr.Simplify())
 		if err != nil || len(program.Inst) > 128 {
-			return nil, errLibraryInput
+			return nil, nil, errLibraryInput
 		}
 		re, err := regexp.Compile("(?i)" + pattern)
 		if err != nil {
-			return nil, errLibraryInput
+			return nil, nil, errLibraryInput
 		}
-		return func(raw, _ string) bool { return re.MatchString(raw) }, nil
+		return func(raw, _ string) bool { return re.MatchString(raw) }, nil, nil
 	}
 	var words []string
 	for part := range strings.SplitSeq(strings.ToLower(query), "|") {
@@ -266,7 +315,7 @@ func libraryMatcher(query string) (func(string, string) bool, error) {
 		}
 	}
 	if len(words) == 0 || len(words) > 10 {
-		return nil, errLibraryInput
+		return nil, nil, errLibraryInput
 	}
 	return func(_, folded string) bool {
 		for _, term := range words {
@@ -275,7 +324,7 @@ func libraryMatcher(query string) (func(string, string) bool, error) {
 			}
 		}
 		return false
-	}, nil
+	}, words, nil
 }
 
 // Contains tests a contiguous, case-sensitive quotation in one document.

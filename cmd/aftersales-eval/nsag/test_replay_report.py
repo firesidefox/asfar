@@ -538,6 +538,23 @@ class ReplayReportTest(unittest.TestCase):
         row["trace"] = row["trace"][2:]
         self.assertNotIn("deployment", audit.outcome(row)["citations"])
 
+    def test_probe_check_counts_only_the_independent_original(self):
+        row = self.row(0)
+        basis, other = "1" * 16, "2" * 16
+        row["trace"][:1] = [
+            dict(stage="read_document", outcome="ok", sources=[basis]),
+            dict(stage="guidance", outcome="probe_inference", sources=[basis, other]),
+            dict(stage="repair", outcome="probe_change", sources=[basis, other]),
+            dict(stage="probe_source", outcome="opened_overlap"),
+            dict(stage="probe_check", outcome="accepted", sources=[basis]),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["accepted_by"], "probe_check")
+        self.assertEqual(result["checks"]["probe_source"]["opened_overlap"], 1)
+        self.assertEqual(result["validation"], ["guidance/probe_inference", "repair/probe_change"])
+        self.assertEqual(result["citations"]["in_read"], 1)
+        self.assertEqual(result["citations"]["dropped"], 1)
+
     def test_deployment_check_counts_independent_sources_after_rejected_repair(self):
         a, b, other = "1" * 16, "2" * 16, "a" * 16
         row = self.row(0)

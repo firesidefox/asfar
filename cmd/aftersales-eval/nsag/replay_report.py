@@ -88,7 +88,8 @@ def unique(pairs):
     return row
 
 
-ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check", "access_verification", "access_intake", "client_login")
+ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check", "probe_check",
+                     "access_verification", "access_intake", "client_login")
 ORIGINAL_READS = {"read_document": "ok", "client_read": "ok", "deployment_rows": "matched",
                   "management_procedure": "matched", "management_direction": "matched", "management_authentication": "matched",
                   "management_listener": "matched"}
@@ -223,6 +224,8 @@ def fallback_evidence(events):
 
 READ_STATES = {"not_read", "read", "unverified", "forbidden", "unavailable"}
 CHECKS = {
+    "probe_source": {"opened_overlap"},
+    "client_login_source": {"opened_overlap"},
     "simulated_handoff": {"registered", "notified", "existing_open", "existing_resolved", "existing_cancelled",
                           "blocked", "cancelled", "unconfirmed"},
     "source_tool": {"none", "release", "repository", "client", "module"},

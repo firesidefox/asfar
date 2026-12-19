@@ -47,6 +47,11 @@ func TestSourceSnapshotRespectsModuleAndQueryWithdrawal(t *testing.T) {
 		{"f", "e", "这次不要再查源码了，给我排查建议。", true, nil},
 		{"g", "f", "登录时遇到。", true, nil},
 		{"h", "g", "现在请查 SPA 源码。", false, []string{"spa"}},
+		{"start", "", "NSAG 7.0.29.2，请查 SPA 源码快照中 dispatchLogin 的位置。", false, []string{"spa"}},
+		{"withdraw", "start", "先不要看网关源码。", true, nil},
+		{"clarify", "withdraw", "补充一下，还是 SPA 模块。", true, nil},
+		{"unchanged", "clarify", "也不要修改源码。", true, nil},
+		{"resume", "unchanged", "现在请定位 VPN 源码，不要修改源码。", false, []string{"vpn"}},
 		{"i", "", "NSAG 7.0.29.2，暂时不用查 VPN 源码快照，dispatchLogin 报错。", true, nil},
 	} {
 		now += 1000

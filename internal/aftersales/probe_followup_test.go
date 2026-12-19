@@ -210,7 +210,7 @@ func TestMixedProbeRetainsVersionAndNarrowsOnlyAfterDelivery(t *testing.T) {
 }
 
 func TestComposedProbeFollowsObservationsAndCorrection(t *testing.T) {
-	for _, mode := range []string{"guidance", "rejected clarification", "capture clarification", "malformed comparison"} {
+	for _, mode := range []string{"guidance", "rejected clarification", "capture clarification", "ingress clarification", "malformed comparison"} {
 		t.Run(mode, func(t *testing.T) { checkProbeObservations(t, mode) })
 	}
 }
@@ -223,7 +223,10 @@ func checkProbeObservations(t *testing.T, mode string) {
 	now := int64(1000)
 	c.Clock = func() time.Time { return time.UnixMilli(now) }
 	const original = "NSAG 7.0.29.2，两台网关检测同一个后端，主机 ping 不通，备机正常。"
-	const received = "用户经 VPN 访问业务正常。下一跳邻居解析正常。后端收到了主机的请求，但没看到响应。"
+	received := "用户经 VPN 访问业务正常。下一跳邻居解析正常。后端收到了主机的请求，但没看到响应。"
+	if mode == "ingress clarification" {
+		received = "后端收到了主机的请求。主机实际入口未见回包，能说明后端没发包吗？"
+	}
 	const replied = "后端确认已发出响应，主机没有收到回包。"
 	const corrected = "之前看到的响应是备机的。"
 	const compared = "我在后端看了两台的 ping 请求，主机和备机的 ICMP 标识和序号都不同。怎么确认后端有没有回主机？"
@@ -249,7 +252,11 @@ func checkProbeObservations(t *testing.T, mode string) {
 			case received:
 				require.Empty(t, p.Previous.Answers)
 				require.Contains(t, p.Target, "是否发出响应")
-				if mode == "capture clarification" {
+				if mode == "ingress clarification" {
+					require.Contains(t, in.Prompt, `"response_not_seen_at":"主机入口"`)
+					require.NotContains(t, in.Prompt, `"backend_sent_response"`)
+				}
+				if mode == "capture clarification" || mode == "ingress clarification" {
 					return ask("affected_object", "请确认这次没看到响应是在哪个采集点？选“后端出口采集点未见响应”表示后端也未发出回包，选“主机入口未见响应”表示后端已发出。"), nil
 				}
 				if mode == "rejected clarification" {
@@ -303,11 +310,15 @@ func checkProbeObservations(t *testing.T, mode string) {
 		}
 		process(t, s)
 		d := deliver(t, s, "sent")
-		if (mode == "rejected clarification" || mode == "capture clarification") && text == received {
+		if (mode == "rejected clarification" || mode == "capture clarification" || mode == "ingress clarification") && text == received {
 			require.False(t, d.Composed)
 			require.NotContains(t, d.Text, "表示后端")
 			require.Contains(t, d.Text, "后端出口是否发出响应")
 			require.Contains(t, d.Text, "主机入口")
+			if mode == "ingress clarification" {
+				require.Contains(t, d.Text, "主机入口未见")
+				require.NotContains(t, d.Text, "哪一端")
+			}
 			require.NotContains(t, d.Text, "截图")
 			require.NotContains(t, d.Text, "点击")
 			continue

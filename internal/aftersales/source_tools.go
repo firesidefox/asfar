@@ -94,11 +94,29 @@ var sourceRequest = regexp.MustCompile(`(?i)源码|源代码|代码(?:里|中|�
 var namedModule = regexp.MustCompile(`(?i:\b(?:apisix|pps|vpn|spa)\b)`)
 var moduleCorrection = correctionPattern(namedModule)
 
-const declineLookup = `(?:不(?:要|用|需要|必)?|别|无需|禁止)(?:再)?(?:查(?:询|看|找)?|读取?|检索|定位)(?:一下)?`
+const (
+	sourceDecline = `(?:不(?:要|用|需要|必|许|能)?|别|无需|无须|勿|禁止)\s*(?:再)?(?:去)?\s*`
+	declineLookup = sourceDecline + `(?:查(?:询|看|找|阅)?|看(?:看|下)?|翻(?:看|阅)?|读取?|检索|定位)(?:一下)?`
+	declineEdit   = sourceDecline + `(?:修改|更改|改动?|编辑)`
+	sourceNoun    = `(?:源码|源代码|代码)`
+	sourceTarget  = `\s*(?:[a-z0-9_.-]+\s*)?(?:网关|客户端|服务端|模块)?\s*的?\s*` + sourceNoun
+)
 
-var declinedSource = regexp.MustCompile(`(?i)` + declineLookup + `\s*(?:[a-z0-9_.-]+\s*的?)?(?:源码|源代码|代码)|` +
-	`(?:源码|源代码|代码)\s*(?:先|暂时)?` + declineLookup +
+var declinedSource = regexp.MustCompile(`(?i)` + declineLookup + sourceTarget + `|` +
+	sourceNoun + `\s*(?:先|暂时)?` + declineLookup +
 	`|\b(?:do not|don't) (?:search|read|check) (?:the )?source code\b`)
+var declinedSourceEdit = regexp.MustCompile(`(?i)` + declineEdit + sourceTarget + `|` + sourceNoun + `\s*(?:先|暂时)?` + declineEdit)
+var locateSymbol = regexp.MustCompile(`(?:只|仅)定位\s*[a-zA-Z_][a-zA-Z0-9_.]+`)
+
+// “不要修改源码” alone neither asks for a lookup nor retracts a previous
+// read request. Keep an independent request to locate a named symbol.
+func sourceReadRequest(text string) bool {
+	if !sourceRequest.MatchString(text) {
+		return false
+	}
+	rest := declinedSourceEdit.ReplaceAllString(text, " ")
+	return sourceRequest.MatchString(rest) || locateSymbol.MatchString(rest)
+}
 
 func (tools *turnTools) sourceRequested() bool {
 	// A later withdrawal overrides the original request. A short reply
@@ -107,11 +125,11 @@ func (tools *turnTools) sourceRequested() bool {
 		if declinedSource.MatchString(answer) {
 			return false
 		}
-		if sourceRequest.MatchString(answer) {
+		if sourceReadRequest(answer) {
 			return true
 		}
 	}
-	return sourceRequest.MatchString(tools.question) && !declinedSource.MatchString(tools.question)
+	return sourceReadRequest(tools.question) && !declinedSource.MatchString(tools.question)
 }
 
 func (tools *turnTools) querySource(ctx context.Context, req mcp.CallToolRequest, product catalog.Product, q catalog.Selection) (*mcp.CallToolResult, error) {

@@ -67,42 +67,6 @@ func adjacentLoginOriginal(a, b citation, client string) bool {
 
 var priorLoginRelease = regexp.MustCompile(`^旧版(?:（如\s*[0-9.]+）)?是否支持及显示哪个入口，(需要单独核对对应发布包。)`)
 
-// A Git search hit may include the end of the preceding part. A read of
-// the same part excludes that overlap and has a different handle. Resolve
-// only the exact, already opened suffix. Never upgrade the search grant.
-func (tools *turnTools) loginOriginal(id string) (string, string) {
-	hit, ok := tools.evidence[id]
-	if !ok {
-		return "", "unknown_selection"
-	}
-	if hit.original {
-		return id, ""
-	}
-	x := hit.item
-	if hit.passageID == "" || hit.role != "current" || !approvedNSAGDocument(hit.product, &x) ||
-		len(x.MatchedBy) == 0 || x.DocumentID == "" || x.SourceRef == "" || x.SourceRevision == "" || x.MatchStart < 1 {
-		return "", "not_opened"
-	}
-	var found string
-	for candidate, c := range tools.evidence {
-		y := c.item
-		if !c.original || c.passageID != hit.passageID || c.object != hit.object || c.role != hit.role ||
-			!approvedNSAGDocument(c.product, &y) || y.DocumentID != x.DocumentID || y.Title != x.Title ||
-			y.SourceRef != x.SourceRef || y.SourceRevision != x.SourceRevision || y.MatchStart != x.MatchStart ||
-			y.ApplicableTo != x.ApplicableTo || y.Excerpt == "" || !strings.HasSuffix(x.Excerpt, y.Excerpt) {
-			continue
-		}
-		if found != "" {
-			return "", "ambiguous"
-		}
-		found = candidate
-	}
-	if found == "" {
-		return "", "not_opened"
-	}
-	return found, ""
-}
-
 // Discard the draft. The final text and its citations must use the same
 // original handles, even when the model selected an overlapping hit.
 func (tools *turnTools) clientLoginCheck(p modelInput, item codex.AnswerItem, reason string) string {
@@ -126,7 +90,7 @@ func (tools *turnTools) clientLoginCheck(p modelInput, item codex.AnswerItem, re
 	ids := make([]string, len(item.EvidenceIDs))
 	overlap := false
 	for i, id := range item.EvidenceIDs {
-		original, failure := tools.loginOriginal(id)
+		original, failure := tools.openedOriginal(id)
 		if failure != "" {
 			return reject(failure)
 		}

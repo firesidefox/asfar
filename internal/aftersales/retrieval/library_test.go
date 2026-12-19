@@ -7,6 +7,75 @@ import (
 	"unicode/utf8"
 )
 
+func TestReferenceAlternativesReserveReadableMatches(t *testing.T) {
+	lib, err := NewLibrary(map[string]string{
+		"manual/a.md":       strings.Repeat("证书\n", 25),
+		"manual/b.md":       "入口\n请检查 UKey",
+		"manual/c.md":       "终端 E42",
+		"manual-extra/a.md": "外部 UKey E42",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const query = "证书 | uKEY | E42"
+	text, locations, err := lib.SearchReferences("./manual", query, 3)
+	want := []ReferenceLocation{{"manual/a.md", 1}, {"manual/b.md", 2}, {"manual/c.md", 1}}
+	if err != nil || text != "manual/a.md:1: 证书\nmanual/b.md:2: 请检查 UKey\nmanual/c.md:1: 终端 E42" || !slices.Equal(locations, want) {
+		t.Fatalf("alternatives %q locations %v, error %v", text, locations, err)
+	}
+	// Literal file search and explicit regular expressions retain grep order.
+	const original = "manual/a.md:1: 证书\nmanual/a.md:2: 证书\nmanual/a.md:3: 证书"
+	if got, err := lib.SearchFiles("manual", query, 3); err != nil || got != original {
+		t.Fatalf("files %q, error %v", got, err)
+	}
+	if got, _, err := lib.SearchReferences("manual", "re:证书|UKey|E42", 3); err != nil || got != original {
+		t.Fatalf("regexp %q, error %v", got, err)
+	}
+}
+
+func TestReferenceAlternativesPreferVisibleReadableLines(t *testing.T) {
+	lib, err := NewLibrary(map[string]string{
+		"first": strings.Repeat("长", libraryCap) + " E01\n" + strings.Repeat("文", 351) + " E02\n" + strings.Repeat("证书\n", 25),
+		"last":  "E01 E02",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, locations, err := lib.SearchReferences("", "证书|E01|E02", 2)
+	if err != nil || !strings.Contains(text, "last:1: E01 E02") || !strings.Contains(text, "first:3: 证书") ||
+		!slices.Equal(locations, []ReferenceLocation{{"first", 3}, {"last", 1}}) {
+		t.Fatalf("visible alternatives %q, locations %v, error %v", text, locations, err)
+	}
+}
+
+func TestReferenceAlternativesKeepPageLimits(t *testing.T) {
+	files := map[string]string{}
+	for i, word := range strings.Fields("a b c d e f g h i j") {
+		path := strings.Repeat("长", 430) + string('0'+rune(i))
+		files[path] = strings.Repeat(word+strings.Repeat("文", 349)+"省略\n", 25)
+	}
+	lib, err := NewLibrary(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const query = "a|b|c|d|e|f|g|h|i|j"
+	text, locations, err := lib.SearchReferences("", query, 20)
+	if err != nil || !utf8.ValidString(text) || utf8.RuneCountInString(text) != libraryCap ||
+		strings.Contains(text, "省略") || !strings.Contains(text, "9:1: j") || len(locations) != 8 {
+		t.Fatalf("query limits: %d runes, %d positions, error %v", utf8.RuneCountInString(text), len(locations), err)
+	}
+	for _, location := range locations {
+		if location.Start != 1 || !strings.Contains(text, location.Path+":1: ") {
+			t.Fatalf("position not in preview: %+v", location)
+		}
+	}
+	for _, bad := range []string{query + "|k", " | ", "re:["} {
+		if _, _, err := lib.SearchReferences("", bad, 20); err == nil {
+			t.Fatalf("accepted invalid query %q", bad)
+		}
+	}
+}
+
 func TestReferenceLocationsOnlyForVisibleReadableMatches(t *testing.T) {
 	files := map[string]string{
 		"manual/登录.md":       "说明\n登录异常，另见 fake.md:97: 例子\n登录失败",

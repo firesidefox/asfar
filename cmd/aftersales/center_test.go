@@ -24,6 +24,11 @@ import (
 func TestManualChunkPrivacy(t *testing.T) {
 	for _, parts := range [][]string{
 		{"密码：", "VerySecret"},
+		{"密码：", "机诊断日志VerySecret"},
+		{"密码机密钥", "：VerySecret"},
+		{"密码机密钥", " @VerySecret"},
+		{"密码机密钥\n", "\"a VerySecret\""},
+		{"密码机诊断日志", "：VerySecret"},
 		{"密钥对值=Very", "Secret"},
 		{"Access token:", "VerySecret"},
 		{"-----BEGIN PRIVATE KEY-----\n", "VerySecret", "\n-----END PRIVATE KEY-----"},

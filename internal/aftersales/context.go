@@ -651,21 +651,25 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		return nil
 	}
 	target := currentProbe(prev.Original, prev.Facts)
-	if target == applicationEndpoint && pairedProbe.MatchString(prev.Original) && echoOnly(prev.Original) &&
-		captureQuestion.MatchString(text) && captureMiss.MatchString(text) {
-		report := observeProbe(prev.Original + "\n" + strings.Join(prev.Facts, "\n"))
-		if report.MissedAt == "" || differentProbe.MatchString(text) || clusterLink.MatchString(text) ||
-			connectionProbe.MatchString(text) || otherTest.MatchString(text) || len(p.Site) > 0 {
+	if target == applicationEndpoint && pairedProbe.MatchString(prev.Original) && echoOnly(prev.Original) {
+		if clusterLink.MatchString(text) {
 			return nil
 		}
-		return out
-	}
-	if target == applicationEndpoint && pairedProbe.MatchString(prev.Original) && echoOnly(prev.Original) && !clusterLink.MatchString(text) {
+		// The operator may report an ingress observation and ask what it
+		// proves in one message. Resolve that node before using a prior miss.
 		if len(p.Site) == 0 && ingressFollowup(probeOrigin(prev.Original), text) {
 			return out
 		}
 		if gatewayCapture.MatchString(text) || earlierCapture.MatchString(text) || pendingCapture.MatchString(text) {
 			return nil
+		}
+		if captureQuestion.MatchString(text) && captureMiss.MatchString(text) {
+			report := observeProbe(prev.Original + "\n" + strings.Join(prev.Facts, "\n"))
+			if report.MissedAt == "" || differentProbe.MatchString(text) || connectionProbe.MatchString(text) ||
+				otherTest.MatchString(text) || len(p.Site) > 0 {
+				return nil
+			}
+			return out
 		}
 		if same, different := reportedEchoFields(text); echoAddressAdvice(text) != "" || echoOnly(text) && (same != 0 || different != 0) {
 			return out

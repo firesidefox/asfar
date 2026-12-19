@@ -129,6 +129,9 @@ func TestGatewayProbeOpensVerifiedNetworkRowBeforeFirstDraft(t *testing.T) {
 			require.Contains(t, p.Manual[0].Text, "独立配置")
 			if !in.Repair {
 				require.Contains(t, p.Target, "原文未给出完整命令时")
+				require.Contains(t, p.Target, "各自的网络规划")
+				require.Contains(t, p.Target, "本轮先做")
+				require.NotContains(t, p.Target, "抓包菜单")
 			}
 			require.NotContains(t, p.Manual[0].Text, "7.0.29.20")
 			if damaged && !in.Repair {
@@ -155,6 +158,78 @@ func TestGatewayProbeOpensVerifiedNetworkRowBeforeFirstDraft(t *testing.T) {
 		} else {
 			require.Equal(t, 1, calls)
 		}
+	}
+}
+
+func TestGatewayProbeUsesOnlyOpenedBasisAfterRejectedRevision(t *testing.T) {
+	for _, outcome := range []string{"probe_change", "timeout", "canceled", "invalid_citations"} {
+		t.Run(outcome, func(t *testing.T) { checkRejectedProbeRevision(t, outcome) })
+	}
+}
+
+func checkRejectedProbeRevision(t *testing.T, outcome string) {
+	c := probePublication(t)
+	var opened, accepted []string
+	var stages []string
+	c.Observe = func(d a.Diagnostic) {
+		switch d.Stage {
+		case "read_document":
+			opened = append(opened, d.Sources...)
+		case "guidance", "repair", "probe_check":
+			stages = append(stages, d.Stage+"/"+d.Outcome)
+			if d.Outcome == "accepted" {
+				accepted = d.Sources
+			}
+		}
+	}
+	var calls int
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		var p struct {
+			Manual []struct {
+				ID string `json:"evidence_id"`
+			} `json:"manual"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		require.Len(t, p.Manual, 1)
+		answer := guide(p.Manual[0].ID)
+		answer.AnswerItems[0].Text = "**核对网卡和路由。** 三项任一与备机不同，就能解释本机不通。"
+		if in.Repair {
+			switch outcome {
+			case "timeout":
+				return codex.Result{}, context.DeadlineExceeded
+			case "canceled":
+				return codex.Result{}, context.Canceled
+			case "invalid_citations":
+				return guide("ev_99"), nil
+			}
+			answer.AnswerItems[0].Text = "**核对网卡和路由。** 建议切换主备。"
+		}
+		return answer, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("pair", "one", "两台 NSAG 从 7.0.29.1 升级至 7.0.29.2 后到同一后端，主机 ping 不通，备机正常。", 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Equal(t, 2, calls)
+	require.Len(t, opened, 1)
+	require.NotContains(t, d.Text, "切换主备")
+	require.NotContains(t, d.Text, "就能解释")
+	require.Empty(t, d.AtUserIDs)
+	if outcome == "canceled" || outcome == "invalid_citations" {
+		require.Contains(t, stages, "repair/"+outcome)
+		require.Empty(t, accepted)
+		require.False(t, d.Composed)
+		require.NotContains(t, d.Text, "network")
+		return
+	}
+	require.Contains(t, stages, "guidance/probe_inference")
+	require.Contains(t, stages, "repair/"+outcome)
+	require.Equal(t, "probe_check/accepted", stages[len(stages)-1])
+	require.Equal(t, opened, accepted)
+	require.True(t, d.Composed)
+	for _, word := range []string{"独立配置", "各自", "规划", "同一时段", "完整结果", "实际源", "出接口", "下一跳", "邻居", "响应", "VPN", "补丁", "network"} {
+		require.Contains(t, d.Text, word)
 	}
 }
 

@@ -141,6 +141,102 @@ func TestProbeObservationFollowupRequiresAnExistingCapture(t *testing.T) {
 	}
 }
 
+func TestGatewayIngressReportWithAQuestionKeepsOnlyItsOwnProbe(t *testing.T) {
+	for _, node := range []string{"主机", "备机"} {
+		peer := "备机"
+		if node == peer {
+			peer = "主机"
+		}
+		prev := conversation{Original: "两台网关 ping 同一后端，" + node + "不通，" + peer + "能通。",
+			AskedAt: 100, LastComposed: true, LastGuidance: "请核对入口。"}
+		follow := func(text string) bool {
+			p := modelInput{}
+			return p.continueGuidance(ingress.Message{Text: text, CreatedAt: 110}, prev) != nil
+		}
+		const ask = "未见回包，能说明后端没发包吗？"
+		current := node + "入口" + ask
+		prev.Facts = []string{"后端收到了" + node + "的请求。"}
+		require.True(t, follow(current), current)
+		require.False(t, follow("这一处"+ask))
+		prev.Facts = append(prev.Facts, node+"入口未见回包。")
+		require.True(t, follow("这一处"+ask))
+		for _, other := range []string{peer + "入口" + ask, "另一个后端，" + current, "新问题，" + current,
+			node + "入口未见 TCP 响应，能说明后端没发包吗？", node + "入口未见回包，是否说明心跳不通？",
+			node + "入口未见回包，能说明心跳故障已经影响后端吗？"} {
+			require.False(t, follow(other), other)
+		}
+	}
+}
+
+func TestGatewayIngressMissSurvivesBackendConfirmationInEitherOrder(t *testing.T) {
+	for _, node := range []string{"主机", "备机"} {
+		opening := "两台 NSAG 网关 ping 同一后端，" + node + "不通。"
+		entry := node + "实际入口未见回包。"
+		sent := "后端确认已向" + node + "发出响应。"
+		for _, report := range []string{sent + entry, entry + sent, entry + "\n" + sent, sent + "\n" + entry} {
+			history := opening + "\n" + report
+			o := observeProbe(history)
+			require.True(t, o.ReplySent, report)
+			require.Equal(t, ingressMiss, o.Ingress, report)
+			require.Equal(t, node+"入口", o.MissedAt, report)
+			p := modelInput{}
+			prev := conversation{Original: opening, Facts: strings.Split(report, "\n"), AskedAt: 100, LastGuidance: "请核对采集条件。"}
+			require.NotNil(t, p.continueGuidance(ingress.Message{Text: "这一处没抓到回包，能确定丢包点吗？", CreatedAt: 110}, prev))
+			updated := observeProbe(history + "\n" + node + "入口已看到匹配的回包。")
+			require.Empty(t, updated.MissedAt)
+			require.Equal(t, ingressHit, updated.Ingress)
+			require.True(t, updated.ReplySent)
+		}
+	}
+}
+
+func TestGatewayIngressMissMovesPastConfirmedSend(t *testing.T) {
+	for _, node := range []string{"主机", "备机"} {
+		before := "两台网关 ping 同一后端，" + node + "不通。\n" + node + "入口未见回包。"
+		after := before + "\n后端确认已向" + node + "发出响应。"
+		const ask = "请在后端出口核实是否发出响应，确认后再对照网关入口。"
+		require.Empty(t, applicationEndpoint.rejection(ask, before))
+		require.Equal(t, "probe_capture", applicationEndpoint.rejection(ask, after))
+		for _, ok := range []string{
+			"如需复测，" + ask,
+			"不用再核实后端是否发出响应，直接对齐同次记录。",
+			"请核实后端发出的响应是否到达下一跳。",
+			"请核实后端出口采集的响应是否属于本次探测。",
+		} {
+			require.Empty(t, applicationEndpoint.rejection(ok, after), ok)
+		}
+	}
+}
+
+func TestGatewayIngressMissDoesNotEstablishBackendTraffic(t *testing.T) {
+	for _, node := range []string{"主机", "备机"} {
+		opening := "两台网关 ping 同一后端，" + node + "不通。\n"
+		miss := node + "入口未见回包，能说明后端没发包吗？"
+		assertion := "后端已向" + node + "发出响应。"
+		for _, received := range []string{"", "后端收到了" + node + "的请求。"} {
+			history := opening + received + miss
+			require.Equal(t, "probe_capture", applicationEndpoint.rejection(assertion, history))
+			require.Empty(t, applicationEndpoint.rejection("若"+assertion, history))
+			answer := applicationEndpoint.fallback(history)
+			require.Contains(t, answer, node+"入口未见")
+			require.NotContains(t, answer, "哪一端")
+			require.Contains(t, answer, "是否发出响应")
+			require.Equal(t, received == "", strings.Contains(answer, "是否收到"), answer)
+			require.Equal(t, received != "", strings.Contains(answer, "后端已收到"), answer)
+			require.Contains(t, answer, "过滤条件")
+			require.Contains(t, answer, "两端先开始采集")
+			require.Empty(t, applicationEndpoint.rejection(answer, history))
+		}
+		confirmed := opening + assertion + miss
+		require.Empty(t, applicationEndpoint.rejection(assertion, confirmed))
+		answer := applicationEndpoint.fallback(confirmed)
+		require.NotContains(t, answer, "是否发出响应")
+		require.Contains(t, answer, "后端已确认发出响应")
+		require.Contains(t, answer, node+"入口未见")
+		require.Empty(t, applicationEndpoint.rejection(answer, confirmed))
+	}
+}
+
 func TestGatewayIngressNeedsAnExplicitSameNodeObservation(t *testing.T) {
 	const feedback = "后端确认已发出响应，主机没有收到回包。"
 	const history = pairedEchoQuestion + "\n" + feedback

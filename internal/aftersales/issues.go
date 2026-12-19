@@ -68,13 +68,22 @@ var ticketMention = regexp.MustCompile(`(?i)(?:工单(?:号)?[：:]?\s*|redmine\
 
 const sameClause = `[^。？！?!，,；;\n]{0,36}`
 
+const (
+	issueDecline = `(?:不用|不要|不必|不需要|别|勿|禁止|无需|无须|不许|不能|不)\s*(?:再)?(?:去)?\s*`
+	issueLookup  = `(?:查询|查看|查阅|查|看下|看看|看|访问|读取?|核对|打开)(?:一下)?\s*`
+	issueStatus  = `(?:实时|当前|最新)?(?:状态|进度)`
+)
+
 var (
-	doNotQuery = regexp.MustCompile(`(?i)(?:不用|不要|不必|不需要|别|勿|禁止|无需|无须|不)\s*(?:再|去)?` +
-		`(?:(?:查询|查看|访问|读取|查)?\s*(?:工单|redmine|[#＃]|/issues/)|(?:查询|访问|查)了?\s*(?:[，,。？！?!；;]|$))`)
-	doNotRead   = regexp.MustCompile(`不用|不要|不必|不许|不需|不能|勿|禁止|无需|无须|(?:不|别)\s*(?:再|去)?(?:看|读|查|下载|访问|分析|核对|打开)|(?:只|仅)` + sameClause + `(?:状态|进度)|(?:状态|进度)(?:即可|就行|就好)`)
-	bodyRequest = regexp.MustCompile(`(?:查看|读|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `(?:正文|处理记录|工单内容|处理经过|工单详情|公开备注)`)
-	fileRequest = regexp.MustCompile(`(?:查看|读取|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `附件[\s：:「“]*([a-zA-Z0-9\p{Han}][a-zA-Z0-9\p{Han}_.-]{0,75}\.(?:log|txt))(?:[\s」”，。？！、,?!]|$)`)
-	textFiles   = regexp.MustCompile(`(?i)\.(?:log|txt)\b`)
+	doNotQuery = regexp.MustCompile(`(?i)` + issueDecline +
+		`(?:(?:` + issueLookup + `)?(?:工单|redmine|[#＃]|/issues/)|` + issueLookup + `(?:` + issueStatus + `|了?\s*(?:[，,。？！?!；;]|$)))` +
+		`|(?:只|仅)(?:` + issueLookup + `)?` + sameClause + `(?:本地|离线)索引`)
+	statusRequest   = regexp.MustCompile(issueLookup + sameClause + issueStatus)
+	declinedDetails = regexp.MustCompile(`(?:^|[，,。；;\n])\s*(?:(?:正文和)?附件(?:\s+[a-zA-Z0-9_.-]+)?|正文)\s*(?:暂时|先)?` + issueDecline + issueLookup + `了?\s*(?:[，,。？！?!；;]|$)`)
+	doNotRead       = regexp.MustCompile(`不用|不要|不必|不许|不需|不能|勿|禁止|无需|无须|(?:不|别)\s*(?:再|去)?(?:看|读|查|下载|访问|分析|核对|打开)|(?:只|仅)` + sameClause + `(?:状态|进度)|(?:状态|进度)(?:即可|就行|就好)`)
+	bodyRequest     = regexp.MustCompile(`(?:查看|读|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `(?:正文|处理记录|工单内容|处理经过|工单详情|公开备注)`)
+	fileRequest     = regexp.MustCompile(`(?:查看|读取|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `附件[\s：:「“]*([a-zA-Z0-9\p{Han}][a-zA-Z0-9\p{Han}_.-]{0,75}\.(?:log|txt))(?:[\s」”，。？！、,?!]|$)`)
+	textFiles       = regexp.MustCompile(`(?i)\.(?:log|txt)\b`)
 )
 
 // Tool parameters cannot request body or attachment access. Use only the
@@ -82,8 +91,14 @@ var (
 func (q *IssueQuery) request(message string) {
 	q.ReadBody, q.Attachment = false, ""
 	matches := ticketMention.FindAllStringSubmatch(message, 2)
-	q.Explicit = len(matches) == 1 && matches[0][1] == q.ID && matches[0][2] == "" && !doNotQuery.MatchString(message)
-	if !q.Explicit || doNotRead.MatchString(message) {
+	// A separate "附件暂时不要查" clause can qualify an explicit status
+	// request. It may never enable the body or attachment reader.
+	status := message
+	if statusRequest.MatchString(message) {
+		status = declinedDetails.ReplaceAllString(message, "。")
+	}
+	q.Explicit = len(matches) == 1 && matches[0][1] == q.ID && matches[0][2] == "" && !doNotQuery.MatchString(status)
+	if !q.Explicit || status != message || doNotRead.MatchString(message) {
 		return
 	}
 	q.ReadBody = bodyRequest.MatchString(message)

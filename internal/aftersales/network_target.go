@@ -37,7 +37,8 @@ var (
 	pathHypothesis    = regexp.MustCompile(`可能|或许|也许|是否|有无|疑似|不一定|未必`)
 	businessResult    = regexp.MustCompile(`(?i)(?:(?:用户|客户端|VPN).{0,16}(?:访问|使用|连接).{0,10}|业务(?:访问|使用|运行|连接)?(?:也|仍然|仍|已|未)?)(?:正常|失败|超时|异常|受影响|不受影响|可用|不可用|中断|不通)|用户(?:无法|不能)访问`)
 	impactUnknown     = regexp.MustCompile(`(?:不能|无法|不足以|尚未)(?:据此|直接)?(?:判断|证明|推断|确定|确认|说明|判定)|不代表|不确定|不清楚`)
-	businessRequest   = regexp.MustCompile(`(?i)(?:用户|业务|客户端|VPN).{0,24}(?:是否|能否|有无|有没有)|(?:确认|反馈|记录|回传|核对).{0,12}(?:用户|业务|客户端|VPN).{0,24}(?:结果|情况|影响|状态)`)
+	businessRequest   = regexp.MustCompile(`(?i)(?:用户|业务|客户端|VPN).{0,24}(?:是否|能否|有无|有没有)|(?:确认|反馈|记录|回传|核对).{0,12}(?:用户|业务|客户端|VPN).{0,24}(?:结果|情况|影响|状态)|` +
+		`请(?:说明|告知|反馈)(?:当前|目前)?(?:受影响的(?:实际)?业务范围|业务影响范围)`)
 	pairedProbe       = regexp.MustCompile(`主、?备|主机.{0,36}备机|备机.{0,36}主机|两台|两个?节点|双机|各节点`)
 	probeWindow       = regexp.MustCompile(`同一(?:个)?时(?:间|段|刻|点)|相近(?:的)?时(?:间|段|刻)|同时(?:间窗|探测|检测|测试)`)
 	probeMissing      = regexp.MustCompile(`还没|尚未|没有拿到|没拿到|未(?:在|确认|提供|检查|核对|查看|拿到|获取)|不确定|不清楚`)
@@ -157,6 +158,7 @@ var (
 	echoSameField     = regexp.MustCompile(`(请求|回包|应答|响应)包?的?(源|目的|目标)地址(?:和|与|跟)(请求|回包|应答|响应)包?的?(源|目的|目标)地址(?:应当?|必须|要|需)?(?:相同|一致|一样|对应|匹配|对照|比对|比较)`)
 	crossPointReverse = regexp.MustCompile(`(?:入口|两处|两端|跨点|同一(?:条|个)?(?:回包|应答|响应)).{0,20}?(?:反方向|反向|方向相反)(?:配对|匹配|核对|对照|比对)`)
 	echoSameAddresses = regexp.MustCompile(`源(?:地址)?[、和与及](?:目标|目的)地址.{0,40}(?:与|跟|和).{0,10}(?:请求|探测|回包|响应|应答)(?:完全|保持)?(?:一致|相同|一样)`)
+	echoSameDirection = regexp.MustCompile(`(?:请求包?[与和、及](?:回包|应答|响应)包?|(?:回包|应答|响应)包?[与和、及]请求包?)的?(?:报文)?方向(?:应当?|应该|必须|完全|保持|要|需)?(?:相同|一致|一样)`)
 )
 
 // Only the latest turn can ask for a field comparison. A question about
@@ -200,7 +202,8 @@ func wrongEchoDirection(text string) bool {
 		if !echoReply.MatchString(part) || uncertainFields.MatchString(part) {
 			continue
 		}
-		if (strings.Contains(part, "请求") || strings.Contains(part, "探测")) && echoSameAddresses.MatchString(part) {
+		if echoSameDirection.MatchString(part) ||
+			(strings.Contains(part, "请求") || strings.Contains(part, "探测")) && echoSameAddresses.MatchString(part) {
 			return true
 		}
 		for _, match := range echoSameField.FindAllStringSubmatch(part, -1) {
@@ -639,7 +642,7 @@ func nextPacketCheck(question string) (check string, replied bool) {
 		}
 		return check, replied
 	}
-	if !received && !replied && obs.Ingress != ingressHit && obs.Ingress != ingressSeen {
+	if !received && !replied && obs.Ingress == "" {
 		return "", false
 	}
 	key := "时间、实际源和目标地址、报文标识"
@@ -656,6 +659,8 @@ func nextPacketCheck(question string) (check string, replied bool) {
 			check = "上一轮的回包不能证明本轮已到达" + node + "，也不能据此认定本机接收异常。"
 		case captureFor(node, last, pendingCapture):
 			check = node + "入口还没采集，不能确定回包是否到达。"
+		case obs.Ingress == ingressMiss:
+			check = "后端已确认发出响应，" + node + "入口未见回包。仅凭入口这次采集不能推翻后端发包记录。"
 		case obs.Ingress == ingressSeen:
 			check = "入口看到的回包尚未与本次探测配对。"
 		}
@@ -664,12 +669,20 @@ func nextPacketCheck(question string) (check string, replied bool) {
 		}
 		return check + "请按" + key + "对齐同一次响应，从后端出口沿途核对到" + node + "入口。先确认实际回程入口，不假定与出接口相同。入口没看到时先核对采集接口、时段和过滤条件，再对照相邻观测点。入口已看到时再查本机接收和处理，暂不能确定具体丢包点。如需复测，请两端先开始采集，再由" + node + "单独探测，不拿旧记录配新请求。", true
 	}
-	check = "后端已收到" + node + "的请求。"
+	if received {
+		check = "后端已收到" + node + "的请求。"
+	}
 	if reassigned != "" {
 		check += "之前的回包属于" + reassigned + "，不能确认这次请求已有响应。"
+	}
+	if obs.Ingress == ingressMiss {
+		check += node + "入口未见回包，不能据此断定后端没发包。"
+		if !received {
+			check += "请先核实后端是否收到" + node + "的请求。"
+		}
 	} else if obs.MissedAt == "后端采集点" {
 		check += obs.checkedWithoutResult() + "后端这一处没有看到回包，既不能断定后端没发包，也不能断定采集漏了。请先确认是否覆盖实际出口、对应方向和本次探测时段。"
-	} else {
+	} else if reassigned == "" && obs.MissedAt != "" {
 		check += "请说明在哪一端没看到响应。"
 	}
 	if echo {

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,6 +29,8 @@ func fixture(t *testing.T) string {
 			"https://fixture.invalid/invisiblemarker" + strings.Repeat("a", 1800) + "\n" +
 			strings.Repeat("核对日志。", 660) + "连接 ERR_DEMO_36，检查客户端状态。" + strings.Repeat("后续检查。", 350)},
 		{"111111111111111111111111", "oneconnect", "support", "安装手册", strings.Repeat("检查", 800) + "ERR_AT_BOUNDARY"},
+		{"222222222222222222222222", "oneconnect", "support", "OneConnect 操作说明", "OneConnect 登录与退出。"},
+		{"333333333333333333333333", "oneconnect", "support", "移动端说明", "OneConnect 平台说明。" + strings.Repeat("检查", 800) + "Android 安装方式。"},
 	} {
 		_, err = db.Exec("INSERT INTO entries VALUES(?,?,?,?,?)", row[0], row[1], row[2], row[3], row[4])
 		require.NoError(t, err)
@@ -35,6 +38,45 @@ func fixture(t *testing.T) string {
 	require.NoError(t, db.Close())
 	require.NoError(t, os.Chmod(path, 0400))
 	return path
+}
+
+func TestScopedClientSearchFindsTheTopicAndReadsItsPage(t *testing.T) {
+	store, err := clientkb.Open(fixture(t))
+	require.NoError(t, err)
+	defer store.Close()
+	hits, err := store.Search(t.Context(), "oneconnect", "OneConnect Android", 1)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	hit := hits[0]
+	require.Equal(t, "移动端说明", hit.Title)
+	require.Equal(t, 2, hit.MatchStart)
+	page, err := store.Read(t.Context(), hit.Product, hit.ID, hit.MatchStart)
+	require.NoError(t, err)
+	require.Contains(t, page.Text, "Android 安装方式。")
+}
+
+func TestScopedClientSearchRespectsOriginalSubject(t *testing.T) {
+	store, err := clientkb.Open(fixture(t))
+	require.NoError(t, err)
+	defer store.Close()
+	for _, tc := range []struct {
+		scope, query string
+		want         int
+	}{
+		{"oneconnect", "OneConnect", 2},
+		{"oneconnect", "OneConnect 的？", 2},
+		{"oneconnect", "OneConnect SSLClient", 2},
+		{"oneconnect", "不是 OneConnect，是 SSLClient", 2},
+		{"", "OneConnect Android", 2},
+		{"oneconnect", "OneConnect_Android", 0},
+		{"oneconnect", "OneConnect-Android", 0},
+		{"oneconnect", "OneConnect ERR_MISSING", 0},
+		{"oneconnect", "ONECONNECT：Android", 1},
+	} {
+		hits, err := store.Search(t.Context(), tc.scope, tc.query, 8)
+		require.NoError(t, err)
+		require.Len(t, hits, tc.want, tc.query)
+	}
 }
 
 func TestClientMatchPageUsesVisibleText(t *testing.T) {
@@ -145,6 +187,33 @@ func TestOfflineClientSnapshot(t *testing.T) {
 	store, err := clientkb.Open(path)
 	require.NoError(t, err)
 	defer store.Close()
+	for client, term := range map[string]string{"oneconnect": "Android", "sslproxy": "状态", "scp": "握手"} {
+		t.Run(client+"-topic", func(t *testing.T) {
+			var baseline []clientkb.Hit
+			for _, q := range []string{term, client + " " + term} {
+				hits, err := store.Search(t.Context(), client, q, 8)
+				require.NoError(t, err)
+				var pages []int
+				for _, h := range hits {
+					if !h.Answerable {
+						continue
+					}
+					p, err := store.Read(t.Context(), client, h.ID, max(1, h.MatchStart))
+					require.NoError(t, err)
+					if strings.Contains(strings.ToLower(p.Title+" "+p.Text), strings.ToLower(term)) {
+						pages = append(pages, max(1, h.MatchStart))
+					}
+				}
+				t.Logf("query=%q hits=%d matching_guidance_pages=%v", q, len(hits), pages)
+				if baseline == nil {
+					require.NotEmpty(t, pages)
+					baseline = hits
+				} else {
+					require.True(t, slices.Equal(baseline, hits))
+				}
+			}
+		})
+	}
 	for product, query := range map[string]string{
 		"oneconnect": "PKIService 安装目录为空",
 		"sslclient":  "StatusService 服务异常",

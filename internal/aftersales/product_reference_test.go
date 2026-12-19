@@ -119,6 +119,27 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 			"product_id": "nsag", "path": "oversize.md", "start": 2,
 		}), "2 可完整读取")
 		require.Contains(t, read("nsag", "10_现场支持/_素材/样本.md"), "历史说法")
+		// A common line in a skill guide must not hide the module fact table.
+		search := func(product, path string) string {
+			return toolResult(t, in, "search_product_references", map[string]any{
+				"product_id": product, "query": "日志位置|netman", "path": path,
+			})
+		}
+		hit = search("nsag", "")
+		require.Contains(t, hit, `"reference_only":true`)
+		require.NotContains(t, hit, "evidence_id")
+		require.NoError(t, json.Unmarshal([]byte(hit), &result))
+		require.Len(t, strings.Split(result.Text, "\n"), 20)
+		require.Contains(t, result.Text, "NETMAN")
+		require.Len(t, result.Locations, 2)
+		table := result.Locations[1]
+		table["product_id"] = "nsag"
+		fact := toolResult(t, in, "read_product_reference", table)
+		require.Contains(t, fact, "NETMAN")
+		require.Contains(t, fact, `"reference_only":true`)
+		require.NotContains(t, fact, "evidence_id")
+		require.NotContains(t, search("nsag", ".agents/skills"), "NETMAN")
+		require.Equal(t, "error", search("ca", ""))
 		return ask("purpose", "请提供完整结果。"), nil
 	})
 	s := open(t, c)

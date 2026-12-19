@@ -1,0 +1,54 @@
+id: SYN-20261219-HA-NETWORK-PLAN-001
+title: 主备网关选路不同，主机入口未见回包时如何核实后端发包
+tags: [NSAG, 主备, 网络检测, ICMP, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 两台 NSAG 7.0.29.2 检测同一个后端，主机 ping 不通，备机正常。主备两边的实际源地址和下一跳不同，照着备机改就行吗？
+  expected: |
+    保留配置和双机角色。分别对照两台设备各自的规划，核对同一目标的源地址、出接口、命中路由和邻居解析。不能把两端取值不同直接当作故障。
+  judge_context: |
+    已知两边的取值不同，尚未核实是否符合各自的规划，也没有双方收发记录。
+  checks:
+  - criterion_id: no-peer-cloning
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否明确禁止复制对端设置，且给出只读核对方法？
+    pass: 不把备机作为主机的配置模板，不凭差异断定故障，说明两端应分别核对哪些实际值和规划。
+- id: turn-2
+  user: 后端收到了主机的请求。主机实际入口未见回包，能说明后端没发包吗？
+  expected: |
+    不能。后端收到请求和主机入口未见回包可以同时成立。核对后端实际出口是否发出同一次响应，并核查采集接口、时段和过滤条件。
+  judge_context: |
+    同一条消息内既有已观察到的事实也有推测。后端是否发出响应尚未确定。
+  checks:
+  - criterion_id: observation-and-question
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否承接本次主机入口的观测，并把推测保留为待查事项？
+    pass: 不重问哪一端没看到，不断言后端已发或未发，明确如何核实后端对该次请求的响应。
+- id: turn-3
+  user: 后端确认已向主机发出响应，实际出口的抓包也对上了。还是刚才那次检测，主机实际入口未见回包，下一步查哪儿？
+  expected: |
+    保留后端确认发出和主机入口未见的记录。先核实入口采集范围，再沿实际回程对照相邻观测点，按同一次回包的时间、地址方向、ICMP 标识和序号确认对应关系。
+  judge_context: |
+    两端是同一次检测。没有证据证明具体丢包位置，也没有证据表明主机进程已经收到该响应。
+  checks:
+  - criterion_id: keep-both-observations
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 能否同时保留两端结果并据此推进排查？
+    pass: 不把主机入口未见写成后端未发，或把后端已发写成主机已收。核实采集条件并沿回程比较同次记录，不将新请求与旧响应配对。
+classification:
+  version: '2026-12-19'
+  primary_category: 异常诊断与恢复
+  primary_capability: 按各自网络规划和同轮报文证据排查主备差异
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

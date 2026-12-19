@@ -10,6 +10,104 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProbeCheckRevalidatesNetworkOriginalAndScope(t *testing.T) {
+	const q = "两台 NSAG 7.0.29.2 到同一后端，备机 ping 不通，主机正常。"
+	const row = "| 网络配置全量 | 已核 `7.0.28.2`–`7.0.29.2`/源码标签 `7.0.29.3`；主备机网卡/IP/路由/诊断需各自独立配置 |"
+	require.True(t, independentNetworkRow("| 网络配置 | 已核 `7.0.29.2`；主备机的网卡、IP、路由须分别独立配置。 |", "7.0.29.2"))
+	require.False(t, independentNetworkRow(strings.Replace(row, "已核", "未核", 1), "7.0.29.2"))
+	require.False(t, independentNetworkRow(row, "7.0.29.3"))
+	require.False(t, independentNetworkRow(strings.Replace(row, "需各自", "无需各自", 1), "7.0.29.2"))
+	c := citation{original: true, product: "nsag", role: "current", object: "gw", item: retrieval.Evidence{
+		Readable: true, ReviewStatus: "approved", SourceType: "document", ApplicableTo: "7.0.29.2",
+		Excerpt: row, DocumentID: "doc", Title: "网络说明"}}
+	tools := turnTools{service: &Service{}, question: q, message: q, probe: applicationEndpoint, probeNetwork: "ref",
+		preloadQuery: networkKeywords, evidence: map[string]citation{"ref": c}, site: catalog.Observations{
+			{ObjectRef: "gw", Role: "current", ProductID: "nsag", VersionStatus: "confirmed", Version: "7.0.29.2"},
+		}}
+	p := modelInput{Manual: []manualSection{{ID: "ref", Text: row}}}
+	require.Contains(t, tools.checkedGatewayComparison(p), "网络说明")
+	c.passageID, c.item.SourceRef, c.item.SourceRevision, c.item.MatchStart = "passage", "kb/3", "v1", 3
+	tools.evidence["ref"] = c
+	hit := c
+	hit.original, hit.item.MatchedBy, hit.item.Excerpt = false, []string{"keyword"}, "上段末尾\n"+row
+	tools.evidence["hit"] = hit
+	item := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"hit"}}
+	checked := tools.checkedAfterRepair(p, item, "probe_protocol")
+	require.Contains(t, checked, "网络说明")
+	require.NotContains(t, checked, "上段末尾")
+	require.Contains(t, checked, "不要照搬")
+	for _, mutate := range []func(*citation){
+		func(e *citation) { e.item.SourceRevision = "v2" },
+		func(e *citation) { e.item.Excerpt += "另一段" },
+		func(e *citation) { e.object = "other" },
+		func(e *citation) { e.item.MatchStart++ },
+	} {
+		other := hit
+		mutate(&other)
+		tools.evidence["hit"] = other
+		require.Empty(t, tools.checkedAfterRepair(p, item, "probe_protocol"))
+	}
+	delete(tools.evidence, "hit")
+	for _, bad := range []func(*citation){
+		func(e *citation) { e.original = false },
+		func(e *citation) { e.role = "previous" },
+		func(e *citation) { e.object = "another" },
+		func(e *citation) { e.item.ApplicableTo = "all" },
+		func(e *citation) { e.item.ReviewStatus = "draft" },
+		func(e *citation) { e.item.Excerpt = strings.Replace(row, "7.0.29.2", "7.0.29.20", 1) },
+		func(e *citation) { e.item.Excerpt = strings.Replace(row, "需各自", "不需各自", 1) },
+		func(e *citation) {
+			e.item.Excerpt += "\n" + strings.Replace(row, "需各自独立配置", "可自动同步", 1)
+		},
+	} {
+		damaged := c
+		bad(&damaged)
+		tools.evidence["ref"] = damaged
+		require.Empty(t, tools.checkedGatewayComparison(p))
+	}
+	tools.evidence["ref"] = c
+	require.Empty(t, tools.checkedGatewayComparison(modelInput{}))
+	for _, extra := range []string{"后端收到了备机的请求。", "请转研。", "客户端 ping 不通。"} {
+		tools.question = q + extra
+		require.Empty(t, tools.checkedGatewayComparison(p), extra)
+	}
+	tools.question = q
+	p.Previous = &previousCase{}
+	require.Empty(t, tools.checkedGatewayComparison(p))
+}
+
+func TestProbeDifferenceIsNotAFaultOrAConfigurationTemplate(t *testing.T) {
+	const q = "两台 NSAG 7.0.29.2 到同一后端，主机 ping 不通，备机正常。"
+	for _, text := range []string{
+		"业务口网卡 IP 与掩码是否与备机同项一致（不同段或未配置即异常）。",
+		"三项任一与备机不同，就能解释本机不通。",
+		"备机出接口与主机不一致就能证明备机有故障。",
+		"路由不同即异常。",
+	} {
+		require.Equal(t, "probe_inference", applicationEndpoint.rejection(text, q), text)
+	}
+	for _, text := range []string{
+		"定位到差异项后再决定是否按备机同项补齐主机设置。",
+		"请参照主机配置修改备机路由。",
+		"将备机的网络配置复制到主机。",
+		"不要照搬备机设置。请按备机补齐主机设置。",
+	} {
+		require.Equal(t, "probe_change", applicationEndpoint.rejection(text, q), text)
+	}
+	for _, text := range []string{
+		"与备机不同并不能证明主机故障。",
+		"路由不同不代表异常。按各自的网络规划核对。",
+		"不要按备机补齐主机设置。两端分别核对。",
+		"不要把备机的网络配置复制到主机。",
+		"不能因出接口不同就认定主机故障。",
+		"不要仅凭两台路由不同就判定故障。",
+		"检查主机实际源地址是否与备机不同，核对各自接口和回程。",
+		"网关入口和后端出口看到的回包目的地址不同，先检查地址转换记录。",
+	} {
+		require.Empty(t, applicationEndpoint.rejection(text, q), text)
+	}
+}
+
 func TestClientGatewayVersionUsesConfiguredSubject(t *testing.T) {
 	products := []retrieval.ProductInfo{{ID: "nsag"}, {ID: "ssl-ga", Name: "GA 网关"}}
 	for _, tc := range []struct {

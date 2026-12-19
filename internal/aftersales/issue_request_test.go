@@ -26,6 +26,18 @@ func TestReadTicketOnlyForThisMessageAndOneNamedFile(t *testing.T) {
 		{"#1234 不要再查了", false, false, ""},
 		{"工单 #1234 不要查询。", false, false, ""},
 		{"请勿查询工单 #1234", false, false, ""},
+		{"请先不要看工单 #1234。", false, false, ""},
+		{"#1234 不要再查状态，先排查配置。", false, false, ""},
+		{"不要去看 #1234，先看安装手册。", false, false, ""},
+		{"工单 #1234 的实时状态先不查。", false, false, ""},
+		{"#1234 先不查看当前进度。", false, false, ""},
+		{"#1234 只看离线索引。", false, false, ""},
+		{"只查工单 #1234 的本地索引。", false, false, ""},
+		{"#1234 不要查状态，正文暂时不要查。", false, false, ""},
+		{"#1234 查状态，正文先不要查，帮我读取附件 a.log。", true, false, ""},
+		{"查一下 #1234 的状态，先别看附件 a.log。", true, false, ""},
+		{"不要看源码，查工单 #1234 的状态。", true, false, ""},
+		{"#1234 查看状态，附件暂时不要查。", true, false, ""},
 		{"看看第 1234 端口", false, false, ""},
 	} {
 		t.Run(tc.message, func(t *testing.T) {

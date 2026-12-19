@@ -415,6 +415,9 @@ func TestProbeEchoAddressComparison(t *testing.T) {
 		"应答的目的地址与请求的目标地址一致。",
 		"回包的源地址和目的地址必须与请求相同。",
 		"请求的源、目的地址与响应一致。",
+		"确保请求与响应方向一致。请求从主机到后端，响应从后端到主机。",
+		"回包和请求的方向应该相同。",
+		"保证请求包、应答包的报文方向保持一致。",
 	} {
 		require.Equal(t, "probe_capture", applicationEndpoint.rejection(bad, q), bad)
 		require.Empty(t, applicationEndpoint.rejection(bad, "两台网关 TCP 连接后端失败。"))
@@ -425,6 +428,9 @@ func TestProbeEchoAddressComparison(t *testing.T) {
 		"请求源地址和回包源地址不一致。",
 		"在后端出口和备机入口核对同一条回包的源地址和目的地址是否一致。",
 		"先核对与请求一致的标识符和序号，再看响应地址。",
+		"不要以为请求与响应方向一致。两者应当反向配对。",
+		"在同一处观察请求和响应的方向相反，在两处观察同一响应时方向一致。",
+		"请求与响应方向不一致，请反向核对源、目的地址。",
 	} {
 		require.Empty(t, applicationEndpoint.rejection(ok, q), ok)
 	}
@@ -530,6 +536,26 @@ func TestProbeNeedsASharedWindowForBothGateways(t *testing.T) {
 	require.Contains(t, applicationEndpoint.afterChange(q, one), "同一时段对同一后端 IP 做相同检测")
 	const both = "请两台网关在同一时段测试同一后端，分别回传完整结果。"
 	require.Equal(t, 1, strings.Count(applicationEndpoint.afterChange(q, both), "同一时段"))
+}
+
+func TestProbeImpactRequestKeepsThePathReminderWithoutRepeatingTheQuestion(t *testing.T) {
+	const q = "两台 NSAG 升级至 7.0.29.2 后检测同一后端，主机 ping 不通，备机正常。"
+	for _, ask := range []string{
+		"请说明当前受影响的实际业务范围。",
+		"请告知业务影响范围。",
+		"请反馈目前受影响的业务范围。",
+	} {
+		body := applicationEndpoint.afterChange(q, ask)
+		require.NotContains(t, body, "是否也受影响", ask)
+		require.Contains(t, body, "不同路径")
+	}
+	for _, observation := range []string{
+		"还未说明当前受影响的实际业务范围。",
+		"暂时无法判断业务影响范围。",
+		"请说明两台的配置范围。",
+	} {
+		require.Contains(t, applicationEndpoint.afterChange(q, observation), "是否也受影响", observation)
+	}
 }
 
 func TestEchoAbsenceDoesNotEstablishNontransmission(t *testing.T) {

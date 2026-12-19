@@ -67,20 +67,31 @@ func captureSettings(q retrieval.Query, h *retrieval.Evidence) bool {
 		strings.Contains(h.Excerpt, "抓取时间") && strings.Contains(h.Excerpt, "过滤表达式")
 }
 
-func networkSettings(q retrieval.Query, h *retrieval.Evidence) bool {
-	if !approvedNSAGDocument(q.ProductID, h) || h.ApplicableTo != q.Version {
-		return false
-	}
-	for line := range strings.SplitSeq(h.Excerpt, "\n") {
+var independentNetworkRule = regexp.MustCompile(`^主备(?:机|节点)?的?网卡[/、]IP[/、]路由(?:[/、]诊断)?(?:需|须|需要|必须)(?:各自|分别)?独立配置。?$`)
+
+// A search match can contain overlapping lines. Require the affirmative
+// statement on the verified release row itself, not on a neighboring row.
+func independentNetworkRow(excerpt, version string) bool {
+	found := false
+	for line := range strings.SplitSeq(excerpt, "\n") {
 		// Exclude adjacent patches, source tags and unreleased builds.
 		_, verified, _ := strings.Cut(line, "已核")
 		verified, _, _ = strings.Cut(verified, "/")
-		if strings.Contains(verified, "`"+q.Version+"`") && strings.Contains(line, "主备") &&
-			strings.Contains(line, "网卡") && strings.Contains(line, "路由") && strings.Contains(line, "独立配置") {
-			return true
+		if !strings.Contains(verified, "`"+version+"`") || !strings.Contains(line, "主备") ||
+			!strings.Contains(line, "网卡") && !strings.Contains(line, "路由") {
+			continue
 		}
+		_, rule, ok := strings.Cut(line, "；")
+		if !ok || !independentNetworkRule.MatchString(strings.Trim(rule, " |\t\r")) {
+			return false
+		}
+		found = true
 	}
-	return false
+	return found
+}
+
+func networkSettings(q retrieval.Query, h *retrieval.Evidence) bool {
+	return approvedNSAGDocument(q.ProductID, h) && h.ApplicableTo == q.Version && independentNetworkRow(h.Excerpt, q.Version)
 }
 
 // Spend the usual supplemental lookup before the SDK turn. A search
@@ -357,6 +368,42 @@ func (tools *turnTools) retainOriginal(q retrieval.Query, e *retrieval.Evidence)
 	c := tools.evidence[e.ID]
 	c.original = true
 	tools.evidence[e.ID] = c
+}
+
+// A Git search hit may include the end of the preceding part. A read of
+// the same part excludes that overlap and has a different handle. Resolve
+// only the exact, already opened suffix. Never upgrade the search grant.
+func (tools *turnTools) openedOriginal(id string) (string, string) {
+	hit, ok := tools.evidence[id]
+	if !ok {
+		return "", "unknown_selection"
+	}
+	if hit.original {
+		return id, ""
+	}
+	x := hit.item
+	if hit.passageID == "" || hit.role != "current" || !approvedNSAGDocument(hit.product, &x) ||
+		len(x.MatchedBy) == 0 || x.DocumentID == "" || x.SourceRef == "" || x.SourceRevision == "" || x.MatchStart < 1 {
+		return "", "not_opened"
+	}
+	var found string
+	for candidate, c := range tools.evidence {
+		y := c.item
+		if !c.original || c.passageID != hit.passageID || c.object != hit.object || c.role != hit.role ||
+			!approvedNSAGDocument(c.product, &y) || y.DocumentID != x.DocumentID || y.Title != x.Title ||
+			y.SourceRef != x.SourceRef || y.SourceRevision != x.SourceRevision || y.MatchStart != x.MatchStart ||
+			y.ApplicableTo != x.ApplicableTo || y.Excerpt == "" || !strings.HasSuffix(x.Excerpt, y.Excerpt) {
+			continue
+		}
+		if found != "" {
+			return "", "ambiguous"
+		}
+		found = candidate
+	}
+	if found == "" {
+		return "", "not_opened"
+	}
+	return found, ""
 }
 
 func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, id string, start int) (*mcp.CallToolResult, error) {

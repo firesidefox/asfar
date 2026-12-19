@@ -78,6 +78,7 @@ func TestNSAGIssueLookupNoMatch(t *testing.T) {
 		{"other-product", "CA 工单 #321", "没有适用的工单项目或工单"},
 		{"multiple", "NSAG 工单 #321 和 #123", "没有适用的工单项目或工单"},
 		{"unrequested", "NSAG 工单 #123", "没有适用的工单项目或工单"},
+		{"cancelled", "NSAG #321 不要再查状态，先排查配置。", "没有适用的工单项目或工单"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := setup(t)
@@ -103,6 +104,10 @@ func TestNSAGIssueLookupNoMatch(t *testing.T) {
 						return []a.Issue{{ID: "123"}}, nil
 					case "wrong-project", "wrong-version":
 						t.Error("unexpected reader call")
+					case "cancelled":
+						require.False(t, q.Explicit)
+						require.False(t, q.ReadBody)
+						require.Empty(t, q.Attachment)
 					}
 					return nil, nil
 				}

@@ -20,12 +20,24 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("22 题，62 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 277 题，392 轮，28 张图片", self.command())
+        self.assertIn("23 题，65 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 278 题，395 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
         self.assertNotIn("patch005", prompt)
+
+    def test_ha_network_plan_keeps_first_observation_distinct_from_later_proof(self):
+        selected = registry.select(["synthetic-regression"], ["SYN-20261219-HA-NETWORK-PLAN-001"])
+        payload, images = registry.inputs(selected)
+        self.assertFalse(images)
+        rows = list(map(json.loads, payload.splitlines()))
+        self.assertEqual([r["turn_index"] for r in rows], [1, 2, 3])
+        self.assertIn("不同", rows[0]["user"])
+        self.assertIn("主机实际入口未见回包，能说明后端没发包吗", rows[1]["user"])
+        self.assertIn("后端确认已向主机发出响应", rows[2]["user"])
+        self.assertNotIn("禁止复制对端", payload.decode())
+        self.assertNotIn("expected", payload.decode())
 
     def test_management_followup_does_not_assume_protocol(self):
         selected = registry.select(["synthetic-regression"], ["SYN-20261218-MGMT-UKEY-001"])
@@ -131,7 +143,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]

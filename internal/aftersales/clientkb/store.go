@@ -164,6 +164,15 @@ func (s *Store) Search(ctx context.Context, product, query string, limit int) ([
 		return nil, unavailable
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
+	// In a scoped search, a repeated client label can outrank the actual
+	// fault and direct the reader to the page introducing the client.
+	// Preserve identifiers, comparisons, and client-only queries.
+	if rest, ok := strings.CutPrefix(q, product); product != "" && ok && tokenPattern.FindString(q) == product {
+		rest = strings.TrimSpace(strings.TrimLeft(rest, ":："))
+		if topic := queryTerms(rest); len(topic) > 0 && !slices.ContainsFunc(topic, validProduct) {
+			q = rest
+		}
+	}
 	terms := queryTerms(q)
 	if len(terms) == 0 {
 		return nil, unavailable
