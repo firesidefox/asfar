@@ -14,6 +14,7 @@ import (
 var (
 	portConnected = regexp.MustCompile(`(?i)telnet[^，。；？\n否不没未非]{0,24}(?:能通|仍然通|连通|成功)`)
 	loadReceipt   = regexp.MustCompile(`(?:备节点|备机).{0,8}(?:收到|接到|实收)`)
+	loadSample    = regexp.MustCompile(`(?:选(?:择|取|定)?|发起|进行|执行|记录|记下|找出|定位)(?:一[次条个笔]|同一[次条个笔])?.{0,12}(?:访问|请求|测试|时间|标识)`)
 )
 
 // A read-only comparison needs the observation and its limits. Both must
@@ -130,8 +131,10 @@ func (topic diagnosticTopic) comparison(question, first, limit, draft string, re
 			return ""
 		}
 		acceptance := strings.Contains(question, "验收") || strings.Contains(question, "怎样确认")
+		// Observing counters needs no traffic sample. Acceptance requires
+		// an action to identify one visit, not just a list of fields.
 		if !rejected && hasDiagnosticTerms(draft, "负载状态", "转发地址", "连接数", "包数", "备") &&
-			(!acceptance || hasDiagnosticTerms(draft, "时间", "端口", "响应")) {
+			(!acceptance || hasDiagnosticTerms(draft, "时间", "端口", "响应") && loadSample.MatchString(draft)) {
 			return ""
 		}
 		if !acceptance {

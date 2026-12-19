@@ -105,3 +105,14 @@ func TestDiagnosticReviewRequiresTwoCurrentOriginals(t *testing.T) {
 		})
 	}
 }
+
+func TestDiagnosticReviewLoadAcceptanceNeedsOneTraceableRequest(t *testing.T) {
+	const question = "自负载还没有流量数据。看转发地址和包数怎样确认备节点收到请求？"
+	const first = "集群自负载状态页历史读图参考。开关启用或计数变化不单独证明备节点在真实业务接口收到同一请求、完成响应或业务恢复。零计数也不单独定位故障。"
+	const limit = "首轮只完成主从同一时间窗抓包。先锁定业务 VIP、业务 PORT、主机真实业务网卡和从机真实业务网卡。"
+	const repeated = "在负载状态看转发地址、连接数和包数。按访问时间、VIP 和端口核对备节点的入向流量。还要看响应。"
+	topic := diagnosticLookup(question)
+	require.Contains(t, topic.comparison(question, first, limit, repeated, false), "选一次业务访问")
+	require.Empty(t, topic.comparison(question, first, limit, repeated+"选一条实际请求，记录发起时间和客户端来源，核对同次访问。", false))
+	require.Empty(t, topic.comparison(question+"已查到备节点收到请求但不返回。", first, limit, repeated, false))
+}
