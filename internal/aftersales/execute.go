@@ -160,6 +160,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		// Only the immediately preceding accepted guidance can take feedback.
 		if prior.Question != nil || prior.AcceptedSeq == t.Seq-1 {
 			p.Previous = p.match(m, prior)
+			if s.cfg.ComposeGuidance && p.Previous == nil && prior.AcceptedSeq == t.Seq-1 && p.bindInstalledAccessVersion(m, prior) {
+				p.Previous = &previousCase{Original: prior.Original, Question: prior.Question, Facts: prior.Facts}
+			}
 			// An intervening failed turn leaves the old clarification stored.
 			// A bare node cannot identify which question it answers.
 			if !m.Quoted && prior.AcceptedSeq != t.Seq-1 && p.standbyField(m.Text) != "" {
@@ -440,6 +443,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			return output{}, ErrUnverified
 		}
 		res, request.Repair = fixed, true
+	}
+	if request.ComposeGuidance && !request.Handbook && !request.Repair && len(res.AnswerItems) == 1 &&
+		len(res.Escalations)+len(res.Images)+len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
+		if answer, ok := tools.accessBeforeVersion(p, res.AnswerItems[0]); ok {
+			res.AnswerItems[0], res.ThreadID = answer, ""
+		}
 	}
 	used := make(map[string]bool)
 	reported := make(map[string]bool)

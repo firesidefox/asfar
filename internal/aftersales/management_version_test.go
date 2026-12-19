@@ -16,7 +16,7 @@ import (
 func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 	const first = "外地实施人员临时维护 NSAG 本机管理台，用 UKey 登录，还没发布资源。我去现场先选哪种接入方式，开通后怎样确认能用？内网人员访问另一台管理台也照这个方案吗？"
 	const version = "这台 NSAG 当前安装的完整版本号是 7.0.29.2。"
-	const route = "远程运维优先受控管理通道，见[管理页面作为 L3VPN 资源](vpn.md#管理页面作为-l3vpn-资源)。"
+	const route = "远程运维优先受控管理通道，限定来源的内网国密访问再评估反代，见[管理页面作为 L3VPN 资源](vpn.md#管理页面作为-l3vpn-资源)。"
 	const tunnel = "登录 OneConnect、建立 L3VPN 后使用原管理地址，按最小范围授权。"
 	const verify = "同机回访需核对策略、路由、回包、管理监听和来源访问限制。记录本次资源和授权原值。用授权测试账号连接 VPN，打开实际管理地址并验证管理员登录。验证未通过且既有业务未受影响时，按原值恢复本次新增资源或授权。"
 	c := setup(t)
@@ -33,6 +33,7 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 	var err error
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []retrieval.Binding{{KBID: "docs", Scope: all, Items: items}}}})
 	require.NoError(t, err)
+	var mode string
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		require.False(t, in.Repair)
 		var p struct {
@@ -50,6 +51,13 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 			require.NotContains(t, data, "接入手册")
 			require.Empty(t, got.Steps)
 			require.NotEmpty(t, got.Evidence)
+			if mode != "guidance" {
+				if mode == "opened" {
+					raw := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": got.Evidence[0].DocumentID, "start": got.Evidence[0].MatchStart})
+					require.Contains(t, raw, "远程运维优先受控管理通道")
+				}
+				return ask("version", "请补充这台 NSAG 当前安装的完整版本号，用于确认远程维护菜单的准确路径。"), nil
+			}
 			r := guide(got.Evidence[0].ID)
 			r.AnswerItems[0].Text = "**远程运维优先受控管理通道。**\n\n版本未确认，请勿照搬配置。UKey 在打开页面前就要选证书，还是进入登录页后才使用？"
 			return r, nil
@@ -71,16 +79,25 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 		return r, nil
 	})
 	s := open(t, c)
-	for i, text := range []string{first, version} {
-		receive(t, s, message(fmt.Sprint(i), "user", text, 1001+int64(i)))
-		process(t, s)
-		d := deliver(t, s, "sent")
-		if i == 0 {
-			require.Contains(t, d.Text, "请补充这台 NSAG 当前安装的完整版本号。")
-		} else {
-			require.Contains(t, d.Text, "按原值恢复本次新增资源或授权")
-			require.Contains(t, d.Text, "接入手册")
-			require.NotContains(t, d.Text, "请补充")
+	for _, mode = range []string{"guidance", "opened", "clarify"} {
+		for i, text := range []string{first, version} {
+			receive(t, s, message(mode+fmt.Sprint(i), mode, text, 1001+int64(i)))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			if i == 0 {
+				require.Contains(t, d.Text, "请补充这台 NSAG 当前安装的完整版本号。")
+				require.NotContains(t, d.Text, "远程维护菜单")
+				if mode == "opened" {
+					for _, term := range []string{"受控管理通道", "L3VPN", "管理员登录", "内网", "独立管理通道", "运维"} {
+						require.Contains(t, d.Text, term)
+					}
+					require.NotContains(t, d.Text, "原管理地址")
+				}
+			} else {
+				require.Contains(t, d.Text, "按原值恢复本次新增资源或授权")
+				require.Contains(t, d.Text, "接入手册")
+				require.NotContains(t, d.Text, "请补充")
+			}
 		}
 	}
 }

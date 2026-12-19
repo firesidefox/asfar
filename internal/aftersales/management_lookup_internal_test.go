@@ -13,6 +13,48 @@ import (
 
 const accessRemote = "NSAG 管理页面反代。外地实施临时维护本机管理台，用 UKey 登录。"
 
+func TestManagementInstallationReplyRequiresCurrentDeliveredField(t *testing.T) {
+	for _, name := range []string{"asked", "purpose", "options", "other-slot", "stale", "unverified-quote", "different-device", "previous", "conflict", "another", "image"} {
+		t.Run(name, func(t *testing.T) {
+			old := catalog.Observation{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current", Source: "first", At: 10}
+			prev := conversation{Original: accessRemote, Site: catalog.Observations{old}, AskedAt: 12, Question: &codex.AnswerItem{Kind: "clarify", Field: "version", Question: accessVersionAsk}}
+			m := ingress.Message{Text: "这台 NSAG 当前安装的完整版本号是 7.0.29.2。", CreatedAt: 13}
+			o := old
+			o.At, o.Source = 13, "reply"
+			switch name {
+			case "purpose":
+				prev.Question.Field = "purpose"
+			case "options":
+				prev.Question.Options = []codex.Option{{Label: "另一个版本"}}
+			case "other-slot":
+				prev.PendingVersion = &catalog.Selection{ProductID: "nsag", Role: "target"}
+			case "stale":
+				m.CreatedAt = 700000
+				o.At = m.CreatedAt
+			case "unverified-quote":
+				m.Quoted = true
+			case "different-device":
+				o.ObjectRef = "nsag-2"
+			case "previous":
+				o.Role = "previous"
+			case "conflict":
+				o.VersionStatus = "conflict"
+			case "another":
+				m.Text = "另一台 NSAG 当前安装的完整版本号是 7.0.29.2。"
+			case "image":
+				m.Images = []ingress.Image{{Number: 1}}
+			}
+			p := modelInput{MessageRef: "reply", Products: []retrieval.ProductInfo{{ID: "nsag"}}, Site: catalog.Observations{o}}
+			require.Equal(t, name == "asked", p.bindInstalledAccessVersion(m, prev))
+			if name == "asked" {
+				require.Equal(t, "7.0.29.2", p.Site[0].Version)
+			} else {
+				require.Equal(t, o, p.Site[0])
+			}
+		})
+	}
+}
+
 func TestManagementProcedureFollowsScopedAnchorOnly(t *testing.T) {
 	const version = "7.0.29.2"
 	const index = "管理端页面 | [管理入口](vpn.md#管理页面作为-l3vpn-资源) | 区分远程运维与受控内网国密访问"

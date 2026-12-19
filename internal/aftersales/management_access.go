@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
 
 const managementPage = `管理(?:台|端(?:页面)?|页面?|后台|面|入口|控制台)`
@@ -149,6 +151,59 @@ func needsAccessVersion(site catalog.Observations) bool {
 	o := site[0]
 	return o.ProductID == "nsag" && o.ObjectRef == "nsag-1" && o.Source != "" && catalog.Role(o.Role) == "current" &&
 		o.Version == "" && o.VersionStatus != "conflict"
+}
+
+// A user can echo the exact field name in either a standalone clarification
+// or a question delivered alongside guidance. Both need the same binding.
+func (p *modelInput) bindInstalledAccessVersion(m ingress.Message, prev conversation) bool {
+	parts := installedAccessRelease.FindStringSubmatch(strings.TrimSpace(m.Text))
+	if parts == nil || !prev.recentReply(m) || len(m.Images)+len(m.QuotedImages) != 0 || len(prev.Facts) >= 8 ||
+		!managementAccess.MatchString(prev.Original) || !needsAccessVersion(prev.Site) || prev.PendingVersion != nil ||
+		len(p.Site) != 1 || p.exactProduct(parts[1]) != "nsag" || catalog.NSAGIndexRef(parts[2]) == "" {
+		return false
+	}
+	if q := prev.Question; q != nil {
+		if len(q.Options) != 0 || (q.Field != "version" && q.Field != "product_version") {
+			return false
+		}
+	} else if !prev.accessVersionReply(m.Text) {
+		return false
+	}
+	o := &p.Site[0]
+	if o.ProductID != "nsag" || o.Source != p.MessageRef || o.At != m.CreatedAt || o.ObjectRef != prev.Site[0].ObjectRef ||
+		catalog.Role(o.Role) != "current" || o.VersionStatus == "conflict" || o.Version != "" && o.Version != parts[2] {
+		return false
+	}
+	o.Version = parts[2]
+	return true
+}
+
+// A version clarification alone can discard an already opened, general
+// access recommendation. Keep only the verified direction and the question.
+// The normal guidance checks still run before the answer can be delivered.
+func (tools *turnTools) accessBeforeVersion(p modelInput, item codex.AnswerItem) (codex.AnswerItem, bool) {
+	if item.Kind != "clarify" || len(item.Options) != 0 || item.Field != "version" && item.Field != "product_version" ||
+		!needsAccessVersion(tools.site) || tools.probe != unspecified || !managementAccess.MatchString(tools.question) ||
+		!remoteMaintenance.MatchString(tools.question) || !accessAcceptance.MatchString(tools.question) || tools.skipRecovery(p) {
+		return item, false
+	}
+	for _, id := range tools.rankRecoveryCitations(true) {
+		c := tools.evidence[id]
+		s := inlineText(c.item.Excerpt)
+		if c.item.ApplicableTo != "all" || !strings.Contains(s, "远程运维优先受控管理通道") ||
+			!strings.Contains(s, "管理页面作为 L3VPN 资源") || !strings.Contains(s, "限定来源的内网国密访问再评估反代") {
+			continue
+		}
+		text := "**远程运维优先评估 L3VPN 等受控管理通道。**\n\n限定访问目标和维护时段，保留独立管理通道。接通后再验证管理员登录，做一次只读查询。维护结束后收回临时权限。"
+		if strings.Contains(tools.question, "内网") {
+			text += "\n\n内网访问先核对原地址的连通性、允许来源和认证要求，再判断是否需要反代。"
+		}
+		if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(tools.question, "")), "ukey") && !reportedKeyStage(tools.question+"\n"+strings.Join(tools.answers, "\n")) {
+			text += "\n\n请观察 UKey 是在登录页出现前要求选择证书，还是进入登录页后才使用？"
+		}
+		return codex.AnswerItem{Kind: "guidance", Text: text + "\n\n" + accessVersionAsk, EvidenceIDs: []string{id}}, true
+	}
+	return codex.AnswerItem{Kind: "clarify", Field: "version", Question: accessVersionAsk}, true
 }
 
 // Only a request in the delivered body can invite a bare version. A
