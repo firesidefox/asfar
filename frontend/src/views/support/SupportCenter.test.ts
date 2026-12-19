@@ -43,6 +43,28 @@ function schedule(t: TestContext, draft: Roster, testFixture = fixture(t), peopl
   }).vm
 }
 
+test('tickets open first, delivery records belong to tickets, and settings share the roster draft', async t => {
+  const { vm } = setup(t)
+  await flush()
+  assert.deepEqual(Array.from(vm.sections.map((section: { key: string }) => section.key)), ['tickets', 'schedule', 'settings'])
+  assert.equal(vm.tab, 'tickets')
+  vm.tab = 'deliveries'
+  assert.equal(vm.activeSection, 'tickets')
+  vm.openSection('schedule')
+  assert.equal(vm.tab, 'schedule')
+  vm.data.shifts.push({ product_id: 'nsag', date: '2026-12-19', staff_id: 'a' })
+  vm.openSection('settings')
+  assert.equal(vm.tab, 'groups')
+  for (const section of vm.settingsSections) {
+    vm.tab = section.key
+    assert.equal(vm.activeSection, 'settings')
+  }
+  vm.openSection('tickets')
+  assert.equal(vm.tab, 'tickets')
+  assert.equal(vm.dirty, true)
+  assert.equal(vm.data.shifts.at(-1).date, '2026-12-19')
+})
+
 test('editing one shift preserves all other product-days and the original channel revision', async t => {
   const get = async () => roster()
   const save = t.mock.fn(async (draft: Roster) => ({ ...draft, revision: 8 }))

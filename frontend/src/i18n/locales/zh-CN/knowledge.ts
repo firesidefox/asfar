@@ -1,5 +1,9 @@
 export default {
   support: {
+    tickets: '售后工单',
+    settings: '服务设置',
+    publication: '机器人与知识来源',
+    backToTickets: '返回工单列表',
     directImages: '直接发送图片给模型',
     directImagesHint: '开启后，经安全检查的图片会发送给模型，需使用支持视觉的模型。关闭后，只发送本机 OCR 识别的文字。若无法识别，机器人会请提问人补充文字。',
     agentModel: '售后模型',

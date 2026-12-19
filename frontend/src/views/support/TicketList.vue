@@ -28,6 +28,7 @@
           </div>
         </template>
       </t-popup>
+      <slot name="actions" />
     </div>
   </div>
   <div class="ticket-filters">
@@ -202,14 +203,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getTicket, getTicketImage, listTickets, setTicketResolution, type Roster, type SupportTicket, type TicketDetail, type TicketFilters, type TicketOptions, type TicketSearchHit } from '@/api/support'
 import EmptyState from '@/components/EmptyState.vue'
 import TicketHighlight from './TicketHighlight.vue'
 import { ticketHighlight } from './ticketHighlight'
 
-const props = defineProps<{ roster: Roster }>()
+const props = defineProps<{ roster: Roster; active?: boolean }>()
 const { locale, t, te } = useI18n()
 const labels = computed(() => locale.value.startsWith('zh') ? {
   title: '售后工单', records: '条', empty: '暂无售后工单', question: '问题', sender: '提问人', department: '所属部门', group: '来源群', updated: '最近更新', created: '发起时间',
@@ -451,6 +452,8 @@ async function showImage(turn: string, number: number) {
   }
 }
 onBeforeUnmount(() => { ++listRequest; close() })
+// Refresh delivery-dependent statuses after returning from the log, retaining the current query and page.
+watch(() => props.active, active => { if (active) void load(page.value) })
 load(1)
 </script>
 
@@ -460,7 +463,7 @@ load(1)
 .ticket-list-title { display: flex; align-items: center; gap: 9px; flex-shrink: 0; }
 .ticket-list-title h3 { font-size: 17px; font-weight: 600; margin: 0; line-height: 24px; }
 .ticket-count { background: var(--td-bg-color-secondarycontainer); color: var(--td-text-color-secondary); padding: 2px 7px; border-radius: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.ticket-search { display: flex; flex: 0 1 640px; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
+.ticket-search { display: flex; flex: 0 1 760px; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
 .ticket-search :deep(.t-input__wrap) { flex: 1; min-width: 180px; }
 .ticket-filters { display: flex; align-items: flex-start; gap: 10px; padding: 10px; margin-bottom: 14px; background: color-mix(in srgb, var(--td-bg-color-secondarycontainer) 50%, var(--td-bg-color-container)); border: 1px solid var(--td-component-stroke); border-radius: var(--app-radius-md); container-type: inline-size; container-name: ticket-filters; }
 .filter-heading { display: inline-flex; align-items: center; gap: 5px; height: 32px; font-size: 12px; font-weight: 500; color: var(--td-text-color-secondary); white-space: nowrap; }

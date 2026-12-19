@@ -1,5 +1,9 @@
 export default {
   support: {
+    tickets: '지원 티켓',
+    settings: '서비스 설정',
+    publication: '봇 및 지식 출처',
+    backToTickets: '티켓 목록으로 돌아가기',
     directImages: '모델에 이미지 직접 보내기',
     directImagesHint: '켜면 안전 검사를 통과한 이미지를 모델에 전송합니다. 이미지 입력을 지원하는 모델이 필요합니다. 끄면 로컬 OCR로 인식한 텍스트만 전송합니다. 인식에 실패하면 봇이 질문자에게 텍스트를 요청합니다.',
     agentModel: '지원 모델',

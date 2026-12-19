@@ -1,5 +1,9 @@
 export default {
   support: {
+    tickets: 'サポートチケット',
+    settings: 'サービス設定',
+    publication: 'ボットとナレッジソース',
+    backToTickets: 'チケット一覧に戻る',
     directImages: '画像をモデルに直接送信する',
     directImagesHint: 'オンにすると、安全性の確認を通過した画像をモデルに送信します。画像入力に対応したモデルが必要です。オフにすると、ローカル OCR で読み取ったテキストのみを送信します。読み取れない場合、ボットが質問者にテキストの入力を求めます。',
     agentModel: 'サポートモデル',
