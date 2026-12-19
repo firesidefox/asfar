@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -84,6 +86,84 @@ func sparseCosine(q counts, d termVector) float64 {
 	return float64(qd) / math.Sqrt(float64(qq)*float64(d.normSquared))
 }
 
+// Keep the sparse vector unchanged. Its tokens never contain punctuation.
+// Exact identifiers are additional keys for the local Git keyword route.
+func gitTerms(text string) termVector {
+	v := newTermVector(text)
+	for _, id := range compoundIdentifier.FindAllString(strings.ToLower(text), -1) {
+		v.terms[id]++
+	}
+	return v
+}
+
+var compoundIdentifier = regexp.MustCompile(`[a-z0-9]+(?:[._-]+[a-z0-9]+)+`)
+var quotedLabel = regexp.MustCompile(`[“「"]([\p{Han}]{2,16})[”」"]`)
+var commandObject = regexp.MustCompile(`(?i)\b(?:docker|podman|kubectl)\s+exec\s+([a-z0-9][a-z0-9_.-]*)`)
+var portNumber = regexp.MustCompile(`^[1-9][0-9]{2,4}$`)
+
+type gitQuery struct {
+	all, identifiers counts
+}
+
+// A release is a single term. Separate mentions of its digits say nothing
+// about that release. Keep literal codes, repeated names and command targets
+// distinct from the surrounding description of the failure.
+func technicalQuery(text string) gitQuery {
+	q := gitQuery{counts{}, counts{}}
+	compound := false
+	commands := commandObject.FindAllStringSubmatch(text, -1)
+	withPort := len(commands) > 0 || strings.Contains(text, "端口")
+	passageTerms(text, false, func(word string) {
+		q.all[word]++
+		if word[0] >= utf8.RuneSelf {
+			return
+		}
+		compound = compound || strings.ContainsAny(word, "._-")
+		// An HTTP response status or an arbitrary number is not a port.
+		if len(word) >= 3 && !strings.Contains(word, ".") &&
+			(q.all[word] > 1 || strings.Contains(word, "_") || withPort && portNumber.MatchString(word)) {
+			q.identifiers[word] = 1
+		}
+	})
+	for _, m := range commands {
+		q.identifiers[strings.ToLower(m[1])] = 1
+	}
+	for _, m := range quotedLabel.FindAllStringSubmatch(text, -1) {
+		passageTerms(m[1], false, func(word string) { q.identifiers[word] = 1 })
+	}
+	// Preserve ordinary descriptive queries. Splitting out a version alone
+	// cannot tell us which part of an installation guide is relevant.
+	if len(q.identifiers) == 0 && !(compound && len(q.all) == 1) {
+		return gitQuery{}
+	}
+	return q
+}
+
+func (q gitQuery) score(doc counts) float64 {
+	base := coverage(q.all, doc)
+	if len(q.identifiers) == 0 {
+		return base
+	}
+	focus := coverage(q.identifiers, doc)
+	if focus == 0 {
+		// A generic description without any of the technical objects
+		// is less specific, even when the surrounding wording matches.
+		return .25 * base
+	}
+	if base <= 1/float64(len(q.all)) {
+		// Do not promote a single coincidental match to answer evidence.
+		return base
+	}
+	// Give the identifier match a quarter of the score. A component
+	// and its port can identify a terse table row. A lone repeated
+	// name needs more context, so limit its lift to half the base.
+	score := .75*base + .25*focus
+	if len(q.identifiers) == 1 {
+		return math.Min(1.5*base, score)
+	}
+	return score
+}
+
 func cosine(q, d []float32) (float64, error) {
 	if len(q) != len(d) {
 		return 0, errors.New("invalid query embedding dimensions")
@@ -116,6 +196,10 @@ func (e *Engine) recall(ctx context.Context, route string, rows []row, text stri
 		}
 	}
 	query := terms(text)
+	var git gitQuery
+	if route == "keyword" && e.ranker == nil {
+		git = technicalQuery(text)
+	}
 	var results []hit
 	var partial error
 	for _, r := range rows {
@@ -138,6 +222,8 @@ func (e *Engine) recall(ctx context.Context, route string, rows []row, text stri
 			}
 			if vector {
 				score = sparseCosine(query, v)
+			} else if ok && git.all != nil && r.binding.Purpose == "answer" {
+				score = git.score(v.terms)
 			} else {
 				score = coverage(query, v.terms)
 			}

@@ -139,7 +139,7 @@ func New(products []Product, opts ...Option) (*Engine, error) {
 				// Both local recall routes share this immutable snapshot. Chunk
 				// IDs alone are not unique across bindings or publications.
 				if item.GitPath != "" && published(item) {
-					e.lexical[item] = newTermVector(indexText(item))
+					e.lexical[item] = gitTerms(indexText(item))
 				}
 			}
 		}

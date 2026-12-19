@@ -69,6 +69,98 @@ func TestIssueLinkFollowupIsAnIndexHintOnly(t *testing.T) {
 	}
 }
 
+func TestIssueProductListPreservesOnlyAnUnexpiredIndexHint(t *testing.T) {
+	for _, tc := range []struct {
+		name, followup, receipt string
+		late, linked            bool
+	}{
+		{"selected", "NSAG，客户端登录失败，请读正文和附件 a.log。", "sent", false, true},
+		{"expired", "NSAG", "sent", true, false},
+		{"cancelled", "NSAG，不用查了。", "sent", false, false},
+		{"unconfirmed", "NSAG", "unknown", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := setup(t)
+			now := int64(1000)
+			c.Clock = func() time.Time { return time.UnixMilli(now) }
+			c.Products, c.ComposeGuidance = pair(t), true
+			c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}}}
+			c.Products = append(c.Products, catalog.Product{ID: "retired", Code: "RETIRED", Name: "停用产品"})
+			reads := 0
+			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+				reads++
+				require.Equal(t, "321", q.ID)
+				require.False(t, q.Explicit || q.ReadBody)
+				require.Empty(t, q.Attachment)
+				return []a.Issue{{ID: "321", Summary: "索引快照", StatusState: "index_only"}}, nil
+			}
+			available := false
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				if !available {
+					return codex.Result{}, codex.ErrProviderUsageLimit
+				}
+				require.Equal(t, tc.linked, strings.Contains(in.Prompt, "工单 #321"))
+				require.NotContains(t, in.Prompt, `"original":"产品列表"`)
+				if tc.linked {
+					raw := toolResult(t, in, "get_issue", map[string]any{"product_id": "nsag", "issue_id": "nsag-redmine/321"})
+					require.NotContains(t, raw, "evidence_id")
+				}
+				return ask("time", "故障时间？"), nil
+			})
+			s := open(t, c)
+			exchange := func(id, text, receipt string) string {
+				receive(t, s, message(id, "one", text, now-1))
+				process(t, s)
+				return deliver(t, s, receipt).Text
+			}
+			require.Contains(t, exchange("first", "https://dev.koal.com/issues/321", "sent"), "产品列表")
+			for i, receipt := range []string{"sent", tc.receipt} {
+				now += (4 * time.Minute).Milliseconds()
+				list := exchange(strconv.Itoa(i+1), "产品列表", receipt)
+				require.Contains(t, list, "NSAG · 网关\nCA · 证书服务")
+				require.NotContains(t, list, "停用产品")
+				require.NotContains(t, list, "RETIRED")
+				require.NotContains(t, list, "321")
+				require.Zero(t, reads)
+			}
+			available = true
+			now += (2 * time.Minute).Milliseconds() + 1
+			if tc.late {
+				now++
+			}
+			require.Contains(t, exchange("next", tc.followup, "sent"), "故障时间")
+			require.Equal(t, tc.linked, reads == 1)
+		})
+	}
+}
+
+func TestIssueProductListIsScopedToThePendingUser(t *testing.T) {
+	c := setup(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	c.Products, c.ComposeGuidance = pair(t), true
+	for i := range c.Products {
+		c.Products[i].Enabled = false
+	}
+	c.ReadIssues = func(context.Context, a.IssueQuery) ([]a.Issue, error) {
+		t.Fatal("unexpected issue lookup")
+		return nil, nil
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.NotContains(t, in.Prompt, "#321")
+		return ask("purpose", "请补充问题。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("first", "one", "#321", 900))
+	process(t, s)
+	require.Contains(t, deliver(t, s, "sent").Text, "产品列表")
+	receive(t, s, message("other", "two", "产品列表", 1100))
+	process(t, s)
+	require.Equal(t, "请补充问题。", deliver(t, s, "sent").Text)
+	receive(t, s, message("list", "one", "产品列表", 1200))
+	process(t, s)
+	require.Contains(t, deliver(t, s, "sent").Text, "没有已启用")
+}
+
 func TestIssueLinkDoesNotLoosenURLRedaction(t *testing.T) {
 	const link = "https://dev.koal.com/issues/321"
 	for _, enabled := range []bool{false, true} {

@@ -39,6 +39,8 @@ type conversation struct {
 	LastComposed bool
 	MenuProduct  string `json:",omitempty"`
 	AcceptedSeq  int64
+	// Showing the directory must not renew a pending ticket's reply window.
+	IssueAskedAt int64 `json:",omitempty"`
 }
 
 // Rebuild only the read-only check for a known probe. No model text or

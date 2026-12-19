@@ -164,10 +164,21 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			return output{Body: "当前会话未找到可关联的转研事项。", Snapshot: s.cfg.Snapshot}, nil
 		}
 	}
-	if s.canClarifyIssue(m) && bareIssue.MatchString(m.Text) {
-		next.Question = &codex.AnswerItem{Kind: "clarify", Field: "product", Question: "请补充这张工单对应的产品名称和问题简述。"}
-		next.AcceptedSeq = t.Seq
-		return output{Body: next.Question.Question, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+	if s.canClarifyIssue(m) {
+		if bareIssue.MatchString(m.Text) {
+			next.Question = &codex.AnswerItem{Kind: "clarify", Field: "product", Question: "请补充这张工单对应的产品名称和问题简述。可回复“产品列表”查看已接入的产品。"}
+			next.AcceptedSeq = t.Seq
+			return output{Body: next.Question.Question, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+		}
+		if strings.TrimSpace(m.Text) == "产品列表" && prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot &&
+			prior.AcceptedSeq == t.Seq-1 && prior.pendingIssue(m) {
+			next.CaseID, next.Original, next.Question = prior.CaseID, prior.Original, prior.Question
+			next.AcceptedSeq, next.IssueAskedAt = t.Seq, prior.IssueAskedAt
+			if next.IssueAskedAt == 0 {
+				next.IssueAskedAt = prior.AskedAt
+			}
+			return output{Body: s.issueProductList(), Next: &next, Snapshot: s.cfg.Snapshot}, nil
+		}
 	}
 	if s.cfg.Knowledge != nil || len(s.cfg.Products) > 0 {
 		p.Products = s.products()

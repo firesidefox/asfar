@@ -2,6 +2,7 @@ package retrieval
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -69,4 +70,62 @@ func TestStableTieByChunkID(t *testing.T) {
 		require.Len(t, hits, 3)
 		require.Equal(t, "a", hits[0].source.ID)
 	}
+}
+
+func TestGitTechnicalQueryFindsComponentAndPortBeforeOrdinaryVersionDigits(t *testing.T) {
+	all := Scope{All: true}
+	doc := func(id, body string) Item {
+		return Item{ID: id, DocumentID: id, Title: id, GitPath: id + ".md", GitPart: 1, Content: body, Original: body, Approved: true, Revision: "abc", Scope: all}
+	}
+	items := []Item{doc("gateway", "EdgeProxy 容器在管理面使用本机端口 54123。"),
+		doc("route", "本机端口 54123 是 EdgeProxy 的管理端口。"),
+		doc("unrelated", "业务迁移 54123"),
+		doc("partial", "现场报告的 AUTH 和 TIMEOUT 词条，与 ERR 组合。"),
+		doc("identifier", "凭据验证异常 ERR_AUTH_TIMEOUT。"),
+		doc("release", "标准版 9.0.31.28 说明。")}
+	for n := 0; n < 30; n++ {
+		items = append(items, doc("other-"+strconv.Itoa(n), "9 台网关 0 31 28 执行 docker exec 备用容器管理面异常，提示没有容器，检查安装。"))
+	}
+	e, err := New([]Product{{ID: "p", Name: "P", Enabled: true, Bindings: []Binding{{KBID: "kb", Scope: all, Items: items}}}})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		query string
+		ids   []string
+	}{
+		{"9.0.31.28 网关执行 docker exec EdgeProxy 查 54123 端口管理面，提示没有 EdgeProxy 容器，检查安装异常？", []string{"gateway", "route"}},
+		{"9.0.31.28", []string{"release"}},
+		{"ERR_AUTH_TIMEOUT", []string{"identifier"}},
+	} {
+		q := Query{ProductID: "p", Version: "9.0.31.28", Purpose: "answer", Query: tc.query}
+		r, err := e.Search(t.Context(), q)
+		require.NoError(t, err)
+		var got []string
+		for _, ev := range r.Evidence {
+			got = append(got, ev.DocumentID)
+		}
+		require.ElementsMatch(t, tc.ids, got, tc.query)
+	}
+}
+
+func TestGitIdentifiersNeedContextAndApprovedText(t *testing.T) {
+	const command = "9.0.31.28 执行 docker exec gateway 查 54123 端口，提示网关管理面容器异常。"
+	q := technicalQuery(command)
+	require.Equal(t, counts{"gateway": 1, "54123": 1}, q.identifiers)
+	require.Contains(t, q.all, "9.0.31.28")
+	require.NotContains(t, q.all, "31")
+	require.Less(t, q.score(gitTerms("库存总数 54123").terms), .15)
+	require.Nil(t, technicalQuery("反向代理返回 HTTP 200 怎么确认 Host 发布生效？").all)
+	require.Nil(t, technicalQuery("9.0.31.28 第一次做双机热备").all)
+	// Aliases can bring an item into recall but must not replace the
+	// approved excerpt at the point where evidence is issued.
+	all := Scope{All: true}
+	item := Item{ID: "alias", DocumentID: "doc", GitPath: "overview.md", GitPart: 1, Approved: true, Revision: "one",
+		Title: "变更说明", Content: "用户反馈", Original: "用户反馈", Aliases: []string{command}, Scope: all}
+	e, err := New([]Product{{ID: "p", Name: "P", Enabled: true, Bindings: []Binding{{KBID: "kb", Scope: all, Items: []Item{item}}}}})
+	require.NoError(t, err)
+	res, err := e.Search(t.Context(), Query{ProductID: "p", Query: command})
+	require.NoError(t, err)
+	require.Equal(t, "hit", res.Routes["keyword"])
+	require.Empty(t, res.Evidence)
+	require.Empty(t, res.Leads)
 }

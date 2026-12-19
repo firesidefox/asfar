@@ -206,8 +206,15 @@ func (e *Engine) rerank(ctx context.Context, q Query, hits []hit, res *Result) {
 	if e.ranker == nil {
 		res.Rerank = "offline"
 		query := terms(q.Query)
+		git := technicalQuery(q.Query)
 		for i, d := range docs {
-			scores[i] = coverage(query, terms(d))
+			h := hits[i]
+			if git.all != nil && q.Purpose == "answer" && h.source.GitPath != "" && h.source.Kind == "document" && h.wiki == nil {
+				// Recall can also match aliases. Only use returned text here.
+				scores[i] = git.score(gitTerms(d).terms)
+			} else {
+				scores[i] = coverage(query, terms(d))
+			}
 		}
 	} else {
 		c, cancel := context.WithTimeout(ctx, e.timeout)

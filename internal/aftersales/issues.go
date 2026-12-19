@@ -81,10 +81,38 @@ func (s *Service) canClarifyIssue(m ingress.Message) bool {
 		!m.Quoted && len(m.Images)+len(m.QuotedImages) == 0
 }
 
+func (prev conversation) pendingIssue(m ingress.Message) bool {
+	if prev.Question == nil || (prev.Question.Field != "product" && prev.Question.Field != "product_id") ||
+		!bareIssue.MatchString(prev.Original) || len(prev.Site)+len(prev.Facts)+len(prev.Question.Options) != 0 || !prev.recentReply(m) {
+		return false
+	}
+	if prev.IssueAskedAt != 0 {
+		prev.AskedAt = prev.IssueAskedAt
+		return prev.recentReply(m)
+	}
+	return true
+}
+
+func (s *Service) issueProductList() string {
+	var rows []string
+	for _, product := range s.products() {
+		code := strings.ToUpper(product.ID)
+		name := strings.Join(strings.Fields(product.Name), " ")
+		if name != "" && !strings.EqualFold(name, code) {
+			code += " · " + name
+		}
+		rows = append(rows, code)
+	}
+	if len(rows) == 0 {
+		return "当前没有已启用的售后产品，请联系管理员核对产品配置。"
+	}
+	return "已启用的售后产品\n\n" + strings.Join(rows, "\n") + "\n\n请回复这张工单对应的产品编码和问题简述。"
+}
+
 // Carry only the index reference. The reader still checks the current
 // message independently before accessing a status, body or attachment.
 func (p *modelInput) continuesIssue(m ingress.Message, prev conversation) bool {
-	if !prev.recentReply(m) || !bareIssue.MatchString(prev.Original) || len(prev.Facts)+len(prev.Question.Options) != 0 ||
+	if !prev.pendingIssue(m) ||
 		newTopic.MatchString(m.Text) || ticketMention.MatchString(m.Text) || issueChange.MatchString(m.Text) ||
 		doNotQuery.MatchString(m.Text) || strings.Contains(m.Text, types.RedactedMemoryPlaceholder) || requestsHandoff(m) || len(p.Site) > 1 {
 		return false
