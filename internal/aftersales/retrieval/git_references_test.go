@@ -42,6 +42,64 @@ func TestGitReferencePageFollowsPublishedSkillLinksOnly(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestGitReferenceSkillOpensModuleRegistryOnVisiblePageOnly(t *testing.T) {
+	const skill = ".agents/skills/nsag-diagnostic-next-action/SKILL.md"
+	const registry = "00_产品事实/产品模块/_MODULE_REGISTRY.toml"
+	const link = "[模块事实](../../../" + registry + ")"
+	for _, tc := range []struct {
+		body string
+		want []string
+	}{
+		{"可用登记表", []string{registry}},
+		{"", nil},
+		{strings.Repeat("甲", 12000), nil},
+	} {
+		lib, err := r.NewLibrary(map[string]string{
+			skill:    "~~~\n" + link + "\n~~~\n" + link + " " + link,
+			registry: tc.body,
+		})
+		require.NoError(t, err)
+		first, err := lib.ReadReference(skill, 1, 3)
+		require.NoError(t, err)
+		require.Empty(t, first.Related)
+		second, err := lib.ReadReference(skill, first.NextStart, 1)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, second.Related)
+		require.Empty(t, second.Documents)
+	}
+}
+
+func TestGitReferenceRegistryResolvesOnlyVisiblePublishedFactFiles(t *testing.T) {
+	const base = "00_产品事实/产品模块/"
+	const registry = base + "_MODULE_REGISTRY.toml"
+	const spa = base + "SPA/_FACTS.toml"
+	const pps = base + "PPS/_FACTS.toml"
+	const link = "fact_file = \"" + spa + "\""
+	lib, err := r.NewLibrary(map[string]string{
+		registry: strings.Join([]string{
+			"# " + link, "sample = \"" + spa + "\"", "fact_file = \"" + base + "Spa/_FACTS.toml\"",
+			"fact_file = \"" + base + "SPA/../SPA/_FACTS.toml\"", "fact_file = \"" + base + "RMS/_FACTS.toml\"",
+			"summary = \"【已隐藏】", link, link, "fact_file = \"" + pps + "\"",
+		}, "\n"),
+		spa: "SPA", pps: "PPS", base + "RMS/_FACTS.toml": "",
+		"00_产品事实/其他/_MODULE_REGISTRY.toml": link,
+	})
+	require.NoError(t, err)
+	page, err := lib.ReadReference(registry, 1, 6)
+	require.NoError(t, err)
+	require.Empty(t, page.Related)
+	page, err = lib.ReadReference(registry, page.NextStart, 2)
+	require.NoError(t, err)
+	require.Equal(t, []string{spa}, page.Related)
+	require.Empty(t, page.Documents)
+	page, err = lib.ReadReference(registry, page.NextStart, 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{pps}, page.Related)
+	page, err = lib.ReadReference("00_产品事实/其他/_MODULE_REGISTRY.toml", 1, 1)
+	require.NoError(t, err)
+	require.Empty(t, page.Related)
+}
+
 func TestGitReferencePageLinksPublishedGuidesWithinOneSkill(t *testing.T) {
 	const skill = ".agents/skills/nsag-version-capability-verification/"
 	const refs = skill + "references/"
@@ -197,6 +255,105 @@ func TestGitReferenceLinksOpenOnlyVisibleOriginals(t *testing.T) {
 	b.Items[2].Approved = true
 	b.Items[2].Original = ""
 	require.Empty(t, read(build(b), skill, 1, 1), "no original")
+}
+
+func TestGitReferenceFactsOpenOnlyVisibleOriginalsAndKeepMaterialsSeparate(t *testing.T) {
+	const facts = "00_产品事实/产品模块/SPA/_FACTS.toml"
+	const manual = "00_产品事实/产品模块/SPA/SPA管理员启用与配置闭环.md"
+	const runbook = "10_现场支持/售后支持/Runbook/VPN与客户端/SPA单包认证故障分诊.md"
+	const material = "10_现场支持/售后支持/Runbook/VPN与客户端/_素材/SPA-BPF挂载缺失案例.md"
+	b := gitReferenceBinding("git")
+	b.GitReferences[material] = "仅作线索"
+	b.GitReferences[facts] = strings.Join([]string{
+		`administrator_guide = "` + manual + `"`,
+		`runbook = "` + runbook + `#异常定位"`,
+		`specialized_docs = ["` + manual + `", "` + manual + `", "` + material + `"]`,
+		`verified_from = [`,
+		`    "` + manual + `",`,
+		`    "` + runbook + `",`,
+		`]`,
+	}, "\n")
+	doc := gitPart("a", "admin", manual, "管理设置")
+	doc.Scope = r.Scope{Include: []string{"7.0.29.2"}}
+	first, last := gitPart("b", "check", runbook, "基本检查\n"), gitPart("c", "check", runbook, "## 异常定位\n继续检查")
+	first.GitPart, last.GitPart = 1, 2
+	b.Items = append(b.Items, doc, first, last)
+	e, err := r.New([]r.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []r.Binding{b}}})
+	require.NoError(t, err)
+	q := r.Query{ProductID: "nsag", Version: "7.0.29.2", Purpose: "answer"}
+	read := func(start, limit int) r.ReferencePage {
+		page, err := e.ReadGitReference(q, facts, start, limit)
+		require.NoError(t, err)
+		return page
+	}
+	full := r.RelatedDocument{DocumentID: "admin", Title: "admin.md"}
+	section := r.RelatedDocument{DocumentID: "check", Title: "check.md", Anchor: "异常定位", Start: 2}
+	require.Equal(t, []r.RelatedDocument{full}, read(1, 1).Documents)
+	require.Equal(t, []r.RelatedDocument{section}, read(2, 1).Documents)
+	page := read(3, 2)
+	require.Equal(t, []r.RelatedDocument{full}, page.Documents)
+	require.Equal(t, []string{material}, page.Related)
+	require.Equal(t, []r.RelatedDocument{full}, read(page.NextStart, 1).Documents)
+	require.Equal(t, []r.RelatedDocument{{DocumentID: "check", Title: "check.md"}}, read(6, 2).Documents)
+	q.Version = "7.0.21.27"
+	require.Empty(t, read(1, 1).Documents)
+	require.Empty(t, read(3, 3).Documents)
+}
+
+func TestGitReferenceIgnoresExamplePathsAndIncompleteFields(t *testing.T) {
+	const registry = "00_产品事实/产品模块/_MODULE_REGISTRY.toml"
+	const facts = "00_产品事实/产品模块/SPA/_FACTS.toml"
+	const original = "00_产品事实/说明.md"
+	b := gitReferenceBinding("git")
+	b.GitReferences[registry] = "sample = '''\nfact_file = \"" + facts + "\"\n'''"
+	b.GitReferences[facts] = strings.Join([]string{
+		`sample = """`, `runbook = "` + original + `"`, `"""`,
+		`# guide = "` + original + `"`, `guide = "` + original,
+		`other = ["` + original + `", "【已隐藏】`,
+		`guide = "00_产品事实/SPA/../说明.md"`,
+		`guide = "00_产品事实/\u8bf4明.md"`,
+		`guide = ["` + original + `"]`,
+	}, "\n")
+	e, err := r.New([]r.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []r.Binding{b}}})
+	require.NoError(t, err)
+	q := r.Query{ProductID: "nsag", Purpose: "answer"}
+	page, err := e.ReadGitReference(q, registry, 2, 1)
+	require.NoError(t, err)
+	require.Empty(t, page.Related)
+	page, err = e.ReadGitReference(q, facts, 2, 7)
+	require.NoError(t, err)
+	require.Empty(t, page.Documents)
+	page, err = e.ReadGitReference(q, facts, page.NextStart, 1)
+	require.NoError(t, err)
+	require.Equal(t, []r.RelatedDocument{{DocumentID: "manual", Title: "manual.md"}}, page.Documents)
+}
+
+func TestGitReferenceMaskedFactListPreservesOnlyCompleteNeighbours(t *testing.T) {
+	const facts = "00_产品事实/产品模块/PPS/_FACTS.toml"
+	const a, b = "00_产品事实/第一份.md", "00_产品事实/第二份.md"
+	binding := gitReferenceBinding("git")
+	binding.GitReferences[facts] = strings.Join([]string{
+		`specialized_docs = ["` + a + `", "00_产品事实/登录【已隐藏】, "` + b + `"]`,
+		`specialized_docs = ["` + a + `", "00_产品事实/不完整, "` + b + `"]`,
+		`specialized_docs = ["` + a + `", "00_产品事实/登录【已隐藏】, "` + b + `"`,
+		`specialized_docs = ["00_产品事实/登录【已隐藏】.md"]`,
+	}, "\n")
+	binding.Items = append(binding.Items, gitPart("first", "first", a, "甲"), gitPart("last", "last", b, "乙"),
+		gitPart("masked", "masked", "00_产品事实/登录【已隐藏】.md", "丙"))
+	engine, err := r.New([]r.Product{{ID: "nsag", Enabled: true, Name: "NSAG", Bindings: []r.Binding{binding}}})
+	require.NoError(t, err)
+	q := r.Query{ProductID: "nsag", Purpose: "answer"}
+	for i := 1; i <= 4; i++ {
+		page, err := engine.ReadGitReference(q, facts, i, 1)
+		require.NoError(t, err)
+		if i == 1 {
+			require.Len(t, page.Documents, 2)
+			require.Equal(t, "first", page.Documents[0].DocumentID)
+			require.Equal(t, "last", page.Documents[1].DocumentID)
+			continue
+		}
+		require.Empty(t, page.Documents)
+	}
 }
 
 func TestGitReferencesStayOutsidePublishedEvidence(t *testing.T) {

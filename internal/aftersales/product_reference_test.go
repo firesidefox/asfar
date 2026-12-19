@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +15,155 @@ import (
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+// Follow the paths the service actually returned, then open the published
+// original. The prompt contains no expected title, path, or page number.
+func TestPublishedNSAGModuleDocuments(t *testing.T) {
+	c := publishedPilot(t)(t)
+	question := fixtureQuestions(t, "SYN-20261218-SPA-ACCEPTANCE-001")[0]
+	var calls int
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		require.False(t, in.Repair)
+		var prompt struct {
+			Skills []retrieval.SkillInfo `json:"product_skills"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+		i := slices.IndexFunc(prompt.Skills, func(s retrieval.SkillInfo) bool { return s.Name == "nsag-diagnostic-next-action" })
+		require.NotEqual(t, -1, i)
+		type page struct {
+			Related   []string                    `json:"related_references"`
+			Documents []retrieval.RelatedDocument `json:"related_documents"`
+		}
+		openRef := func(path, term string) page {
+			t.Helper()
+			args := map[string]any{"product_id": "nsag", "path": path}
+			if term != "" {
+				args["query"] = term
+				var search struct{ Locations []retrieval.ReferenceLocation }
+				raw := toolResult(t, in, "search_product_references", args)
+				require.NoError(t, json.Unmarshal([]byte(raw), &search))
+				require.NotEmpty(t, search.Locations, term)
+				require.Equal(t, path, search.Locations[0].Path)
+				args["start"] = search.Locations[0].Start
+				delete(args, "query")
+			}
+			raw := toolResult(t, in, "read_product_reference", args)
+			var result page
+			require.NoError(t, json.Unmarshal([]byte(raw), &result))
+			require.True(t, strings.Contains(raw, `"reference_only":true`))
+			require.False(t, strings.Contains(raw, "evidence_id"))
+			return result
+		}
+		linked := func(p page, suffix string) string {
+			t.Helper()
+			i := slices.IndexFunc(p.Related, func(path string) bool { return strings.HasSuffix(path, suffix) })
+			require.NotEqual(t, -1, i, suffix)
+			return p.Related[i]
+		}
+		skill := openRef(prompt.Skills[i].Path, "")
+		registry := openRef(linked(skill, "/_MODULE_REGISTRY.toml"), "[modules.spa]")
+		facts := linked(registry, "/SPA/_FACTS.toml")
+		var id string
+		for _, doc := range []struct{ term, title string }{
+			{"administrator_guide =", "SPA管理员启用与配置闭环"},
+			{"runbook =", "SPA单包认证故障分诊"},
+		} {
+			ref := openRef(facts, doc.term)
+			i := slices.IndexFunc(ref.Documents, func(d retrieval.RelatedDocument) bool {
+				return strings.Contains(strings.ReplaceAll(d.Title, " ", ""), doc.title)
+			})
+			require.NotEqual(t, -1, i, doc.title)
+			link := ref.Documents[i]
+			args := map[string]any{"product_id": "nsag", "document_id": link.DocumentID}
+			if link.Start > 0 {
+				args["start"] = link.Start
+			}
+			var original struct {
+				Passages []struct {
+					ID   string `json:"evidence_id"`
+					Text string
+				}
+			}
+			raw := toolResult(t, in, "read_document", args)
+			require.NoError(t, json.Unmarshal([]byte(raw), &original))
+			require.NotEmpty(t, original.Passages)
+			for _, p := range original.Passages {
+				require.NotEmpty(t, p.ID)
+				if doc.term == "runbook =" && strings.Contains(p.Text, "telnet") && strings.Contains(p.Text, "不能证明") {
+					id = p.ID
+				}
+			}
+		}
+		require.NotEmpty(t, id)
+		answer := guide(id)
+		answer.AnswerItems[0].Text = "**telnet 连通不能证明 SPA 已放行。** 请确认同一终端访问该资源能否看到目标内容。"
+		return answer, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("spa", "one", question, 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Equal(t, 1, calls)
+	require.Empty(t, d.AtUserIDs)
+	require.Contains(t, d.Text, "同一终端")
+	require.Contains(t, strings.ReplaceAll(d.Text, " ", ""), "SPA单包认证故障分诊")
+	require.NotContains(t, d.Text, "_FACTS.toml")
+}
+
+// Check every document entry exposed by the installed module registry.
+// The same document can have different visible sections across releases.
+func TestPublishedNSAGModuleIndex(t *testing.T) {
+	c := publishedPilot(t)(t)
+	p, ok := catalog.Find(c.Products, "nsag")
+	require.True(t, ok)
+	for _, version := range []string{"", "7.0.x", "7.0.21.26", "7.0.21.27", "7.0.28.9", "7.0.28.10", "7.0.29.0", "7.0.29.1", "7.0.29.2"} {
+		t.Run("version="+version, func(t *testing.T) {
+			q := retrieval.Query{ProductID: p.ID, Purpose: "answer", Version: version, AllowedKBs: []string{}}
+			for _, r := range p.Resources {
+				if r.Kind == "document" && r.Purpose == q.Purpose && r.Scope.Covers(version) {
+					q.AllowedKBs = append(q.AllowedKBs, r.Ref)
+				}
+			}
+			refs := []string{"00_产品事实/产品模块/_MODULE_REGISTRY.toml"}
+			docs := map[string]bool{}
+			pages, links := 0, 0
+			for i := 0; i < len(refs); i++ {
+				seen := map[retrieval.RelatedDocument]bool{}
+				for start := 1; start != 0; {
+					page, err := c.Knowledge.ReadGitReference(q, refs[i], start, 120)
+					require.NoError(t, err)
+					require.True(t, page.NextStart == 0 || page.NextStart > start)
+					start = page.NextStart
+					pages++
+					if i == 0 {
+						for _, path := range page.Related {
+							require.True(t, strings.HasSuffix(path, "/_FACTS.toml"))
+							if !slices.Contains(refs, path) {
+								refs = append(refs, path)
+							}
+						}
+					}
+					for _, d := range page.Documents {
+						if seen[d] {
+							continue
+						}
+						seen[d] = true
+						body, err := c.Knowledge.ReadGitDocument(t.Context(), q, d.DocumentID, max(1, d.Start))
+						require.NoError(t, err)
+						require.Equal(t, d.Title, body.Title)
+						require.NotEmpty(t, body.Passages)
+						docs[d.DocumentID] = true
+						links++
+					}
+				}
+			}
+			require.Greater(t, len(refs), 1)
+			require.NotEmpty(t, docs)
+			t.Logf("fact sheets=%d reference pages=%d entries=%d distinct documents=%d", len(refs)-1, pages, links, len(docs))
+		})
+	}
+}
 
 func TestSkillDocumentNeedsExplicitReadBeforeCitation(t *testing.T) {
 	c := setup(t)

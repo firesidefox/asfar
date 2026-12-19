@@ -2,6 +2,7 @@ package retrieval
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"path"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/types"
 	"gopkg.in/yaml.v3"
 )
 
@@ -115,6 +117,107 @@ type ReferencePage struct {
 	targets   []gitlinks.Link
 }
 
+const moduleRegistry = "00_产品事实/产品模块/_MODULE_REGISTRY.toml"
+
+var (
+	factPath        = regexp.MustCompile(`^00_产品事实/产品模块/[^/"]+/_FACTS\.toml$`)
+	factField       = regexp.MustCompile(`^\s*([A-Za-z0-9_-]+)\s*=\s*(.+?)\s*$`)
+	factString      = regexp.MustCompile(`^"([^"]+)"$`)
+	maskedListEntry = regexp.MustCompile(`([\[,])\s*"[^",\[\]]*` + regexp.QuoteMeta(types.RedactedMemoryPlaceholder) + `\s*([,\]])`)
+)
+
+func (l *Library) addReference(page *ReferencePage, target string) {
+	if l.files[target].readableLine(1) && !slices.Contains(page.Related, target) {
+		page.Related = append(page.Related, target)
+	}
+}
+
+// Redaction can invalidate unrelated TOML fields. Match only complete literal
+// strings and string lists in the published registry and per-module facts.
+// Earlier lines establish array and multiline example context only.
+func (l *Library) factLinks(page *ReferencePage, source string, lines []string, begin int) {
+	var quote string
+	inArray := false
+	for i, line := range lines {
+		value := strings.TrimSpace(line)
+		if quote != "" {
+			if strings.Contains(value, quote) {
+				quote = ""
+			}
+			continue
+		}
+		field := factField.FindStringSubmatch(line)
+		if field != nil {
+			value = field[2]
+			inArray = value == "["
+			if strings.HasPrefix(value, `"""`) || strings.HasPrefix(value, "'''") {
+				if !strings.Contains(value[3:], value[:3]) {
+					quote = value[:3]
+				}
+				continue
+			}
+		} else if inArray {
+			if value == "]" {
+				inArray = false
+			}
+			value = strings.TrimSuffix(value, ",")
+		} else {
+			continue
+		}
+		if i < begin || strings.Contains(value, "\\") {
+			continue
+		}
+		if source == moduleRegistry {
+			target := factString.FindStringSubmatch(value)
+			if field != nil && field[1] == "fact_file" && target != nil && factPath.MatchString(target[1]) {
+				l.addReference(page, target[1])
+			}
+			continue
+		}
+		if !strings.Contains(value, ".md") {
+			continue
+		}
+		if target := factString.FindStringSubmatch(value); target != nil {
+			l.linkFactDocument(page, target[1])
+		} else if strings.HasPrefix(value, "[") {
+			// The published inline lists use JSON-compatible quoting.
+			// Redaction can consume a member's closing quote. Drop the
+			// entire value and still require a complete array of strings.
+			if strings.Contains(value, types.RedactedMemoryPlaceholder) {
+				value = maskedListEntry.ReplaceAllString(value, `$1""$2`)
+			}
+			var paths []string
+			if json.Unmarshal([]byte(value), &paths) == nil {
+				for _, target := range paths {
+					l.linkFactDocument(page, target)
+				}
+			}
+		}
+	}
+}
+
+// Paths in fact tables are rooted at the repository. Only a separate match
+// against this query's approved originals can produce a document ID.
+func (l *Library) linkFactDocument(page *ReferencePage, dest string) {
+	if strings.Contains(dest, types.RedactedMemoryPlaceholder) {
+		return
+	}
+	file, anchor, _ := strings.Cut(dest, "#")
+	if !strings.HasSuffix(file, ".md") || path.Clean(file) != file ||
+		!(strings.HasPrefix(file, "00_产品事实/") || strings.HasPrefix(file, "10_现场支持/")) {
+		return
+	}
+	if strings.Contains(file, "/_素材/") || strings.Contains(file, "/source-material/") {
+		l.addReference(page, file)
+		return
+	}
+	link := gitlinks.Link{Target: gitlinks.Key(file)}
+	if anchor != "" {
+		link.Heading = gitlinks.Key(strings.ToLower(anchor))
+	}
+	page.targets = append(page.targets, link)
+}
+
 // Only a skill entry can link to sibling skills. Guides can reference
 // Markdown files in their own directory. Tool inputs still reject parents.
 var (
@@ -138,6 +241,9 @@ func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, e
 	dir := path.Dir(file)
 	links := skillLink
 	switch {
+	case file == moduleRegistry || factPath.MatchString(file):
+		l.factLinks(&page, file, f.lines[:next-1], start-1)
+		return page, nil
 	case gitSkill(file) != "":
 		page.SkillPath = file
 	case path.Base(dir) == "references" && path.Ext(file) == ".md" &&
@@ -153,6 +259,15 @@ func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, e
 	}
 	end := begin + len(strings.Join(f.lines[start-1:next-1], "\n"))
 	page.targets = gitlinks.PageLinks(file, []byte(f.text), begin, end)
+	// The module registry is a navigation reference, never an original.
+	registry := gitlinks.Key(moduleRegistry)
+	page.targets = slices.DeleteFunc(page.targets, func(link gitlinks.Link) bool {
+		if link.Target != registry {
+			return false
+		}
+		l.addReference(&page, moduleRegistry)
+		return true
+	})
 	for _, link := range links.FindAllStringSubmatch(text, -1) {
 		target := path.Join(dir, link[1])
 		owner := path.Join(path.Dir(path.Dir(target)), "SKILL.md")

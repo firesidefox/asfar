@@ -125,7 +125,7 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 			if errors.Is(readErr, retrieval.ErrLibraryLineTooLong) {
 				return mcp.NewToolResultError("起始行过长，未返回截断内容。请从搜索结果的 locations 选择其他可读位置。"), nil
 			}
-			return mcp.NewToolResultError("请保持原产品和设备范围，用 locations 的 path 和 start 分别传参。技能用 product_skills 的 path，配套手册用 related_references 返回的完整路径，勿附加行号、预览正文或锚点。"), nil
+			return mcp.NewToolResultError("请保持原产品和设备范围，用 locations 的 path 和 start 分别传参。技能用 product_skills 的 path，手册、模块注册表、事实表用 related_references 返回的完整路径，勿附加行号、预览正文或锚点。"), nil
 		} else if out.Text != "" {
 			d.Stage = "reference_read"
 		}

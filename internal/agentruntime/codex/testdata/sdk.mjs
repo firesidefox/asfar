@@ -109,6 +109,8 @@ export class Codex {
           assert.match(policy, /半角尖括号.*方括号.*早于.*从该版本起/)
           assert.match(policy, /简单.*直接查正式资料/)
           assert.match(policy, /技能或配套手册.*related_documents.*read_document.*document_id.*start.*passages.*evidence_id/)
+          assert.match(policy, /related_references.*_MODULE_REGISTRY\.toml.*_FACTS\.toml/)
+          assert.match(policy, /事实表.*related_documents.*read_document/)
           assert.match(policy, /coverage\.unavailable.*已配置.*不可读.*status_evidence_id/)
           assert.match(policy, /coverage\.no_source_files.*可检索.*no_match.*status_evidence_id/)
           assert.match(policy, /reference_only.*search_product_knowledge.*read_document.*evidence_id/)
