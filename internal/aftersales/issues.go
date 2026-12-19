@@ -3,6 +3,7 @@ package aftersales
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
@@ -80,10 +81,13 @@ func (q IssueQuery) IndexTicketID() string {
 // separator itself may introduce another ticket, as in "#12#34".
 var ticketMention = regexp.MustCompile(`(?i)(?:工单(?:号)?[：:]?\s*|redmine\s*|/issues/|[#＃]\s*)([1-9][0-9]{0,8})([0-9a-z_.-]?)`)
 
-// Never keep a URL, credentials, query string or fragment. A bare reference
-// asks for the product first, even if the group has a default product.
+// Only a whole trusted URL with an optional generic request counts as a
+// bare reference. Never strip a product, restriction or another issue.
+const issueCourtesy = `(?:请|麻烦)?(?:帮我|帮忙)?(?:查看|看看|看(?:一?下)?)(?:这个问题|这个工单|这张工单)?`
+
 var (
-	issueLink   = regexp.MustCompile(`^https://dev\.koal\.com/issues/([1-9][0-9]{0,8})$`)
+	issueLink = regexp.MustCompile(`^\s*(?:` + issueCourtesy + `[\s，,：:]+)?https://dev\.koal\.com/issues/([1-9][0-9]{0,8})` +
+		`(?:[\s，,。]+` + issueCourtesy + `[。！]?)?\s*$`)
 	bareIssue   = regexp.MustCompile(`^(?:工单\s*)?[#＃][1-9][0-9]{0,8}$`)
 	issueChange = regexp.MustCompile(`取消|撤销|暂停|停止|不查|别查|不再|不用|不要|算了|换单|另.*单|不是|[＃#]`)
 )
@@ -94,31 +98,26 @@ func (s *Service) canClarifyIssue(m ingress.Message) bool {
 }
 
 func (prev conversation) pendingIssue(m ingress.Message) bool {
-	if prev.Question == nil || (prev.Question.Field != "product" && prev.Question.Field != "product_id") ||
-		!bareIssue.MatchString(prev.Original) || len(prev.Site)+len(prev.Facts)+len(prev.Question.Options) != 0 || !prev.recentReply(m) {
-		return false
-	}
-	if prev.IssueAskedAt != 0 {
-		prev.AskedAt = prev.IssueAskedAt
-		return prev.recentReply(m)
-	}
-	return true
+	return prev.pendingProduct(m) && bareIssue.MatchString(prev.Original) &&
+		len(prev.Site)+len(prev.Facts)+len(prev.Question.Options) == 0
 }
 
-func (s *Service) issueProductList() string {
-	var rows []string
+func (s *Service) issueProductQuestion(defaults []string) string {
+	var candidates []string
 	for _, product := range s.products() {
-		code := strings.ToUpper(product.ID)
-		name := strings.Join(strings.Fields(product.Name), " ")
-		if name != "" && !strings.EqualFold(name, code) {
-			code += " · " + name
+		if slices.Contains(defaults, product.ID) {
+			candidates = append(candidates, strings.ToUpper(product.ID))
 		}
-		rows = append(rows, code)
 	}
-	if len(rows) == 0 {
-		return "当前没有已启用的售后产品，请联系管理员核对产品配置。"
+	const detail = "请回复产品名称和工单标题或问题简述，无需重发链接。可回复“产品列表”查看已接入的产品。"
+	switch len(candidates) {
+	case 0:
+		return "暂无法确认工单涉及哪个产品。" + detail
+	case 1:
+		return "这张工单是否涉及 " + candidates[0] + "？" + detail
+	default:
+		return "请确认工单涉及的产品（" + strings.Join(candidates, "、") + "）。" + detail
 	}
-	return "已启用的售后产品\n\n" + strings.Join(rows, "\n") + "\n\n请回复这张工单对应的产品编码和问题简述。"
 }
 
 // Carry only the index reference. The reader still checks the current

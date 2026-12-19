@@ -45,8 +45,8 @@ type conversation struct {
 	// question about another device. Never reuse its evidence or version.
 	ManagementOwner string `json:",omitempty"`
 	AcceptedSeq     int64
-	// Showing the directory must not renew a pending ticket's reply window.
-	IssueAskedAt int64 `json:",omitempty"`
+	// Showing the directory must not renew the original clarification window.
+	ProductAskedAt int64 `json:",omitempty"`
 }
 
 // Rebuild only the read-only check for a known probe. No model text or
@@ -349,8 +349,18 @@ func (p *modelInput) onlyProduct(id, text string) bool {
 	return active
 }
 
+var productListRequest = regexp.MustCompile(`^(?:请)?(?:发(?:一下|给我)?|显示|查看)?产品列表[。！!]?$`)
+
+func (prev conversation) pendingProduct(m ingress.Message) bool {
+	return prev.Question != nil && (prev.Question.Field == "product" || prev.Question.Field == "product_id") && prev.recentReply(m)
+}
+
 func (prev conversation) recentReply(m ingress.Message) bool {
-	return m.CreatedAt > prev.AskedAt && m.CreatedAt-prev.AskedAt <= (10*time.Minute).Milliseconds() &&
+	start := prev.AskedAt
+	if prev.ProductAskedAt != 0 {
+		start = prev.ProductAskedAt
+	}
+	return m.CreatedAt > prev.AskedAt && m.CreatedAt-start <= (10*time.Minute).Milliseconds() &&
 		(!m.Quoted || m.ReplyToBot && prev.ReplyID != "" && m.QuotedID == prev.ReplyID)
 }
 

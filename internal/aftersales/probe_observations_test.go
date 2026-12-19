@@ -130,6 +130,51 @@ func TestProbeRequestCorrectionRetractsOnlyMisattributedEvidence(t *testing.T) {
 	}
 }
 
+func TestProbeRetestStartsIndependentPacketEvidence(t *testing.T) {
+	require.False(t, confirmedProbeRetest("", "单独复测，后端已收到请求。"))
+	for _, pair := range [][2]string{{"主机", "备机"}, {"备机", "主机"}} {
+		node, peer := pair[0], pair[1]
+		first := "两台 NSAG 7.0.29.2 网关 ping 同一后端，" + node + "不通，" + peer + "能通。"
+		receipt := "后端收到了" + node + "的请求"
+		retest := "这次只让" + node + "复测，" + receipt
+		history := first + "\n下一跳邻居解析正常。" + receipt + "，后端已向" + node + "发出响应，" + node + "入口未见回包。\n"
+		previous := observeProbe(history)
+		require.True(t, previous.ReplySent)
+		require.Equal(t, ingressMiss, previous.Ingress)
+		for _, report := range []string{retest + "。", "单独复测，" + receipt + "。", node + "重新测了一次，" + receipt + "。",
+			"我刚才让" + node + "单独复测了，" + receipt + "。"} {
+			require.True(t, confirmedProbeRetest(node, report), report)
+			current := history + report
+			obs := observeProbe(current)
+			require.Equal(t, probeObservations{Node: node, Path: previous.Path, RequestSeen: true}, obs, report)
+			check, sent := nextPacketCheck(current)
+			require.False(t, sent)
+			require.Contains(t, check, "后端出口是否发出响应")
+			require.NotContains(t, check, "入口未见回包")
+			require.Equal(t, "probe_capture", applicationEndpoint.rejection("后端已向"+node+"发出响应。", current))
+		}
+		// Observations in this retest must survive, including a fresh response.
+		updated := observeProbe(history + retest + "，后端已发出响应。" + node + "入口看到匹配回包。")
+		require.True(t, updated.ReplySent)
+		require.Equal(t, ingressHit, updated.Ingress)
+		require.Empty(t, updated.MissedAt)
+		// A reply from the comparison gateway belonged to the old request.
+		corrected := history + "之前看到的响应是" + peer + "的。\n"
+		require.Equal(t, peer, observeProbe(corrected).OtherReply)
+		require.Empty(t, observeProbe(corrected+retest+"。").OtherReply)
+		for _, text := range []string{
+			"如果" + retest + "。", "还没复测，" + receipt + "。", "如需复测，" + receipt + "。",
+			"这次只让" + peer + "复测，" + receipt + "。", "另一个后端，" + retest + "。",
+			receipt + "，需要复测吗？", retest + "了吗？", "单独复测，后端已收到" + peer + "的请求。",
+			"单独复测，后端已收到请求。", "准备复测，" + receipt + "。", "单独复测，如果" + receipt + "。",
+			"单独复测，" + receipt + "，这是另一次探测。", "单独复测，" + receipt + "，这是 TCP 握手。",
+		} {
+			require.False(t, confirmedProbeRetest(node, text), text)
+			require.Equal(t, previous, observeProbe(history+text), text)
+		}
+	}
+}
+
 func TestProbeObservationDoesNotConvertChecksIntoConclusions(t *testing.T) {
 	history := pairedEchoQuestion + "\n" + checkedEchoPaths
 	for _, bad := range []string{

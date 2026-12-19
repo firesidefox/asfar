@@ -155,10 +155,72 @@ func TestIssueProductListIsScopedToThePendingUser(t *testing.T) {
 	require.Contains(t, deliver(t, s, "sent").Text, "产品列表")
 	receive(t, s, message("other", "two", "产品列表", 1100))
 	process(t, s)
-	require.Equal(t, "请补充问题。", deliver(t, s, "sent").Text)
+	other := deliver(t, s, "sent").Text
+	require.Contains(t, other, "没有已启用")
+	require.NotContains(t, other, "工单")
+	require.NotContains(t, other, "321")
 	receive(t, s, message("list", "one", "产品列表", 1200))
 	process(t, s)
 	require.Contains(t, deliver(t, s, "sent").Text, "没有已启用")
+}
+
+func TestIssueLinkClarifiesGroupCandidatesBeforeAnyLookup(t *testing.T) {
+	const link = "https://dev.koal.com/issues/321"
+	for _, tc := range []struct {
+		name, text string
+		defaults   []string
+		want       string
+	}{
+		{"no-candidate", link + " 看一下这个问题", nil, "产品名称"},
+		{"single", link + " 请帮忙看看", []string{"nsag"}, "是否涉及 NSAG"},
+		{"multiple", link, []string{"nsag", "ca"}, "NSAG、CA"},
+		{"prefix", "请看 " + link, []string{"retired", "nsag", "nsag"}, "是否涉及 NSAG"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := setup(t)
+			c.Clock = func() time.Time { return time.UnixMilli(1000) }
+			c.Products, c.ComposeGuidance = pair(t), true
+			c.Products = append(c.Products, catalog.Product{ID: "retired", Code: "RETIRED", Name: "停用产品"})
+			c.Groups = map[string][]string{"room": tc.defaults}
+			c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}}}
+			reads, runs := 0, 0
+			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+				reads++
+				require.Equal(t, "321", q.ID)
+				require.False(t, q.Explicit || q.ReadBody)
+				require.Empty(t, q.Attachment)
+				return []a.Issue{{ID: "321", Summary: "索引快照"}}, nil
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				runs++
+				require.NotContains(t, in.Prompt, "dev.koal.com")
+				require.Contains(t, in.Prompt, "管理页登录后一直转圈")
+				require.Contains(t, in.Prompt, "工单 #321")
+				raw := toolResult(t, in, "get_issue", map[string]any{"product_id": "nsag", "issue_id": "nsag-redmine/321"})
+				require.Contains(t, raw, "索引快照")
+				require.NotContains(t, raw, "evidence_id")
+				return ask("time", "故障时间？"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("first", "alice", tc.text, 900))
+			process(t, s)
+			first := deliver(t, s, "sent")
+			require.Zero(t, runs)
+			require.Zero(t, reads)
+			require.Empty(t, first.AtUserIDs)
+			for _, part := range []string{tc.want, "简述", "链接", "产品列表"} {
+				require.Contains(t, first.Text, part)
+			}
+			for _, part := range []string{"dev.koal.com", "321", "RETIRED"} {
+				require.NotContains(t, first.Text, part)
+			}
+			receive(t, s, message("second", "alice", "是 NSAG，管理页登录后一直转圈。", 1100))
+			process(t, s)
+			require.Contains(t, deliver(t, s, "sent").Text, "故障时间")
+			require.Equal(t, 1, runs)
+			require.Equal(t, 1, reads)
+		})
+	}
 }
 
 func TestIssueLinkDoesNotLoosenURLRedaction(t *testing.T) {
@@ -181,9 +243,12 @@ func TestIssueLinkDoesNotLoosenURLRedaction(t *testing.T) {
 			return ask("purpose", "请补充问题。"), nil
 		})
 		s := open(t, c)
-		urls := []string{link}
+		urls := []string{link, "请看 " + link, link + " 请帮忙看看"}
 		if enabled {
-			urls = []string{link + "?token=test", link + "#a", link + "/", "请看 " + link, link + " " + link,
+			urls = []string{link + "?token=test", link + "#a", link + "/", link + " " + link,
+				"请看 " + link + "?token=test", "请看 " + link + "#a", link + " 请帮忙看看正文",
+				"不要看 " + link, link + " 请帮忙看看，不要查了。", link + " 请帮忙看看 " + link,
+				"NSAG 登录转圈，工单 " + link, "请看 " + link + "/details", link + "0x 请帮忙看看",
 				"http://dev.koal.com/issues/321", "https://dev.koal.com.invalid/issues/321", "https://dev.koal.com/issues/0321"}
 		}
 		for i, url := range urls {

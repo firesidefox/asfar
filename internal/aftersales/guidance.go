@@ -507,7 +507,7 @@ func (tools *turnTools) selectedProbeOriginal(ids []string) bool {
 	return false
 }
 
-func (tools *turnTools) providerProbeCheck(ctx context.Context, p modelInput, inputs string, next conversation) string {
+func (tools *turnTools) checkedProbeReport(ctx context.Context, p modelInput, inputs string, next conversation) string {
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
 	if tools.called || tools.skipRecovery(p) || sourceRequest.MatchString(inputs) || ticketMention.MatchString(inputs) ||

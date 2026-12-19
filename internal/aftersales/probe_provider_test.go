@@ -23,7 +23,16 @@ func TestProbeProviderFailureAfterRequestCorrection(t *testing.T) {
 }
 
 func TestPublishedNSAGProbeRequestCorrection(t *testing.T) {
-	checkCorrectedRequest(t, publishedPilot(t)(t))
+	checkCorrectedRequest(t, publishedProbeWithoutDefault(t))
+}
+
+// A general support chat must still exercise the runtime and its provider
+// error handling. The dedicated NSAG room is covered by TestPublishedNSAGVerifiedGateway.
+func publishedProbeWithoutDefault(t *testing.T) a.Config {
+	c := publishedPilot(t)(t)
+	c.CorpID = ""
+	c.Groups = nil
+	return c
 }
 
 func checkCorrectedRequest(t *testing.T, c a.Config) {

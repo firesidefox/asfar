@@ -301,6 +301,21 @@ func (o probeObservations) unsupportedClaim(text string) string {
 	return ""
 }
 
+// A plan to retest does not invalidate a capture. Require an affirmative
+// retest followed by a receipt for the same failed gateway.
+var retestStart = regexp.MustCompile(`^\s*我?(?:这次|本次|刚才)?(?:(?:只让|让|由)?(主机|备机))?(?:已经?)?(?:单独)?(?:` +
+	renewProbe.String() + `)了?(?:一次)?后?[，,。；;]`)
+
+func confirmedProbeRetest(node, text string) bool {
+	m := retestStart.FindStringSubmatch(text)
+	if m == nil || m[1] != "" && m[1] != node || differentProbe.MatchString(text) || connectionProbe.MatchString(text) {
+		return false
+	}
+	report := text[len(m[0]):]
+	received := endpointReceived.FindStringSubmatch(report)
+	return received != nil && strings.HasPrefix(report, received[0]) && received[1] != "" && received[1] == node
+}
+
 func observeProbe(question string) probeObservations {
 	node := probeOrigin(question)
 	// An incorrect response association invalidates that response only.
@@ -327,6 +342,11 @@ func observeProbe(question string) probeObservations {
 				obs.MissedAt = ""
 			}
 			continue
+		}
+		if confirmedProbeRetest(node, update) {
+			// Keep the path checks, then process only this attempt's packet evidence.
+			obs = probeObservations{Node: node, Path: obs.Path}
+			requestOwner, addressedReply = "", false
 		}
 		point := "未说明采集点"
 		// An unqualified response refers to the last reported request,
@@ -367,11 +387,6 @@ func observeProbe(question string) probeObservations {
 			if source := endpointReceived.FindStringSubmatch(clause); source != nil {
 				requestOwner = source[1]
 				if requestOwner == node || requestOwner == "" && obs.OtherRequest == "" {
-					if obs.OtherRequest != "" && renewProbe.MatchString(update) {
-						// A new request cannot inherit a prior round's captures.
-						obs = probeObservations{Node: node, Path: obs.Path}
-						addressedReply = false
-					}
 					obs.RequestSeen, obs.OtherRequest = true, ""
 				}
 			}

@@ -202,21 +202,23 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			return output{Body: "当前问题没有可查询的转研记录。请在同一条消息中说明" + missing + "，并注明需要转研。", Snapshot: s.cfg.Snapshot}, nil
 		}
 	}
-	if s.canClarifyIssue(m) {
-		if bareIssue.MatchString(m.Text) {
-			next.Question = &codex.AnswerItem{Kind: "clarify", Field: "product", Question: "请补充这张工单对应的产品名称和问题简述。可回复“产品列表”查看已接入的产品。"}
-			next.AcceptedSeq = t.Seq
-			return output{Body: next.Question.Question, Next: &next, Snapshot: s.cfg.Snapshot}, nil
-		}
-		if strings.TrimSpace(m.Text) == "产品列表" && prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot &&
-			prior.AcceptedSeq == t.Seq-1 && prior.pendingIssue(m) {
+	if s.canClarifyIssue(m) && bareIssue.MatchString(m.Text) {
+		next.Question = &codex.AnswerItem{Kind: "clarify", Field: "product", Question: s.issueProductQuestion(defaults)}
+		next.AcceptedSeq = t.Seq
+		return output{Body: next.Question.Question, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+	}
+	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && !m.Quoted && len(m.Images)+len(m.QuotedImages) == 0 &&
+		productListRequest.MatchString(strings.TrimSpace(m.Text)) {
+		pending := prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == t.Seq-1 && prior.pendingProduct(m)
+		if pending {
 			next.CaseID, next.Original, next.Question = prior.CaseID, prior.Original, prior.Question
-			next.AcceptedSeq, next.IssueAskedAt = t.Seq, prior.IssueAskedAt
-			if next.IssueAskedAt == 0 {
-				next.IssueAskedAt = prior.AskedAt
+			next.Site, next.Facts, next.Pictures = prior.Site, prior.Facts, prior.Pictures
+			next.AcceptedSeq, next.ProductAskedAt = t.Seq, prior.ProductAskedAt
+			if next.ProductAskedAt == 0 {
+				next.ProductAskedAt = prior.AskedAt
 			}
-			return output{Body: s.issueProductList(), Next: &next, Snapshot: s.cfg.Snapshot}, nil
 		}
+		return output{Body: s.productList(pending && prior.pendingIssue(m)), Next: &next, Snapshot: s.cfg.Snapshot}, nil
 	}
 	if s.cfg.Knowledge != nil || len(s.cfg.Products) > 0 {
 		p.Products = s.products()
@@ -476,6 +478,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	request.ComposeGuidance = s.cfg.ComposeGuidance
 	var observations string
 	if request.ComposeGuidance {
+		checkedReply := func(body string) output {
+			tools.activity("answer_path", "host_direct")
+			next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
+			return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}
+		}
 		textOnly := !request.Handbook && len(m.Images)+len(m.QuotedImages) == 0
 		menuReport := textOnly && !m.Quoted && len(next.Pictures)+len(p.Missing) == 0 && !requestsHandoff(m)
 		recent := prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m)
@@ -492,8 +499,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 					tools.activity("reply_context", "independent")
 				}
 				next.ManagementOwner = owner
-				next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
-				return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+				return checkedReply(body), nil
 			}
 		}
 		// A verified quote only proves the reference. Record the actual
@@ -524,8 +530,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				if len(tools.site) == 0 {
 					next.MenuProduct = "nsag"
 				}
-				next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
-				return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+				return checkedReply(body), nil
 			}
 		}
 		p.ProbeTarget = tools.probe.hint(observations)
@@ -548,21 +553,23 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 		}
 		if textOnly && !m.Quoted && !requestsHandoff(m) {
+			if p.ProbeObservations != nil && (p.Previous == nil || recent && prior.LastComposed) {
+				if body := tools.directGatewayReport(ctx, p, observations, next); body != "" {
+					return checkedReply(body), nil
+				}
+			}
 			if body := tools.preloadClientTopic(ctx, &p); body != "" {
-				next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
-				return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+				return checkedReply(body), nil
 			}
 			if len(next.Pictures) == 0 {
 				if p.Previous == nil || recent && prior.LastComposed {
 					if body := tools.proxyPublication(ctx, &p); body != "" {
-						next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
-						return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+						return checkedReply(body), nil
 					}
 				}
 				tools.preloadDiagnostic(ctx, &p)
 				if body := tools.commandComparison(p); body != "" {
-					next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
-					return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+					return checkedReply(body), nil
 				}
 			}
 		}
@@ -634,7 +641,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			return output{}, err
 		}
 		if tools.preloadQuery != "" {
-			if check := tools.providerProbeCheck(ctx, p, observations, next); check != "" {
+			if check := tools.checkedProbeReport(ctx, p, observations, next); check != "" {
 				next.AcceptedSeq = t.Seq
 				if p.Previous == nil {
 					next.LastGuidance, next.LastComposed = check, true
@@ -1192,6 +1199,26 @@ func (s *Service) sharedPictureProduct(text string, o catalog.Observation) bool 
 	}
 	opening := catalog.Observe(s.cfg.Products, text[:i], o.Source, o.At)
 	return len(opening) == 1 && opening[0].ProductID == o.ProductID
+}
+
+func (s *Service) productList(issue bool) string {
+	var rows []string
+	for _, product := range s.products() {
+		code := strings.ToUpper(product.ID)
+		name := strings.Join(strings.Fields(product.Name), " ")
+		if name != "" && !strings.EqualFold(name, code) {
+			code += " · " + name
+		}
+		rows = append(rows, code)
+	}
+	if len(rows) == 0 {
+		return "当前没有已启用的售后产品，请联系管理员核对产品配置。"
+	}
+	prompt := "请回复对应的产品编码。"
+	if issue {
+		prompt = "请回复这张工单对应的产品编码和问题简述。"
+	}
+	return "已启用的售后产品\n\n" + strings.Join(rows, "\n") + "\n\n" + prompt
 }
 
 func (s *Service) products() []retrieval.ProductInfo {

@@ -60,10 +60,9 @@ func fixtureQuestions(t *testing.T, id string) []string {
 }
 
 func TestPublishedNSAGProbeProviderFailure(t *testing.T) {
-	pilot := publishedPilot(t)
 	turns := fixtureQuestions(t, "FIELD-20261218-HA-PING-001")
 	require.Len(t, turns, 1)
-	checkProviderProbe(t, pilot(t), turns[0])
+	checkProviderProbe(t, publishedProbeWithoutDefault(t), turns[0])
 }
 
 func TestPublishedNSAGBrowserError(t *testing.T) {
