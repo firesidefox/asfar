@@ -24,6 +24,7 @@ func TestDiagnosticReviewRequiresTwoCurrentOriginals(t *testing.T) {
 		"valid", "missing", "search", "other_grant", "other_object", "other_product", "other_role",
 		"other_document", "other_source", "other_text", "other_version", "overlap", "ambiguous", "unapproved", "no_rule", "no_boundary",
 		"withdrawn", "negative", "different_task", "changed", "handoff", "clarify", "images", "different_material", "format", "private", "url", "receipt",
+		"brackets", "mixed_markup", "unlinked_brackets",
 	} {
 		t.Run(tc, func(t *testing.T) {
 			a, b := part("a", first, 1, 0), part("b", second, 2, len(first))
@@ -81,6 +82,17 @@ func TestDiagnosticReviewRequiresTwoCurrentOriginals(t *testing.T) {
 				tools.otherCall = true
 			case "format":
 				reason = "restricted_markup"
+			case "brackets", "mixed_markup", "unlinked_brackets":
+				d.Text = "**[现场草稿]** 核对真实业务访问结果。"
+				if tc == "mixed_markup" {
+					d.Text += "版本 <7.0"
+				}
+				tools.evidence = map[string]citation{"a": a, "b": b}
+				_, reason = tools.draftGuidance(d)
+				require.Equal(t, "restricted_markup", reason)
+				if tc == "unlinked_brackets" {
+					b.original = false
+				}
 			case "receipt":
 				d.Text, reason = "**已通知研发。**", "private_or_invalid"
 			case "private", "url":
@@ -94,9 +106,11 @@ func TestDiagnosticReviewRequiresTwoCurrentOriginals(t *testing.T) {
 			}
 			tools.evidence = map[string]citation{"a": a, "b": b}
 			body, handled := tools.diagnosticCheck(p, d, reason, "guidance")
-			require.Equal(t, tc == "valid" || tc == "private" || tc == "url", handled)
+			require.Equal(t, tc == "valid" || tc == "private" || tc == "url" || tc == "brackets", handled)
 			if handled {
 				require.Contains(t, body, "受保护")
+				require.NotContains(t, body, "现场草稿")
+				require.NotContains(t, body, "[")
 				require.NotContains(t, body, "192.168.66.45")
 				require.NotContains(t, body, "example.invalid")
 			} else {

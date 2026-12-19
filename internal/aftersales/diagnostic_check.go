@@ -31,6 +31,12 @@ func (tools *turnTools) diagnosticCheck(p modelInput, draft codex.AnswerItem, re
 	}
 	switch reason {
 	case "", "unverified_claim", "absent_client", "handshake_inference", "reachability_inference", "passage_not_used":
+	case "restricted_markup":
+		// Never rewrite brackets in place. A comparison can be derived
+		// without this draft, but must not reinterpret a version operator.
+		if markupCategory(draft.Text) != "square_bracket" || strings.ContainsAny(draft.Text, "<>") {
+			return "", false
+		}
 	case "private_or_invalid":
 		// Discard a draft containing an example endpoint. Other failures
 		// such as fabricated citations or delivery receipts stay blocked.

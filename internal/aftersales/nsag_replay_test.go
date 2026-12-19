@@ -135,6 +135,9 @@ func TestPublishedNSAGDiagnosticChecks(t *testing.T) {
 		{"SELFLOAD-STATUS", "主机真实业务网卡",
 			"**开关打开不能证明备节点已收到请求。** 请核对节点的转发地址和连接数。",
 			[]string{"负载状态", "转发地址", "连接数", "包数", "备节点", "时间", "VIP", "端口", "业务网卡", "响应", "用户"}},
+		{"SELFLOAD-STATUS", "主机真实业务网卡",
+			"**[负载状态]** 请查看转发地址和包数。[现场草稿]",
+			[]string{"负载状态", "备节点", "时间", "VIP", "端口", "业务网卡", "响应"}},
 	} {
 		t.Run(tc.topic, func(t *testing.T) {
 			c := pilot(t)
@@ -171,7 +174,7 @@ func TestPublishedNSAGDiagnosticChecks(t *testing.T) {
 				if tc.topic == "SPA-ACCEPTANCE" && deliveries == 0 {
 					r.AnswerItems[0].Text = "**请核对真实业务访问结果。** 请访问 https://example.invalid/internal 。"
 				}
-				if tc.topic == "SELFLOAD-STATUS" && deliveries == 1 {
+				if tc.topic == "SELFLOAD-STATUS" && deliveries == 1 && !strings.Contains(tc.draft, "[") {
 					r.AnswerItems[0].Text = "**请查负载状态。** 备节点的转发地址是 192.168.66.45。"
 				}
 				return r, nil
@@ -191,6 +194,8 @@ func TestPublishedNSAGDiagnosticChecks(t *testing.T) {
 				require.NotContains(t, d.Text, "管理台登录")
 				require.NotContains(t, d.Text, "192.168.66.45")
 				require.NotContains(t, d.Text, "example.invalid")
+				require.NotContains(t, d.Text, "现场草稿")
+				require.NotContains(t, d.Text, "[")
 				require.NotContains(t, d.Text, "说明 SM2 配置失效")
 				for _, term := range tc.want {
 					require.Contains(t, d.Text, term)
@@ -200,7 +205,9 @@ func TestPublishedNSAGDiagnosticChecks(t *testing.T) {
 			require.Equal(t, 2, deliveries)
 			require.Equal(t, deliveries, checks)
 			require.Equal(t, 1, continued)
-			if tc.topic == "SELFLOAD-STATUS" {
+			if strings.Contains(tc.draft, "[") {
+				require.Equal(t, []string{"restricted_markup", "restricted_markup"}, reasons)
+			} else if tc.topic == "SELFLOAD-STATUS" {
 				require.Equal(t, []string{"diagnostic_incomplete", "private_or_invalid"}, reasons)
 			}
 			if tc.topic == "SPA-ACCEPTANCE" {
