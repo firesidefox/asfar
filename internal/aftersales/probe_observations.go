@@ -20,6 +20,45 @@ type probeObservations struct {
 
 const checkedOnly = "已核对，未说明结果"
 
+// A healthy VPN access test is a comparison, not the sender of the ping.
+// Leave client-originated and ambiguous tests to normal clarification.
+var clientEcho = regexp.MustCompile(`(?i)(?:客户端|终端|用户|电脑|PC)(?:(?:经由?|通过)[^，,。；;\n]{0,48}|[^，,。；;\n]{0,18})(?:ping|icmp)|(?:ping|icmp).{0,10}(?:由|是)(?:用户|客户端|终端)`)
+
+func gatewayEcho(inputs string) bool {
+	return pairedProbe.MatchString(inputs) && echoOnly(inputs) && probeOrigin(inputs) != "发起端" && !clientEcho.MatchString(inputs)
+}
+
+const echoSourceHint = "网关本机发起的 ping 按本次采集点实际看到的请求源与回包目的配对。不要套用客户端转发或 VPN 的地址转换规则，也不要假定两种流量的源地址一定不同。"
+
+var (
+	forwardedSource     = regexp.MustCompile(`(?i)(?:请求(?:的)?源|探测(?:的)?源|ping(?:的)?源|源地址|源\s*IP)(?:地址|\s*IP)?\s*(?:就)?(?:是|为|按|取|使用|采用)\s*(?:(?:主机|备机)?(?:经|由)网关转发|(?:VPN\s*用户|客户端).{0,6}(?:转发|SNAT))`)
+	fixedSourceRelation = regexp.MustCompile(`(?i)(?:本机|网关)\s*(?:ping|探测).{0,8}转发.{0,8}源(?:地址|\s*IP)(?:一定|必然|肯定)(?:不同|相同|一致|一样)`)
+	sourceComparison    = regexp.MustCompile(`(?i)(?:^|[。；;\n])[^。；;\n]{0,16}(?:VPN|客户端|转发)[^。；;\n]{0,36}(?:与|和|跟)(?:本机|网关)(?:发起的?)?\s*(?:ping|探测)\s*的?(?:来?源地址|源\s*IP)(不同|相同|一致|一样)`)
+)
+
+func conflatesProbeSource(text, inputs string) bool {
+	// A successful VPN request doesn't establish how its source compares
+	// with a gateway probe. Preserve a comparison the operator reported.
+	for _, match := range sourceComparison.FindAllStringSubmatch(text, -1) {
+		if !uncertainCheck.MatchString(match[0]) && !captureCaution.MatchString(match[0]) {
+			reported := sourceComparison.FindStringSubmatch(inputs)
+			if reported == nil || reported[1] != match[1] || uncertainCheck.MatchString(reported[0]) {
+				return true
+			}
+		}
+	}
+	for _, part := range probeClause.FindAllString(text, -1) {
+		if !forwardedSource.MatchString(part) && !fixedSourceRelation.MatchString(part) {
+			continue
+		}
+		if !uncertainCheck.MatchString(part) && !captureCaution.MatchString(part) &&
+			!strings.Contains(part, "业务请求") && !strings.Contains(part, "客户端请求") {
+			return true
+		}
+	}
+	return false
+}
+
 const (
 	ingressMiss = "入口采集未见回包"
 	ingressSeen = "入口见到回包，尚未确认匹配"

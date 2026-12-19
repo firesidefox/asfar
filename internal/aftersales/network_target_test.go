@@ -186,6 +186,34 @@ func TestProbeMenuOwnershipAndRetestLimits(t *testing.T) {
 	}
 }
 
+func TestProbeCapturePointOwnership(t *testing.T) {
+	const owner = "两台 NSAG 网关 ping 同一后端，主机不通，备机能通。\n后端确认已发出响应，主机没有收到回包。"
+	const standby = "两台 NSAG 7.0.29.2 网关 ping 同一后端，备机不通，主机能通。用户经 VPN 访问正常，怎么继续查？"
+	const menu = "需要复测时，请两端先开始采集，再由主机单独向同一后端地址发起一次 ping；采集使用“网络配置 → 网络诊断 → 数据包捕获”，过滤条件收窄到该后端地址，时长覆盖一次复现。"
+	const backend = "请后端管理员按其实际出口核对是否收到请求、是否发出响应。"
+	const ingress = "后端已确认发出响应，下一处核对故障主机入口的 ICMP 回包。\n\n1. 在故障主机业务出接口做一次采集：先开始采集，再由该主机单独 ping 同一后端地址一次。"
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection(menu, owner+"\n之前看到的响应是备机的。"))
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection(backend, standby))
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection(backend, standby+"\n若已确认后端收发共用同一接口。"))
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection(backend, standby+"\n已确认备机收发共用同一接口。"))
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection(ingress, owner))
+	for _, text := range []string{
+		"请两端先开始采集，再由主机单独向同一后端地址发起一次 ping；网关侧采集使用“网络配置 → 网络诊断 → 数据包捕获”。",
+		"主备两端同时采集，采集使用“网络配置 → 网络诊断 → 数据包捕获”。",
+		"请两端先开始采集，再分别向同一后端地址发起一次 ping；采集使用“网络配置 → 网络诊断 → 数据包捕获”。",
+		"请后端管理员按其实际出口核对是否发出响应。",
+		"不要让后端管理员按实际出口核对是否收到请求、是否发出响应。",
+		"请后端管理员按实际入口核对是否收到请求，按实际出口核对是否发出响应。",
+		"若已确认后端收发共用同一接口，" + backend,
+		"在故障主机业务出接口做一次采集，确认请求发出，再核对实际回程入口。",
+		"核对故障主机入口的回包。在故障主机业务出接口采集请求，在实际入口采集回包。",
+	} {
+		require.Empty(t, applicationEndpoint.rejection(text, owner), text)
+	}
+	require.Empty(t, applicationEndpoint.rejection(backend, standby+"\n已确认后端收发共用同一接口。"))
+	require.Empty(t, applicationEndpoint.rejection(ingress, owner+"\n已确认主机收发使用同一接口。"))
+}
+
 func TestProbeMustNotBorrowAnotherNodesSource(t *testing.T) {
 	const q = "两台 NSAG 网关 ping 同一后端，备机不通，主机能通。"
 	for _, unsafe := range []string{

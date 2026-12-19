@@ -103,6 +103,61 @@ func TestProbeTimeoutRetainsOnlyCurrentObservations(t *testing.T) {
 	}
 }
 
+func TestGatewayProbeOpensVerifiedNetworkRowBeforeFirstDraft(t *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		c := probePublication(t)
+		var searches, reads, calls int
+		c.Observe = func(d a.Diagnostic) {
+			if d.Stage == "retrieval" {
+				searches++
+			}
+			if d.Stage == "read_document" && d.Outcome == "ok" {
+				reads++
+			}
+		}
+		c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+			calls++
+			var p struct {
+				Target string `json:"probe_target"`
+				Manual []struct {
+					ID   string `json:"evidence_id"`
+					Text string `json:"passage"`
+				} `json:"manual"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+			require.Len(t, p.Manual, 1)
+			require.Contains(t, p.Manual[0].Text, "独立配置")
+			if !in.Repair {
+				require.Contains(t, p.Target, "原文未给出完整命令时")
+			}
+			require.NotContains(t, p.Manual[0].Text, "7.0.29.20")
+			if damaged && !in.Repair {
+				return codex.Result{}, codex.ErrResult
+			}
+			if in.Repair {
+				require.Nil(t, in.MCP)
+				require.Equal(t, "ev_1", p.Manual[0].ID)
+			}
+			answer := guide(p.Manual[0].ID)
+			answer.AnswerItems[0].Text = "**主备机网卡和路由需各自独立配置。** 请逐台核对。"
+			return answer, nil
+		})
+		s := open(t, c)
+		receive(t, s, message("paired", "one", "两台NSAG网关由7.0.29.1升级至7.0.29.2版本后，对后端同一个资源进行网络检测时发现，主机无法ping通，但是备机可ping通", 100))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.True(t, d.Composed)
+		require.Contains(t, d.Text, "network")
+		require.Equal(t, 1, searches)
+		require.Equal(t, 1, reads)
+		if damaged {
+			require.Equal(t, 2, calls)
+		} else {
+			require.Equal(t, 1, calls)
+		}
+	}
+}
+
 func TestGitProbePassageFollowsReportedStage(t *testing.T) {
 	c := probePublication(t)
 	const probe = "两台 NSAG 7.0.29.2 到同一后端，主机 ping 不通，备机正常。"
@@ -149,10 +204,19 @@ func TestGitProbePassageFollowsReportedStage(t *testing.T) {
 			r.AnswerItems[0].Text = "**请先核对数据包捕获的网络接口。** 抓取时间应覆盖一次复现。"
 			return r, nil
 		}
-		require.Empty(t, prompt.Manual)
 		require.False(t, in.Repair)
 		var hit retrieval.Evidence
-		for _, expected := range []string{want, "proxy"} {
+		first := want
+		if want == "network" {
+			require.Len(t, prompt.Manual, 1)
+			require.Equal(t, "network", prompt.Manual[0].Document)
+			require.Contains(t, prompt.Manual[0].Passage, "独立配置")
+			hit.ID = prompt.Manual[0].ID
+			first = "proxy" // the single supplemental lookup was already spent
+		} else {
+			require.Empty(t, prompt.Manual)
+		}
+		for _, expected := range []string{first, "proxy"} {
 			var res retrieval.Result
 			raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "代理源地址透传"})
 			require.NoError(t, json.Unmarshal([]byte(raw), &res))
@@ -185,6 +249,7 @@ func TestGitProbePassageFollowsReportedStage(t *testing.T) {
 		{"pair", "后端确认已发出响应，主机没有收到回包。", "repair"},
 		{"first", probe + "后端已收到主机的请求，没看到响应。", "capture"},
 		{"mixed", probe + "两台的心跳也超时。", "proxy"},
+		{"forwarded", "VPN 用户在客户端经两台 NSAG 7.0.29.2 网关 ping 同一后端，主机不通，备机能通。", "proxy"},
 		{"tcp", probe + "还需要检查 TCP 握手。", "proxy"},
 		{"unknown", strings.Replace(probe, "7.0.29.2", "", 1), "proxy"},
 		{"adjacent", strings.Replace(probe, "7.0.29.2", "7.0.29.3", 1), "proxy"},
@@ -234,10 +299,10 @@ func TestPairedProbeRepairMustUseDeviceNetworkEvidence(t *testing.T) {
 				var res retrieval.Result
 				raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "代理源地址透传"})
 				require.NoError(t, json.Unmarshal([]byte(raw), &res))
-				require.Len(t, res.Evidence, 2)
-				require.Equal(t, "network", res.Evidence[0].DocumentID)
-				require.Equal(t, "proxy", res.Evidence[1].DocumentID)
-				unrelated = res.Evidence[1].ID
+				require.Contains(t, in.Prompt, "独立配置")
+				require.Len(t, res.Evidence, 1)
+				require.Equal(t, "proxy", res.Evidence[0].DocumentID)
+				unrelated = res.Evidence[0].ID
 			}
 			r := guide(unrelated)
 			r.AnswerItems[0].Text = "**请分别核对主备机的网卡和路由。** 业务侧另查代理源地址透传。"

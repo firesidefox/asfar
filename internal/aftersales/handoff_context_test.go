@@ -16,6 +16,45 @@ func TestHandoffAfterDeliveredGuidanceReusesOneCase(t *testing.T) {
 	checkHandoff(t)
 }
 
+func TestDirectHandoffFailureIsNotANotification(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}})
+	p.c.ProductDB = nil
+	p.c.Products = pair(t)
+	p.c.ComposeGuidance = true
+	var prompt string
+	p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		prompt = in.Prompt
+		return codex.Result{}, codex.ErrResult
+	})
+	s := open(t, p.c)
+	for i, text := range []string{
+		"NSAG 管理台打不开。请转研发。",
+		"NSAG 管理台打不开。如果还没恢复，请转研发。",
+		"NSAG 管理台打不开。不用转研发。",
+		"NSAG 管理台打不开。请转研发了吗？",
+		"NSAG 和 CA 都打不开。请转研发。",
+	} {
+		id := strconv.Itoa(i)
+		prompt = ""
+		receive(t, s, message(id, id, text, int64(100+i)))
+		worked, err := s.Process(t.Context())
+		require.True(t, worked)
+		require.ErrorIs(t, err, codex.ErrResult)
+		d := deliver(t, s, "sent")
+		require.NotEmpty(t, prompt)
+		require.Empty(t, d.AtUserIDs)
+		require.Empty(t, d.ProductID)
+		if i == 0 {
+			require.Contains(t, d.Text, "未完成转研")
+			require.Contains(t, prompt, "先调用 escalate")
+		} else {
+			require.NotContains(t, prompt, "先调用 escalate", text)
+		}
+		none(t, s)
+	}
+}
+
 func TestHandoffKeepsOnlyLatestReportedResult(t *testing.T) {
 	checkHandoff(t, "按刚才的步骤操作后还是报错。", "刚才第 2 步做了，还是 502")
 }

@@ -436,6 +436,36 @@ func TestProbeCaptureReviewAppliesToDraftAndRepair(t *testing.T) {
 	require.NotContains(t, d.Text, "未对主机探测发出回包")
 }
 
+func TestGatewayEchoOriginReviewAppliesToDraftAndRepair(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Knowledge = diagnosticDocument(t)
+	var stages []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "guidance" || d.Stage == "repair" {
+			stages = append(stages, d.Outcome)
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			require.Contains(t, in.Prompt, "本机发起")
+			r := guide("ev_1")
+			r.AnswerItems[0].Text = "**请核对诊断日志。** 请求源为经网关转发时的实际源地址。"
+			return r, nil
+		}
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = "**请核对诊断日志。** 请求的源地址是主机经网关转发时的实际源地址。"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("origin", "one", "主备 ping 同一后端，主机不通，备机能通。后端收到了主机的请求，但没看到响应。诊断日志如何核对？", 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Equal(t, []string{"probe_origin", "probe_origin", "fallback"}, stages)
+	require.False(t, d.Composed)
+	require.NotContains(t, d.Text, "经网关转发")
+}
+
 func TestPairedProbeCaptureRejectsUnrequestedActions(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance = true

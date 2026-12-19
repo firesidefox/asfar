@@ -359,6 +359,8 @@ func renewalTarget(products []catalog.Product, regs []duty.Registration, origina
 	}
 }
 
+const handoffFailure = "本轮未完成转研，未发出研发通知。请稍后重发问题和转研请求。"
+
 func progress(regs []duty.Registration) string {
 	if len(regs) == 0 {
 		return "当前问题没有可查询的转研记录。"

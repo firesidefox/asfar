@@ -38,6 +38,7 @@ func (tools *turnTools) includeVersionMethod(ctx context.Context, q retrieval.Qu
 }
 
 const captureKeywords = "抓包 网络接口 抓取时间 过滤表达式 复现"
+const networkKeywords = "主备机 独立配置 网络诊断 网卡 路由"
 
 // A completed upgrade has two release roles on one object. Only its
 // current release can supply probe evidence. Plans, mixed equipment and
@@ -66,19 +67,38 @@ func captureSettings(q retrieval.Query, h *retrieval.Evidence) bool {
 		strings.Contains(h.Excerpt, "抓取时间") && strings.Contains(h.Excerpt, "过滤表达式")
 }
 
-// For a continued probe the operator can report just one observation. Spend
-// the usual supplemental lookup before the SDK turn, so that even a direct
-// answer has a current citation. Never reuse an ID or text from a prior turn.
-func (tools *turnTools) preloadCapture(ctx context.Context, p *modelInput) {
+func networkSettings(q retrieval.Query, h *retrieval.Evidence) bool {
+	if !approvedNSAGDocument(q.ProductID, h) || h.ApplicableTo != q.Version {
+		return false
+	}
+	for line := range strings.SplitSeq(h.Excerpt, "\n") {
+		// Exclude adjacent patches, source tags and unreleased builds.
+		_, verified, _ := strings.Cut(line, "已核")
+		verified, _, _ = strings.Cut(verified, "/")
+		if strings.Contains(verified, "`"+q.Version+"`") && strings.Contains(line, "主备") &&
+			strings.Contains(line, "网卡") && strings.Contains(line, "路由") && strings.Contains(line, "独立配置") {
+			return true
+		}
+	}
+	return false
+}
+
+// Spend the usual supplemental lookup before the SDK turn. A search
+// overlap is not an original. Recheck the same row on the page itself.
+func (tools *turnTools) preloadProbe(ctx context.Context, p *modelInput, capture bool) {
 	s := tools.service
-	if s.cfg.Knowledge == nil || tools.skipRecovery(*p) {
+	if s.cfg.Knowledge == nil || tools.skipRecovery(*p) || clientEcho.MatchString(tools.question) {
 		return
 	}
 	o, ok := probeDevice(tools.site)
 	if !ok {
 		return
 	}
-	q := tools.knowledgeQuery(o, "answer", captureKeywords)
+	keywords, stage, matches := networkKeywords, "probe_network_lookup", networkSettings
+	if capture {
+		keywords, stage, matches = captureKeywords, "probe_capture_lookup", captureSettings
+	}
+	q := tools.knowledgeQuery(o, "answer", keywords)
 	if len(q.AllowedKBs) == 0 || !s.publicationCurrent(ctx) {
 		return
 	}
@@ -86,11 +106,11 @@ func (tools *turnTools) preloadCapture(ctx context.Context, p *modelInput) {
 		start := time.Now()
 		r, err := s.cfg.Knowledge.Search(ctx, q)
 		if err != nil || r.Status != "ok" || r.Verification != "clear" || r.NoEligibleSources {
-			tools.activity("probe_capture_lookup", "unavailable")
+			tools.activity(stage, "unavailable")
 			return
 		}
 		for _, hit := range r.Evidence {
-			if !captureSettings(q, &hit) || hit.MatchStart < 1 || tools.probe.unrelatedPassage(hit.Title+"\n"+hit.Excerpt) {
+			if !matches(q, &hit) || hit.MatchStart < 1 || tools.probe.unrelatedPassage(hit.Title+"\n"+hit.Excerpt) {
 				continue
 			}
 			tools.documentsRead("retrieval", "ok", start, []retrieval.Evidence{hit}, 0, 0)
@@ -101,17 +121,20 @@ func (tools *turnTools) preloadCapture(ctx context.Context, p *modelInput) {
 				return
 			}
 			original := page.Passages[0]
-			if original.ID != hit.ID || !captureSettings(q, &original) || tools.probe.unrelatedPassage(original.Title+"\n"+original.Excerpt) {
+			if original.ID != hit.ID || !matches(q, &original) || tools.probe.unrelatedPassage(original.Title+"\n"+original.Excerpt) {
 				continue
 			}
 			tools.documentsRead("read_document", "ok", start, []retrieval.Evidence{original}, 0, 0)
 			tools.retainOriginal(q, &original)
+			if !capture {
+				tools.probeNetwork = original.ID
+			}
 			tools.preloadQuery = q.Query
 			p.Manual = []manualSection{{ID: original.ID, DocumentID: original.DocumentID, Title: original.Title, Text: original.Excerpt}}
-			tools.activity("probe_capture_lookup", "matched")
+			tools.activity(stage, "matched")
 			return
 		}
-		tools.activity("probe_capture_lookup", "no_exact_row")
+		tools.activity(stage, "no_exact_row")
 	})
 }
 
@@ -130,11 +153,11 @@ func (tools *turnTools) includeProbePassage(ctx context.Context, q retrieval.Que
 		return ""
 	}
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
-	if !pairedProbe.MatchString(inputs) || !echoOnly(inputs) {
+	if !pairedProbe.MatchString(inputs) || !echoOnly(inputs) || clientEcho.MatchString(inputs) {
 		return ""
 	}
 	check, _ := nextPacketCheck(inputs)
-	keywords, stage := "主备机 独立配置 网络诊断 网卡 路由", "probe_network_lookup"
+	keywords, stage := networkKeywords, "probe_network_lookup"
 	if check != "" {
 		keywords, stage = captureKeywords, "probe_capture_lookup"
 	}
@@ -142,25 +165,15 @@ func (tools *turnTools) includeProbePassage(ctx context.Context, q retrieval.Que
 	tools.includePassage(ctx, q, r, keywords, stage, func(hits []retrieval.Evidence) *retrieval.Evidence {
 		for i := range hits {
 			h := &hits[i]
-			if !approvedNSAGDocument(q.ProductID, h) || h.ApplicableTo != q.Version {
-				continue
-			}
 			if check != "" {
 				if captureSettings(q, h) {
 					return h
 				}
 				continue
 			}
-			for line := range strings.SplitSeq(h.Excerpt, "\n") {
-				// Only use the verified releases on this row, excluding
-				// adjacent patch names, source tags and unreleased builds.
-				_, verified, _ := strings.Cut(line, "已核")
-				verified, _, _ = strings.Cut(verified, "/")
-				if strings.Contains(verified, "`"+q.Version+"`") && strings.Contains(line, "主备") &&
-					strings.Contains(line, "网卡") && strings.Contains(line, "路由") && strings.Contains(line, "独立配置") {
-					basis = h.ID
-					return h
-				}
+			if networkSettings(q, h) {
+				basis = h.ID
+				return h
 			}
 		}
 		return nil

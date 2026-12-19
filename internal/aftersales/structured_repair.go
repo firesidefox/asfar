@@ -31,7 +31,7 @@ func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string)
 	site := tools.site
 	// Only a preloaded current-release probe can ignore the historical
 	// role. Validate every passage below, including later tool results.
-	if tools.probe == applicationEndpoint && tools.preloadQuery == captureKeywords && len(site) == 2 {
+	if tools.probe == applicationEndpoint && tools.preloadQuery != "" && len(site) == 2 {
 		if current, ok := probeDevice(site); ok {
 			site = catalog.Observations{current}
 			originalsOnly = true
@@ -113,7 +113,7 @@ func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string)
 	}
 	for _, o := range site {
 		if o.VersionStatus == "conflict" || o.ProductID != first.product ||
-			tools.preloadQuery == captureKeywords && o.Version != first.item.ApplicableTo ||
+			tools.preloadQuery != "" && o.Version != first.item.ApplicableTo ||
 			o.ObjectRef != first.object || catalog.Role(o.Role) != first.role {
 			return nil, "site_mismatch"
 		}

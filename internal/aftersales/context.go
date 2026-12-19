@@ -87,6 +87,7 @@ type modelInput struct {
 	Recent            []string                `json:"recent_messages,omitempty"`
 	IssueLookup       bool                    `json:"issue_lookup,omitempty"`
 	History           []Issue                 `json:"checked_history,omitempty"`
+	HandoffHint       string                  `json:"handoff_hint,omitempty"`
 	// Keep the current request after history and retrieved material, including on repair.
 	Message string `json:"message"`
 }
@@ -123,6 +124,21 @@ const transferRequest = `(?:麻烦|请)?(?:帮(?:我|忙)?)?(?:转(?:给)?研(?:
 var linkedTransfer = regexp.MustCompile(`^(?:(?:就)?(?:刚才|上面|之前|前面)(?:的|这个|那个)?(?:问题|故障|情况)|这个问题)[，,\s]*(?:(?:还(?:是)?|仍然?)?(?:没(?:有)?解决|不行|未恢复)[，,\s]*)?` + transferRequest)
 var failedTransfer = regexp.MustCompile(`^(?:还(?:是)?|仍然?)(?:没(?:有)?解决|不行|未恢复)[，,\s]*` + transferRequest)
 var quotedTransfer = regexp.MustCompile(`^` + transferRequest)
+
+// Keep a new incident followed by a standalone request separate from a
+// request about the previous turn. This hint never authorizes a delivery.
+var directTransfer = regexp.MustCompile(`^(.+)[。！!]\s*(?:请|麻烦)(?:帮(?:我|忙)?)?(?:转(?:给)?研(?:发)?|联系研发)(?:处理|跟进)?[。.!！]?$`)
+
+func directHandoffReport(m ingress.Message) string {
+	if m.Quoted || len(m.Images)+len(m.QuotedImages) != 0 {
+		return ""
+	}
+	parts := directTransfer.FindStringSubmatch(strings.TrimSpace(m.Text))
+	if parts == nil || !safeHandoffQuote(parts[1]) || strings.Contains(parts[1], "转研") {
+		return ""
+	}
+	return parts[1]
+}
 
 func requestsHandoff(m ingress.Message) bool {
 	text := strings.TrimSpace(m.Text)

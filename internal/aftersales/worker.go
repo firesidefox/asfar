@@ -179,7 +179,11 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			caseID = next.CaseID
 		}
 		out = output{Body: "本轮未能完成排查，请稍后重试。", TicketCaseID: caseID}
-		if failure == "timeout" && next != nil && next.ProbeRequest != "" && next.ProbeRequest == next.packetFollowup() &&
+		if s.cfg.CorpID != "" && directHandoffReport(in.Message) != "" {
+			// plan blocks a failed turn with a pending registration. Only a
+			// turn with no registration can deliver this failure message.
+			out.Body = handoffFailure
+		} else if failure == "timeout" && next != nil && next.ProbeRequest != "" && next.ProbeRequest == next.packetFollowup() &&
 			ctx.Err() == nil && s.accepts(ctx, next.Snapshot) {
 			// The execution deadline has expired. Revalidate the snapshot
 			// using the worker's live context, as for the commit below.
@@ -312,7 +316,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 	}
 	if runErr != nil && out.Body != "" {
 		kind := "retry"
-		if out.Next != nil && out.Next.ProbeRequest != "" && out.Body == out.Next.ProbeRequest {
+		if out.Body == handoffFailure {
+			kind = "handoff"
+		} else if out.Next != nil && out.Next.ProbeRequest != "" && out.Body == out.Next.ProbeRequest {
 			switch {
 			case out.Body == loadCheck:
 				kind = "active_node"

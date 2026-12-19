@@ -335,6 +335,8 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint = echoHint
 	case "probe_neighbor":
 		p.RepairHint = "按选路结果区分邻居对象，直连时核对目标本身，只有经路由转发时才核对下一跳。"
+	case "probe_origin", "probe_basis":
+		p.RepairHint = "引用本机网络或采集方法的依据。只有现场明确对比业务时再单独说明客户端流量。" + p.ProbeTarget
 	case "probe_inference":
 		p.RepairHint = "探测结果不同不能证明路径不同或回程异常。只说现场已观察到的现象。" + p.ProbeTarget
 	case "probe_capture":
@@ -647,6 +649,25 @@ func (tools *turnTools) missingProbeBasis(ids []string) string {
 	return tools.probeNetwork
 }
 
+var clientTraffic = regexp.MustCompile(`(?i)VPN|客户端|用户访问`)
+
+// A forwarding example may explain a comparison the operator reported.
+// It cannot be the only basis for a gateway-originated packet check.
+func (tools *turnTools) unrelatedForwarding(ids []string, inputs, prose string) bool {
+	if tools.probe != applicationEndpoint || !gatewayEcho(inputs) {
+		return false
+	}
+	clients := 0
+	for _, id := range ids {
+		c := tools.evidence[id]
+		if c.product == "nsag" && clientTraffic.MatchString(c.item.Title) &&
+			strings.Contains(strings.ToUpper(c.item.Title), "SNAT") && !echoProbe.MatchString(c.item.Excerpt) {
+			clients++
+		}
+	}
+	return clients > 0 && (clients == len(ids) || !clientTraffic.MatchString(inputs) || !clientTraffic.MatchString(prose))
+}
+
 func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string) {
 	text := strings.TrimSpace(strings.ReplaceAll(item.Text, "\r\n", "\n"))
 	// Some manuals use an ASCII arrow. Normalize quoted paths only, then
@@ -770,7 +791,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		passages = append(passages, c.item.Excerpt)
 	}
 	markdown := strings.Join(passages, "\n")
-	if tools.missingProbeBasis(item.EvidenceIDs) != "" {
+	if tools.missingProbeBasis(item.EvidenceIDs) != "" || tools.unrelatedForwarding(item.EvidenceIDs, inputs, prose) {
 		return "", "probe_basis"
 	}
 	if missingCommandArgument(text, markdown) {

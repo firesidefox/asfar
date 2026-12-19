@@ -433,6 +433,43 @@ func captureAction(text string, action *regexp.Regexp) bool {
 	return false
 }
 
+// A retest may involve both the server and a gateway. An unqualified
+// instruction after that joint step must not assign the NSAG menu to both.
+var jointCaptureMenu = regexp.MustCompile(`(?:^|[，,。；;：:\n])\s*请?(?:两端|双方)(?:先|同时|开始|开启|启动)*(?:采集|抓包)[^。\n]{0,20}(?:主机|备机|网关)单独向(?:同一)?(?:后端|服务器)[^。\n]{0,30}[；;，,]\s*(?:采集|抓包)(?:使用|用|沿用|进入)[「“"\s]*网络配置\s*→\s*网络诊断`)
+
+var (
+	serverEgressOnly = regexp.MustCompile(`(?:请|让)?后端(?:服务器|管理员|侧)?(?:按|在|用|从)(?:其)?(?:实际)?(?:出口|出接口)(?:核对|核实|确认|检查)(?:是否|有没有)(?:收到|看到|抓到)请求[、，,和及](?:是否|有没有)?(?:发出|发送)响应`)
+	ingressOnEgress  = regexp.MustCompile(`(?i)(?:核对|检查|查看)(?:故障)?(主机|备机)(?:回程)?入口的?\s*(?:ICMP\s*)?(?:回包|响应)[。；;：:\s]+(?:\d+[.、]\s*)?请?在(?:故障)?(主机|备机)(?:业务)?(?:出接口|出口)(?:做一次|开始)?(?:采集|抓包)(?:[：:。；;]|$)`)
+	sharedInterface  = regexp.MustCompile(`(?:^|[。；;，,\n])\s*(若|如|如果)?已确认(后端|主机|备机)收发(?:共用|使用|走)?同一(?:个|块)?(?:接口|网卡)[。；;，,]?\s*$`)
+)
+
+// An outgoing interface does not establish the incoming capture point.
+// Keep checks of the outgoing request or outgoing response alone valid.
+func wrongCapturePoint(text, question string) bool {
+	// A condition on the instruction is valid. A hypothetical user
+	// question is not confirmation that the two directions share a NIC.
+	qualified := func(node, prefix string) bool {
+		if peerSourceCaution.MatchString(strings.TrimSpace(prefix)) {
+			return true
+		}
+		condition := sharedInterface.FindStringSubmatch(prefix)
+		confirmed := sharedInterface.FindStringSubmatch(question)
+		return condition != nil && condition[1] != "" && condition[2] == node ||
+			confirmed != nil && confirmed[1] == "" && confirmed[2] == node
+	}
+	for _, step := range serverEgressOnly.FindAllStringIndex(text, -1) {
+		if !qualified("后端", text[:step[0]]) {
+			return true
+		}
+	}
+	for _, step := range ingressOnEgress.FindAllStringSubmatchIndex(text, -1) {
+		if node := text[step[2]:step[3]]; node == text[step[4]:step[5]] && !qualified(node, text[:step[0]]) {
+			return true
+		}
+	}
+	return false
+}
+
 // A check of capture settings can intervene between the observation and
 // the conclusion. Assess the whole sentence before adding any guidance.
 var noSendConclusion = regexp.MustCompile(`(?:判断|断定|判定|认定|确定|说明|证明|表示)(?:为|是)?(?:(?:后端|服务器|目标端)侧?)?也?(?:未|没(?:有)?)(?:发出|发包|发送|回包|回复)`)
@@ -480,6 +517,9 @@ func (target probeTarget) rejection(text, question string) string {
 			return "probe_capture"
 		}
 		if pairedProbe.MatchString(question) && echoOnly(question) {
+			if jointCaptureMenu.MatchString(text) || wrongCapturePoint(text, question) {
+				return "probe_capture"
+			}
 			// Isolating the sender reduces ambiguity. It cannot rule out
 			// background probes or make an older response part of a new test.
 			for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;\n", r) }) {
@@ -516,6 +556,9 @@ func (target probeTarget) rejection(text, question string) string {
 		if pairedProbe.MatchString(question) {
 			if echoOnly(question) {
 				if target == applicationEndpoint {
+					if gatewayEcho(question) && conflatesProbeSource(text, question) {
+						return "probe_origin"
+					}
 					if reason := observeProbe(question).unsupportedClaim(text); reason != "" {
 						return reason
 					}
@@ -643,6 +686,9 @@ func (target probeTarget) hint(question string) string {
 	var hint string
 	switch target {
 	case applicationEndpoint:
+		if echoOnly(question) && clientEcho.MatchString(question) {
+			return "先核实探测发起端。客户端经网关转发与网关本机探测分别取证，按实际路径对照本次请求与响应。" + echoHint
+		}
 		if check, _ := nextPacketCheck(question); check != "" {
 			hint = "只答本轮变化、下一步与判据。上轮建议不能当作已执行。优先核对已有同一轮记录。需复测时后端和故障端都先开始采集，再探测。不重复已完成的步骤和菜单。" + check
 		} else {
@@ -651,6 +697,9 @@ func (target probeTarget) hint(question string) string {
 		hint = "目标链路是到业务后端。不要引入现场未报告的网段重叠、过滤机制或其他故障。" + hint
 		if pairedProbe.MatchString(question) && echoOnly(question) {
 			hint += "各用本机实际源地址。后端由服务器管理员核对实际出口，不能从两台网关的出口推断后端出口。写抓包菜单须注明仅网关侧适用。未见和未发分开。"
+			if gatewayEcho(question) {
+				hint += echoSourceHint
+			}
 			if !strings.Contains(strings.TrimSpace(question), "\n") {
 				hint += "查找并引用当前版本主备网络独立配置的依据。未说明业务接入方式时只问实际业务影响，不假设使用 VPN。"
 			}

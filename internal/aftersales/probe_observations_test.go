@@ -5,11 +5,62 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
 
 const pairedEchoQuestion = "两台 NSAG 7.0.29.2 网关 ping 同一后端，主机不通，备机能通。"
 const checkedEchoPaths = "两台出接口、源地址和路由已核对，下一跳邻居解析正常。后端收到了主机请求，但没看到响应。"
+
+func TestGatewayEchoSourceIsNotClientForwarding(t *testing.T) {
+	history := pairedEchoQuestion + "VPN 用户访问正常。\n" + checkedEchoPaths
+	for _, claim := range []string{
+		"请求的源地址是主机经网关转发时的实际源地址、目的地址是后端地址。",
+		"请求源为经网关转发时的实际源地址、目的为后端地址。",
+		"本机 ping 的源 IP 就是 VPN 用户转发后的地址。",
+		"本机 ping 与转发流量的源地址一定不同。",
+		"VPN 用户访问正常只证明经主设备转发的业务请求正常，与本机发起的 ping 来源地址不同，不能据此认为本机路由或源地址没问题。",
+	} {
+		require.Equal(t, "probe_origin", applicationEndpoint.rejection(claim, history), claim)
+	}
+	for _, ok := range []string{
+		"请核对各自的实际源地址。经路由转发时才查下一跳。",
+		"VPN 用户访问正常只验证业务转发。本机 ping 需另查实际源地址。",
+		"不能认为请求源为经网关转发时的实际源地址。",
+		"如果有地址转换，请按实测映射和同一轮记录核对。",
+		"VPN 业务请求源为经网关转发时的实际源地址。本机探测要另外核对。",
+		"VPN 用户访问正常，与本机发起的 ping 来源地址可能不同。",
+		"VPN 用户访问正常，不能认为与本机发起的 ping 来源地址不同。",
+		"经地址转换后的回包目的地址与本机 ping 源地址不同，请按实际映射核对。",
+	} {
+		require.Empty(t, applicationEndpoint.rejection(ok, history), ok)
+	}
+	const forwarded = "VPN 用户在客户端经两台网关 ping 后端，主机不通，备机能通。"
+	require.Empty(t, applicationEndpoint.rejection("请求源为经网关转发时的实际源地址。", forwarded))
+	require.NotContains(t, applicationEndpoint.hint(forwarded), "各用本机")
+	require.NotContains(t, applicationEndpoint.hint(forwarded), "独立配置")
+	const compared = "VPN 流量与本机 ping 源地址不同。"
+	require.Equal(t, "probe_origin", applicationEndpoint.rejection(compared, history+"\n假如"+compared))
+	require.Empty(t, applicationEndpoint.rejection(compared, history+"\n抓包确认"+compared))
+}
+
+func TestGatewayEchoCannotRelyOnlyOnClientSNAT(t *testing.T) {
+	tools := turnTools{probe: applicationEndpoint, question: pairedEchoQuestion, evidence: map[string]citation{
+		"client": {product: "nsag", item: retrieval.Evidence{Title: "L3VPN 开启 SNAT", Excerpt: "VPN 用户访问后端收到请求。"}},
+		"local":  {product: "nsag", item: retrieval.Evidence{Title: "数据包捕获", Excerpt: "核对实际出口与源地址。"}},
+	}}
+	item := codex.AnswerItem{Kind: "guidance", Text: "**核对实际出口与源地址。** 请确认后端收到请求。", EvidenceIDs: []string{"client"}}
+	_, reason := tools.publishedGuidance(item)
+	require.Equal(t, "probe_basis", reason)
+	item.EvidenceIDs = append(item.EvidenceIDs, "local")
+	_, reason = tools.publishedGuidance(item)
+	require.Equal(t, "probe_basis", reason, "unrelated client citation")
+	tools.question += "VPN 用户访问正常。"
+	item.Text += "VPN 用户访问需与本机探测分开核对。"
+	_, reason = tools.publishedGuidance(item)
+	require.Empty(t, reason)
+}
 
 func TestProbeObservationUpdatesOnlyReportedFacts(t *testing.T) {
 	history := pairedEchoQuestion + "\n" + checkedEchoPaths

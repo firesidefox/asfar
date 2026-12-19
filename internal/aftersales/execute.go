@@ -362,6 +362,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if linked && p.Previous != nil {
 		tools.handoffSummary = prior.followupSummary(m.Text)
+	} else if s.cfg.CorpID != "" && p.Previous == nil && len(p.Matters) == 0 && next.handoffTarget() {
+		if report := directHandoffReport(m); report != "" && p.onlyProduct(next.Site[0].ProductID, report) {
+			p.HandoffHint = "本轮末句明确请求研发介入。确认责任对象后先调用 escalate，保留提问人的现象及复测反馈。用工具返回的 event_id 和 matter_ref 确认登记。仅转研时 answer_items 和 images 为空数组，不生成技术引用，不声称通知已发出。"
+			tools.handoffSummary = "提问人反馈「" + report + "」。"
+		}
 	}
 	// Only prefetch for a single, unambiguous product in its own service group.
 	if h := s.cfg.Handbook; h != nil && len(p.Products) == 1 && p.Products[0].ID == h.ProductID && slices.Contains(p.Defaults, h.ProductID) {
@@ -413,9 +418,16 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if tools.probe == applicationEndpoint && pairedProbe.MatchString(tools.question) && echoOnly(observations) {
 			report := observeProbe(observations)
 			p.ProbeObservations = &report
-			if !request.Handbook && p.Previous != nil && prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m) &&
-				len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) && (report.RequestSeen || report.ReplySent || report.Ingress != "") {
-				tools.preloadCapture(ctx, &p)
+			if !request.Handbook && len(next.Pictures)+len(m.Images)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
+				capture := report.RequestSeen || report.ReplySent || report.Ingress != ""
+				if capture && p.Previous != nil && prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m) {
+					tools.preloadProbe(ctx, &p, true)
+				} else if !capture && p.Previous == nil && gatewayEcho(observations) {
+					tools.preloadProbe(ctx, &p, false)
+					if tools.probeNetwork != "" {
+						p.ProbeTarget += "本轮已打开主备网络原文。原文未给出完整命令时，用文字说明逐台核对的字段、比较方法和下一步，省略命令和代码块。"
+					}
+				}
 			}
 		}
 		tools.attachGuide(&p)
