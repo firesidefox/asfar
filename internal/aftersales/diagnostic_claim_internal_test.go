@@ -57,3 +57,33 @@ func TestDiagnosticGuidanceRequiresOpenedCitation(t *testing.T) {
 		}
 	}
 }
+
+func TestDiagnosticSupportClaimContext(t *testing.T) {
+	for _, tc := range []struct{ text, category string }{
+		{"参见《代理支持边界与证书验证》。", "support_title"},
+		{"请技术支持工程师核对情况。", "support_role"},
+		{"向售后支持人员反馈。", "support_role"},
+		{"旧版本不再支持该模式。", "support_negative"},
+		{"旧版本不支持该模式。新版本支持。", "support_negative"},
+		{"请确认是否支持该模式。", "support_question"},
+		{"当前版本支持吗？", "support_question"},
+		{"当前版本是不是不支持该模式？", "support_question"},
+		{"这个版本支持。是否还需核对证书？", "support"},
+		{"该技术支持所有客户端。", "support"},
+		{"设备支持透传，参见《代理支持边界》。", "support"},
+		{"参见《代理手册》。所有设备均支持。", "support"},
+		{"参见《未闭合标题。所有设备均支持。", "support"},
+		{"All versions are supported.", "support"},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			var events []Diagnostic
+			s := &Service{cfg: Config{Observe: func(d Diagnostic) { events = append(events, d) }}}
+			tools := turnTools{service: s, evidence: map[string]citation{"A": {item: retrieval.Evidence{Excerpt: "核对部署清单。"}}}}
+			body, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**核对部署清单。** " + tc.text, EvidenceIDs: []string{"A"}})
+			require.Empty(t, body)
+			require.Equal(t, "unverified_claim", reason)
+			require.Len(t, events, 1)
+			require.Equal(t, Diagnostic{Turn: events[0].Turn, Stage: "claim_check", Outcome: tc.category}, events[0])
+		})
+	}
+}

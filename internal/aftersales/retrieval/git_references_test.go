@@ -119,6 +119,32 @@ func TestGitGuideUsesOnlyRootAndDirectNSAGSkills(t *testing.T) {
 	require.Equal(t, []string{"nsag-a", "nsag-a-more", "nsag-z"}, next)
 }
 
+func TestGitWorkflowExposesBoundedMetadataOnly(t *testing.T) {
+	b := gitReferenceBinding("git")
+	for name, content := range map[string]string{
+		"a": "---\r\nname: nsag-a\r\ndescription: \"核对菜单，可见性和身份。\"\r\npath: ../other\r\n---\r\n内部正文",
+		"b": "---\nname: nsag-another\ndescription: 别的技能\n---\n",
+		"c": "---\nname: nsag-c\ndescription: " + strings.Repeat("过长", 300) + "\n---\n",
+		"d": "普通正文\n---\nname: nsag-d\ndescription: 正文片段\n---\n",
+		"e": "---\nname: nsag-e\ndescription: 未闭合",
+		"f": "---\nname: nsag-f\ndescription: [不可用\n---\n",
+		"g": "---\nname: nsag-g\ndescription: 定位故障\n---\n查证说明",
+		"h": "---\nname: nsag-h\ndescription: \"示例 10\\u002e1\\u002e2\\u002e3\"\n---\n",
+		"i": "---\nname: nsag-i\ndescription: >\n  核对版本\n---\n",
+	} {
+		b.GitReferences[".agents/skills/nsag-"+name+"/SKILL.md"] = content
+	}
+	e, err := r.New([]r.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []r.Binding{b}}})
+	require.NoError(t, err)
+	guide, skills := e.GitWorkflow(r.Query{ProductID: "nsag", Purpose: "answer"})
+	require.Equal(t, "git 规则", guide)
+	require.Len(t, skills, 9)
+	for i, s := range skills {
+		require.Equal(t, ".agents/skills/"+s.Name+"/SKILL.md", s.Path)
+		require.Equal(t, map[int]string{0: "核对菜单，可见性和身份。", 6: "定位故障", 8: "核对版本"}[i], s.Description)
+	}
+}
+
 func requireNoReferences(t *testing.T, e *r.Engine, q r.Query) {
 	t.Helper()
 	lib, err := e.GitReferences(q)
@@ -127,6 +153,8 @@ func requireNoReferences(t *testing.T, e *r.Engine, q r.Query) {
 	root, skills := e.GitGuide(q)
 	require.Empty(t, root)
 	require.Empty(t, skills)
+	_, entries := e.GitWorkflow(q)
+	require.Empty(t, entries)
 }
 
 func TestGitReferencesRequireOneMatchingBinding(t *testing.T) {

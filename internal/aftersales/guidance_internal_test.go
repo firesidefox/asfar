@@ -10,6 +10,71 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPublishedGuidanceCitedNounIsNotAnAssertion(t *testing.T) {
+	const base = "核对访问名称与后端证书。"
+	const title = "TRP-TCP反向代理支持边界与PROXY-Protocol"
+	const cite = "参见《" + title + "》。"
+	for _, tc := range []struct {
+		name, title, wording string
+		pass                 bool
+	}{
+		{"opened", title + ".md", cite, true},
+		{"extension", title + ".md", "参见《" + title + ".md》。", true},
+		{"other-label", "L3VPN技术支持答复口径.md", "按《L3VPN技术支持答复口径》复验。", true},
+		{"another-claim", title, cite + "所有版本支持此设置。", false},
+		{"negative", title, "此网关不支持反代。" + cite, false},
+		{"invented", title, "参见《另一份反向代理支持边界》。", false},
+		{"altered-prefix", title, "参见《高可用集群" + title + "》。", false},
+		{"title-is-a-claim", "反向代理支持IPv6.md", "参见《反向代理支持IPv6》。", false},
+		{"nested-claim", "旧版本支持代理支持边界.md", "参见《旧版本支持代理支持边界》。", false},
+		{"negative-title", "当前版本不支持边界网关.md", "参见《当前版本不支持边界网关》。", false},
+		{"positive-title", "当前版本支持边界网关.md", "参见《当前版本支持边界网关》。", false},
+		{"unquoted", title, title, false},
+		{"search-only", title, cite, false},
+		{"other-product", title, cite, false},
+		{"draft", title, cite, false},
+		{"unrelated", title, cite, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := citation{product: "nsag", original: true, item: retrieval.Evidence{DocumentID: "doc", Title: tc.title, Excerpt: base, SourceType: "document", Readable: true, ReviewStatus: "approved"}}
+			tools := turnTools{evidence: map[string]citation{"unselected": c}}
+			switch tc.name {
+			case "search-only":
+				c.original = false
+			case "other-product":
+				c.product = "other"
+			case "draft":
+				c.item.ReviewStatus = "draft"
+			case "unrelated":
+				c.item.Title = "概览"
+			}
+			tools.evidence["selected"] = c
+			text := "**" + base + "** " + tc.wording
+			body, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: text, EvidenceIDs: []string{"selected"}})
+			if tc.pass {
+				require.Empty(t, reason)
+				require.Contains(t, body, text)
+			} else {
+				require.Empty(t, body)
+				require.Equal(t, "unverified_claim", reason)
+			}
+		})
+	}
+}
+
+func TestPublishedGuidanceTitleCannotSubstituteForExcerpt(t *testing.T) {
+	c := citation{product: "nsag", original: true, item: retrieval.Evidence{
+		DocumentID: "doc", Title: "反向代理支持边界.md", Excerpt: "普通 TCP 反向代理只转发字节流。",
+		SourceType: "document", Readable: true, ReviewStatus: "approved",
+	}}
+	tools := turnTools{evidence: map[string]citation{"selected": c}}
+	body, reason := tools.publishedGuidance(codex.AnswerItem{
+		Kind: "guidance", Text: "**检查用户权限。** 参见《反向代理支持边界》。", EvidenceIDs: []string{"selected"},
+	})
+	require.Empty(t, body)
+	require.Equal(t, "passage_not_used", reason)
+}
+
 func TestUnverifiedSwitchoverOutsideNetworkProbe(t *testing.T) {
 	const opening = "核对诊断日志。"
 	for _, tc := range []struct{ step, source, reason string }{

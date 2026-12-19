@@ -86,7 +86,7 @@ PY
 
 开启 `-publish-full` 后，同一事务按 Git 路径和 blob 同步独立参考集。返回的 `git_references` 是参考文件数。参考集包括根目录的 AGENTS.md、README.md、NSAG 各技能说明与 Markdown 参考、模块登记与事实表、两类业务目录的原始素材 Markdown、授权厂商目录与漏洞核验快照。版本清单仍用于导入版本和组件。脚本、研发工作目录、二进制附件及外部数据库不在参考集中。
 
-启用产品和版本范围内有唯一可用 Git 知识库时，智能体用 `product_guide` 和 `product_skills` 了解规则和技能目录。按需调用 `search_product_references` 和 `read_product_reference` 检索、阅读脱敏后的静态文本。所有结果标记 `reference_only`，只作查证线索，不产生可用于群答复的引用编号。正式文档仍按原审批和版本策略检索。撤回或更新参考资料后，缓存随发布输入变更失效。
+启用产品和版本范围内有唯一可用 Git 知识库时，智能体用 `product_guide` 和 `product_skills` 了解规则和技能目录。目录中的每项包含由发布路径确定的 `name` 和 `path`。当技能文件头的名称一致、用途字段长度合规且解码后通过脱敏检查时，附带 `description`。专项问题可先按用途阅读相关技能，普通资料查询可直接查正式文档。按需调用 `search_product_references` 和 `read_product_reference` 检索、阅读脱敏后的静态文本。所有结果标记 `reference_only`，只作查证线索，不产生可用于群答复的引用编号。正式文档仍按原审批和版本策略检索。撤回或更新参考资料后，缓存随发布输入变更失效。
 
 ## 机器人
 

@@ -85,6 +85,85 @@ func TestManagementRoutePreservesScope(t *testing.T) {
 	}
 }
 
+func TestManagementRoutePrioritizesConfirmedRemoteMaintenance(t *testing.T) {
+	const version = "7.0.29.2"
+	general := retrieval.Evidence{DocumentID: "general", SourceType: "document", Readable: true, ReviewStatus: "approved",
+		ApplicableTo: version, Excerpt: "远程运维优先受控管理通道，限定来源的内网访问再评估反代。"}
+	specific := general
+	specific.DocumentID, specific.Excerpt = "vpn", "登录 OneConnect、建立 L3VPN 后使用原管理地址。"
+	q := retrieval.Query{ProductID: "nsag", ObjectRef: "nsag-1", Version: version, VersionRole: "current", Purpose: "answer", Query: "管理页面"}
+	for _, tc := range []struct {
+		name, question, feedback, want string
+	}{
+		{"remote", accessRemote, "", "vpn"},
+		{"followup", "NSAG 管理端页面能否反代？", "外地临时维护本机管理台，用 UKey 登录。", "vpn"},
+		{"intranet", "只在内网访问另一台管理台，想用反代解决证书问题。", "", "general"},
+		{"unconfirmed-purpose", "NSAG 管理页面是否可以反代？", "", "general"},
+		{"negated", "管理页面反代。不是远程运维，只在内网使用。", "", "general"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tools := turnTools{service: &Service{}, question: tc.question, answers: []string{tc.feedback},
+				site: catalog.Observations{{ProductID: q.ProductID, ObjectRef: q.ObjectRef, Role: q.VersionRole, Version: q.Version, VersionStatus: "confirmed"}}}
+			r := retrieval.Result{Status: "ok", Verification: "clear", Evidence: []retrieval.Evidence{general, specific}}
+			tools.includeManagementRoute(t.Context(), q, &r)
+			compactGitHits(&r, unspecified)
+			require.Len(t, r.Evidence, 2)
+			require.Equal(t, tc.want, r.Evidence[0].DocumentID)
+			require.Contains(t, r.Evidence, general)
+		})
+	}
+}
+
+func TestManagementRouteSupplementsGeneralHitInCurrentScope(t *testing.T) {
+	const version = "7.0.29.2"
+	const detail = "远程运维访问管理页面，登录 OneConnect、建立 L3VPN 后使用原管理地址。"
+	const summary = "远程运维优先受控管理通道，限定来源的内网访问再评估反代。"
+	for _, name := range []string{"confirmed", "unknown", "unapproved", "excluded", "other-object", "restricted", "unconfirmed", "intranet"} {
+		t.Run(name, func(t *testing.T) {
+			entry := retrieval.Item{ID: "route", DocumentID: "vpn", Title: "远程运维", Content: detail, Original: detail,
+				GitPath: "vpn.md", Revision: "1", Scope: retrieval.Scope{Include: []string{version}}, Approved: name != "unapproved"}
+			engine, err := retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{{
+				KBID: "docs", Scope: retrieval.Scope{All: true}, Items: []retrieval.Item{entry},
+			}}}})
+			require.NoError(t, err)
+			o := catalog.Observation{ProductID: "nsag", ObjectRef: "nsag-1", Version: version, Role: "current", VersionStatus: "confirmed"}
+			q := retrieval.Query{ProductID: o.ProductID, VersionRole: o.Role, ObjectRef: o.ObjectRef, Version: o.Version,
+				Purpose: "answer", Query: "管理页面", AllowedKBs: []string{"docs"}}
+			question := accessRemote
+			scope, want := version, "general"
+			switch name {
+			case "confirmed":
+				want = "vpn"
+			case "unknown":
+				o.Version, q.Version, scope, o.VersionStatus = "", "", "all", ""
+			case "excluded":
+				o.Version, q.Version, scope = "7.0.29.3", "7.0.29.3", "7.0.29.3"
+			case "other-object":
+				q.ObjectRef, want = "nsag-2", "prior"
+			case "restricted":
+				q.AllowedKBs = []string{"public"}
+			case "unconfirmed":
+				o.VersionStatus, want = "pending", "prior"
+			case "intranet":
+				question = "内网访问本机管理台，需要反代吗？"
+			}
+			tools := turnTools{service: &Service{cfg: Config{Knowledge: engine}}, question: question, site: catalog.Observations{o}}
+			general := retrieval.Evidence{DocumentID: "general", Readable: true, SourceType: "document", ReviewStatus: "approved", ApplicableTo: scope, Excerpt: summary}
+			r := retrieval.Result{Status: "ok", Verification: "clear", Evidence: []retrieval.Evidence{{DocumentID: "prior"}, general}}
+			tools.includeManagementRoute(t.Context(), q, &r)
+			compactGitHits(&r, unspecified)
+			require.Equal(t, want, r.Evidence[0].DocumentID)
+			require.Contains(t, r.Evidence, general)
+			if want == "vpn" {
+				require.Equal(t, detail, r.Evidence[0].Excerpt)
+				require.Len(t, r.Evidence, 3)
+			} else {
+				require.Len(t, r.Evidence, 2)
+			}
+		})
+	}
+}
+
 func TestManagementStageFactsAndRequestedVersion(t *testing.T) {
 	one := catalog.Observations{{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current", Source: "first"}}
 	p := modelInput{Site: one, MessageRef: "follow"}

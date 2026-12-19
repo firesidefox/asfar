@@ -1,6 +1,7 @@
 package aftersales
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -39,19 +40,31 @@ func (tools *turnTools) includeVersionMethod(ctx context.Context, q retrieval.Qu
 // for the keywords. Only ordinary approved hits can enter the citation pool.
 func (tools *turnTools) includePassage(ctx context.Context, q retrieval.Query, r *retrieval.Result,
 	keywords, stage string, find func([]retrieval.Evidence) *retrieval.Evidence) {
+	tools.includeRankedPassage(ctx, q, r, keywords, stage, func(hits []retrieval.Evidence) (*retrieval.Evidence, *retrieval.Evidence) {
+		return find(hits), nil
+	})
+}
+
+// The second result is an eligible fallback. It must not prevent the one
+// scoped lookup for a more specific passage, or disappear if that lookup fails.
+func (tools *turnTools) includeRankedPassage(ctx context.Context, q retrieval.Query, r *retrieval.Result,
+	keywords, stage string, find func([]retrieval.Evidence) (preferred, fallback *retrieval.Evidence)) {
 	tools.extraLookup.Do(func() {
-		row := find(r.Evidence)
+		row, fallback := find(r.Evidence)
+		var extraFallback *retrieval.Evidence
+		miss := "no_exact_row"
 		if row == nil && q.Query != keywords {
 			q.Query = keywords
 			extra, err := tools.service.cfg.Knowledge.Search(ctx, q)
 			if err != nil || extra.Status != "ok" || extra.Verification != "clear" {
-				tools.activity(stage, "unavailable")
-				return
+				miss = "unavailable"
+			} else {
+				row, extraFallback = find(extra.Evidence)
 			}
-			row = find(extra.Evidence)
 		}
+		row = cmp.Or(row, fallback, extraFallback)
 		if row == nil {
-			tools.activity(stage, "no_exact_row")
+			tools.activity(stage, miss)
 			return
 		}
 		// compactGitHits keeps the first readable passage per document.

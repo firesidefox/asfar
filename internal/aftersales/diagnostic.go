@@ -68,6 +68,14 @@ func operationCategory(op string) string {
 var versionOperator = regexp.MustCompile(`[<>]=?[ \t]*[vV]?\d+(?:\.\d+){2,}\b`)
 var usagePhrase = regexp.MustCompile(`^[^，。；！？,;!?\n]{1,32}(?:核对|查看|检查|确认|查询)`)
 
+var (
+	supportTitle    = regexp.MustCompile(`《[^《》。！？\n]*支持[^《》。！？\n]*》`)
+	supportRole     = regexp.MustCompile(`(?:技术|售后)支持(?:人员|同事|工程师|团队|部门|岗位)|(?:请|联系|咨询|反馈给)(?:技术|售后)支持`)
+	supportAsk      = regexp.MustCompile(`(?:是否|是不是|支不)(?:已|仍|还|不再|不)?$`)
+	supportQuestion = regexp.MustCompile(`^[^，。；！？,;!?\n]{0,48}[？?]`)
+	supportNegative = regexp.MustCompile(`(?:不|未|无法|不能|没有|不代表|不等于)(?:再|予|继续|明确|完全|直接|原生)?$`)
+)
+
 // Classify the first prohibited delimiter without retaining the draft.
 func markupCategory(text string) string {
 	i := strings.IndexAny(text, "[]<>")
@@ -104,7 +112,25 @@ func claimCategory(match, claims string) string {
 			return "usage_phrase"
 		}
 		return "availability"
-	case "支持", "support", "supported", "supports":
+	case "支持":
+		// Describe only the first rejected occurrence, never a later title
+		// or question. These labels cannot authorize an answer.
+		before, after, _ := strings.Cut(claims, match)
+		if loc := supportTitle.FindStringIndex(claims); loc != nil && loc[0] < len(before) {
+			return "support_title"
+		}
+		if loc := supportRole.FindStringIndex(claims); loc != nil && loc[0] < len(before) {
+			return "support_role"
+		}
+		before = strings.TrimRight(before, " \t")
+		if supportAsk.MatchString(before) || supportQuestion.MatchString(after) {
+			return "support_question"
+		}
+		if supportNegative.MatchString(before) {
+			return "support_negative"
+		}
+		return "support"
+	case "support", "supported", "supports":
 		return "support"
 	case "能否":
 		return "question"

@@ -1,11 +1,15 @@
 package retrieval
 
 import (
+	"cmp"
 	"errors"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"gopkg.in/yaml.v3"
 )
 
 // GitReferences resolves a single accessible full Git publication. Results
@@ -36,16 +40,53 @@ func (e *Engine) GitReferences(q Query) (*Library, error) {
 
 // GitGuide returns plain text from the same snapshot, without line numbers.
 func (e *Engine) GitGuide(q Query) (root string, skills []string) {
+	root, catalog := e.GitWorkflow(q)
+	for _, skill := range catalog {
+		skills = append(skills, skill.Name)
+	}
+	return root, skills
+}
+
+// SkillInfo is a navigation hint. The published path determines identity,
+// even if front matter is missing or advertises another file.
+type SkillInfo struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	Description string `json:"description,omitempty"`
+}
+
+func skillDescription(name, text string) string {
+	body, ok := strings.CutPrefix(text, "---\n")
+	if !ok {
+		return ""
+	}
+	header, _, ok := strings.Cut(body[:min(len(body), 4096)], "\n---\n")
+	if !ok {
+		return ""
+	}
+	var meta struct{ Name, Description string }
+	if yaml.Unmarshal([]byte(header), &meta) != nil || meta.Name != name {
+		return ""
+	}
+	// YAML escape sequences can introduce values absent from the indexed text.
+	description := strings.TrimSpace(meta.Description)
+	if !libraryArg(description) || privacy.RepositoryText(description) != description {
+		return ""
+	}
+	return description
+}
+
+func (e *Engine) GitWorkflow(q Query) (root string, skills []SkillInfo) {
 	lib, err := e.GitReferences(q)
 	if err != nil {
 		return "", nil
 	}
 	for _, file := range lib.paths {
 		if name := gitSkill(file); name != "" {
-			skills = append(skills, name)
+			skills = append(skills, SkillInfo{Name: name, Path: file, Description: skillDescription(name, lib.files[file].text)})
 		}
 	}
-	slices.Sort(skills)
+	slices.SortFunc(skills, func(a, b SkillInfo) int { return cmp.Compare(a.Name, b.Name) })
 	return lib.files["AGENTS.md"].text, skills
 }
 

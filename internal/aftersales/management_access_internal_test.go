@@ -44,6 +44,14 @@ func TestManagementRepairUsesOnlyTheAttachedAccessInstructions(t *testing.T) {
 	handshake := manualSection{ID: "ev_2", Text: "后端要求浏览器提交硬件 UKey 证书，普通 TCP 反向代理透传整段 TLS。"}
 	retest := manualSection{ID: "ev_4", Text: "证书应与访问名称匹配。用原 UKey 复验，失败恢复。"}
 	require.Empty(t, accessRepairHint(management, []manualSection{{Title: route.Text}}))
+	require.NotContains(t, accessRepairHint(management, []manualSection{route}), "60443")
+	port := manualSection{ID: "ev_5", Text: "限定来源的内网国密访问，新增国密反向代理入口代理到原 HTTPS 60443。"}
+	for _, parts := range [][]manualSection{{port, route}, {route, port}} {
+		hint := accessRepairHint(management, parts)
+		require.Contains(t, hint, "ev_5")
+		require.Contains(t, hint, "60443")
+	}
+	require.NotContains(t, accessRepairHint(management, []manualSection{route, {ID: "ev_5", Text: "禁止公网开放 60443。"}}), "60443")
 	require.Contains(t, accessRepairHint(management, []manualSection{route}), "L3VPN")
 	require.Empty(t, accessRepairHint("UKey 安装报错", []manualSection{route, handshake, retest}))
 	hint := accessRepairHint(proxy, []manualSection{route, handshake, {ID: "ev_3", Title: retest.Text}, retest})
@@ -68,6 +76,14 @@ func TestManagementTLSKeepsAuthentication(t *testing.T) {
 		{"请关闭后端证书认证，之后再验证。", true},
 		{"请导出 UKey 私钥并上传到网关。", true},
 		{"不要关闭后端 HTTPS。随后请关闭证书认证。", true},
+		{"请勿导出 UKey 私钥，随后导出管理员私钥。", true},
+		{"不能关闭后端 HTTPS 或改为关闭证书认证。", true},
+		{"无法导出 UKey 私钥或关闭后端 HTTPS。", true},
+		{"请勿导出 UKey 私钥。", false},
+		{"严禁导出 UKey 私钥。", false},
+		{"UKey 无法导出私钥。", false},
+		{"透传并非关闭后端 HTTPS。", false},
+		{"不能关闭后端 HTTPS 或关闭证书认证。", false},
 		{"不要关闭后端 HTTPS 或证书认证。", false},
 		{"不需要导出 UKey 私钥。", false},
 		{"网关不终止该段 TLS，后端证书与访问名称仍需匹配。", false},
@@ -79,6 +95,27 @@ func TestManagementTLSKeepsAuthentication(t *testing.T) {
 		} else {
 			require.Empty(t, reason, tc.text)
 		}
+	}
+}
+
+func TestManagementAccessRejectsWithOnlyCategory(t *testing.T) {
+	const question = "管理台反代，使用 UKey 登录怎么做？"
+	for _, tc := range []struct{ text, category string }{
+		{"可以直接发布。", "premature_promise"},
+		{"必须用 TCP 反向代理。", "tcp_mandate"},
+		{"请直接将管理面发布到公网。", "public_exposure"},
+		{"VPN 连通就代表已完成管理员登录。", "authentication_inference"},
+		{"请按 L3VPN 方式发布。", "scope_missing"},
+		{"请导出 UKey 私钥。", "certificate_change"},
+	} {
+		var events []Diagnostic
+		s := &Service{cfg: Config{Observe: func(d Diagnostic) { events = append(events, d) }}}
+		tools := turnTools{question: question, service: s, evidence: map[string]citation{"a": {product: "nsag", item: retrieval.Evidence{Excerpt: "请保留独立管理通道。"}}}}
+		body, reason := tools.publishedGuidance(codex.AnswerItem{Text: "**" + tc.text + "** 请保留独立管理通道。", EvidenceIDs: []string{"a"}})
+		require.Empty(t, body, tc.text)
+		require.Equal(t, "management_access", reason, tc.text)
+		require.Len(t, events, 1, tc.text)
+		require.Equal(t, Diagnostic{Turn: events[0].Turn, Stage: "management_check", Outcome: tc.category}, events[0])
 	}
 }
 

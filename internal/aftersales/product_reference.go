@@ -8,6 +8,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -33,8 +34,8 @@ func (tools *turnTools) attachGuide(p *modelInput) {
 	}
 }
 
-func (tools *turnTools) productGuide(o catalog.Observation) (string, []string) {
-	guide, skills := tools.service.cfg.Knowledge.GitGuide(tools.knowledgeQuery(o, "answer", ""))
+func (tools *turnTools) productGuide(o catalog.Observation) (string, []retrieval.SkillInfo) {
+	guide, skills := tools.service.cfg.Knowledge.GitWorkflow(tools.knowledgeQuery(o, "answer", ""))
 	if len(skills) > 0 {
 		tools.activity("skill_catalog", "available")
 	}
@@ -46,9 +47,13 @@ func (tools *turnTools) productGuide(o catalog.Observation) (string, []string) {
 func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	begin := time.Now()
 	search := req.Params.Name == "search_product_references"
+	path := req.GetString("path", "")
 	d := Diagnostic{Stage: "reference_read", Outcome: "unavailable"}
 	if search {
 		d.Stage = "reference_search"
+	} else if strings.HasSuffix(path, "/SKILL.md") {
+		// Log unsuccessful attempts without storing an untrusted path.
+		d.Stage = "skill_read"
 	}
 	defer func() { tools.service.observe(tools.turn, begin, d) }()
 	engine := tools.service.cfg.Knowledge
@@ -60,7 +65,6 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 	if err != nil {
 		return mcp.NewToolResultError("该产品或版本没有可用的查证参考"), nil
 	}
-	path := req.GetString("path", "")
 	type result struct {
 		ReferenceOnly bool     `json:"reference_only"`
 		Text          string   `json:"text"`
@@ -75,6 +79,7 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 		if arg, present := req.GetArguments()["start"]; present {
 			n, ok := arg.(float64)
 			if !ok || n < 1 || n > 100000 || float64(int(n)) != n {
+				d.Outcome = "invalid_start"
 				return mcp.NewToolResultError("起始行须为有效正整数"), nil
 			}
 			start = int(n)
@@ -86,6 +91,10 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 			d.Stage = "skill_read"
 			hash := sha256.Sum256([]byte(page.SkillPath))
 			d.Sources = []string{fmt.Sprintf("%x", hash[:8])}
+		} else if err != nil {
+			d.Outcome = "invalid_path"
+		} else if out.Text != "" {
+			d.Stage = "reference_read"
 		}
 	}
 	if err != nil {

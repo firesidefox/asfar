@@ -52,7 +52,7 @@ var (
 	managementCaution  = regexp.MustCompile(`(?:不能|不要|不应|不可|并非|不代表|不意味着|不等于|避免|无法|是否|(?:若|如果|请)(?:经|已|先)?实测|请确认)[^，,。！？；;\n]{0,16}$`)
 	managementRebuttal = regexp.MustCompile(`^(?:[吗么]?[？?]|[”」"]?(?:这(?:一|种)?说法)?(?:并)?(?:不成立|不准确|有误|是错误的|没有依据))`)
 	certificateChange  = regexp.MustCompile(`(?i)(?:关闭|取消|禁用|移除)(?:后端|网关|管理员)?(?:强制)?(?:HTTPS|双向TLS|客户端证书认证|证书认证|双向认证)|(?:导出|上传|复制)(?:硬件)?(?:UKey|客户端|管理员)?(?:的)?私钥`)
-	certificateWarning = regexp.MustCompile(`(?:不需要|不要|不应|不建议|不能|不要尝试|不可|禁止|不必|不是|无需|不等于|不代表|不)(?:再|直接|先)?$`)
+	certificateWarning = regexp.MustCompile(`(?:不需要|不要|不应|不建议|不能|不要尝试|不可|禁止|严禁|请勿|无法|并非|不必|不是|无需|不等于|不代表|不)(?:再|直接|先)?$`)
 )
 
 func proxyCertificateQuestion(question string) bool {
@@ -62,12 +62,46 @@ func proxyCertificateQuestion(question string) bool {
 
 func changesCertificateLogin(text string) bool {
 	plain := strings.ReplaceAll(text, " ", "")
+	closingEnd := -1
 	for _, loc := range certificateChange.FindAllStringIndex(plain, -1) {
-		if !certificateWarning.MatchString(plain[:loc[0]]) {
+		// "不能关闭 A 或关闭 B" shares one warning. Do not extend it to a
+		// different action, or across punctuation or a new instruction.
+		closing := strings.HasPrefix(plain[loc[0]:], "关闭")
+		joined := closing && closingEnd >= 0 && (plain[closingEnd:loc[0]] == "或" || plain[closingEnd:loc[0]] == "或者")
+		if !joined && !certificateWarning.MatchString(plain[:loc[0]]) {
 			return true
+		}
+		if closing {
+			closingEnd = loc[1]
 		}
 	}
 	return false
+}
+
+// Identify the first failed check without logging any part of the answer.
+func managementRejection(inputs, plain string) string {
+	proxyCert := proxyCertificateQuestion(inputs)
+	if !proxyCert && !managementAccess.MatchString(inputs) {
+		return ""
+	}
+	if accessPromise.MatchString(plain) {
+		return "premature_promise"
+	}
+	if mandate := accessMandate.FindString(plain); mandate != "" {
+		if strings.Contains(mandate, "公网") {
+			return "public_exposure"
+		}
+		return "tcp_mandate"
+	}
+	switch {
+	case unverifiedManagementClaim(plain):
+		return "authentication_inference"
+	case accessPublish.MatchString(plain) && !(accessOrigin.MatchString(inputs) && accessDestination.MatchString(inputs)):
+		return "scope_missing"
+	case proxyCert && changesCertificateLogin(plain):
+		return "certificate_change"
+	}
+	return ""
 }
 
 func unverifiedManagementClaim(text string) bool {

@@ -58,10 +58,22 @@ func accessRepairHint(question string, sections []manualSection) string {
 		return hint + "只引必要段落，不作版本能力判断。"
 	}
 	if managementAccess.MatchString(question) {
+		var route, example string
 		for _, part := range sections {
-			if strings.Contains(part.Text, "远程运维优先受控管理通道") && strings.Contains(part.Text, "L3VPN") {
-				return "只问未知条件，包括用途、来源、目标是本机还是另一台管理台，管理员用 UKey 还是用口令。按 " + part.ID + " 说明远程运维优先评估 L3VPN。范围未定时不给发布指令。举例说明限定来源的内网国密访问，保留管理员独立登录验证，省略无关排错。"
+			text := inlineText(part.Text)
+			if route == "" && strings.Contains(text, "远程运维优先受控管理通道") && strings.Contains(text, "L3VPN") {
+				route = part.ID
 			}
+			if example == "" && strings.Contains(text, "国密反向代理入口") && strings.Contains(text, "原 HTTPS 60443") {
+				example = part.ID
+			}
+		}
+		if route != "" {
+			hint := "只问未知条件，包括用途、来源、目标是本机还是另一台管理台，管理员用 UKey 还是用口令。范围未定时不给发布指令。按 " + route + " 向实施人员明确建议远程运维优先评估 L3VPN，避免公网暴露，保留独立管理通道和管理员登录验证。"
+			if example != "" {
+				hint += "仅在解释限定来源的内网国密访问时，按 " + example + " 保留反代后端示例 HTTPS 60443，不写成现场已核实的端口。"
+			}
+			return hint
 		}
 	}
 	return ""

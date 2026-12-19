@@ -110,6 +110,36 @@ class ReplayReportTest(unittest.TestCase):
             "repair_result/trailing_data", "repair_result/unexpected_shape", "verification/unknown_evidence",
         ])
 
+    def test_support_diagnostics_keep_known_categories_only(self):
+        row = self.row(0, "fallback")
+        categories = ["support", "support_title", "support_role", "support_question", "support_negative"]
+        row["trace"][:0] = [dict(stage="claim_check", outcome=v) for v in categories + ["support_private"]]
+        self.assertEqual(audit.outcome(row)["validation"], ["claim_check/" + v for v in categories])
+
+    def test_management_diagnostics_keep_categories_only(self):
+        row = self.row(0, "fallback")
+        categories = ["premature_promise", "tcp_mandate", "public_exposure",
+                      "authentication_inference", "scope_missing", "certificate_change"]
+        row["trace"][:0] = [dict(stage="management_check", outcome=v) for v in categories + ["draft-private"]]
+        self.assertEqual(audit.outcome(row)["validation"], ["management_check/" + v for v in categories])
+
+    def test_skill_attempts_keep_failure_codes_and_observed_order_only(self):
+        row = self.row(0)
+        search = dict(stage="retrieval", outcome="ok")
+        read = dict(stage="skill_read", outcome="ok", sources=["76ad5f1e123fb358"])
+        row["trace"][:0] = [dict(stage="skill_read", outcome=v, path="private-path") for v in
+                           ("invalid_start", "invalid_path", "unavailable", "invalid_path", "private-failure")]
+        attempts = audit.outcome(row)["references"]
+        self.assertEqual(attempts["skill_failures"], {"invalid_start": 1, "invalid_path": 2, "unavailable": 1})
+        self.assertNotIn("first_skill", attempts)
+        self.assertEqual(attempts["skills_read"], [])
+        self.assertNotIn("private", json.dumps(attempts))
+        for events, expected in (([read, search, read], "before_search"), ([search, read], "after_search")):
+            result = audit.outcome(dict(row, trace=events + row["trace"]))
+            self.assertEqual(result["references"]["first_skill"], expected)
+            self.assertEqual(result["references"]["skills_read"], ["nsag-client-support"])
+            self.assertNotIn("citations", result)
+
     def test_reference_reads_are_observations_not_citations(self):
         row, catalog, legacy = [self.row(i, "fallback") for i in range(3)]
         catalog["trace"].insert(0, dict(stage="skill_catalog", outcome="available"))
@@ -129,7 +159,7 @@ class ReplayReportTest(unittest.TestCase):
         report = audit.report(self.refs, [self.write([row, catalog, legacy])])
         read, listed, old = [turn["runs"][0] for turn in report["turns"][:3]]
         self.assertEqual(read["references"], {"skills_read": ["nsag-client-support"], "unknown_skills": 1,
-                                              "pages_read": 2, "searches": 1})
+                                              "skill_failures": {"empty": 1}, "pages_read": 2, "searches": 1})
         self.assertEqual(read["fallback_evidence"], "unconfirmed")
         self.assertNotIn("citations", read)
         self.assertEqual(listed["references"], {"skills_read": [], "unknown_skills": 0, "pages_read": 0, "searches": 0})

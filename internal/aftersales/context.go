@@ -48,7 +48,7 @@ type previousCase struct {
 
 type modelInput struct {
 	Guide         string                  `json:"product_guide,omitempty"`
-	Skills        []string                `json:"product_skills,omitempty"`
+	Skills        []retrieval.SkillInfo   `json:"product_skills,omitempty"`
 	LastReply     string                  `json:"last_delivered_reply,omitempty"`
 	Matters       []duty.Registration     `json:"existing_matters,omitempty"`
 	PreviousUsage string                  `json:"previously_verified_usage,omitempty"`

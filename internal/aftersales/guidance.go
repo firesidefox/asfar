@@ -26,6 +26,7 @@ var (
 	menuLabelFormat  = strings.NewReplacer(" ", "", "->", "→", "“", "「", "”", "」")
 	quotedMenu       = regexp.MustCompile(`[“「][^”」\n\x60]{1,180}[”」]`)
 	riskyOperation   = regexp.MustCompile(`(?i)重启|停机|停服|删除|清空|禁用|绕过|重置|卸载|格式化|强制|降级|恢复出厂|\b(?:sudo|curl|wget|powershell|systemctl|chmod|shutdown|reboot)\b`)
+	quotedTitle      = regexp.MustCompile(`《[^《》\n]+》`)
 	diagnosticIssue  = regexp.MustCompile(`(?:页面|内容|其他)兼容性?问题`)
 	fieldCheck       = regexp.MustCompile(`(?:核对|确认|检查|验证|实测)(?:(?:用户|两端|对端|本机|业务|客户端)?能否(?:正常)?(?:访问|登录|打开|连通)|(?:业务|服务|链路)是否可用|(?:同一)?(?:终端|客户端)访问(?:该|同一|目标)资源能否(?:看到|获取)(?:业务|目标)内容)`)
 	portExclusion    = regexp.MustCompile(`(?:\b[0-9]{2,5}\b|端口)[^。；;！？\n]{0,40}(?:不适用|没有对应依据|不能用于|不再使用)|` +
@@ -56,6 +57,25 @@ func diagnosticContent(text string) string {
 // Titles and menu paths must be cited verbatim. Field names also need a
 // read-only action. The original reply still goes through all other checks.
 func (tools *turnTools) maskCitedLabels(text string, ids []string) string {
+	// Some document names contain the noun “支持边界”. Only the exact
+	// quoted name of an opened, cited original can identify such a label.
+	text = supportTitle.ReplaceAllStringFunc(text, func(label string) string {
+		name := strings.TrimSuffix(strings.TrimPrefix(label, "《"), "》")
+		before, after, _ := strings.Cut(name, "支持")
+		suffix := strings.TrimSuffix(after, ".md")
+		if strings.Contains(after, "支持") || supportNegative.MatchString(before) || supportAsk.MatchString(before) ||
+			!(suffix == "边界" || strings.HasPrefix(suffix, "边界与") || strings.HasSuffix(before, "技术") && suffix == "答复口径") {
+			return label
+		}
+		for _, id := range ids {
+			c := tools.evidence[id]
+			if c.original && approvedNSAGDocument(c.product, &c.item) &&
+				(name == c.item.Title || name == strings.TrimSuffix(c.item.Title, ".md")) {
+				return strings.Replace(label, "支持", "", 1)
+			}
+		}
+		return label
+	})
 	// A browser qualification in a cited diagnostic step is not a verdict
 	// about a product. Keep every other claim in the sentence intact.
 	const step = "改用支持国密模式的浏览器"
@@ -582,8 +602,8 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 			}
 		}
 	}
-	claims := diagnosticContent(claimContent(plain))
-	claims = tools.maskCitedLabels(claims, item.EvidenceIDs)
+	// Match exact titles before stripping diagnostic terms from the text.
+	claims := diagnosticContent(claimContent(tools.maskCitedLabels(plain, item.EvidenceIDs)))
 	claims = fieldCheck.ReplaceAllString(claims, "")
 	if tools.probe != unspecified {
 		// A request to check availability is not a product verdict. Keep
@@ -618,11 +638,10 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		}
 	}
 	if first.product == "nsag" {
-		proxyCert := proxyCertificateQuestion(inputs)
-		if (managementAccess.MatchString(inputs) || proxyCert) &&
-			(accessPromise.MatchString(plain) || accessMandate.MatchString(plain) || unverifiedManagementClaim(plain) ||
-				accessPublish.MatchString(plain) && !(accessOrigin.MatchString(inputs) && accessDestination.MatchString(inputs)) ||
-				proxyCert && changesCertificateLogin(plain)) {
+		if category := managementRejection(inputs, plain); category != "" {
+			if tools.service != nil {
+				tools.activity("management_check", category)
+			}
 			return "", "management_access"
 		}
 	}
@@ -633,6 +652,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		return "", "mode_mismatch"
 	}
 	var titles, passages []string
+	prose := quotedTitle.ReplaceAllString(plain, " ")
 	seen := map[string]bool{}
 	for _, id := range item.EvidenceIDs {
 		if seen[id] {
@@ -640,7 +660,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		}
 		seen[id] = true
 		c := tools.evidence[id]
-		if !mentionsExcerpt(plain, c.item.Excerpt) {
+		if !mentionsExcerpt(prose, c.item.Excerpt) {
 			return "", "passage_not_used"
 		}
 		if !slices.Contains(titles, c.item.Title) {

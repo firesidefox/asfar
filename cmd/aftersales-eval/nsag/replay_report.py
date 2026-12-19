@@ -46,8 +46,11 @@ VALIDATION = {
     "markup_check": {"version_comparison", "square_bracket", "angle_bracket"},
     "privacy_check": {"placeholder", "address", "url", "redaction", "citation", "receipt"},
     "claim_check": {"ha_term", "intended_use", "availability", "availability_question", "usage_phrase", "support", "question",
+                    "support_title", "support_role", "support_question", "support_negative",
                     "compatibility", "login", "version", "release"},
     "operation_check": {"service_state", "destructive", "force", "bypass", "command"},
+    "management_check": {"premature_promise", "tcp_mandate", "public_exposure",
+                         "authentication_inference", "scope_missing", "certificate_change"},
 }
 
 
@@ -88,25 +91,39 @@ def source_digests(event, limit=12):
 def reference_counts(events):
     # Report observed reads only. A skill's path digest is never a passage ID.
     skills = set()
+    failures = Counter()
+    first_skill = first_search = None
     pages = searches = 0
     monitored = False
-    for event in events:
+    for index, event in enumerate(events):
         stage, outcome = event["stage"], event["outcome"]
+        if first_search is None and stage in ("retrieval", "client_search"):
+            first_search = index
         if (stage, outcome) == ("skill_catalog", "available"):
             monitored = True
         elif stage in ("skill_read", "reference_read", "reference_search"):
             monitored = True
             if stage == "reference_search":
                 searches += outcome == "ok"
+            elif stage == "skill_read" and outcome in ("invalid_start", "invalid_path", "empty", "unavailable"):
+                failures[outcome] += 1
             elif outcome in ("ok", "partial"):
                 if stage == "skill_read":
                     digest, = source_digests(event, 1)
                     skills.add(digest)
+                    if first_skill is None:
+                        first_skill = index
                 else:
                     pages += 1
     if monitored:
-        return dict(skills_read=sorted(SKILLS[d] for d in skills if d in SKILLS),
-                    unknown_skills=len(skills - SKILLS.keys()), pages_read=pages, searches=searches)
+        summary = dict(skills_read=sorted(SKILLS[d] for d in skills if d in SKILLS),
+                       unknown_skills=len(skills - SKILLS.keys()), pages_read=pages, searches=searches)
+        if failures:
+            summary["skill_failures"] = dict(failures)
+        # Events record completion order, not initiation or model intent.
+        if first_skill is not None and first_search is not None:
+            summary["first_skill"] = "before_search" if first_skill < first_search else "after_search"
+        return summary
 
 
 def citation_counts(events, accepted_by):

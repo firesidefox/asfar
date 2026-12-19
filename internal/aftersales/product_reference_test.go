@@ -33,7 +33,7 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 	var err error
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []retrieval.Binding{{
 		KBID: "kb", Scope: scope, GitReferences: map[string]string{
-			"AGENTS.md": "按场景选择。", skillPath: "区分管理面与业务路径。[取证](references/log-evidence.md)", "00_产品事实/产品模块/_MODULE_REGISTRY.toml": "查找模块 NETMAN", "10_现场支持/_素材/样本.md": "历史说法不作结论",
+			"AGENTS.md": "按场景选择。", skillPath: "---\nname: nsag-diagnostic-next-action\ndescription: 依据现场反馈确定诊断方向。\n---\n区分管理面与业务路径。[取证](references/log-evidence.md)", "00_产品事实/产品模块/_MODULE_REGISTRY.toml": "查找模块 NETMAN", "10_现场支持/_素材/样本.md": "历史说法不作结论",
 			refPath: strings.Repeat("日志位置\n", 120) + "注意事项",
 		}, Items: []retrieval.Item{{ID: "chunk", DocumentID: "doc", Approved: true, Revision: "1", Title: "检测", Content: "核对实际出接口和源地址。", Scope: scope, GitPath: "00_产品事实/检测.md", Original: "核对实际出接口和源地址。"}},
 	}}}})
@@ -47,13 +47,20 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 		}
 		if !allowed {
 			require.NotContains(t, in.Prompt, "按场景选择")
-			require.Equal(t, "error", read("nsag", "AGENTS.md"))
+			require.NotContains(t, in.Prompt, "依据现场反馈")
+			require.Equal(t, "error", read("nsag", skillPath))
 			return ask("purpose", "请提供对象。"), nil
 		}
 		require.Contains(t, in.Prompt, "按场景选择")
 		require.Contains(t, in.Prompt, "nsag-diagnostic-next-action")
+		require.Contains(t, in.Prompt, `"description":"依据现场反馈确定诊断方向。"`)
+		require.Contains(t, in.Prompt, `"path":"`+skillPath+`"`)
 		require.NotContains(t, in.Prompt, "历史说法")
 		require.NotContains(t, in.Prompt, "区分管理面")
+		info := toolResult(t, in, "get_product", map[string]any{"product_id": "nsag"})
+		require.Contains(t, info, "依据现场反馈")
+		require.Contains(t, info, skillPath)
+		require.NotContains(t, info, "区分管理面")
 		skill := read("nsag", "./"+skillPath)
 		require.Contains(t, skill, "区分管理面")
 		require.Contains(t, skill, "reference_only")
@@ -74,6 +81,7 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 		}
 		require.Equal(t, "error", read("ca", "AGENTS.md"))
 		require.Equal(t, "error", read("nsag", "../../AGENTS.md"))
+		require.Equal(t, "error", read("nsag", ".agents/skills/nsag-unavailable/SKILL.md"))
 		require.Equal(t, "error", read("nsag", "00_产品事实/检测.md"))
 		hit := toolResult(t, in, "search_product_references", map[string]any{"product_id": "nsag", "query": "NETMAN"})
 		require.Contains(t, hit, "_MODULE_REGISTRY.toml")
@@ -89,12 +97,21 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 	require.NotEmpty(t, trace)
 	require.Equal(t, "skill_catalog", trace[0].Stage)
 	require.Equal(t, "available", trace[0].Outcome)
-	require.Equal(t, "skill_read", trace[1].Stage)
-	require.Equal(t, "ok", trace[1].Outcome)
-	require.Equal(t, []string{fmt.Sprintf("%x", sha256.Sum256([]byte(skillPath)))[:16]}, trace[1].Sources)
-	require.Equal(t, "reference_read", trace[2].Stage)
-	require.Equal(t, "partial", trace[2].Outcome)
-	require.Equal(t, "ok", trace[3].Outcome)
+	require.Equal(t, "skill_catalog", trace[1].Stage)
+	require.Equal(t, "skill_read", trace[2].Stage)
+	require.Equal(t, "ok", trace[2].Outcome)
+	require.Equal(t, []string{fmt.Sprintf("%x", sha256.Sum256([]byte(skillPath)))[:16]}, trace[2].Sources)
+	require.Equal(t, "reference_read", trace[3].Stage)
+	require.Equal(t, "partial", trace[3].Outcome)
+	require.Equal(t, "ok", trace[4].Outcome)
+	var failures int
+	for _, d := range trace {
+		if d.Stage == "skill_read" && d.Outcome == "invalid_path" {
+			require.Empty(t, d.Sources)
+			failures++
+		}
+	}
+	require.Equal(t, 1, failures)
 	raw, err := json.Marshal(trace)
 	require.NoError(t, err)
 	for _, private := range []string{"nsag-", "NETMAN", "取证", "AGENTS.md", "日志位置", "evidence"} {
@@ -105,6 +122,7 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 	process(t, s)
 	deliver(t, s, "sent")
 	require.Len(t, trace, 1)
+	require.Equal(t, "skill_read", trace[0].Stage)
 	require.Equal(t, "unavailable", trace[0].Outcome)
 	require.Empty(t, trace[0].Sources)
 }
