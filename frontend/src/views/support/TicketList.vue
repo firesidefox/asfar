@@ -11,6 +11,23 @@
       <t-button theme="default" variant="outline" shape="square" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="load(page)">
         <t-icon name="refresh" />
       </t-button>
+      <t-popup trigger="click" placement="bottom-end">
+        <t-button theme="default" variant="outline" :title="labels.displayMode" :aria-label="labels.displaySettings">
+          <template #icon><t-icon name="setting" /></template>{{ labels.displaySettings }}
+        </t-button>
+        <template #content>
+          <div class="mode-picker" @click.stop>
+            <strong>{{ labels.displayMode }}</strong>
+            <div class="mode-options" role="radiogroup" :aria-label="labels.displayMode">
+              <button v-for="mode in conversationModes" :key="mode" type="button" class="mode-card" role="radio"
+                :class="{ 'is-selected': conversationMode === mode }" :aria-checked="conversationMode === mode" @click="setConversationMode(mode)">
+                <span class="mode-preview" :class="`preview-${mode}`" aria-hidden="true"><i /><i /><i /></span>
+                <span>{{ mode === 'left' ? labels.alignLeft : labels.alignSplit }}</span>
+              </button>
+            </div>
+          </div>
+        </template>
+      </t-popup>
     </div>
   </div>
   <div class="ticket-filters">
@@ -51,12 +68,12 @@
       <tbody>
         <tr v-for="row in rows" :key="row.id">
           <td>
-            <button class="ticket-link" @click="open(row.id, row.search_hits?.[0])"><TicketHighlight :text="title(row)" :query="resultQuery" /></button>
+            <button class="ticket-link" @click="open(row.id, hitKey(row.search_hits?.[0]))"><TicketHighlight :text="title(row)" :query="resultQuery" /></button>
             <div class="row-meta"><span class="ticket-id"><TicketHighlight :text="resultQuery && !row.search_hit_count && ticketIDMatches(row.id) ? row.id : row.id.slice(0, 8)" :query="resultQuery" /></span>
               <span v-if="row.search_hit_count" class="match-count">{{ labels.matches(row.search_hit_count) }}</span>
             </div>
             <div v-if="row.search_hits?.length" class="search-hits">
-              <button v-for="hit in row.search_hits" :key="hitKey(hit)" class="search-hit" @click="open(row.id, hit)">
+              <button v-for="hit in row.search_hits" :key="hitKey(hit)" class="search-hit" @click="open(row.id, hitKey(hit))">
                 <span class="hit-kind">{{ hitKind(hit.kind) }}</span>
                 <span class="hit-excerpt"><TicketHighlight :text="hit.excerpt" :query="resultQuery" /></span>
                 <t-icon name="chevron-right" aria-hidden="true" />
@@ -78,7 +95,19 @@
     <t-pagination :current="page" :page-size="pageSize" :total="total" :show-page-size="false" @current-change="load" />
   </div>
 
-  <t-drawer :visible="!!selected" :header="labels.detail" size="min(760px, 95vw)" :footer="false" :close-btn="true" @close="close">
+  <t-drawer :visible="!!selected" size="min(760px, 95vw)" :footer="false" :close-btn="true" @close="close">
+    <template #header>
+      <div class="ticket-drawer-header">
+        <span>{{ labels.detail }}</span>
+        <div v-if="detail && detailQuery" class="hit-navigation" role="group" :aria-label="labels.hitNavigation">
+          <span class="hit-position" aria-live="polite">{{ labels.hitPosition(currentHitIndex + 1, detailHitKeys.length) }}</span>
+          <t-button theme="default" variant="outline" size="small" shape="square" :disabled="currentHitIndex <= 0"
+            :title="labels.previousHit" :aria-label="labels.previousHit" @click="navigateHit(-1)"><t-icon name="chevron-up" /></t-button>
+          <t-button theme="default" variant="outline" size="small" shape="square" :disabled="currentHitIndex < 0 || currentHitIndex >= detailHitKeys.length - 1"
+            :title="labels.nextHit" :aria-label="labels.nextHit" @click="navigateHit(1)"><t-icon name="chevron-down" /></t-button>
+        </div>
+      </div>
+    </template>
     <t-loading v-if="detailLoading" />
     <t-alert v-if="detailError" theme="error" :message="detailError" />
     <template v-if="detail">
@@ -105,19 +134,7 @@
       </div>
 
       <section class="ticket-content">
-        <div class="conversation-header">
-          <h4>{{ labels.conversation }} · {{ detail.turn_count }} {{ labels.turns }}</h4>
-          <div class="mode-picker">
-            <span class="muted">{{ labels.displayMode }}</span>
-            <div class="mode-options" role="radiogroup" :aria-label="labels.displayMode">
-              <button v-for="mode in conversationModes" :key="mode" type="button" class="mode-card" role="radio"
-                :class="{ 'is-selected': conversationMode === mode }" :aria-checked="conversationMode === mode" @click="setConversationMode(mode)">
-                <span class="mode-preview" :class="`preview-${mode}`" aria-hidden="true"><i /><i /><i /></span>
-                <span>{{ mode === 'left' ? labels.alignLeft : labels.alignSplit }}</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <h4>{{ labels.conversation }} · {{ detail.turn_count }} {{ labels.turns }}</h4>
         <div ref="conversationThread" class="conversation-thread" :class="`mode-${conversationMode}`">
           <article v-for="turn in detail.turns" :key="turn.id" class="ticket-turn">
             <div class="question-block" :data-message-key="questionKey(turn.id)" :class="{ 'search-target': activeHitKey === questionKey(turn.id) }">
@@ -183,6 +200,7 @@ import { useI18n } from 'vue-i18n'
 import { getTicket, getTicketImage, listTickets, setTicketResolution, type Roster, type SupportTicket, type TicketDetail, type TicketFilters, type TicketOptions, type TicketSearchHit } from '@/api/support'
 import EmptyState from '@/components/EmptyState.vue'
 import TicketHighlight from './TicketHighlight.vue'
+import { ticketHighlight } from './ticketHighlight'
 
 const props = defineProps<{ roster: Roster }>()
 const { locale, t, te } = useI18n()
@@ -196,6 +214,8 @@ const labels = computed(() => locale.value.startsWith('zh') ? {
   startDate: '开始日期', endDate: '结束日期', noMatches: '没有符合条件的工单', displayMode: '会话显示模式',
   alignLeft: '消息气泡左对齐', alignSplit: '消息气泡左右分布',
   filter: '筛选', matches: (n: number) => `命中 ${n} 条消息`, questionHit: '提问', replyHit: '机器人', groupHit: '群回复',
+  displaySettings: '显示设置', hitNavigation: '搜索命中导航', hitPosition: (current: number, total: number) => `命中 ${current} / ${total}`,
+  previousHit: '上一条命中消息', nextHit: '下一条命中消息',
 } : {
   title: 'Support tickets', records: 'tickets', empty: 'No support tickets', question: 'Question', sender: 'Requester', group: 'Source group', updated: 'Updated', created: 'Created',
   turns: 'Turns', transfer: 'Escalation', resolution: 'Resolution', resolved: 'Resolved', open: 'Open', detail: 'Ticket details', conversation: 'Conversation',
@@ -206,6 +226,8 @@ const labels = computed(() => locale.value.startsWith('zh') ? {
   startDate: 'Start date', endDate: 'End date', noMatches: 'No matching tickets', displayMode: 'Conversation display mode',
   alignLeft: 'Left-aligned bubbles', alignSplit: 'Left and right bubbles',
   filter: 'Filters', matches: (n: number) => `${n} matching messages`, questionHit: 'Question', replyHit: 'Bot', groupHit: 'Group reply',
+  displaySettings: 'Display settings', hitNavigation: 'Search match navigation', hitPosition: (current: number, total: number) => `Match ${current} / ${total}`,
+  previousHit: 'Previous matching message', nextHit: 'Next matching message',
 })
 const draft = reactive<TicketFilters>({ q: '', user_id: '', chat_id: '', product_id: '', transfer_status: '', resolution_status: '' })
 const dateRange = ref<string[]>([])
@@ -231,8 +253,23 @@ const error = ref('')
 const selected = ref('')
 const detail = ref<TicketDetail>()
 const detailQuery = ref('')
-const focusedHit = ref<TicketSearchHit>()
-const activeHitKey = computed(() => focusedHit.value ? hitKey(focusedHit.value) : '')
+const activeHitKey = ref('')
+const detailHitKeys = computed(() => {
+  const keys: string[] = []
+  if (!detail.value || !detailQuery.value) return keys
+  const matches = (text: string) => ticketHighlight(text, detailQuery.value).some(part => part.matched)
+  for (const turn of detail.value.turns) {
+    if (turn.available && matches(turn.text)) keys.push(questionKey(turn.id))
+    for (const reply of turn.replies) {
+      if (reply.available && matches(reply.text)) keys.push(replyKey(turn.id, reply.task_id, reply.attempt_no))
+    }
+    for (const reply of turn.related_messages ?? []) {
+      if (matches(reply.text)) keys.push(groupReplyKey(turn.id, reply.source_message_id))
+    }
+  }
+  return keys
+})
+const currentHitIndex = computed(() => detailHitKeys.value.indexOf(activeHitKey.value))
 const conversationThread = ref<HTMLElement>()
 const detailLoading = ref(false)
 const detailError = ref('')
@@ -260,7 +297,8 @@ function formatTime(ms: number) { return new Intl.DateTimeFormat(locale.value, {
 function questionKey(turn: string) { return `${turn}:question` }
 function replyKey(turn: string, task: string, attempt: number) { return `${turn}:reply:${task}:${attempt}` }
 function groupReplyKey(turn: string, id: string) { return `${turn}:group:${id}` }
-function hitKey(hit: TicketSearchHit) {
+function hitKey(hit?: TicketSearchHit) {
+  if (!hit) return ''
   if (hit.kind === 'reply') return replyKey(hit.turn_id, hit.task_id ?? '', hit.attempt_no ?? 0)
   if (hit.kind === 'group_reply') return groupReplyKey(hit.turn_id, hit.source_message_id ?? '')
   return questionKey(hit.turn_id)
@@ -319,29 +357,37 @@ async function load(next: number) {
     if (request === listRequest) loading.value = false
   }
 }
-async function open(id: string, hit?: TicketSearchHit, query = resultQuery.value) {
+async function focusHit(key: string) {
+  const request = detailRequest
+  activeHitKey.value = key
+  await nextTick()
+  requestAnimationFrame(() => {
+    if (request !== detailRequest || activeHitKey.value !== key) return
+    const target = Array.from(conversationThread.value?.querySelectorAll<HTMLElement>('[data-message-key]') ?? [])
+      .find(message => message.dataset.messageKey === key)
+    const keyword = target?.querySelector('mark') ?? target
+    keyword?.scrollIntoView({ block: 'center', inline: 'nearest' })
+  })
+}
+function navigateHit(direction: number) {
+  const key = detailHitKeys.value[currentHitIndex.value + direction]
+  if (key) return focusHit(key)
+}
+async function open(id: string, requestedKey = '', query = resultQuery.value) {
   closeImage()
   const request = ++detailRequest
   selected.value = id
   detail.value = undefined
   detailQuery.value = query
-  focusedHit.value = hit
+  activeHitKey.value = ''
   detailError.value = ''
   detailLoading.value = true
   try {
     const data = await getTicket(props.roster.channel_id, id)
     if (request !== detailRequest) return
     detail.value = data
-    if (hit) {
-      await nextTick()
-      requestAnimationFrame(() => {
-        if (request !== detailRequest) return
-        const target = Array.from(conversationThread.value?.querySelectorAll<HTMLElement>('[data-message-key]') ?? [])
-          .find(message => message.dataset.messageKey === hitKey(hit))
-        const keyword = target?.querySelector('mark') ?? target
-        keyword?.scrollIntoView({ block: 'center', inline: 'nearest' })
-      })
-    }
+    const key = detailHitKeys.value.includes(requestedKey) ? requestedKey : detailHitKeys.value[0]
+    if (key) await focusHit(key)
   } catch (e) {
     if (request === detailRequest) detailError.value = (e as Error).message || t('common.operationFailed')
   } finally {
@@ -353,7 +399,7 @@ function close() {
   selected.value = ''
   detail.value = undefined
   detailQuery.value = ''
-  focusedHit.value = undefined
+  activeHitKey.value = ''
   closeImage()
 }
 async function resolveTicket(resolved: boolean) {
@@ -363,7 +409,7 @@ async function resolveTicket(resolved: boolean) {
   detailError.value = ''
   try {
     await setTicketResolution(props.roster.channel_id, id, resolved)
-    if (selected.value === id) await open(id, focusedHit.value, detailQuery.value)
+    if (selected.value === id) await open(id, activeHitKey.value, detailQuery.value)
     await load(page.value)
   } catch (e) {
     if (selected.value === id) detailError.value = (e as Error).message || t('common.operationFailed')
@@ -403,7 +449,7 @@ load(1)
 .ticket-list-title { display: flex; align-items: center; gap: 9px; flex-shrink: 0; }
 .ticket-list-title h3 { font-size: 17px; font-weight: 600; margin: 0; line-height: 24px; }
 .ticket-count { background: var(--td-bg-color-secondarycontainer); color: var(--td-text-color-secondary); padding: 2px 7px; border-radius: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.ticket-search { display: flex; flex: 0 1 540px; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
+.ticket-search { display: flex; flex: 0 1 640px; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
 .ticket-search :deep(.t-input__wrap) { flex: 1; min-width: 180px; }
 .ticket-filters { display: flex; align-items: flex-start; gap: 10px; padding: 10px; margin-bottom: 14px; background: color-mix(in srgb, var(--td-bg-color-secondarycontainer) 50%, var(--td-bg-color-container)); border: 1px solid var(--td-component-stroke); border-radius: var(--app-radius-md); container-type: inline-size; container-name: ticket-filters; }
 .filter-heading { display: inline-flex; align-items: center; gap: 5px; height: 32px; font-size: 12px; font-weight: 500; color: var(--td-text-color-secondary); white-space: nowrap; }
@@ -454,9 +500,12 @@ load(1)
 .details-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 18px; }
 .ticket-content { border-top: 1px solid var(--td-component-stroke); padding-top: 16px; margin-top: 18px; }
 .ticket-content h4 { margin: 0 0 14px; }
-.conversation-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
-.conversation-header h4 { margin: 0; }
-.mode-picker { display: flex; flex-direction: column; gap: 6px; }
+.ticket-drawer-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding-right: 32px; box-sizing: border-box; }
+.ticket-drawer-header > span { white-space: nowrap; }
+.hit-navigation { display: flex; align-items: center; gap: 6px; }
+.hit-position { color: var(--td-text-color-secondary); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mode-picker { display: flex; flex-direction: column; gap: 8px; padding: 4px; }
+.mode-picker > strong { color: var(--td-text-color-primary); font-size: 13px; font-weight: 600; }
 .mode-options { display: flex; gap: 8px; flex-wrap: wrap; }
 .mode-card { display: flex; align-items: center; gap: 7px; border: 1px solid var(--td-component-stroke); border-radius: 6px; background: var(--td-bg-color-container); color: var(--td-text-color-primary); padding: 7px 9px; font: inherit; font-size: 12px; cursor: pointer; }
 .mode-card.is-selected { color: var(--td-brand-color); border-color: var(--td-brand-color); background: var(--td-brand-color-light); }
@@ -510,6 +559,5 @@ load(1)
   .ticket-filters { flex-direction: column; gap: 4px; }
   .filter-heading { height: 22px; }
   .filter-fields { width: 100%; }
-  .conversation-header { align-items: flex-start; }
 }
 </style>

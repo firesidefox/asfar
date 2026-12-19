@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ref } from 'vue'
 import { fixture, flush } from '../../test-utils/vueFixture.ts'
-import type { Roster, TicketDetail, TicketFilters } from '@/api/support'
+import type { Roster, TicketDetail, TicketFilters, TicketReply, TicketTurn } from '@/api/support'
 
 const roster: Roster = { revision: 1, channel_id: 'channel', channels: [], staff: [], groups: [], shifts: [] }
 function ticket(id: string): TicketDetail {
@@ -72,9 +72,18 @@ test('filter changes reset pagination, preserve the applied query and persist co
   assert.equal(values.get('support-ticket-conversation-mode'), 'split')
 })
 
-test('opening a matched message uses the result query and preserves the target across resolution changes', async t => {
-  const hit = { turn_id: 'turn-2', kind: 'reply', task_id: 'task-2', attempt_no: 3, excerpt: 'TLS 正文' }
-  const row = { ...ticket('match'), search_hits: [hit], search_hit_count: 1 }
+test('hit navigation includes every matching message in conversation order and preserves the selected target', async t => {
+  const reply: TicketReply = { task_id: 'task-2', kind: 'reply', attempt_no: 3, text: 'TLS 正文', available: true,
+    status: 'accepted', late_status: '', handed_ms: 1, finished_ms: 2 }
+  const turn: TicketTurn = { id: 'turn-1', text: 'TLS TLS', available: true, created_ms: 1, status: 'accepted', failure_code: '',
+    sender_name: '张三', group_name: '售后群', image_count: 0, images: [], replies: [], related_messages: [] }
+  const row: TicketDetail = { ...ticket('match'), search_hits: [{ turn_id: 'turn-2', kind: 'reply', task_id: 'task-2', attempt_no: 3, excerpt: reply.text }], search_hit_count: 4,
+    turns: [
+      turn,
+      { ...turn, id: 'turn-2', text: '另一轮问题', replies: [{ ...reply, attempt_no: 2, available: false }, reply],
+        related_messages: [{ source_message_id: 'group-1', sender_name: '李四', text: '正文', created_ms: 3 }] },
+      { ...turn, id: 'turn-3', text: 'tls 后续' },
+    ] }
   const { vm } = fixture(t).component(new URL('./TicketList.vue', import.meta.url), {
     'vue-i18n': { useI18n: () => ({ locale: ref('zh-CN'), t: (key: string) => key, te: () => true }) },
     '@/api/support': {
@@ -87,12 +96,29 @@ test('opening a matched message uses the result query and preserves the target a
   vm.draft.q = 'TLS 正文'
   await vm.applyFilters()
   vm.draft.q = '尚未提交的输入'
-  await vm.open(row.id, hit)
+  await vm.open(row.id, vm.hitKey(row.search_hits?.[0]))
   assert.equal(vm.detailQuery, 'TLS 正文')
+  assert.deepEqual(Array.from(vm.detailHitKeys), ['turn-1:question', 'turn-2:reply:task-2:3', 'turn-2:group:group-1', 'turn-3:question'])
   assert.equal(vm.activeHitKey, 'turn-2:reply:task-2:3')
+  assert.equal(vm.currentHitIndex, 1)
+  await vm.navigateHit(-1)
+  assert.equal(vm.currentHitIndex, 0)
+  await vm.navigateHit(-1)
+  assert.equal(vm.currentHitIndex, 0)
+  await vm.navigateHit(1)
+  await vm.navigateHit(1)
+  assert.equal(vm.activeHitKey, 'turn-2:group:group-1')
+  await vm.navigateHit(1)
+  await vm.navigateHit(1)
+  assert.equal(vm.currentHitIndex, 3)
+  assert.equal(vm.activeHitKey, 'turn-3:question')
   await vm.resolveTicket(true)
-  assert.equal(vm.activeHitKey, 'turn-2:reply:task-2:3')
+  assert.equal(vm.activeHitKey, 'turn-3:question')
   assert.equal(vm.detailQuery, 'TLS 正文')
+  await vm.open(row.id, '', 'match')
+  assert.equal(vm.detailHitKeys.length, 0)
+  assert.equal(vm.currentHitIndex, -1)
+  assert.equal(vm.activeHitKey, '')
   vm.close()
   assert.equal(vm.activeHitKey, '')
   assert.equal(vm.detailQuery, '')
