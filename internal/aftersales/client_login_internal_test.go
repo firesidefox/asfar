@@ -10,6 +10,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestClientExclusionRestrictsLoginFromSharedManual(t *testing.T) {
+	const answer = "OneConnect 登录。短信验证码可作为主要认证，也可作为二次认证。"
+	tools := turnTools{question: "OneConnect 和 SSLClient 如何登录？", evidence: map[string]citation{
+		"manual": {product: "nsag", role: "current", original: true, item: retrieval.Evidence{
+			SourceType: "document", ReviewStatus: "approved", Readable: true, Excerpt: answer,
+		}},
+	}}
+	tools.answers = []string{"先不要查 SSLClient。"}
+	require.True(t, tools.loginScope(answer, []string{"manual"}))
+	tools.answers = append(tools.answers, "OneConnect 也先别查。")
+	require.False(t, tools.loginScope(answer, []string{"manual"}))
+}
+
 func TestClientLoginCheck(t *testing.T) {
 	const question = "OneConnect 能用手机号加短信验证码直接登录吗？还是必须先输入账号密码？"
 	const roles = "短信验证码可作为主要认证（手机号加短信验证码登录），也可作为二次认证。"

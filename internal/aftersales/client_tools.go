@@ -30,6 +30,11 @@ func clientPageID(q retrieval.Query, key string, start int) string {
 
 var namedClient = regexp.MustCompile(`(?i:\b(?:One[ \t]*Connect|SSL[ \t]*(?:Client|Proxy)|SCP|TBSG)\b)`)
 var clientCorrection = correctionPattern(namedClient)
+var clientQuestions = strings.NewReplacer("能不能", "能否", "要不要", "是否", "需不需要", "是否", "用不用", "是否", "查不查", "是否查")
+var clientList = namedClient.String() + `(?:\s*(?:、|/|与|和|及|以及|跟)\s*` + namedClient.String() + `)*`
+var onlyClient = regexp.MustCompile(`(?:^|[，,。；;：:\s])(?:请|先)?` + onlyLookup + `\s*` + clientList)
+var excludedClient = regexp.MustCompile(declineLookup + `\s*` + clientList + `|` + clientList +
+	`\s*(?:的?(?:手册|资料|知识库|客户端))?\s*[也都]?(?:先|暂时)?` + declineLookup + `\s*(?:[，,。；;！？!?]|$)`)
 var authRole = regexp.MustCompile(`主要认证|主认证|二次认证`)
 
 func correctionPattern(name *regexp.Regexp) *regexp.Regexp {
@@ -41,9 +46,11 @@ func clientsIn(text string) []string {
 	return namedClient.FindAllString(strings.ToLower(clientkb.CompactNames(text)), -1)
 }
 
+// A nil scope allows discovery. An explicitly narrowed, empty scope does not.
 func (tools *turnTools) clientContext() []string {
-	var clients []string
-	for _, name := range tools.latestNames(namedClient, clientCorrection) {
+	names := tools.latestNames(namedClient, clientCorrection)
+	clients := names[:0]
+	for _, name := range names {
 		if !slices.Contains(clients, name) {
 			clients = append(clients, name)
 		}
@@ -54,8 +61,22 @@ func (tools *turnTools) clientContext() []string {
 // A follow-up can identify or correct the client or module. Only use user
 // messages from this case, never the assistant's suggestions or tool queries.
 func (tools *turnTools) latestNames(name, correction *regexp.Regexp) []string {
+	var excluded []string
 	find := func(text string) []string {
 		if name == namedClient {
+			text = clientkb.CompactNames(tbsgGateway.ReplaceAllString(text, " "))
+			text = clientQuestions.Replace(text)
+			// Declining a source-code check still permits reading the manual.
+			text = declinedSource.ReplaceAllStringFunc(text, func(phrase string) string {
+				return strings.Join(clientsIn(phrase), " ")
+			})
+			text = excludedClient.ReplaceAllStringFunc(text, func(phrase string) string {
+				excluded = append(excluded, clientsIn(phrase)...)
+				return " "
+			})
+			if only := onlyClient.FindAllString(text, -1); len(only) > 0 {
+				text = strings.Join(only, " ")
+			}
 			return clientsIn(text)
 		}
 		// Excluding one module narrows a previous comparison. It does
@@ -77,7 +98,15 @@ func (tools *turnTools) latestNames(name, correction *regexp.Regexp) []string {
 	// Narrow only a standalone correction. Keep comparisons and questions
 	// about possible alternatives in the original multi-client scope.
 	if len(names) == 2 && correction.MatchString(subject) {
-		return names[1:]
+		names = names[1:]
+	}
+	// Apply exclusions to the latest selection only. Removing its last
+	// client must not revive an earlier client or trigger a global search.
+	if len(excluded) > 0 {
+		if len(names) == 0 {
+			return []string{}
+		}
+		names = slices.DeleteFunc(names, func(n string) bool { return slices.Contains(excluded, n) })
 	}
 	return names
 }
@@ -112,7 +141,7 @@ func (tools *turnTools) clientAnswerScope(text string, ids []string) bool {
 	}
 	client := strings.TrimPrefix(first.ApplicableTo, "client:")
 	scope := tools.clientContext()
-	if len(scope) != 0 && !slices.Contains(scope, client) {
+	if scope != nil && !slices.Contains(scope, client) {
 		return false
 	}
 	names := clientsIn(text)
@@ -154,7 +183,7 @@ func (tools *turnTools) loginScope(text string, ids []string) bool {
 		return true
 	}
 	subject := tools.clientContext()
-	if len(subject) == 0 {
+	if subject == nil {
 		return true
 	}
 	client := singleClient(subject)
@@ -337,7 +366,7 @@ func (tools *turnTools) openClientTopic(ctx context.Context, p *modelInput, q re
 // unscoped search can otherwise crowd out one side of a comparison.
 func searchClientScope(ctx context.Context, kb ClientKnowledge, scope []string, query string) ([]clientkb.Hit, error) {
 	const limit = 8
-	if len(scope) == 0 {
+	if scope == nil {
 		scope = []string{""} // Discovery when the caller has not named any client.
 	}
 	var groups [][]clientkb.Hit
@@ -379,6 +408,9 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 	}
 	client := req.GetString("client", "")
 	scope := tools.clientContext()
+	if scope != nil && len(scope) == 0 {
+		return mcp.NewToolResultError("请明确可以查阅的客户端"), nil
+	}
 	if client != "" && len(scope) > 0 && !slices.Contains(scope, client) {
 		return mcp.NewToolResultError("请选择提问中明确的客户端"), nil
 	}

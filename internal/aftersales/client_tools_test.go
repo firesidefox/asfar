@@ -150,6 +150,8 @@ func TestClientAnswerMustFitOpenedClient(t *testing.T) {
 		{"SSLClient", "SSLClient 和 OneConnect", false},
 		{"SSLClient", "SSL Client", true},
 		{"SSLClient", "现场核对", true},
+		{"SSLClient，不要查 OneConnect。", "OneConnect", false},
+		{"SSLClient，不要查 OneConnect。", "现场核对", true},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			c := scopedClient(t)
@@ -217,6 +219,7 @@ func TestExplicitClientTopicUsesOnlyExactOriginal(t *testing.T) {
 		{strings.Replace(report, "客户端连接状态", "仅历史", 1), false},
 		{strings.Replace(report, "7.0.29.2", "7.0.28.2", 1), false},
 		{strings.Replace(report, "请查", "不用查", 1), false},
+		{report + "，One Connect 先别查", true},
 		{report + "，再对比 SSLProxy", false},
 		{report + "，请转研", false},
 		{report + "，看工单 #321", false},
@@ -750,6 +753,70 @@ func TestClientRecoveryRequiresOneOpenedSource(t *testing.T) {
 	}
 }
 
+type clientAccessLog struct {
+	testClientKB
+	calls []string
+}
+
+func (kb *clientAccessLog) Search(ctx context.Context, client, query string, limit int) ([]clientkb.Hit, error) {
+	kb.calls = append(kb.calls, "search/"+client)
+	return kb.testClientKB.Search(ctx, client, query, limit)
+}
+
+func (kb *clientAccessLog) Read(ctx context.Context, client, id string, start int) (clientkb.Page, error) {
+	kb.calls = append(kb.calls, "read/"+client)
+	return kb.testClientKB.Read(ctx, client, id, start)
+}
+
+func TestClientLookupExcludesDeclinedLibrary(t *testing.T) {
+	c := scopedClient(t)
+	kb := &clientAccessLog{}
+	c.ClientKnowledge = kb
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		search := func(name string) string {
+			return toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "client": name, "query": "连接"})
+		}
+		read := func(name string) string {
+			return toolResult(t, in, "read_client_document", map[string]any{"product_id": "nsag", "client": name, "id": "manual"})
+		}
+		require.Equal(t, "error", search("sslclient"))
+		require.Contains(t, search(""), "oneconnect")
+		require.Equal(t, "error", read("sslclient"))
+		var doc struct {
+			ID string `json:"evidence_id"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(read("oneconnect")), &doc))
+		require.NotEmpty(t, doc.ID)
+		r := guide(doc.ID)
+		r.AnswerItems[0].Text = "**先检查客户端的实际连接状态。**"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("q", "one", "NSAG 7.0.29.2 只查 OneConnect，不要查 SSLClient。怎么核对连接状态？", 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Contains(t, d.Text, "oneconnect · 客户端现场检查")
+	require.Equal(t, []string{"search/oneconnect", "read/oneconnect"}, kb.calls)
+}
+
+func TestClientExclusionAloneDoesNotAllowDiscovery(t *testing.T) {
+	c := scopedClient(t)
+	kb := &clientAccessLog{}
+	c.ClientKnowledge = kb
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		for _, client := range []string{"", "sslclient"} {
+			args := map[string]any{"product_id": "nsag", "client": client, "query": "连接"}
+			require.Equal(t, "error", toolResult(t, in, "search_client_knowledge", args))
+		}
+		return ask("purpose", "请提供客户端名称。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("q", "one", "NSAG 7.0.29.2 不要查 SSLClient。请查客户端手册“客户端连接状态”。", 100))
+	process(t, s)
+	deliver(t, s, "sent")
+	require.Empty(t, kb.calls)
+}
+
 func TestClientComparisonLookup(t *testing.T) {
 	c := scopedClient(t)
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
@@ -826,6 +893,16 @@ func TestClientSearchUsesNamedClientBeforeRanking(t *testing.T) {
 		{"tbsg网关作为后端，SSLProxy", "sslproxy"},
 		{"客户端", ""},
 		{"OneConnect 和 SSLClient", ""},
+		{"不要查 SSL Client、SSL Proxy，核对 One Connect", "oneconnect"},
+		{"OneConnect 和 SSLClient 都在现场，SSL Client 手册先别查。", "oneconnect"},
+		{"OneConnect，不要查 One Connect 的源码。", "oneconnect"},
+		{"不要查 One Connect 的源码，只查手册。", "oneconnect"},
+		{"不查 TBSG 网关，TBSG 客户端", "tbsg"},
+		{"OneConnect 和 SSLClient 都有，只查 OneConnect", "oneconnect"},
+		{"只查 OneConnect 和 SSLClient", ""},
+		{"只对比 OneConnect 和 SSLClient", ""},
+		{"能不能查 OneConnect 和 SSLClient 的登录区别？", ""},
+		{"要不要查 OneConnect 的手册？", "oneconnect"},
 		{"更正，不是 SSLClient，是 OneConnect，短信是主认证还是二次认证？", "oneconnect"},
 		{"更正，不是 SSLClient，是 OneConnect 吗？", ""},
 		{"如果不是 SSLClient，是 OneConnect，怎么比较？", ""},
@@ -847,6 +924,10 @@ func TestClientCorrectionAppliesToSearchAndLoginGuidance(t *testing.T) {
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		require.False(t, in.Repair)
 		raw := toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": "连接"})
+		if client == "" {
+			require.Equal(t, "error", raw)
+			return ask("purpose", "请提供客户端名称。"), nil
+		}
 		var hits []clientkb.Hit
 		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
 		require.NotEmpty(t, hits)
@@ -865,10 +946,12 @@ func TestClientCorrectionAppliesToSearchAndLoginGuidance(t *testing.T) {
 		{"a", "", "NSAG 7.0.29.2 OneConnect 登录怎么排查？", "oneconnect"},
 		{"b", "a", "更正，实际使用的是 SSLClient。", "sslclient"},
 		{"c", "b", "怎么验证？", "sslclient"},
-		{"d", "c", "更正，不是 SSLClient，是 OneConnect，短信是主认证还是二次认证？", "oneconnect"},
+		{"stop", "c", "先不查 SSLClient。", ""},
+		{"d", "stop", "更正，不是 SSLClient，是 OneConnect，短信是主认证还是二次认证？", "oneconnect"},
 		{"e", "d", "再说一下怎么验证。", "oneconnect"},
 		{"f", "e", "经由 TBSG 网关连接，怎么验证？", "oneconnect"},
 		{"g", "f", "经由 TBSG-A 连接，怎么验证？", "oneconnect"},
+		{"h", "g", "先别查 SSLClient，怎么验证？", "oneconnect"},
 	} {
 		now += 1000
 		client = step.want
@@ -878,7 +961,10 @@ func TestClientCorrectionAppliesToSearchAndLoginGuidance(t *testing.T) {
 		}
 		receive(t, s, m)
 		process(t, s)
-		require.Contains(t, deliver(t, s, "sent").Text, client+" 登录")
+		reply := deliver(t, s, "sent")
+		if client != "" {
+			require.Contains(t, reply.Text, client+" 登录")
+		}
 	}
 }
 
