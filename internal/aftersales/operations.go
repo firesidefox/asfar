@@ -88,6 +88,7 @@ type deliveryRow struct {
 	FallbackFor      string   `json:"-"`
 	WithReply        bool     `json:"-"`
 	NoticeStatus     string   `json:"-"`
+	NoticeFailed     bool     `json:"-"`
 }
 
 func operationScope(db *gorm.DB, tenant uint64, channel string) *gorm.DB {
@@ -105,6 +106,7 @@ func deliveryRows(db *gorm.DB, tenant uint64, channel, id, ticketID string) ([]d
 		Select(`d.id,d.turn_id,t.chat_id,d.kind,d.target AS product_id,d.business_date AS date,
  d.status,d.attempt_no,d.decision_revision,t.created_ms,d.reason,d.staff_json,d.resolved_ms AS resolved_at,
  d.with_reply,d.fallback_for,COALESCE(notice.status,'') AS notice_status,
+ COALESCE((` + failedNoticeSQL + `),false) AS notice_failed,
  EXISTS(SELECT 1 FROM support_delivery_tasks r WHERE d.kind='escalation' AND r.turn_id=d.turn_id
   AND r.decision_revision=d.decision_revision AND r.kind='reply' AND r.fallback_for=d.target
   AND r.status IN ('pending','sending')) AS waiting_for_reply,
@@ -176,8 +178,7 @@ func deliveryRows(db *gorm.DB, tenant uint64, channel, id, ticketID string) ([]d
 		row.CanRetry = failed && !row.Accepted && row.HasPayload && !row.WaitingForReply &&
 			(row.Kind == "reply" || row.Kind == "escalation" && row.Eligible > 0)
 		if row.FallbackFor != "" {
-			row.CanRetry = row.CanRetry && (row.NoticeStatus == "failed" || row.NoticeStatus == "blocked" ||
-				row.NoticeStatus == "sent" && row.WithReply)
+			row.CanRetry = row.CanRetry && (row.NoticeFailed || row.NoticeStatus == "sent" && row.WithReply)
 		}
 	}
 	return rows, nil

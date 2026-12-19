@@ -61,6 +61,12 @@ func (d *dispatch) attempt(tx *gorm.DB) *gorm.DB {
 	return tx.Model(&attempt{}).Where("task_id=? AND decision_revision=? AND attempt_no=?", d.ID, d.DecisionRevision, d.AttemptNo)
 }
 
+// A blocked notice may have a late acceptance. Its original message could
+// also include the ordinary body. Check both at approval and at handoff.
+const failedNoticeSQL = `notice.status IN ('failed','blocked') AND notice.reason <> 'conflicting_receipt'
+ AND NOT EXISTS (SELECT 1 FROM support_delivery_attempts a WHERE a.task_id=notice.id
+  AND a.decision_revision=notice.decision_revision AND (a.status='sent' OR a.late_status='sent'))`
+
 func changed(r *gorm.DB) error {
 	if r.Error != nil {
 		return r.Error
@@ -383,6 +389,18 @@ func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, C
 			var row task
 			if err := lock(d.match(tx)).Take(&row).Error; err != nil {
 				return err
+			}
+			if d.FallbackFor != "" {
+				var failed int64
+				if err := tx.Table("support_delivery_tasks notice").
+					Where("notice.turn_id=? AND notice.decision_revision=? AND notice.kind='escalation' AND notice.target=?", d.TurnID, d.DecisionRevision, d.FallbackFor).
+					Where(failedNoticeSQL).Count(&failed).Error; err != nil {
+					return err
+				}
+				if failed != 1 {
+					blockedReason = "conflicting_receipt"
+					return nil
+				}
 			}
 			// Approval and actual handoff are separate transactions. A late
 			// acceptance of the first request invalidates a queued retry.
