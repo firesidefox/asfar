@@ -277,6 +277,9 @@ func TestBlockedRegistrationsReopenOnlyAtQueueHead(t *testing.T) {
 		receive(t, s, m)
 		_, err := s.Process(t.Context())
 		require.Error(t, err)
+		receipt := deliver(t, s, "failed")
+		require.Empty(t, receipt.AtUserIDs)
+		require.Contains(t, receipt.Text, "尚未通知研发")
 		none(t, s)
 		if later {
 			receive(t, s, message("new", "alice", "CA 证书问题", 200))

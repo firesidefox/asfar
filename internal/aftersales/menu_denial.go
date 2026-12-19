@@ -1,0 +1,53 @@
+package aftersales
+
+import (
+	"regexp"
+	"strings"
+)
+
+var (
+	consoleContext     = regexp.MustCompile(`(?i)\bsys\b|系统管理员|管理台|控制台|菜单`)
+	otherConsoleTarget = regexp.MustCompile(`(?i)资源|业务|反代|代理|客户端|另问|工单|附件|例如|样例|其他设备|另一台|traceroute|探测|连通`)
+	consolePage        = regexp.MustCompile(`(?:打开|点击|进入|访问)[^。！？\n]{0,40}(?:页面|入口|菜单)|(?:管理台|控制台|菜单)页面`)
+	denialStatus       = regexp.MustCompile(`(?i)(?:\bHTTP\s*|/|状态码(?:为|是)?\s*|请求返回\s*)403\b`)
+	denialCause        = regexp.MustCompile(`(?i)(?:说明|表明|证明|确定|确认|就是|属于?|是|由|被)(?:为|是|被)?` +
+		`(?:前端|后端|后台|代理|网关|路由|守卫|角色|许可|License|账号|用户|权限)(?:路由|前置|守卫|接口|服务|层|权限|的){0,4}` +
+		`(?:拒绝|拦截|不足|导致|问题|限制|异常)|(?:角色|许可|License|账号权限)(?:基本|均|都|都已)?(?:正常|没问题|无异常)`)
+)
+
+// A full report can identify a console page independently of a previous
+// answer. Do not turn a business resource or a network trace into a menu case.
+func (tools *turnTools) standaloneMenuDenial(p modelInput) bool {
+	text := tools.message
+	if !observedForbidden.MatchString(text) || p.Previous != nil || len(p.Images) != 0 ||
+		!tools.singleCurrentNSAG() || tools.site[0].VersionStatus != "confirmed" || tools.site[0].Version == "" ||
+		tools.skipRecovery(p) || deviceLabel.MatchString(text) || newTopic.MatchString(text) ||
+		otherConsoleTarget.MatchString(text) || denialDetails.MatchString(text) ||
+		echoProbe.MatchString(text) || probeFault.MatchString(text) || clusterLink.MatchString(text) {
+		return false
+	}
+	before, _, _ := strings.Cut(text, "403")
+	// A previous sentence may negate menu visibility, not the 403.
+	observation := before
+	if i := strings.LastIndexAny(before, "。！？\n"); i >= 0 {
+		observation = before[i:]
+	}
+	return consoleContext.MatchString(before) && consolePage.MatchString(observation) &&
+		!otherMenuScenario.MatchString(observation) && !backendEndpoint.MatchString(before)
+}
+
+// F12 details can change the next check, but a status alone still cannot
+// attribute a denial to a particular layer.
+func unsupportedDenialCause(message, plain string) bool {
+	if !observedForbidden.MatchString(message) && !denialStatus.MatchString(message) {
+		return false
+	}
+	text := strings.ReplaceAll(plain, " ", "")
+	for _, m := range denialCause.FindAllStringIndex(text, -1) {
+		prefix := text[:m[0]]
+		if !menuCaution.MatchString(prefix) && !strings.HasSuffix(prefix, "可能") && !strings.HasSuffix(prefix, "不") {
+			return true
+		}
+	}
+	return false
+}

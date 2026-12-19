@@ -106,7 +106,9 @@ func deliveryRows(db *gorm.DB, tenant uint64, channel, id, ticketID string) ([]d
   AND t.failure_code='' AND t.input_cipher<>'' AND t.result_cipher<>'') AS has_payload,
  (t.session_epoch=s.session_epoch AND t.seq=s.next_seq AND t.status='blocked' AND t.input_cipher<>''
   AND t.execution_epoch=d.decision_revision
-  AND NOT EXISTS (SELECT 1 FROM support_delivery_tasks x WHERE x.turn_id=t.id AND (x.attempt_no>0 OR x.status IN ('pending','sending','sent','unknown')))) AS at_head,
+  AND NOT EXISTS (SELECT 1 FROM support_delivery_tasks x WHERE x.turn_id=t.id
+    AND NOT (x.kind='control' AND x.target='registration')
+    AND (x.attempt_no>0 OR x.status IN ('pending','sending','sent','unknown')))) AS at_head,
  (SELECT COUNT(*) FROM support_matters m WHERE m.event_id=d.id AND m.execution_epoch=d.decision_revision AND m.status NOT IN ('cancelled','superseded','registered')) AS confirmed,
  (SELECT COUNT(*) FROM support_matters m WHERE m.event_id=d.id AND m.execution_epoch=d.decision_revision AND m.status='cancelled') AS cancelled,
  (SELECT COUNT(*) FROM support_matters m WHERE m.event_id=d.id AND m.execution_epoch=d.decision_revision AND m.status IN ('failed','blocked')) AS eligible`)

@@ -198,6 +198,17 @@ func TestT55AndT62ExactDecisions(t *testing.T) {
 				if mode != "timeout" {
 					require.Equal(t, []string{"invalid_decision"}, rejections())
 				}
+				if mode != "forged" {
+					notice := deliver(t, s, "sent")
+					require.Empty(t, notice.AtUserIDs)
+					require.Empty(t, notice.ProductID)
+					require.Contains(t, notice.Text, "尚未通知研发")
+					require.NotContains(t, notice.Text, "已经验证支持")
+					if mode != "timeout" {
+						require.Contains(t, notice.Text, "NSAG")
+						require.Contains(t, notice.Text, "CA")
+					}
+				}
 				require.Equal(t, "blocked", receive(t, s, m).Status)
 			}
 			none(t, s)
@@ -357,6 +368,10 @@ func TestT18ReopenOnlyBeforeHandoff(t *testing.T) {
 	receive(t, s, message("initial", "me", "NSAG 7.0.28，登录失败需研发协助", 100))
 	_, err := s.Process(t.Context())
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, false, deliveries(t, p)["can_reopen"])
+	receipt := deliver(t, s, "unknown")
+	require.Empty(t, receipt.AtUserIDs)
+	require.Contains(t, receipt.Text, first.EventID)
 	none(t, s)
 	row := deliveries(t, p)
 	require.Equal(t, true, row["can_reopen"])

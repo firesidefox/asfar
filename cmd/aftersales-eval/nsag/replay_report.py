@@ -31,6 +31,8 @@ MODEL_RESULTS = frozenset("""
 """.split())
 REPAIR_ERRORS = {"invalid_result", "invalid_citations", "runtime_error", "timeout", "canceled"}
 VALIDATION = {
+    "handoff_check": {"missing_registration", "execution_failed", "decision_shape", "verification_refs",
+                      "detail_text", "unsupported_claim", "verification_ref"},
     "deployment_scope": frozenset("""
         question other_tool mixed_evidence site original_scope topology console heartbeat interface
         section document missing_interface missing_rows uncited guidance_check

@@ -112,6 +112,11 @@ func (s *Service) finishDelivery(ctx context.Context, d *dispatch, c Confirmatio
 		}
 		state := "sent"
 		for _, j := range jobs {
+			// The receipt for a blocked registration is separate from the
+			// event. Its own result must not mask or freeze the event.
+			if j.Kind == "control" && j.Target == "registration" {
+				continue
+			}
 			switch j.Status {
 			case "pending", "sending", "review_sent", "review_failed":
 				return nil

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -261,7 +262,28 @@ func (tools *turnTools) menuFollowup(p modelInput, ids []string) string {
 	if checked := tools.enabledMenuCheck(p, ids); checked != "" {
 		return checked
 	}
-	return tools.menuCheck(ids)
+	name := tools.missingMenuName()
+	if name == "" || tools.skipRecovery(p) {
+		return ""
+	}
+	// The draft may cite a subpage and omit the visibility row opened in
+	// this turn. Check that row independently for the same object. Keep
+	// the selected passages in scope so conflicting paths still fail.
+	o := tools.site[0]
+	checkIDs := slices.Clip(ids)
+	for id, c := range tools.evidence {
+		if !c.original || c.object != o.ObjectRef || c.role != "current" || c.item.ApplicableTo != o.Version ||
+			!approvedNSAGDocument(c.product, &c.item) || slices.Contains(ids, id) {
+			continue
+		}
+		for _, line := range strings.Split(inlineText(c.item.Excerpt), "\n") {
+			if matchingMenuRow(line, name) != nil {
+				checkIDs = append(checkIDs, id)
+				break
+			}
+		}
+	}
+	return tools.menuVisibilityCheck(checkIDs, name, nil)
 }
 
 // Use the user's observation only for the one switch named in the
@@ -303,6 +325,9 @@ func reportedMenuDenial(original, reply string, facts []string, text string) boo
 // A visible error page and an HTTP response are different observations.
 // Once the operator supplies network details, let the agent interpret them.
 func (tools *turnTools) pageDenialOnly(p modelInput) bool {
+	if tools.consoleDenial {
+		return true
+	}
 	return p.Previous != nil && len(p.Images) == 0 && !tools.skipRecovery(p) && tools.singleCurrentNSAG() &&
 		tools.site[0].VersionStatus == "confirmed" && tools.site[0].Version != "" &&
 		!denialDetails.MatchString(tools.message) && reportedMenuDenial(tools.question, p.LastReply, p.Previous.Facts, tools.message)
@@ -345,21 +370,44 @@ func (tools *turnTools) menuDenialCheck(p modelInput, ids []string) string {
 	return ""
 }
 
-// Recheck a reported switch or denial page against this turn's publication
-// before soliciting a new draft. Neither establishes a permission decision.
+// A configured group's sole product can scope the standard menu location,
+// never a device, release or switch value. A version report must refer to
+// that same menu and role before a version-specific lookup is allowed.
+func (tools *turnTools) groupMenu(p modelInput) string {
+	if !tools.service.cfg.ConfiguredGroupsOnly || len(p.Defaults) != 1 || p.Defaults[0] != "nsag" ||
+		tools.skipRecovery(p) || tools.probe != unspecified || !p.onlyProduct("nsag", tools.question) {
+		return ""
+	}
+	if p.Previous == nil && len(tools.site) == 0 || p.Previous != nil && tools.singleCurrentNSAG() &&
+		tools.site[0].VersionStatus == "confirmed" && tools.site[0].Version != "" {
+		return tools.missingMenuName()
+	}
+	return ""
+}
+
+// Verify a menu, switch or denial page against this turn's publication.
 // Keep failed lookups out of the subsequent model's citation pool.
 func (tools *turnTools) confirmMenuSwitch(ctx context.Context, p modelInput) string {
 	name, label := tools.enabledMenuReport(p)
 	s := tools.service
 	denial := tools.pageDenialOnly(p)
+	if name == "" && !denial {
+		name = tools.groupMenu(p)
+	}
 	if (name == "" && !denial) || s.cfg.Knowledge == nil || !s.publicationCurrent(ctx) {
 		return ""
 	}
 	query := "no-permission /403 无权限 跳转"
-	if !denial {
+	if label != nil {
 		query = "启用" + label[1] + " " + label[2]
+	} else if !denial {
+		query = "启用" + name + " sys"
 	}
-	q := tools.knowledgeQuery(tools.site[0], "answer", query)
+	site, err := tools.site.Resolve(catalog.Selection{ProductID: "nsag"})
+	if err != nil {
+		return ""
+	}
+	q := tools.knowledgeQuery(site, "answer", query)
 	start := time.Now()
 	result, err := s.cfg.Knowledge.Search(ctx, q)
 	if err != nil || result.Status != "ok" || result.Verification != "clear" {
@@ -368,7 +416,7 @@ func (tools *turnTools) confirmMenuSwitch(ctx context.Context, p modelInput) str
 	tools.documentsRead("retrieval", "ok", start, result.Evidence, len(result.Leads), 0)
 	var hit retrieval.Evidence
 	for _, candidate := range result.Evidence {
-		if !approvedNSAGDocument(q.ProductID, &candidate) || candidate.ApplicableTo != q.Version {
+		if !approvedNSAGDocument(q.ProductID, &candidate) || candidate.ApplicableTo != cmp.Or(q.Version, "all") {
 			continue
 		}
 		if denial {
@@ -380,7 +428,7 @@ func (tools *turnTools) confirmMenuSwitch(ctx context.Context, p modelInput) str
 		}
 		for _, line := range strings.Split(inlineText(candidate.Excerpt), "\n") {
 			if row := matchingMenuRow(line, name); row != nil {
-				if hit.ID != "" || menuQualifier.MatchString(line) || row[1] != label[2] || row[2] != "启用"+label[1] {
+				if hit.ID != "" || menuQualifier.MatchString(line) || label != nil && (row[1] != label[2] || row[2] != "启用"+label[1]) {
 					return ""
 				}
 				hit = candidate
@@ -401,7 +449,7 @@ func (tools *turnTools) confirmMenuSwitch(ctx context.Context, p modelInput) str
 	}
 	tools.documentsRead("read_document", "ok", start, page.Passages[:1], 0, 0)
 	check := turnTools{service: s, turn: tools.turn, question: tools.question, message: tools.message,
-		answers: tools.answers, site: tools.site, evidence: make(map[string]citation)}
+		answers: tools.answers, site: tools.site, evidence: make(map[string]citation), consoleDenial: tools.consoleDenial}
 	check.retainOriginal(q, &original)
 	if denial {
 		return check.menuDenialCheck(p, []string{original.ID})
@@ -459,7 +507,7 @@ func (tools *turnTools) menuVisibilityCheck(ids []string, name string, enabled [
 					"）的实际状态。关闭时入口会隐藏。若已开启，请核对当前菜单权限，并反馈实际显示的菜单项。字段缺失或读取失败时请保留提示，不能据此判断开关状态。"}
 		}
 	}
-	if check.Text == "" || !verifiedMenuPath(path, true, passages) {
+	if check.Text == "" || !verifiedMenuPath(path, true, passages, true) {
 		return ""
 	}
 	if enabled == nil {
@@ -497,10 +545,10 @@ func verifiedMenuSentence(part string, passages []string) bool {
 	if match == nil {
 		return false
 	}
-	return verifiedMenuPath(match[2], match[1] != "", passages)
+	return verifiedMenuPath(match[2], match[1] != "", passages, false)
 }
 
-func verifiedMenuPath(path string, requireRole bool, passages []string) bool {
+func verifiedMenuPath(path string, requireRole bool, passages []string, visibilityOnly bool) bool {
 	quoted := []string{"「" + path + "」", "“" + path + "”"}
 	found := false
 	for _, passage := range passages {
@@ -509,11 +557,16 @@ func verifiedMenuPath(path string, requireRole bool, passages []string) bool {
 			if !strings.Contains(line, path) {
 				continue
 			}
+			// A restriction on using a subpage does not change its parent's
+			// visibility row. Never apply this exception to model prose.
+			if visibilityOnly && quotedMenuChild(line, path) {
+				continue
+			}
 			if menuQualifier.MatchString(line) {
 				return false
 			}
-			// A bare breadcrumb leading further down the same path is
-			// neither a contradiction nor evidence for the parent itself.
+			// A child breadcrumb is neither a contradiction nor evidence
+			// for its parent. Manuals also quote these paths in prose.
 			if suffix, ok := strings.CutPrefix(line, path); ok && menuSuffix.MatchString(suffix) {
 				continue
 			}
@@ -536,4 +589,19 @@ func verifiedMenuPath(path string, requireRole bool, passages []string) bool {
 		}
 	}
 	return found
+}
+
+func quotedMenuChild(line, path string) bool {
+	if strings.Count(line, path) != 1 {
+		return false
+	}
+	for _, pair := range [][2]string{{"「", "」"}, {"“", "”"}} {
+		before, rest, ok := strings.Cut(line, pair[0]+path)
+		if !ok {
+			continue
+		}
+		suffix, after, closed := strings.Cut(rest, pair[1])
+		return closed && menuSuffix.MatchString(suffix) && !strings.Contains(before+after, "→")
+	}
+	return false
 }

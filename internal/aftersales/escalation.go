@@ -19,6 +19,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Task IDs double as escalation event IDs. A registered event has no
@@ -35,10 +36,17 @@ func (matter) TableName() string { return "support_matters" }
 func registrations(tx *gorm.DB, t turn, caseID string) ([]duty.Registration, error) {
 	var regs []duty.Registration
 	err := tx.Table("support_matters m").Select(`m.id AS matter_ref,m.event_id,m.case_id,m.object_ref,d.target AS product_id,d.business_date AS date,
- CASE WHEN d.resolved_ms>0 AND m.status='sent' THEN 'resolved' ELSE m.status END AS status,
+ CASE WHEN d.resolved_ms>0 AND m.status='sent' THEN 'resolved'
+ WHEN m.status='blocked' AND d.status='blocked' AND d.attempt_no=0
+      AND d.reason IN ('invalid_decision','execution_failed') THEN 'unnotified'
+ ELSE m.status END AS status,
  CASE WHEN d.turn_id=? AND m.execution_epoch=? AND m.status='registered' THEN 'registered' ELSE 'existing' END AS mode`, t.ID, t.ExecutionEpoch).
 		Joins("JOIN support_delivery_tasks d ON d.id=m.event_id JOIN support_turns t ON t.id=d.turn_id").
-		Where("t.state_id=? AND t.session_epoch=? AND t.binding_revision=? AND m.case_id=? AND m.execution_epoch=d.decision_revision AND m.status <> 'superseded' AND d.status <> 'reopened'", t.StateID, t.SessionEpoch, t.BindingRevision, caseID).
+		Where("t.state_id=? AND t.session_epoch=? AND t.binding_revision=? AND m.case_id=? AND m.status <> 'superseded' AND d.status <> 'reopened'", t.StateID, t.SessionEpoch, t.BindingRevision, caseID).
+		// A reopened turn may time out before it registers again. Only a
+		// never-sent blocked event may show its last registration for status.
+		Where(`m.execution_epoch=d.decision_revision OR (d.status='blocked' AND d.attempt_no=0 AND m.status='blocked'
+ AND m.execution_epoch=(SELECT MAX(prev.execution_epoch) FROM support_matters prev WHERE prev.event_id=d.id))`).
 		Order("t.seq,d.target,m.id").Scan(&regs).Error
 	return regs, err
 }
@@ -242,11 +250,17 @@ func (prev conversation) followupSummary(feedback string) string {
 // without forwarding a model-written account of completed steps.
 var inspectionRequest = regexp.MustCompile(`^(?:请)?(?:协助)?(?:检查|排查|分析|确认|核对|核实|复核|定位|提供|给出|协查)[^，,。；;！？!?\r\n]{1,100}[。？?]?$`)
 
+// A request for usable steps doesn't claim that the product works. Remove
+// only the modifier on the request, then verify the rest as usual.
+var requestModifier = regexp.MustCompile(`^((?:请)?(?:协助)?(?:提供|给出))可用的(.+)$`)
+
 func followupPending(items []string) []string {
 	var requests []string
 	for _, v := range items {
 		if inspectionRequest.MatchString(v) && !strings.ContainsAny(v, "已曾") {
-			requests = append(requests, v)
+			// Notification supplies the “请协助” heading.
+			v = strings.TrimPrefix(v, "请协助")
+			requests = append(requests, requestModifier.ReplaceAllString(v, "$1$2"))
 		}
 	}
 	if len(requests) == 0 {
@@ -254,6 +268,13 @@ func followupPending(items []string) []string {
 	}
 	return requests
 }
+
+// Only fixed rule names cross into diagnostics. The operator-facing status
+// remains invalid_decision, with all the same restrictions on reopening.
+type handoffRejection string
+
+func (r handoffRejection) Error() string { return string(r) }
+func (r handoffRejection) Unwrap() error { return duty.ErrDecision }
 
 // Only the server may add a verified technical conclusion to a handoff.
 func (tools *turnTools) validateDetails(events []duty.Event, regs []duty.Registration) error {
@@ -264,7 +285,7 @@ func (tools *turnTools) validateDetails(events []duty.Event, regs []duty.Registr
 	for _, e := range events {
 		for ref, d := range e.Details {
 			if d.VerificationRefs == nil {
-				return duty.ErrDecision
+				return handoffRejection("verification_refs")
 			}
 			if tools.handoffSummary != "" {
 				d.Summary, d.Checked = tools.handoffSummary, nil
@@ -278,8 +299,11 @@ func (tools *turnTools) validateDetails(events []duty.Event, regs []duty.Registr
 					if i == 2 {
 						check = pendingQuestion.ReplaceAllString(v, "")
 					}
-					if len(v) > 4096 || v != privacy.Text(v) || claimText.MatchString(check) || unsupportedNotice.MatchString(v) {
-						return duty.ErrDecision
+					if len(v) > 4096 || v != privacy.Text(v) {
+						return handoffRejection("detail_text")
+					}
+					if claimText.MatchString(check) || unsupportedNotice.MatchString(v) {
+						return handoffRejection("unsupported_claim")
 					}
 				}
 			}
@@ -288,7 +312,7 @@ func (tools *turnTools) validateDetails(events []duty.Event, regs []duty.Registr
 				object := objects[ref]
 				match := f.ProductID == e.ProductID && f.ObjectRef == object || f.RelatedProductID == e.ProductID && f.RelatedObjectRef == object
 				if !ok || f.Outcome != "verified" || object == "" || !match {
-					return duty.ErrDecision
+					return handoffRejection("verification_ref")
 				}
 				line, err := tools.renderFact(codex.AnswerItem{VerificationRef: id, Outcome: f.Outcome, Result: f.Result, Conditions: f.Conditions})
 				if err != nil {
@@ -369,10 +393,16 @@ func progress(regs []duty.Registration) string {
 	states := map[string]string{"pending": "等待发送", "sending": "发送中", "failed": "发送失败，需管理员核实后批准补发", "unknown": "渠道回执未知，正在等待核查", "sent": "钉钉已受理，尚未登记解决", "resolved": "已登记解决", "blocked": "未完成通知，需管理员核查", "cancelled": "已取消", "registered": "已登记，尚未发送"}
 	for _, m := range regs {
 		state := states[m.Status]
+		if m.Status == "unnotified" {
+			state = "已登记，尚未通知研发。请先联系管理员核对原编号"
+		}
 		if state == "" {
 			state = "待核查"
 		}
 		result = append(result, fmt.Sprintf("%s %s · %s〔%s〕", strings.ToUpper(m.ProductID), m.ObjectRef, state, m.EventID))
+	}
+	if len(regs) == 1 && regs[0].Status == "unnotified" {
+		result = append(result, "原登记已不能重开。/clear 会清空你在本群的上下文并取消你在本群尚未发送的任务。仅在管理员确认未通知研发、没有其他待办且仍需转研时，才可清空后重新提交完整问题和转研请求。")
 	}
 	return strings.Join(result, "\n")
 }
@@ -401,7 +431,10 @@ func (s *Service) plan(tx *gorm.DB, t turn, out *output, failed bool) (bool, err
 	if count == 0 && len(out.Decisions) == 0 {
 		return false, nil
 	}
-	if failed || out.Next == nil || count == 0 {
+	if count == 0 {
+		return false, handoffRejection("missing_registration")
+	}
+	if failed || out.Next == nil {
 		return false, duty.ErrDecision
 	}
 	regs, err := registrations(tx, t, out.Next.CaseID)
@@ -477,7 +510,46 @@ func (s *Service) commitEvents(tx *gorm.DB, t turn, out *output) error {
 	return nil
 }
 
-func blockTurn(tx *gorm.DB, t turn, reason string) error {
+func (s *Service) blockTurn(tx *gorm.DB, t turn, reason string) error {
+	var registered []task
+	if err := tx.Where("turn_id=? AND kind='escalation' AND status='registered' AND attempt_no=0", t.ID).
+		Order("target").Find(&registered).Error; err != nil {
+		return err
+	}
+	updates := map[string]any{"status": "blocked", "failure_code": reason, "lease_until": 0}
+	if len(registered) != 0 {
+		// A system receipt owns no escalation rights. Only the first blocked
+		// execution can post it, even if an operator reopens the same event.
+		notice := task{ID: uuid.NewString(), TurnID: t.ID, Kind: "control", Target: "registration",
+			Status: "pending", WithReply: true, DecisionRevision: t.ExecutionEpoch}
+		r := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&notice)
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected != 0 {
+			var lines []string
+			for _, job := range registered {
+				lines = append(lines, strings.ToUpper(job.Target)+" 转研 · 已登记，尚未通知研发。请联系管理员核查原登记。〔"+job.ID+"〕")
+			}
+			// Registration is durable even if this separate receipt fails.
+			// Only link a new case. Preserve an existing case's prior context.
+			var in input
+			if t.TicketID == t.ID && s.read(t.InputCipher, &in) == nil {
+				link, err := s.seal(conversation{CaseID: t.ID, Original: in.Message.Text, Revision: t.BindingRevision})
+				if err != nil {
+					return err
+				}
+				if err := changed(tx.Model(&session{}).Where("id=? AND session_epoch=?", t.StateID, t.SessionEpoch).Update("context_cipher", link)); err != nil {
+					return err
+				}
+			}
+			cipher, err := s.seal(output{Body: strings.Join(lines, "\n")})
+			if err != nil {
+				return err
+			}
+			updates["status"], updates["result_cipher"] = "committed", cipher
+		}
+	}
 	q := tx.Model(&task{}).Where("turn_id=? AND status='registered'", t.ID)
 	if err := tx.Model(&matter{}).Where("event_id IN (?) AND status='registered'", q.Select("id")).Update("status", "blocked").Error; err != nil {
 		return err
@@ -485,7 +557,7 @@ func blockTurn(tx *gorm.DB, t turn, reason string) error {
 	if err := tx.Model(&task{}).Where("turn_id=? AND status IN ('registered','reopened')", t.ID).Updates(map[string]any{"status": "blocked", "reason": reason, "decision_revision": t.ExecutionEpoch}).Error; err != nil {
 		return err
 	}
-	r := tx.Model(&turn{}).Where("id=? AND execution_epoch=? AND status='running'", t.ID, t.ExecutionEpoch).Updates(map[string]any{"status": "blocked", "failure_code": reason, "lease_until": 0})
+	r := tx.Model(&turn{}).Where("id=? AND execution_epoch=? AND status='running'", t.ID, t.ExecutionEpoch).Updates(updates)
 	if r.Error != nil {
 		return r.Error
 	}

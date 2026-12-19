@@ -51,7 +51,7 @@ func (s *Service) claim(ctx context.Context) (turn, conversation, error) {
 				return err
 			}
 			if pending > 0 {
-				if err := blockTurn(tx, t, "execution_failed"); err != nil {
+				if err := s.blockTurn(tx, t, "execution_failed"); err != nil {
 					return err
 				}
 				t.Status = "blocked"
@@ -156,6 +156,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 	}
 	// Faults have a fixed, non-model reply. Never fall through to ordinary QA.
 	failure := ""
+	handoffCheck := ""
 	if runErr != nil {
 		switch {
 		case errors.Is(runErr, ErrAgent):
@@ -243,12 +244,23 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		planned, err := s.plan(tx, t, &out, runErr != nil)
 		if errors.Is(err, duty.ErrDecision) {
 			reason := "invalid_decision"
+			handoffCheck = "decision_shape"
+			var rejection handoffRejection
+			if errors.As(err, &rejection) {
+				handoffCheck = string(rejection)
+			}
 			if runErr != nil {
 				reason = "execution_failed"
+				handoffCheck = reason
 			} else {
 				runErr = ErrUnverified
 			}
-			return blockTurn(tx, t, reason)
+			if handoffCheck != "missing_registration" || !requestsHandoff(in.Message) && directHandoffReport(in.Message) == "" {
+				return s.blockTurn(tx, head, reason)
+			}
+			// The user requested a transfer, but the model supplied only
+			// unregistered IDs. There is no event to reference or reopen.
+			out, err = output{Body: handoffFailure}, nil
 		}
 		if err != nil {
 			return err
@@ -296,6 +308,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 	if err != nil {
 		s.observe(t, started, Diagnostic{Stage: "execute", Outcome: "commit_failed"})
 		return true, err
+	}
+	if handoffCheck != "" {
+		s.observe(t, time.Time{}, Diagnostic{Stage: "handoff_check", Outcome: handoffCheck})
 	}
 	if failure == "" {
 		switch {

@@ -1006,6 +1006,8 @@ func TestPairedProbesRequestMissingObservations(t *testing.T) {
 		{pair + "用户访问正常。", "请两台在同一时段测试。", []string{"完整结果"}, []string{"实际访问", "同一时段"}},
 		{pair + "业务访问失败。", "请回传两端完整输出。", []string{"同一时段"}, []string{"实际访问", "完整结果"}},
 		{pair + pairedEvidence, "请确认用户通过 VPN 访问是否受影响。", nil, []string{"实际访问", "同一时段", "完整结果"}},
+		{pair + "升级后出现。", "请说明业务实际访问是否受影响。", []string{"本机探测", "不同路径"}, []string{"是否也受影响"}},
+		{pair + "升级后出现。", "用户流量与本机探测可能走不同路径。请说明业务访问是否正常。", nil, []string{"不同路径", "是否也受影响"}},
 		{pair + pairedEvidence, "本机探测不能证明用户访问正常。", []string{"实际访问"}, []string{"同一时段", "完整结果"}},
 		{pair + pairedEvidence, "不能据此判断用户实际访问是否正常。", []string{"实际访问"}, nil},
 		{"两台检测业务地址时有一台 ping 不通。", "请检查双方出口。", []string{"实际访问"}, nil},

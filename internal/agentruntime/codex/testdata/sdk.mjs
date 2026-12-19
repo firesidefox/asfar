@@ -68,6 +68,7 @@ export class Codex {
           assert.match(policy, /组建前.*双机同步.*组建后.*数据库/)
           assert.match(policy, /全量同步.*配置对比.*实际/)
           assert.match(policy, /403.*页面.*请求.*原因/)
+          assert.match(policy, /HTTP 403.*前端.*代理.*后端.*权限/)
           assert.match(policy, /补充业务.*本次请求.*不重复.*端口表/)
           assert.match(policy, /承载业务.*实地址.*浮动地址.*心跳/)
           assert.match(policy, /主备角色.*规划.*一致.*其他版本/)
@@ -88,6 +89,7 @@ export class Codex {
           assert.match(policy, /HA.*可用.*实测/)
         }
         if (prompt === "published-guidance") {
+          assert.match(readFileSync(this.options.config.model_instructions_file, "utf8"), /pending.*定位.*不预设原因/)
           assert.match(readFileSync(this.options.config.model_instructions_file, "utf8"), /matching_rows.*优先.*承载.*浮动地址.*next_start/)
           assert.match(readFileSync(this.options.config.model_instructions_file, "utf8"), /仅用端口号.*检索/)
           assert.ok(this.options.config.tool_output_token_limit >= 12000)

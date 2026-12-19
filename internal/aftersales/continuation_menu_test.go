@@ -14,6 +14,42 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestConfiguredGroupVerifiesMenuRowBeforeDraft(t *testing.T) {
+	const row = "| 3 | linkTest | 启用链路检测 | false | sys「维护 → 链路检测」（/check/link） | 共有 |"
+	c := nsagPilotConfig(t)
+	c.ComposeGuidance = true
+	all := retrieval.Scope{All: true}
+	c.Products = pair(t)
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: all}}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "kb", Scope: all, Items: []retrieval.Item{{
+			ID: "visibility", DocumentID: "matrix", Title: "菜单权限矩阵.md", Content: row, Original: row,
+			GitPath: "matrix.md", GitPart: 1, Revision: "r", Approved: true, Scope: all,
+		}}}}}})
+	require.NoError(t, err)
+	c.Runtime = runtimeFunc(func(_ context.Context, _ codex.Input) (codex.Result, error) {
+		return ask("purpose", "请说明需要处理的问题。"), nil
+	})
+	s := open(t, c)
+	for i, text := range []string{
+		"系统管理员登录后找不到链路检测",
+		"后台输出里 upgradeVersion 是 7.0.29.2。我确认登录的是 sys，还是没看到链路检测。",
+		"开关已开启，还是看不到链路检测。",
+	} {
+		receive(t, s, message(string(rune('a'+i)), "me", text, c.Clock().UnixMilli()+int64(i)*100))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Contains(t, d.Text, "维护 → 链路检测", i)
+		require.Contains(t, d.Text, "菜单权限矩阵.md")
+		require.Equal(t, i > 0, strings.Contains(d.Text, "7.0.29.2"))
+		require.Equal(t, i == 2, strings.Contains(d.Text, "你反馈"))
+	}
+	receive(t, s, message("other", "other", "系统管理员登录后找不到其他入口", c.Clock().UnixMilli()))
+	process(t, s)
+	require.Contains(t, deliver(t, s, "sent").Text, "请说明需要处理的问题")
+}
+
 func TestMenuLookupDoesNotAskForAnIrrelevantPage(t *testing.T) {
 	const question = "我用系统管理员登录后没看到“网络诊断”，它在什么位置？"
 	const page = "请说明当前所在页面或卡住的步骤？"
@@ -126,6 +162,8 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 	const checkedMethod = "右上角展示值可修改，不是版本证据。请核对升级历史，回传成功记录，保留“升级后的版本”、升级包完整名称。"
 	const route = "| `/403` / `/404` | 无权限 / 未找到页面 | 守卫拒绝时跳转 `name: 'no-permission'`（`/403`） |"
 	const specific = "网络诊断入口没显示时，核对诊断工具开关。"
+	const capture = "适用版本线：管理台「网络配置 -> 网络诊断 -> 数据包捕获」须在已核支持该入口的基础版本或目标设备页面使用。\n" +
+		"先确认源和目的地址，不整卡下发。优先用 sys 管理台「网络配置 -> 网络诊断 -> 数据包捕获」，不可用时再核对其他采证方式。"
 	const row = "| 2 | `networkDiagnosis` | 启用网络诊断工具 | `true` | `sys`「网络配置 → 网络诊断」（`/network/debug`）及资源发布诊断入口 | 共有 |"
 	const skill = ".agents/skills/nsag-menu/SKILL.md"
 	all := catalog.Scope{All: true}
@@ -142,6 +180,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		{ID: "method", DocumentID: "history", Title: "版本取证.md", Content: method, GitPath: "history.md", Original: method, Approved: true, Scope: all, Revision: "a"},
 		{ID: "checked", DocumentID: "checked", Title: "现场版本核实.md", Content: checkedMethod, GitPath: "checked.md", Original: checkedMethod, Approved: true, Scope: all, Revision: "a"},
 		{ID: "switch", DocumentID: "switch", Title: "版本专用.md", Content: specific, GitPath: "switch.md", Original: specific, Approved: true, Scope: catalog.Scope{Include: []string{"7.0.29.2"}}, Revision: "a"},
+		{ID: "capture", DocumentID: "capture", Title: "抓包采证卡.md", Content: capture, GitPath: "capture.md", Original: capture, Approved: true, Scope: all, Revision: "a"},
 	}
 	c.Products[1].Resources = []catalog.Resource{{Kind: "document", Ref: "other", Scope: all}}
 	c.Knowledge, err = retrieval.New([]retrieval.Product{
@@ -151,6 +190,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 	require.NoError(t, err)
 	var mode, first string
 	var confirmed bool
+	var captureMode string
 	var turn int
 	var current *testing.T
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
@@ -314,6 +354,20 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		r := guide(page.Passages[0].ID)
 		r.AnswerItems[0].Text = "**" + body + "**"
 		if id == "visibility" {
+			if captureMode != "" && (turn == 3 || turn == 1 && captureMode == "capture") {
+				var extra retrieval.Result
+				raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": product, "query": "数据包捕获"})
+				require.NoError(t, json.Unmarshal([]byte(raw), &extra))
+				for _, e := range extra.Evidence {
+					if e.DocumentID == "capture" {
+						r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, e.ID)
+					}
+				}
+				require.Len(t, r.AnswerItems[0].EvidenceIDs, 2)
+				if captureMode == "child-only" {
+					r.AnswerItems[0].EvidenceIDs = r.AnswerItems[0].EvidenceIDs[1:]
+				}
+			}
 			r.AnswerItems[0].Text = "**请进入「错误的入口 → 网络诊断」。**"
 			if turn == 3 {
 				r.AnswerItems[0].Text = "**请核对启用网络诊断工具。** 若显示关闭，菜单缺失即属预期，这是需要处理的唯一原因。"
@@ -352,6 +406,8 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		{"checked-menu", original, report, true},
 		{"checked-menu-field", original, report, true},
 		{"readonly-menu", original, report, true},
+		{"readonly-menu-capture", original, report, true},
+		{"readonly-menu-child-only", original, report, true},
 		{"readonly-menu-field", original, report, true},
 		{"direct", original, report, true},
 		{"reversed", original, "我确认登录的是 sys，还是没看到网络诊断，后台输出里 upgradeVersion=7.0.29.2。", true},
@@ -379,6 +435,11 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mode, first, confirmed, current = tc.name, tc.first, tc.bind, t
+			captureMode = ""
+			if mode == "readonly-menu-capture" || mode == "readonly-menu-child-only" {
+				captureMode = strings.TrimPrefix(mode, "readonly-menu-")
+				mode = "readonly-menu"
+			}
 			feedback := "开关已开启，还是看不到网络诊断。"
 			if mode == "checked-menu-field" || mode == "readonly-menu-field" {
 				mode, feedback = strings.TrimSuffix(mode, "-field"), "networkDiagnosis=true，还是看不到网络诊断。"
@@ -410,6 +471,8 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 						require.Contains(t, d.Text, "已确认用 sys 登录")
 						require.Contains(t, d.Text, "7.0.29.2")
 						require.NotContains(t, d.Text, "唯一原因")
+						require.NotContains(t, d.Text, "数据包捕获")
+						require.NotContains(t, d.Text, "抓包采证卡")
 						require.NotContains(t, d.Text, "核对当前会话的登录身份")
 					} else {
 						require.NotContains(t, d.Text, "7.0.29.2")

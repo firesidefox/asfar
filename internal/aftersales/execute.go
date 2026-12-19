@@ -399,19 +399,27 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	var observations string
 	if request.ComposeGuidance {
 		observations = tools.question + "\n" + strings.Join(tools.answers, "\n")
-		tools.probe = currentProbe(tools.question, tools.answers)
-		if !request.Handbook && prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m) &&
-			tools.singleCurrentNSAG() && len(m.Images)+len(m.QuotedImages) == 0 {
+		textOnly := !request.Handbook && len(m.Images)+len(m.QuotedImages) == 0
+		menuReport := textOnly && !m.Quoted && len(next.Pictures)+len(p.Missing) == 0 && !requestsHandoff(m)
+		tools.consoleDenial = menuReport && tools.standaloneMenuDenial(p)
+		if !tools.consoleDenial {
+			tools.probe = currentProbe(tools.question, tools.answers)
+		}
+		recent := prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m)
+		if textOnly && recent && tools.singleCurrentNSAG() {
 			if prompt := p.standbyConfirmation(&next, prior.LastComposed); prompt != "" {
 				tools.activity("deployment_review", "site_confirmation")
 				next.ProbeRequest, next.AcceptedSeq = prompt, t.Seq
 				return output{Body: prompt, Next: &next, Snapshot: s.cfg.Snapshot}, nil
 			}
-			if prior.LastComposed && !m.Quoted && len(next.Pictures)+len(p.Missing) == 0 && !requestsHandoff(m) {
-				if body := tools.confirmMenuSwitch(ctx, p); body != "" {
-					next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
-					return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+		}
+		if menuReport && (p.Previous == nil || recent && prior.LastComposed) {
+			if body := tools.confirmMenuSwitch(ctx, p); body != "" {
+				if len(tools.site) == 0 {
+					next.MenuProduct = "nsag"
 				}
+				next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
+				return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
 			}
 		}
 		p.ProbeTarget = tools.probe.hint(observations)

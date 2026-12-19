@@ -41,6 +41,14 @@ class ReplayReportTest(unittest.TestCase):
                            for reason in ("probe_progress", "unrelated_page", "internal-details")]
         self.assertEqual(audit.outcome(row)["validation"], ["clarification/probe_progress", "clarification/unrelated_page"])
 
+    def test_rejected_handoff_reports_only_known_failure_categories(self):
+        row = self.row(0, "unverified_output")
+        row["execution_failed"] = True
+        row["trace"][:0] = [dict(stage="handoff_check", outcome=reason)
+                           for reason in ("private-details", "unsupported_claim", "verification_refs")]
+        self.assertEqual(audit.outcome(row)["validation"],
+                         ["handoff_check/unsupported_claim", "handoff_check/verification_refs"])
+
     def test_simulated_notification_requires_decision_and_receipt(self):
         row = self.row(0, "escalation")
         row["trace"][:0] = [dict(stage="simulated_handoff", outcome=s) for s in ("registered", "notified")]

@@ -43,6 +43,7 @@ type turnTools struct {
 	interfaceRead  sync.Once // A keyword retry must not consume the adjacent-page read.
 	preloadQuery   string    // keywords of the original opened before the first model call
 	displayProduct string
+	consoleDenial  bool // current unquoted report, independent of any preceding menu conversation
 	called         bool
 	otherCall      bool
 	clientLookup   bool

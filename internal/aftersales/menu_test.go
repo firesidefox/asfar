@@ -43,4 +43,19 @@ func TestVerifiedMenuSentence(t *testing.T) {
 	if verifiedMenuSentence(draft, []string{source, "系统管理员不能进入「网络配置 → 网络诊断」。"}) {
 		t.Fatal("must not ignore a contradictory passage")
 	}
+	for _, child := range []string{"管理台「网络配置 → 网络诊断 → 数据包捕获」须核对版本。", "查看“网络配置 -> 网络诊断 -> 工具 -> 日志”。"} {
+		if verifiedMenuPath("网络配置→网络诊断", true, []string{child}, true) ||
+			!verifiedMenuPath("网络配置→网络诊断", true, []string{source, child}, true) {
+			t.Fatal("a quoted descendant must neither prove nor contradict a verified parent")
+		}
+	}
+	for _, conflict := range []string{
+		"仅支持「网络配置 → 网络诊断 → 数据包捕获」。",
+		"「网络配置 → 网络诊断 → 数据包捕获」替代「网络配置 → 网络诊断」。",
+		"「网络配置 → 网络诊断 → 日志”",
+	} {
+		if verifiedMenuSentence(draft, []string{source, conflict}) {
+			t.Fatalf("must not ignore ambiguous evidence %q", conflict)
+		}
+	}
 }

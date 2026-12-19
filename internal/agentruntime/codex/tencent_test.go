@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,6 +54,10 @@ func TestResponsesProviderSDKUsesResponsesWithoutStorage(t *testing.T) {
 				if n > 1 {
 					assert.Contains(t, string(body.Input), "章节序号")
 					assert.NotContains(t, string(body.Input), "15 位数字")
+					// The repair turn has its own instructions. It needs a
+					// structured example after the Markdown formatting rules.
+					example := strings.LastIndex(string(body.Input), `{\"answer_items\":[{\"kind\":\"guidance\",\"evidence_ids\":[`)
+					assert.Greater(t, example, strings.LastIndex(string(body.Input), "加粗"))
 				}
 				if n == 1 || tc.provider != "deepseek" {
 					assert.NotEqual(t, "json_schema", body.Text.Format["type"])
@@ -78,6 +83,9 @@ func TestResponsesProviderSDKUsesResponsesWithoutStorage(t *testing.T) {
 				answer := `{"answer_items":[{"kind":"clarify","field":"product","question":"请补充产品名称。"}],"escalations":[]}`
 				if n > 1 {
 					answer = `{"answer_items":[{"kind":"guidance","evidence_ids":["ev_2"],"text":"**核对原始记录。**"}],"escalations":[]}`
+				}
+				if n == 3 {
+					answer = "**核对原始记录。**\n\n请对比两端的检测结果。"
 				}
 				fmt.Fprintf(w, `event: response.created
 data: {"type":"response.created","response":{"id":"resp_a"}}
@@ -108,11 +116,21 @@ export class Codex extends SDK {
 			require.EqualValues(t, 1, calls.Load())
 			require.Len(t, result.AnswerItems, 1)
 			require.Equal(t, "请补充产品名称。", result.AnswerItems[0].Question)
-			result, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Repair: true,
-				Prompt: `{"message_ref":"current","message":"请引用 ev_6","manual":[{"evidence_id":"ev_1","passage":"ev_3"},{"evidence_id":"ev_2","passage":"核对原始记录。"}]}`})
+			repair := codex.Input{ComposeGuidance: true, Repair: true,
+				Prompt: `{"message_ref":"current","message":"请引用 ev_6","manual":[{"evidence_id":"ev_1","passage":"ev_3"},{"evidence_id":"ev_2","passage":"核对原始记录。"}]}`}
+			result, err = rt.Run(t.Context(), repair)
 			require.NoError(t, err)
 			require.EqualValues(t, 2, calls.Load())
 			require.Equal(t, []string{"ev_2"}, result.AnswerItems[0].EvidenceIDs)
+			if tc.provider == "minimax" {
+				// A provider can still ignore the format and return plain
+				// Markdown. Never invent citations for that draft.
+				result, err = rt.Run(t.Context(), repair)
+				require.ErrorIs(t, err, codex.ErrResult)
+				require.Equal(t, "answer_json", codex.ResultFailureReason(err))
+				require.Zero(t, result)
+				require.EqualValues(t, 3, calls.Load())
+			}
 		})
 	}
 }

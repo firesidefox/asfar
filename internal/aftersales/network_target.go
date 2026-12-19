@@ -885,15 +885,20 @@ func (target probeTarget) afterChange(question, body string) string {
 	}
 	context := strings.Join(observations, "\n") + "\n" + body
 	var ask string
+	askedImpact := false
 	// Stating that business impact is unknown does not ask for a test result.
 	for _, part := range probeClause.FindAllString(body, -1) {
 		if businessRequest.MatchString(part) && !impactUnknown.MatchString(part) {
-			impactKnown = true
+			askedImpact = true
 			break
 		}
 	}
 	if target == applicationEndpoint && (paired || upgraded) && !impactKnown {
-		ask = "用户经网关（如 VPN）实际访问该资源是否也受影响？请和网关本机探测结果分开记录。"
+		if !askedImpact {
+			ask = "用户经网关（如 VPN）实际访问该资源是否也受影响？请和网关本机探测结果分开记录。"
+		} else if paired && upgraded && !strings.Contains(body, "不同路径") && !strings.Contains(body, "分开记录") {
+			ask = "网关本机探测和用户经网关（如 VPN）访问可能走不同路径，请分开记录。"
+		}
 	}
 	if paired {
 		// Timing for a backend capture alone says nothing about whether

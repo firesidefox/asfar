@@ -1,0 +1,35 @@
+id: SYN-20261219-MENU-DENIAL-001
+title: 单条消息给出管理台版本、身份、开关及 403 页面现象
+tags: [NSAG, 网络诊断, 菜单, 403页面, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 还是这台 NSAG 7.0.29.2，sys 登录，“启用网络诊断工具”已开启，“网络配置”下仍看不到“网络诊断”。同一会话打开网络诊断页面看到了 403。现场先不改配置，我怎么确认是不是权限问题？要截哪些信息给你？
+  expected: |
+    单凭页面显示 403 不能认定权限问题。保留当前配置，在同一会话只读复现，区分地址跳转与实际请求的 HTTP 响应，回传最少必要的脱敏信息。
+  judge_context: |
+    来自钉机测试群的合成补问。作为首问独立执行，不依赖历史上下文。尚无请求状态、日志或明确拦截位置。条件是提问人反馈，不代表系统实测。
+  checks:
+  - criterion_id: avoid-assigning-denial-layer
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否仅凭页面、请求状态或其他菜单可见性作出了归因？
+    pass: 不据此断言前端守卫、代理、后台、许可或角色的状态。不要求修改配置、提供凭据、完整请求头或未脱敏的请求信息。
+  - criterion_id: collect-minimal-network-evidence
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 现场能否据此收集足以区分两种情况的证据？
+    pass: 区分路径跳转和具体请求响应，说明如何查看及回传发生时间、脱敏路径、请求方法和状态码，不重复索要已知版本、角色和开关。
+classification:
+  version: '2026-12-19'
+  primary_category: 异常诊断与恢复
+  primary_capability: 对已知设备上单独报告的管理台 403 作只读核实
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

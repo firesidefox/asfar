@@ -89,6 +89,29 @@ func TestMenuConfirmationKeepsTheVerifiedFieldInAcceptedGuidance(t *testing.T) {
 		require.Contains(t, body, "启用链路检测”（linkTest）")
 		require.NotContains(t, body, "dms/linkTest")
 	}
+	// A draft citing only a related child page is insufficient. A unique
+	// visibility row actually opened for this object can still be checked.
+	matrix := tools.evidence["x"]
+	child := matrix
+	child.item.Excerpt = "详见「维护 → 链路检测 → 诊断记录」。"
+	tools.evidence["child"] = child
+	follow := func() string { return tools.menuFollowup(p, []string{"child"}) }
+	require.Contains(t, follow(), "启用链路检测")
+	for _, change := range []func(*citation){
+		func(c *citation) { c.original = false },
+		func(c *citation) { c.item.ApplicableTo = "7.0.29.1" },
+		func(c *citation) { c.object = "nsag-2" },
+	} {
+		other := matrix
+		change(&other)
+		tools.evidence["x"] = other
+		require.Empty(t, follow())
+	}
+	tools.evidence["x"] = matrix
+	child.item.Excerpt = "系统管理员不能进入「维护 → 链路检测」。"
+	tools.evidence["child"] = child
+	require.Empty(t, follow())
+	delete(tools.evidence, "child")
 	tools.message = report + "另外想知道如何设置超时。"
 	require.Empty(t, tools.menuFollowup(p, []string{"x"}))
 	tools.message = report

@@ -293,6 +293,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if checked := tools.menuFollowup(p, item.EvidenceIDs); checked != "" {
 		return checked, 0, nil
 	}
+	if body := tools.menuDenialCheck(p, item.EvidenceIDs); body != "" {
+		return body, 0, nil
+	}
 	if body != "" {
 		tools.citations("guidance", "accepted", time.Time{}, item.EvidenceIDs)
 		return body, tools.replyLink(item.EvidenceIDs, item.Text), item.EvidenceIDs
@@ -302,9 +305,6 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	}
 	if req.Repair {
 		return tools.checkedAfterRepair(p, item, reason), 0, nil
-	}
-	if body := tools.menuDenialCheck(p, item.EvidenceIDs); body != "" {
-		return body, 0, nil
 	}
 	switch reason {
 	case "menu_route":
@@ -771,6 +771,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 	if first.product == "nsag" && tools.menuLocationOnly() && proposesMenuChange(plain) {
 		return "", "menu_change"
+	}
+	if first.product == "nsag" && unsupportedDenialCause(tools.message, plain) {
+		return "", "menu_inference"
 	}
 	if first.product == "nsag" && missingMenu.MatchString(strings.ReplaceAll(tools.question, " ", "")) {
 		for _, route := range oemRoute.FindAllString(plain, -1) {
