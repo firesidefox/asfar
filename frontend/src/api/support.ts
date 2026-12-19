@@ -128,6 +128,7 @@ export interface SupportTicket {
   user_id: string
   chat_id: string
   sender_name: string
+  sender_departments?: string[]
   group_name: string
   question: string
   available: boolean
@@ -170,6 +171,7 @@ export interface TicketTurn {
   status: string
   failure_code: string
   sender_name: string
+  sender_departments?: string[]
   group_name: string
   text: string
   image_count: number

@@ -250,21 +250,20 @@ func SyncDirectoryOnce(ctx context.Context, db *gorm.DB, tenant uint64, channel,
 	return true, err
 }
 
-// DirectorySenderName resolves the verified sender identity against the last
-// complete organization snapshot, even when a later refresh has failed.
-func DirectorySenderName(db *gorm.DB, tenant uint64, channel, bot, corp, userID string) (string, error) {
+// DirectoryPeopleByIdentity indexes the last complete organization snapshot
+// by the same organization-scoped identity used by verified group messages.
+func DirectoryPeopleByIdentity(db *gorm.DB, tenant uint64, channel, bot, corp string) (map[string]DirectoryPerson, error) {
 	row, err := directoryRowFor(db, tenant, channel, bot)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	snapshot, err := decodeDirectory(row)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	people := make(map[string]DirectoryPerson, len(snapshot.Organization.People))
 	for _, person := range snapshot.Organization.People {
-		if ingress.UserIdentity(corp, person.StaffID) == userID {
-			return person.Name, nil
-		}
+		people[ingress.UserIdentity(corp, person.StaffID)] = person
 	}
-	return "", nil
+	return people, nil
 }

@@ -214,7 +214,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		// A question queued before the archive migration may still carry its
 		// transient input. Capture it before a successful delivery clears it.
 		if head.ArchiveInputCipher == "" && len(s.cfg.ArchiveKey) > 0 {
-			archive, err := s.archiveInput(in.Message)
+			archive, err := s.archiveInput(tx, in.Message)
 			if err != nil {
 				return err
 			}

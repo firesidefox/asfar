@@ -12,6 +12,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/roster"
 	"github.com/Tencent/WeKnora/internal/utils"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -31,12 +32,13 @@ func TicketArchiveKey() []byte {
 }
 
 type archivedInput struct {
-	SenderName      string               `json:"sender_name"`
-	GroupName       string               `json:"group_name"`
-	Text            string               `json:"text"`
-	ImageCount      int                  `json:"image_count"`
-	RelatedMessages []archivedGroupReply `json:"related_messages,omitempty"`
-	ProductIDs      []string             `json:"product_ids,omitempty"`
+	SenderName        string               `json:"sender_name"`
+	SenderDepartments []string             `json:"sender_departments,omitempty"`
+	GroupName         string               `json:"group_name"`
+	Text              string               `json:"text"`
+	ImageCount        int                  `json:"image_count"`
+	RelatedMessages   []archivedGroupReply `json:"related_messages,omitempty"`
+	ProductIDs        []string             `json:"product_ids,omitempty"`
 }
 
 // Historical replies by group members are associated through the original
@@ -67,12 +69,33 @@ func archiveLabel(value string) string {
 	return string(runes[:min(200, len(runes))])
 }
 
-func (s *Service) archiveInput(m ingress.Message) (string, error) {
+func archiveDepartments(departments []string) []string {
+	var result []string
+	for _, department := range departments {
+		if name := archiveLabel(department); name != "" && !slices.Contains(result, name) {
+			result = append(result, name)
+		}
+	}
+	return result
+}
+
+func (s *Service) archiveInput(tx *gorm.DB, m ingress.Message) (string, error) {
 	if len(s.cfg.ArchiveKey) == 0 {
 		return "", nil
 	}
+	var departments []string
+	if s.cfg.CorpID != "" {
+		b := s.cfg.Binding
+		if people, err := roster.DirectoryPeopleByIdentity(tx, b.TenantID, b.ChannelID, "dingtalk:"+b.BotID, s.cfg.CorpID); err == nil {
+			person := people[m.UserID]
+			if person.Name != "" {
+				m.SenderName = person.Name
+			}
+			departments = person.Departments
+		}
+	}
 	value, err := json.Marshal(archivedInput{
-		SenderName: archiveLabel(m.SenderName), GroupName: archiveLabel(m.GroupName),
+		SenderName: archiveLabel(m.SenderName), SenderDepartments: archiveDepartments(departments), GroupName: archiveLabel(m.GroupName),
 		Text: m.Text, ImageCount: len(m.Images),
 	})
 	if err != nil {

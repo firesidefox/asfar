@@ -163,7 +163,74 @@ func TestTicketSenderMatchesOrganizationDirectory(t *testing.T) {
 		id := receive(t, s, m).TurnID
 		detail := string(p.call(t, "GET", "/tickets/"+id+"?channel_id=channel", nil, 200))
 		require.Contains(t, detail, `"sender_name":"`+item.want+`"`)
+		if item.id == "known" {
+			require.Contains(t, detail, `"sender_departments":["实施部"]`)
+		} else {
+			require.NotContains(t, detail, "sender_departments")
+		}
 	}
+}
+
+func TestBackfillTicketSendersPreservesHistoryAndSkipsActiveTurns(t *testing.T) {
+	p := operationPilot(t)
+	p.c.ArchiveKey = bytes.Repeat([]byte{5}, 32)
+	db := p.c.DB
+	s := open(t, p.c)
+	archive := func(id string) string {
+		t.Helper()
+		var cipher string
+		require.NoError(t, db.Table("support_turns").Where("id=?", id).Pluck("archive_input_cipher", &cipher).Error)
+		return cipher
+	}
+	create := func(id, staff, state string) string {
+		t.Helper()
+		m := message(id, ingress.UserIdentity(p.c.CorpID, staff), "NSAG 登录问题", p.now.UnixMilli())
+		m.SenderName = "群昵称"
+		tid := receive(t, s, m).TurnID
+		require.NoError(t, db.Exec("UPDATE support_turns SET status=? WHERE id=?", state, tid).Error)
+		return tid
+	}
+	known := create("known", "questioner", "sent")
+	unknown := create("unknown", "other", "sent")
+	active := create("active", "questioner", "queued")
+	unknownCipher, activeCipher := archive(unknown), archive(active)
+	plain, err := utils.DecryptAESGCM(archive(known), p.c.ArchiveKey)
+	require.NoError(t, err)
+	var original map[string]any
+	require.NoError(t, json.Unmarshal([]byte(plain), &original))
+	original["product_ids"] = []any{"nsag"}
+	original["related_messages"] = []any{map[string]any{"source_message_id": "quote", "sender_name": "研发同事", "text": "群内回复"}}
+	original["import_extra"] = map[string]any{"source": "historical import"}
+	raw, err := json.Marshal(original)
+	require.NoError(t, err)
+	cipher, err := utils.EncryptAESGCMAlways(string(raw), p.c.ArchiveKey)
+	require.NoError(t, err)
+	require.NoError(t, db.Exec("UPDATE support_turns SET archive_input_cipher=? WHERE id=?", cipher, known).Error)
+	require.NoError(t, db.Exec(`INSERT INTO support_directory_sync(tenant_id,channel_id,bot_identity,snapshot_json)
+ VALUES(1,'channel','dingtalk:bot',?)`, `{"organization":{"status":"ready","synced_ms":10,"people":[{"staff_id":"questioner","name":"真实姓名","departments":["实施部","交付部"]}]}}`).Error)
+	result, err := a.BackfillTicketSenders(t.Context(), db, p.c.Binding, p.c.CorpID, p.c.ArchiveKey)
+	require.NoError(t, err)
+	require.Equal(t, a.TicketSenderBackfill{Tickets: 3, MatchedTickets: 1, Turns: 3, MatchedTurns: 1, UpdatedTurns: 1, UnmatchedTurns: 1, SkippedTurns: 1}, result)
+	updatedCipher := archive(known)
+	plain, err = utils.DecryptAESGCM(updatedCipher, p.c.ArchiveKey)
+	require.NoError(t, err)
+	var updated map[string]any
+	require.NoError(t, json.Unmarshal([]byte(plain), &updated))
+	original["sender_name"] = "真实姓名"
+	original["sender_departments"] = []any{"实施部", "交付部"}
+	require.Equal(t, original, updated)
+	require.Equal(t, unknownCipher, archive(unknown))
+	require.Equal(t, activeCipher, archive(active))
+	a.RegisterTickets(p.r.Group("/support"), db, p.c.ArchiveKey)
+	for _, path := range []string{"/tickets?channel_id=channel", "/tickets/" + known + "?channel_id=channel"} {
+		data := string(p.call(t, "GET", path, nil, 200))
+		require.Contains(t, data, `"sender_name":"真实姓名"`)
+		require.Contains(t, data, `"sender_departments":["实施部","交付部"]`)
+	}
+	result, err = a.BackfillTicketSenders(t.Context(), db, p.c.Binding, p.c.CorpID, p.c.ArchiveKey)
+	require.NoError(t, err)
+	require.Zero(t, result.UpdatedTurns)
+	require.Equal(t, updatedCipher, archive(known))
 }
 
 func TestTicketSearchFiltersWholeHistoryBeforePagination(t *testing.T) {

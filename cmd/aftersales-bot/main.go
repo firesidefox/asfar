@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/roster"
 	"github.com/Tencent/WeKnora/internal/database"
 	"github.com/Tencent/WeKnora/internal/im/dingtalk"
@@ -38,7 +39,7 @@ type options struct {
 
 func (o *options) parse(args []string) error {
 	flags := flag.NewFlagSet("aftersales-bot", flag.ContinueOnError)
-	flags.StringVar(&o.mode, "mode", "check", "provision, check, enable, disable, rotate, serve")
+	flags.StringVar(&o.mode, "mode", "check", "provision, check, enable, disable, rotate, serve, backfill-ticket-senders")
 	flags.StringVar(&o.path, "db", "", "Existing WeKnora SQLite database")
 	flags.BoolVar(&o.pg, "postgres", false, "Read WEKNORA_SUPPORT_POSTGRES_DSN instead of SQLite")
 	flags.Uint64Var(&o.tenant, "tenant", 0, "WeKnora tenant ID")
@@ -66,7 +67,7 @@ func (o *options) parse(args []string) error {
 		return err
 	}
 	switch o.mode {
-	case "provision", "check", "enable", "disable", "rotate", "serve":
+	case "provision", "check", "enable", "disable", "rotate", "serve", "backfill-ticket-senders":
 	default:
 		return errors.New("未知的运行模式")
 	}
@@ -153,6 +154,17 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	if o.mode == "serve" {
 		return o.serve(ctx, db, b, o.connect, dingtalk.SendSupportReply, dingtalk.NewDirectoryClient(o.bot, o.secret))
+	}
+	if o.mode == "backfill-ticket-senders" {
+		key := aftersales.TicketArchiveKey()
+		if len(key) == 0 {
+			key = o.key
+		}
+		result, err := aftersales.BackfillTicketSenders(ctx, db, b, o.corp, key)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(result)
 	}
 	if o.mode == "check" {
 		_, closeSources, err := o.supplements()

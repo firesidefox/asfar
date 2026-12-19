@@ -80,7 +80,10 @@
               </button>
             </div>
           </td>
-          <td class="truncate" :title="sender(row)">{{ sender(row) }}</td><td class="truncate" :title="groupName(row)">{{ groupName(row) }}</td>
+          <td class="ticket-person">
+            <span class="truncate person-name" :title="sender(row)">{{ sender(row) }}</span>
+            <span v-if="row.sender_departments?.length" class="person-department" :title="senderDepartment(row)">{{ senderDepartment(row) }}</span>
+          </td><td class="truncate" :title="groupName(row)">{{ groupName(row) }}</td>
           <td><div v-if="row.product_ids?.length" class="product-tags"><t-tag v-for="id in row.product_ids" :key="id" variant="light" size="small">{{ productName(id) }}</t-tag></div><span v-else class="muted">{{ labels.unknownProduct }}</span></td>
           <td class="ticket-date">{{ formatDate(row.created_ms) }}<span>{{ formatTime(row.created_ms) }}</span></td>
           <td class="ticket-date">{{ formatDate(row.updated_ms) }}<span>{{ formatTime(row.updated_ms) }}</span></td>
@@ -115,6 +118,7 @@
         <h3><TicketHighlight :text="title(detail)" :query="detailQuery" /></h3>
         <div class="details-meta">
           <span>{{ labels.sender }} · {{ sender(detail) }}</span>
+          <span>{{ labels.department }} · {{ senderDepartment(detail) || '—' }}</span>
           <span>{{ labels.group }} · {{ groupName(detail) }}</span>
           <span>{{ labels.product }} · {{ detail.product_ids?.length ? detail.product_ids.map(productName).join(' / ') : labels.unknownProduct }}</span>
           <span>{{ labels.created }} · {{ format(detail.created_ms) }}</span>
@@ -205,7 +209,7 @@ import { ticketHighlight } from './ticketHighlight'
 const props = defineProps<{ roster: Roster }>()
 const { locale, t, te } = useI18n()
 const labels = computed(() => locale.value.startsWith('zh') ? {
-  title: '售后工单', records: '条', empty: '暂无售后工单', question: '问题', sender: '提问人', group: '来源群', updated: '最近更新', created: '发起时间',
+  title: '售后工单', records: '条', empty: '暂无售后工单', question: '问题', sender: '提问人', department: '所属部门', group: '来源群', updated: '最近更新', created: '发起时间',
   turns: '轮对话', transfer: '转研状态', resolution: '解决状态', resolved: '已解决', open: '待解决', detail: '工单详情', conversation: '完整对话',
   historyMissing: '历史正文未归档', imageQuestion: '图片提问', noReplyContent: '本次投递暂无可查看的正文', screenshot: '截图', unavailable: '未取得', bot: '售后机器人',
   engineer: '值班研发', noTransfer: '未转研', transferring: '转研处理中', transferred: '已通知研发', attention: '转研需核查', transferResolved: '转研已解决',
@@ -217,7 +221,7 @@ const labels = computed(() => locale.value.startsWith('zh') ? {
   displaySettings: '显示设置', hitNavigation: '搜索命中导航', hitPosition: (current: number, total: number) => `命中 ${current} / ${total}`,
   previousHit: '上一条命中消息', nextHit: '下一条命中消息',
 } : {
-  title: 'Support tickets', records: 'tickets', empty: 'No support tickets', question: 'Question', sender: 'Requester', group: 'Source group', updated: 'Updated', created: 'Created',
+  title: 'Support tickets', records: 'tickets', empty: 'No support tickets', question: 'Question', sender: 'Requester', department: 'Department', group: 'Source group', updated: 'Updated', created: 'Created',
   turns: 'Turns', transfer: 'Escalation', resolution: 'Resolution', resolved: 'Resolved', open: 'Open', detail: 'Ticket details', conversation: 'Conversation',
   historyMissing: 'Historical content unavailable', imageQuestion: 'Image question', noReplyContent: 'No archived content for this delivery', screenshot: 'Screenshot', unavailable: 'Unavailable', bot: 'Support bot',
   engineer: 'On-call engineers', noTransfer: 'Not escalated', transferring: 'Escalation pending', transferred: 'Engineers notified', attention: 'Needs review', transferResolved: 'Escalation resolved',
@@ -284,6 +288,7 @@ let imageRequest = 0
 
 function title(row: SupportTicket) { return row.available ? row.question || labels.value.imageQuestion : labels.value.historyMissing }
 function sender(row: SupportTicket) { return row.sender_name || `${labels.value.unknownSender} · ${row.user_id.slice(0, 8)}` }
+function senderDepartment(row: SupportTicket) { return row.sender_departments?.join('、') ?? '' }
 function groupName(row: SupportTicket) { return row.group_name || props.roster.groups.find(group => group.chat_id === row.chat_id)?.name || row.chat_id }
 function staffName(id: string) { return props.roster.staff.find(staff => staff.staff_id === id)?.name || id }
 function productName(id: string) { return options.value.products.find(product => product.id === id)?.name || id.toUpperCase() }
@@ -462,7 +467,7 @@ load(1)
 .filter-field :deep(.t-date-range-picker) { width: 100%; }
 .ticket-scroll { overflow: auto; border: 1px solid var(--td-component-stroke); border-radius: var(--app-radius-md); background: var(--td-bg-color-container); container-type: inline-size; container-name: ticket-table; }
 .ticket-table { width: 100%; min-width: 1080px; table-layout: fixed; border-collapse: separate; border-spacing: 0; text-align: left; font-size: var(--app-text-base); }
-.col-person { width: 76px; }
+.col-person { width: 144px; }
 .col-group { width: 100px; }
 .col-product { width: 116px; }
 .col-date { width: 110px; }
@@ -475,6 +480,8 @@ load(1)
 .ticket-table tbody tr:last-child td { border-bottom: 0; }
 .ticket-table tbody tr:hover { background: color-mix(in srgb, var(--td-bg-color-secondarycontainer) 28%, transparent); }
 .truncate { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.person-name { display: block; font-weight: 500; }
+.person-department { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; margin-top: 3px; color: var(--td-text-color-secondary); font-size: 12px; line-height: 1.45; }
 .ticket-date { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ticket-date span { display: block; font-size: 12px; color: var(--td-text-color-secondary); margin-top: 3px; }
 .turn-count, .ticket-table th:nth-child(7) { font-variant-numeric: tabular-nums; text-align: center; }
@@ -544,7 +551,7 @@ load(1)
 }
 @container ticket-table (max-width: 1070px) {
   .ticket-table { min-width: 922px; }
-  .col-person { width: 64px; }
+  .col-person { width: 112px; }
   .col-group { width: 76px; }
   .col-product { width: 96px; }
   .col-date { width: 92px; }
