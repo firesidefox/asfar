@@ -129,3 +129,56 @@ func TestGitIdentifiersNeedContextAndApprovedText(t *testing.T) {
 	require.Empty(t, res.Evidence)
 	require.Empty(t, res.Leads)
 }
+
+func TestManagementPorts(t *testing.T) {
+	require.Equal(t, [2]string{"54234", "54123"}, ManagementPorts("9.0.31.28 本机管理接口用 54234，54123 打开管理页面？"))
+	require.Equal(t, [2]string{"54123", "54234"}, ManagementPorts("管理台和本机接口分别是 54123、54234 吗？"))
+	require.Equal(t, [2]string{"8443", "8080"}, ManagementPorts("管理 HTTPS 入口 8443 与本机 API 8080"))
+	for _, input := range []string{
+		"反代资源 54123 和 54234", "管理页面返回 HTTP 403，打开本机接口 54123",
+		"工单 #54123 写的是 54234，查本机接口和管理页面", "管理页面和本机接口出现错误码 54123 和 54234",
+		"本机接口和管理台 54123、54234、54345", "本机接口和管理台 54123、54123",
+		"本机接口和管理页面 54123、65536", "本机接口和管理页面 54123、08080",
+		"本机接口与管理页面 54123、ERR54234", "本机接口与管理页面 54123、10.0.0.1:54234",
+		"本机接口与管理页面 v9.0.31.28 和 v9.0.31.29 54123 54234",
+	} {
+		require.Empty(t, ManagementPorts(input), input)
+	}
+}
+
+func TestManagementPortsRankBothRolesIndependently(t *testing.T) {
+	all := Scope{All: true}
+	doc := func(id, body string) Item {
+		return Item{ID: id, DocumentID: id, Title: id, GitPath: id + ".md", GitPart: 1, Content: body, Original: body, Approved: true, Revision: "abc", Scope: all}
+	}
+	items := []Item{
+		doc("local", "本机端口 54123 | API 网关管理端口"),
+		doc("web", "通配监听端口 54234 | 管理 Web/API HTTPS 入口"),
+		doc("number", "工单 54123，管理记录"), doc("wrong", "业务端口 54123"),
+		doc("partial", "本机端口 541230 | API 网关管理端口"),
+		doc("range", "本机端口 54123-54143 | 管理端口范围"),
+		doc("other-section", "管理记录\n业务端口 54123"),
+		doc("count", "共 54234 条，管理端口 9999"),
+	}
+	alias := doc("alias", "通配监听端口 12345 | 管理入口")
+	alias.Aliases = []string{"管理入口端口 54234"}
+	items = append(items, alias)
+	e, err := New([]Product{
+		{ID: "p", Name: "P", Enabled: true, Bindings: []Binding{{KBID: "kb", Scope: all, Items: items}}},
+		{ID: "other", Name: "Other", Enabled: true, Bindings: []Binding{{KBID: "other", Scope: all, Items: []Item{doc("foreign", "本机管理端口 54123")}}}},
+	})
+	require.NoError(t, err)
+	for _, text := range []string{
+		"网关 9.0.31.28 需要先查本机管理接口。记得 54234 查本机接口、54123 打开管理页面，正确吗？",
+		"9.0.31.28 的管理入口和本机接口分别用 54123、54234，这样做有问题吗？",
+		"网关 9.0.31.28 需要先查本机管理接口。记得 54234 端口查本机接口、54123 端口打开管理页面，正确吗？",
+	} {
+		r, err := e.Search(t.Context(), Query{ProductID: "p", Query: text})
+		require.NoError(t, err)
+		var ids []string
+		for _, ev := range r.Evidence {
+			ids = append(ids, ev.DocumentID)
+		}
+		require.ElementsMatch(t, []string{"local", "web"}, ids, text)
+	}
+}

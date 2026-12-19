@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -93,6 +94,18 @@ func gitTerms(text string) termVector {
 	for _, id := range compoundIdentifier.FindAllString(strings.ToLower(text), -1) {
 		v.terms[id]++
 	}
+	// Preserve the number's association with a management listener.
+	// A ticket number elsewhere in the same paragraph is not a match.
+	if v.terms["端口"] > 0 && v.terms["管理"] > 0 {
+		for line := range strings.SplitSeq(text, "\n") {
+			if !strings.Contains(line, "管理") {
+				continue
+			}
+			for _, pair := range labelledPort.FindAllStringSubmatch(line, -1) {
+				v.terms["端口 "+pair[1]]++
+			}
+		}
+	}
 	return v
 }
 
@@ -100,6 +113,43 @@ var compoundIdentifier = regexp.MustCompile(`[a-z0-9]+(?:[._-]+[a-z0-9]+)+`)
 var quotedLabel = regexp.MustCompile(`[“「"]([\p{Han}]{2,16})[”」"]`)
 var commandObject = regexp.MustCompile(`(?i)\b(?:docker|podman|kubectl)\s+exec\s+([a-z0-9][a-z0-9_.-]*)`)
 var portNumber = regexp.MustCompile(`^[1-9][0-9]{2,4}$`)
+var labelledPort = regexp.MustCompile(`端口\s*[:：]?\s*([1-9][0-9]{3,4})(?:[\s|，,。；;）)]|$)`)
+
+var localManagement = regexp.MustCompile(`(?i)本机\s*(?:管理\s*)?(?:接口|API\b|端口)`)
+var managementPage = regexp.MustCompile(`(?i)管理\s*(?:页|台|(?:HTTPS?\s*)?入口)`)
+var unrelatedNumber = regexp.MustCompile(`(?i)工单|单号|状态码|错误码|故障码|[＃#]|://|:[0-9]|\bHTTP\s*[0-9]`)
+var managementRelease = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){3}$`)
+
+// ManagementPorts recognizes a comparison, not a mapping. The question
+// may have the roles reversed. Keep the two numbers in the user's order.
+func ManagementPorts(text string) [2]string {
+	if !localManagement.MatchString(text) || !managementPage.MatchString(text) || unrelatedNumber.MatchString(text) {
+		return [2]string{}
+	}
+	var pair [2]string
+	n, releases := 0, 0
+	passageTerms(text, false, func(word string) {
+		if !strings.ContainsAny(word, "0123456789") {
+			return
+		}
+		if managementRelease.MatchString(word) {
+			releases++
+			return
+		}
+		// Without an explicit port label, avoid status codes, ranges,
+		// embedded error identifiers and extra numbers.
+		if n < len(pair) && len(word) >= 4 && portNumber.MatchString(word) {
+			if _, err := strconv.ParseUint(word, 10, 16); err == nil {
+				pair[n] = word
+			}
+		}
+		n++
+	})
+	if n != 2 || releases > 1 || pair[0] == "" || pair[1] == "" || pair[0] == pair[1] {
+		return [2]string{}
+	}
+	return pair
+}
 
 type gitQuery struct {
 	all, identifiers counts
@@ -130,6 +180,18 @@ func technicalQuery(text string) gitQuery {
 	}
 	for _, m := range quotedLabel.FindAllStringSubmatch(text, -1) {
 		passageTerms(m[1], false, func(word string) { q.identifiers[word] = 1 })
+	}
+	// A comparison can be answered by separate table rows. Focus on the
+	// two labelled numbers without trusting which role the user assigned.
+	if pair := ManagementPorts(text); pair[0] != "" &&
+		(len(q.identifiers) == 0 || len(q.identifiers) == 2 && q.identifiers[pair[0]] > 0 && q.identifiers[pair[1]] > 0) {
+		keys := counts{"管理": 1, "端口": 1, pair[0]: 1, pair[1]: 1}
+		for word := range q.all {
+			if managementRelease.MatchString(word) {
+				keys[word] = 1
+			}
+		}
+		return gitQuery{keys, counts{"端口 " + pair[0]: 1, "端口 " + pair[1]: 1}}
 	}
 	// Preserve ordinary descriptive queries. Splitting out a version alone
 	// cannot tell us which part of an installation guide is relevant.
