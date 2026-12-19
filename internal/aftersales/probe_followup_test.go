@@ -354,6 +354,49 @@ func TestPairedProbeRejectsInventedPacketComparison(t *testing.T) {
 	require.NotContains(t, d.Text, "序号都相同")
 }
 
+func TestProbeObservationsSurviveRepair(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance, c.Knowledge = true, diagnosticDocument(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	const original = "两台 NSAG 7.0.29.2 网关 ping 同一后端，主机不通，备机能通。"
+	const follow = "出接口、源地址和路由我都核对过了。后端收到了主机的请求，但我只在后端一块网卡上抓包，没抓到回包。"
+	var attempts []bool
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var p struct {
+			Message string
+			Probe   map[string]any `json:"probe_observations"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		if p.Message == original {
+			r := guide(lookup(t, in).ID)
+			r.AnswerItems[0].Text = "**请核对诊断日志。** 对照主机和后端的同次探测记录。"
+			return r, nil
+		}
+		require.Equal(t, follow, p.Message)
+		attempts = append(attempts, in.Repair)
+		require.Equal(t, "主机", p.Probe["probe_origin"])
+		require.Subset(t, p.Probe["path_checks"], map[string]any{"路由": "已核对，未说明结果"})
+		require.Equal(t, true, p.Probe["backend_received_request"], "repair=%v probe=%v", in.Repair, p.Probe)
+		require.Equal(t, "后端采集点", p.Probe["response_not_seen_at"])
+		require.NotContains(t, p.Probe, "backend_sent_response")
+		if in.Repair {
+			r := guide("ev_1")
+			r.AnswerItems[0].Text = "**请核对诊断日志。** 请核实后端出口是否发出响应。"
+			return r, nil
+		}
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = "**请核对诊断日志。** 已确认路由正常。"
+		return r, nil
+	})
+	s := open(t, c)
+	for i, text := range []string{original, follow} {
+		receive(t, s, message(strconv.Itoa(i), "one", text, int64(900+200*i)))
+		process(t, s)
+		require.True(t, deliver(t, s, "sent").Composed)
+	}
+	require.Equal(t, []bool{false, true}, attempts)
+}
+
 func TestProbeCaptureReviewAppliesToDraftAndRepair(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance = true

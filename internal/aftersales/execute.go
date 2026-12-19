@@ -410,6 +410,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 		}
 		p.ProbeTarget = tools.probe.hint(observations)
+		if tools.probe == applicationEndpoint && pairedProbe.MatchString(tools.question) && echoOnly(observations) {
+			report := observeProbe(observations)
+			p.ProbeObservations = &report
+		}
 		tools.attachGuide(&p)
 	}
 	p.IssueLookup = (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil

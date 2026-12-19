@@ -59,7 +59,7 @@ var (
 	missingCoverage   = regexp.MustCompile(`(?:没有匹配|未匹配|未见(?:包|响应|回包)?|没抓到回包)[，,\s]*(?:只|只能|就)?(?:说明|证明|表明)(?:本次|这次|该范围|采集范围)?(?:未|没|没有)覆盖`)
 	gatewayContext    = regexp.MustCompile(`(?i)(?:在|到|从)\s*(?:主用|备用|主、?备)?\s*(?:网关|NSAG|主机|备机|主用设备|备用设备)`)
 	lateCapture       = regexp.MustCompile(`(?i)(?:^|[。；;\n])\s*请?先[^，,。；;\n]{0,20}\bping\b[^，,。；;\n]{0,12}[，,]\s*再(?:开始|启动|开启)(?:抓包|采集)`)
-	captureVerdict    = regexp.MustCompile(`(?:[只仅][见有](?:(?:主机|备机)的?)?请求|未见|不见|(?:没(?:有)?|未)(?:看到|抓到)|没有(?:配对|匹配|对应)的?(?:回包|响应|应答))[^。；;\n]{0,22}[：:，,]\s*(?:说明|证明|表明|可见|所以)?(?:后端|目标端|服务器)(?:并)?(?:未|没有|没)[^，,。；;\n]{0,12}(?:发出|发送|返回|回复|响应|回包|应答)`)
+	captureVerdict    = regexp.MustCompile(`(?:[只仅][见有](?:(?:主机|备机)的?)?请求|未见|不见|(?:没(?:有)?|未)(?:看到|抓到)|没有(?:配对|匹配|对应)的?(?:回包|响应|应答))[^。；;\n]{0,22}[：:，,]\s*(?:说明|证明|表明|可见|所以|因此)?(?:(?:后端|目标端|服务器)(?:并)?(?:未|没有|没)[^，,。；;\n]{0,12}(?:发出|发送|返回|回复|响应|回包|应答)|(?:回包|响应|应答)(?:未|没有|没)(?:从|由)(?:后端|服务器|目标端)(?:发出|发送|返回))`)
 	routeImpliesSend  = regexp.MustCompile(`(?i)(?:选路|路由|邻居|arp|ndp)[^，,。；;\n]{0,16}(?:正常|正确|可达)[，,]?\s*(?:就能|即可|就)?(?:说明|证明|表明|所以|因此)(?:主机|备机|网关)?(?:探测包|请求包?)?已经?(?:从(?:主机|备机|网关))?(?:发出|发包|发送)`)
 	ingressVerdict    = regexp.MustCompile(`入口(?:未见|没(?:有)?(?:看到|抓到)|未(?:看到|抓到))[^。；;，,\n]{0,22}?(?:[：:，,]|则)\s*(?:说明|证明|表明)?(?:断点|丢包点)在`)
 	captureUpload     = regexp.MustCompile(`(?i)(?:pcap|抓包文件|Redmine|工单).{0,12}上传|上传.{0,12}(?:pcap|抓包文件|Redmine|工单)`)
@@ -150,6 +150,7 @@ var (
 	echoQuestion      = regexp.MustCompile(`[？?哪]|怎么|如何|应该|是否`)
 	echoTranslation   = regexp.MustCompile(`(?i)转换|映射|NAT`)
 	echoSameField     = regexp.MustCompile(`(请求|回包|应答|响应)包?的?(源|目的|目标)地址(?:和|与|跟)(请求|回包|应答|响应)包?的?(源|目的|目标)地址(?:应当?|必须|要|需)?(?:相同|一致|一样|对应|匹配|对照|比对|比较)`)
+	crossPointReverse = regexp.MustCompile(`(?:入口|两处|两端|跨点|同一(?:条|个)?(?:回包|应答|响应)).{0,20}?(?:反方向|反向|方向相反)(?:配对|匹配|核对|对照|比对)`)
 	echoSameAddresses = regexp.MustCompile(`源(?:地址)?[、和与及](?:目标|目的)地址.{0,40}(?:与|跟|和).{0,10}(?:请求|探测|回包|响应|应答)(?:完全|保持)?(?:一致|相同|一样)`)
 )
 
@@ -171,11 +172,17 @@ func echoAddressAdvice(text string) string {
 	return ""
 }
 
-// Only compare the directions of a request and reply. Two observations of
+// A request and its reply travel in opposite directions. Two observations of
 // the same reply can legitimately have the same source and destination.
 func wrongEchoDirection(text string) bool {
 	for _, part := range probeClause.FindAllString(text, -1) {
-		if !echoReply.MatchString(part) || uncertainFields.MatchString(part) || captureCaution.MatchString(part) {
+		if captureCaution.MatchString(part) || strings.Contains(part, "不能") {
+			continue
+		}
+		if !strings.Contains(part, "请求") && crossPointReverse.MatchString(part) {
+			return true
+		}
+		if !echoReply.MatchString(part) || uncertainFields.MatchString(part) {
 			continue
 		}
 		if (strings.Contains(part, "请求") || strings.Contains(part, "探测")) && echoSameAddresses.MatchString(part) {
@@ -458,6 +465,11 @@ func (target probeTarget) rejection(text, question string) string {
 		}
 		if pairedProbe.MatchString(question) {
 			if echoOnly(question) {
+				if target == applicationEndpoint {
+					if reason := observeProbe(question).unsupportedClaim(text); reason != "" {
+						return reason
+					}
+				}
 				same, different := echoComparisons(text)
 				knownSame, knownDifferent := reportedEchoFields(question)
 				if same&^knownSame != 0 || different&^knownDifferent != 0 || wrongEchoDirection(text) {
@@ -523,40 +535,9 @@ func nextPacketCheck(question string) (check string, replied bool) {
 	if !pairedProbe.MatchString(question) {
 		return "", false
 	}
-	node := probeOrigin(question)
-	// An incorrect response association invalidates that response only.
-	// Keep the request observed at the backend and allow later confirmation.
-	received := false
-	var reassigned, requestOwner string
-	for update := range strings.SplitSeq(question, "\n") {
-		if uncertainPacket.MatchString(update) {
-			continue
-		}
-		correction := correctedReplyOwner(update)
-		if correction == "" && differentProbe.MatchString(update) {
-			continue
-		}
-		// An unqualified response refers to the last reported request,
-		// which can be from the working comparison node.
-		for _, clause := range strings.FieldsFunc(update, func(r rune) bool {
-			return strings.ContainsRune("，,。；;", r)
-		}) {
-			if source := endpointReceived.FindStringSubmatch(clause); source != nil {
-				requestOwner = source[1]
-				if requestOwner == "" || requestOwner == node {
-					received = true
-				}
-			}
-			if response := endpointReplied.FindStringSubmatch(clause); response != nil {
-				if response[1] == node || response[1] == "" && (requestOwner == "" || requestOwner == node) {
-					replied = true
-				}
-			}
-		}
-		if correction != "" && correction != node {
-			reassigned, replied = correction, false
-		}
-	}
+	obs := observeProbe(question)
+	node, reassigned := obs.Node, obs.OtherReply
+	received, replied := obs.RequestSeen, obs.ReplySent
 	echo := echoOnly(question)
 	if direction := echoAddressAdvice(question); echo && direction != "" {
 		check = direction + "请结合" + node + "这次探测的实际地址、时间、ICMP 标识和序号核实归属。"
@@ -581,6 +562,8 @@ func nextPacketCheck(question string) (check string, replied bool) {
 	check = "后端已收到" + node + "的请求。"
 	if reassigned != "" {
 		check += "之前的回包属于" + reassigned + "，不能确认这次请求已有响应。"
+	} else if obs.MissedAt == "后端采集点" {
+		check += obs.checkedWithoutResult() + "后端这一处没有看到回包，既不能断定后端没发包，也不能断定采集漏了。请先确认是否覆盖实际出口、对应方向和本次探测时段。"
 	} else {
 		check += "请说明在哪一端没看到响应。"
 	}

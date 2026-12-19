@@ -69,24 +69,25 @@ type previousCase struct {
 }
 
 type modelInput struct {
-	Guide         string                  `json:"product_guide,omitempty"`
-	Skills        []retrieval.SkillInfo   `json:"product_skills,omitempty"`
-	LastReply     string                  `json:"last_delivered_reply,omitempty"`
-	Matters       []duty.Registration     `json:"existing_matters,omitempty"`
-	PreviousUsage string                  `json:"previously_verified_usage,omitempty"`
-	Site          catalog.Observations    `json:"observations,omitempty"`
-	MessageRef    string                  `json:"message_ref"`
-	Products      []retrieval.ProductInfo `json:"available_products,omitempty"`
-	Defaults      []string                `json:"group_default_products,omitempty"`
-	Images        []imageRef              `json:"images,omitempty"`
-	Missing       []int                   `json:"missing_images,omitempty"`
-	Previous      *previousCase           `json:"previous_case,omitempty"`
-	Manual        []manualSection         `json:"manual,omitempty"`
-	RepairHint    string                  `json:"repair_hint,omitempty"`
-	ProbeTarget   string                  `json:"probe_target,omitempty"`
-	Recent        []string                `json:"recent_messages,omitempty"`
-	IssueLookup   bool                    `json:"issue_lookup,omitempty"`
-	History       []Issue                 `json:"checked_history,omitempty"`
+	Guide             string                  `json:"product_guide,omitempty"`
+	Skills            []retrieval.SkillInfo   `json:"product_skills,omitempty"`
+	LastReply         string                  `json:"last_delivered_reply,omitempty"`
+	Matters           []duty.Registration     `json:"existing_matters,omitempty"`
+	PreviousUsage     string                  `json:"previously_verified_usage,omitempty"`
+	Site              catalog.Observations    `json:"observations,omitempty"`
+	MessageRef        string                  `json:"message_ref"`
+	Products          []retrieval.ProductInfo `json:"available_products,omitempty"`
+	Defaults          []string                `json:"group_default_products,omitempty"`
+	Images            []imageRef              `json:"images,omitempty"`
+	Missing           []int                   `json:"missing_images,omitempty"`
+	Previous          *previousCase           `json:"previous_case,omitempty"`
+	Manual            []manualSection         `json:"manual,omitempty"`
+	RepairHint        string                  `json:"repair_hint,omitempty"`
+	ProbeTarget       string                  `json:"probe_target,omitempty"`
+	ProbeObservations *probeObservations      `json:"probe_observations,omitempty"`
+	Recent            []string                `json:"recent_messages,omitempty"`
+	IssueLookup       bool                    `json:"issue_lookup,omitempty"`
+	History           []Issue                 `json:"checked_history,omitempty"`
 	// Keep the current request after history and retrieved material, including on repair.
 	Message string `json:"message"`
 }
@@ -584,6 +585,15 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		return nil
 	}
 	target := currentProbe(prev.Original, prev.Facts)
+	if target == applicationEndpoint && pairedProbe.MatchString(prev.Original) && echoOnly(prev.Original) &&
+		captureQuestion.MatchString(text) && captureMiss.MatchString(text) {
+		report := observeProbe(prev.Original + "\n" + strings.Join(prev.Facts, "\n"))
+		if report.MissedAt == "" || differentProbe.MatchString(text) || clusterLink.MatchString(text) ||
+			connectionProbe.MatchString(text) || otherTest.MatchString(text) || len(p.Site) > 0 {
+			return nil
+		}
+		return out
+	}
 	if target == applicationEndpoint && pairedProbe.MatchString(prev.Original) && echoOnly(prev.Original) && !clusterLink.MatchString(text) {
 		if same, different := reportedEchoFields(text); echoAddressAdvice(text) != "" || echoOnly(text) && (same != 0 || different != 0) {
 			return out
