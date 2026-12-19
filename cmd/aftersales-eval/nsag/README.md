@@ -114,7 +114,7 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 
 要核对资料入口，在上述实答命令中追加 `--published-links /绝对路径/links.json`，指定已有的[核准清单](../../aftersales-bot/README.md#可选资料入口)。仅与 `--live-deepseek` 和 `--out` 一起使用。非空清单的摘要计入回放快照，入口网址不传给模型，群机器人配置保持不变。
 
-答题端仅接收所选纯文本问题和本地关联标识，逐轮将用户原文交给售后服务。服务加载只读 D 组发布、客户端与离线工单投影，使用临时数据库和模拟发送端。无需为回放启用真实工单、源码读取或转研。换题时切换独立提问人。未找到匹配的售后频道、模型或快照时终止。
+答题端仅接收所选纯文本问题和本地关联标识，逐轮将用户原文交给售后服务。服务加载只读 D 组发布、客户端与离线工单投影，使用临时数据库和模拟发送端。与本机服务共用源码读取逻辑，按实际发布租户挂载本机已有的 `git/gateway-sources`、`git/client-sources` 和 `git/sources`。缺少目录时相应来源不可用，已存在但无法加载时终止。回放不在线拉取源码、不接入实时 KWS、不实际转研。换题时切换独立提问人。未找到匹配的售后频道、模型或快照时终止。
 
 结果 JSONL 按输入指纹关联每轮的 `snapshot`、`simulated_reply`、`trace`、`composed` 和 `execution_failed`。成文、投递与业务答对分别核验。运行失败时结果可能只包含部分轮次，独立判分前需检查轮次完整性。
 
@@ -182,6 +182,7 @@ python3 -B -m unittest discover -s "$DIR" -p 'test_replay_report.py'
 报告按原套件分别计数。只用原题库的套件、题号、轮号、轮次和输入指纹匹配，禁止补猜缺失轮次。重复、乱序、混用快照、额外评分字段或指纹不一致会拒绝整份报告。JSON 中的运行编号按参数顺序排列，`file_sha256` 和 `snapshot_sha256` 可用于复核私有原件。另行记录代码提交和回放时间，原始答卷、诊断和评分材料保留在私有目录。
 
 - `sent` 只统计模拟发送端的回执。执行失败后发出固定提示也可能有回执。`failed` 统计执行或投递失败的轮次，与发送和合成计数可能交叠。
+- 逐轮的 `checks` 按事件次数统计。`source_tool` 标识可用的源码工具，`source` 区分命中、未命中、缺快照和读取失败。`issue_status`、`issue_body`、`issue_attachment` 分别记录工单查证、正文和附件状态。`source_reply`、`issue_reply` 只说明选用了位置或状态说明，仍需另看投递结果和回答是否解决问题。未记录的状态为未知。报告只输出约定的状态和计数。
 - `composed` 同时要求本轮执行结果为合成、回放合成标志为真且有一条接受记录。`accepted_by` 区分初稿（`guidance`）、模型修订稿（`repair`）以及服务端核验原文后形成的版本查法（`version_check`）、菜单核对（`menu_check`）、部署准备（`deployment_check`）、管理台接入判断（`access_intake`）、接入验收（`access_verification`）和客户端认证说明（`client_login`）。仅继承旧答复的标志记为 `unconfirmed`。`fallback` 依据明确的退回事件，追问及普通记录单列。缺行记为 `missing`，诊断或回复不完整记为 `incomplete`。
 - `client_login_scope` 仅记录固定的来源、产品范围、选段或认证条件拒绝原因。若检索文本包含前文重叠，服务只接受本轮同对象、同版本、同片段、内容完全对得上的唯一已读原文。此时 `client_login_source/opened_overlap` 表示已用对应原文重新核验。来源摘要相同本身不能证明已经读过原文。
 - `status_changed` 标明同一轮的执行、合成路径或投递状态是否变化。`reply_variants` 统计不同非空回复的数量。若 `snapshot_changed` 为真，先区分模型或资料变化。所有轮次均为 `unscored`，需独立判分才能确认业务正确性。

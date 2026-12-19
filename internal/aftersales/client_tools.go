@@ -182,12 +182,21 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 		return toolJSON(hits)
 	}
 	id := req.GetString("id", "")
-	start := req.GetInt("start", 1)
+	start := 1
+	if arg, present := req.GetArguments()["start"]; present {
+		// GetInt truncates fractional pages and defaults invalid input to
+		// page one. Neither should grant evidence for a different page.
+		n, ok := arg.(float64)
+		if !ok || n < 1 || float64(int(n)) != n {
+			return mcp.NewToolResultError("请传入正整数页号"), nil
+		}
+		start = int(n)
+	}
 	key := "client:" + client + ":" + id
 	tools.mu.Lock()
 	allowed := tools.documents[documentGrant(q, key)]
 	tools.mu.Unlock()
-	if !allowed || start < 1 {
+	if !allowed {
 		return mcp.NewToolResultError("请使用本次客户端检索给出的产品和文档"), nil
 	}
 	begin := time.Now()
@@ -213,7 +222,7 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 		result["reference_only"] = false
 	} else {
 		tools.documentsRead("client_read", "reference_only", begin, nil, 1, 0)
-		result["next_step"] = "本页仅作线索，不能引用 id。优先用 read_client_document 读取同一客户端中直接相关且 answerable=true 的资料。" +
+		result["next_step"] = "本页仅作线索，不能引用 id。优先用 read_client_document 读取同一客户端中直接相关且 answerable=true 的资料，有 match_start 时传给 start。" +
 			"如没有相关资料或正文未覆盖，沿用当前范围，用客户端名和问题关键词调用 search_product_knowledge（product_id=nsag），再用 read_document 读 Git 原文。" +
 			"只引用实际读到的一类正式资料。仍缺现场条件时用 clarify 针对性追问。"
 	}

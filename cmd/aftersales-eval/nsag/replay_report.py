@@ -43,7 +43,7 @@ VALIDATION = {
         duplicate_clarification clarification_options clarification_restricted clarification_citation
         unsupported_notice unapproved_image snapshot_not_current invalid_decision
     """.split()),
-    "clarification": {"already_given", "instruction"},
+    "clarification": {"already_given", "instruction", "probe_progress"},
     "guidance": REJECTIONS | {"repair_failed"},
     "repair": REJECTIONS | REPAIR_ERRORS,
     "access_verification": REJECTIONS,
@@ -217,6 +217,18 @@ def fallback_evidence(events):
     return stage
 
 
+READ_STATES = {"not_read", "read", "unverified", "forbidden", "unavailable"}
+CHECKS = {
+    "source_tool": {"none", "release", "repository", "client", "module"},
+    "source": {"matched", "no_match", "missing_snapshot", "unavailable"},
+    "source_reply": {"locations", "status"},
+    "issue_status": {"index_only", "read", "forbidden", "unavailable"},
+    "issue_body": READ_STATES,
+    "issue_attachment": READ_STATES,
+    "issue_reply": {"notice"},
+}
+
+
 def outcome(row):
     events = row["trace"]
     if not isinstance(events, list) or any(not isinstance(e, dict) or
@@ -283,6 +295,14 @@ def outcome(row):
     references = reference_counts(events)
     if references:
         result["references"] = references
+    # Tool discovery, read attempts and a rendered notice are distinct.
+    # Count retries, not unique tickets. Missing historical data is unknown.
+    checks = {}
+    for stage, status in stages:
+        if stage in CHECKS and status in CHECKS[stage]:
+            checks.setdefault(stage, Counter())[status] += 1
+    if checks:
+        result["checks"] = checks
     if any(k in ("client_search", "client_read") for k, _ in stages):
         result["client"] = dict(
             searches=sum(k == "client_search" and v in ("guidance_found", "leads_only") for k, v in stages),

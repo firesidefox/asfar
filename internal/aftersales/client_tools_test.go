@@ -28,6 +28,9 @@ func (testClientKB) Search(_ context.Context, product, query string, _ int) ([]c
 		return nil, nil
 	case "仅历史":
 		return hits[1:], nil
+	case "连接 ERR_DEMO_36":
+		hits[0].MatchStart = 3
+		hits[1].MatchStart = 3
 	}
 	return hits, nil
 }
@@ -38,6 +41,12 @@ func (s testClientKB) Read(ctx context.Context, product, id string, start int) (
 		h = hits[1]
 	}
 	h.Title = "客户端现场检查"
+	if start == 3 {
+		return clientkb.Page{Hit: h, Text: "检查客户端连接状态。", Next: 4}, nil
+	}
+	if start > 4 {
+		return clientkb.Page{}, context.Canceled
+	}
 	return clientkb.Page{Hit: h, Text: "先检查客户端的实际连接状态。请在二次认证时检查提示。"}, nil
 }
 
@@ -144,6 +153,61 @@ func TestClientReferenceIDCannotAuthorizeAnswer(t *testing.T) {
 	require.False(t, reply.Composed)
 	require.NotContains(t, reply.Text, "草稿")
 	require.NotContains(t, reply.Text, "hint")
+}
+
+func TestClientMatchedPageRequiresScopedRead(t *testing.T) {
+	c := scopedClient(t)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		args := map[string]any{"product_id": "nsag", "client": "sslclient", "id": "manual", "start": 3}
+		read := func() string { return toolResult(t, in, "read_client_document", args) }
+		require.Equal(t, "error", read())
+		search := toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": "连接 ERR_DEMO_36"})
+		require.NotContains(t, search, "evidence_id")
+		var hits []clientkb.Hit
+		require.NoError(t, json.Unmarshal([]byte(search), &hits))
+		require.Len(t, hits, 2)
+		require.Equal(t, 3, hits[0].MatchStart)
+		args["version"] = "7.0.28.2"
+		require.Equal(t, "error", read())
+		delete(args, "version")
+		for _, start := range []any{0, 3.5, "invalid", 5} {
+			args["start"] = start
+			require.Equal(t, "error", read())
+		}
+		args["id"], args["start"] = hits[1].ID, hits[1].MatchStart
+		lead := read()
+		require.Contains(t, lead, `"reference_only":true`)
+		require.NotContains(t, lead, "evidence_id")
+		args["id"], args["start"] = hits[0].ID, hits[0].MatchStart
+		type result struct {
+			ID   string `json:"evidence_id"`
+			Page clientkb.Page
+		}
+		var match, next, first result
+		raw := read()
+		require.NoError(t, json.Unmarshal([]byte(raw), &match))
+		require.NotEmpty(t, match.ID)
+		require.Equal(t, "检查客户端连接状态。", match.Page.Text)
+		require.Equal(t, 4, match.Page.Next)
+		require.Equal(t, raw, read())
+		args["start"] = match.Page.Next
+		require.NoError(t, json.Unmarshal([]byte(read()), &next))
+		require.Zero(t, next.Page.Next)
+		require.NotEmpty(t, next.ID)
+		require.NotEqual(t, match.ID, next.ID)
+		delete(args, "start")
+		require.NoError(t, json.Unmarshal([]byte(read()), &first))
+		require.NotEqual(t, match.ID, first.ID)
+		args["start"] = 1
+		require.Contains(t, read(), first.ID)
+		r := guide(match.ID)
+		r.AnswerItems[0].Text = "**检查客户端连接状态。**"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("q", "one", "NSAG 7.0.29.2 SSLClient 连接 ERR_DEMO_36 如何检查？", 100))
+	process(t, s)
+	require.True(t, deliver(t, s, "sent").Composed)
 }
 
 func TestClientRecoveryRequiresOneOpenedSource(t *testing.T) {

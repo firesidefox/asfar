@@ -63,13 +63,26 @@ func (idx *Index) withKWS(path string, attachment attachmentReader) (func(contex
 		}
 		if project != 0 {
 			data, state := readIssue(ctx, path, home, id, project)
+			// Keep the offline summary intact. A readable ticket may lack
+			// an approved status name but still contain useful evidence.
+			item := &items[0]
+			switch status := knownStatus(data.Status.Name); {
+			case state == "read" && status != "":
+				item.StatusState = "read"
+				item.Details = "本次核对到的 Redmine 工单状态为「" + status + "」。"
+			case state == "forbidden":
+				item.StatusState = "forbidden"
+				item.Details = "当前查询身份没有核验实时工单状态的权限。"
+			default:
+				item.StatusState = "unavailable"
+				item.Details = "本次查询未能核验实时工单状态。"
+			}
 			if evidence {
-				describeEvidence(&items[0], q, data, state, func() (string, string) {
+				describeEvidence(item, q, data, state, func() (string, string) {
 					return attachment(ctx, path, home, id, project, q.Attachment)
 				})
-			} else if status := knownStatus(data.Status.Name); status != "" {
-				items[0].Summary += "。本次仅核对了 Redmine 工单状态「" + status + "」。"
-				items[0].Details = "通过 KWS 核对了 dev 实例的单号、项目归属和状态。未核验正文、评论或附件，状态不能说明现场问题已解决或补丁已交付。"
+			} else {
+				item.Details += "未核验正文、评论或附件，无法据此确认补丁适用版本、交付情况或现场问题是否已解决。"
 			}
 		}
 		return items, nil
@@ -108,7 +121,11 @@ func readIssue(ctx context.Context, path, home string, id, project int) (issueDa
 		"--instance", "dev", "--no-include-images", "--no-include-files", "--json")
 	var out, stderr boundedOutput
 	cmd.Stdout, cmd.Stderr = &out, &stderr
-	if cmd.Run() != nil || ctx.Err() != nil {
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return issueData{}, "unavailable"
+	}
+	if err != nil {
 		var failure struct {
 			Error struct {
 				Status int `json:"status_code"`

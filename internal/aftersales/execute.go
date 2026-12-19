@@ -863,6 +863,16 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		next.AcceptedSeq = t.Seq
 	}
+	// A selected notice or file location is not proof of delivery or of
+	// the cause of the incident. Delivery gets its own event.
+	if ticketStatus {
+		tools.activity("issue_reply", "notice")
+	}
+	if matchedSource {
+		tools.activity("source_reply", "locations")
+	} else if located {
+		tools.activity("source_reply", "status")
+	}
 	return out, nil
 }
 

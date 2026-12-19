@@ -133,6 +133,7 @@ func (tools *turnTools) querySource(ctx context.Context, req mcp.CallToolRequest
 	}
 	locations, err := tools.readProductSource(ctx, product, m, query)
 	if err != nil || tools.service.current(ctx, tools.turn) != nil {
+		tools.activity("source", "unavailable")
 		return mcp.NewToolResultError("源码不可用"), nil
 	}
 	var hits []sourceEvidence
@@ -193,6 +194,7 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 	if inventory != nil {
 		info, err := inventory(name)
 		if err != nil {
+			tools.activity("source", "unavailable")
 			return mcp.NewToolResultError("未识别该快照范围"), nil
 		}
 		coverage = &info
@@ -202,6 +204,7 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 	}
 	hits, err := read(ctx, name, term)
 	if err != nil {
+		tools.activity("source", "unavailable")
 		return mcp.NewToolResultError("未取得该源码快照"), nil
 	}
 	var entries []sourceEvidence

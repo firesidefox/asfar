@@ -80,9 +80,6 @@ func bodyFacts(data issueData) ([]string, bool) {
 }
 
 func describeEvidence(item *a.Issue, q a.IssueQuery, data issueData, state string, load func() (string, string)) {
-	if s := knownStatus(data.Status.Name); s != "" {
-		item.Summary += "。本次工单状态「" + s + "」。"
-	}
 	var body, log []string
 	if q.ReadBody {
 		item.BodyState = state
@@ -106,10 +103,7 @@ func describeEvidence(item *a.Issue, q a.IssueQuery, data issueData, state strin
 			}
 		}
 	}
-	if !q.ReadBody && state != "read" {
-		item.Summary += "。工单归属核对" + describeRead(state, nil)
-	}
-	item.Details = "正文及公开备注" + describeRead(item.BodyState, body) + "\n指定文本附件" + describeRead(item.AttachmentState, log) +
+	item.Details += "\n正文及公开备注" + describeRead(item.BodyState, body) + "\n指定文本附件" + describeRead(item.AttachmentState, log) +
 		"\n仅为工单记录，未独立核实现场结果、适用版本或交付情况。"
 }
 

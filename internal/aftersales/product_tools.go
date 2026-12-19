@@ -50,18 +50,26 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 	}
 	add("read_document", readDesc, readOpts...)
 	releaseSource, clientSource, moduleSource := tools.sourceTools()
+	repository := slices.ContainsFunc(tools.service.cfg.Products, func(p catalog.Product) bool { return len(tools.sourceRepositories(p)) > 0 })
+	offeredSource := false
+	offer := func(kind string) {
+		offeredSource = true
+		tools.activity("source_tool", kind)
+	}
 	const location = " 命中只证明关键词位置，按 evidence_id 引用。无命中时以 status_evidence_id 作为 guidance 的唯一引用。"
 	if tools.service.cfg.ComposeGuidance && tools.service.cfg.Knowledge != nil {
 		if tools.service.cfg.ModuleSource != nil && moduleSource {
+			offer("module")
 			add("query_module_source", "仅用户明确查 NSAG 辅助模块快照源码时定位原文关键词。与发行版本无关联，严禁代替 query_source 查询现场版。"+location, version, mcp.WithString("module", mcp.Required(), mcp.Enum("apisix", "pps", "vpn", "spa")), mcp.WithString("query", mcp.Required()))
 		}
 		if tools.service.cfg.ClientSource != nil && clientSource {
+			offer("client")
 			add("query_client_source", "明确要求 NSAG 客户端源码时，在关联客户端已镜像的提交中定位原文关键词。不能证明发行版本、安装状态或原因。"+location, version, mcp.WithString("client", mcp.Required(), mcp.Enum("sslclient", "oneconnect", "sslproxy", "scp")), mcp.WithString("query", mcp.Required()))
 		}
 		if tools.service.cfg.ClientKnowledge != nil {
 			client := mcp.Enum("sslclient", "oneconnect", "sslproxy", "scp", "tbsg")
-			add("search_client_knowledge", "在 NSAG 关联客户端库按故障、错误码或字段检索。可省略 client 消歧。结果仅作线索，id 只用于读页。优先读取同一客户端中直接相关且 answerable=true 的资料。", version, mcp.WithString("client", client), mcp.WithString("query", mcp.Required()))
-			add("read_client_document", "按本轮命中的 product（传给 client）和 id 读客户端资料。start 是页号，从 1 开始，next 为后页。仅返回 evidence_id 时可用于一般操作指导。reference_only=true 时按 next_step 继续查证。", version, mcp.WithString("client", mcp.Required(), client), mcp.WithString("id", mcp.Required()), mcp.WithNumber("start"))
+			add("search_client_knowledge", "在 NSAG 关联客户端库按故障、错误码或字段检索。可省略 client 消歧。结果仅作线索，id 只用于读页。优先读取同一客户端中直接相关且 answerable=true 的资料，有 match_start 时传给 read_client_document 的 start。", version, mcp.WithString("client", client), mcp.WithString("query", mcp.Required()))
+			add("read_client_document", "按本轮命中的 product（传给 client）和 id 读客户端资料。start 为正整数页号，优先传 match_start，默认 1，续读传 page.next。仅返回 evidence_id 时可用于一般操作指导。reference_only=true 时按 next_step 继续查证。", version, mcp.WithString("client", mcp.Required(), client), mcp.WithString("id", mcp.Required()), mcp.WithNumber("start"))
 		}
 		add("search_product_references", "仅查产品技能、模块事实表和原始素材。query 支持 | 分隔的字面词，path 可选。保持产品和设备范围，直接用 locations 中的 path 和 start 调用 read_product_reference。结果只作线索，不能引用。", version, mcp.WithString("query", mcp.Required()), mcp.WithString("path"))
 		add("read_product_reference", "读取查证参考。技能路径 .agents/skills/技能名/SKILL.md，配套手册用 related_references 返回的路径。start 默认 1，用 next_start 续读。正式原文另用 read_document。", version, mcp.WithString("path", mcp.Required()), mcp.WithNumber("start"))
@@ -72,12 +80,17 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 		add("get_issue", "使用检索返回的 issue_id 查项目内记录。verified=false 不能证明正文或附件。若返回 evidence_id，查询状态时单独用 guidance 引用该 ID，服务会回显实际查到的范围和状态。", version, mcp.WithString("issue_id", mcp.Required()))
 	}
 	if releaseSource {
+		offer("release")
 		add("query_source", "仅按唯一现场版本与已登记模块定位用户原文中的关键词。source_reader_configured 只表示配置了读取器，不能证明提交可读。"+location, mcp.WithString("version", mcp.Required()), mcp.WithString("module_id", mcp.Required()), mcp.WithString("query", mcp.Required()))
 	}
-	if slices.ContainsFunc(tools.service.cfg.Products, func(p catalog.Product) bool { return len(tools.sourceRepositories(p)) > 0 }) {
+	if repository {
+		offer("repository")
 		srv.AddTool(mcp.NewTool("query_repository", readOnly, product,
 			mcp.WithDescription("仅明确请求源码且未指定版本时，按 get_product 返回的 repositories 名称定位提问中的原文。仓库快照未关联发布版。"+location),
 			mcp.WithString("repository_ref", mcp.Required()), mcp.WithString("query", mcp.Required())), tools.call)
+	}
+	if !offeredSource && tools.sourceRequested() {
+		tools.activity("source_tool", "none")
 	}
 	add("query_compatibility", "按产品方向、用途和各自角色核验。两个版本角色省略时分别使用现场版本。", version,
 		mcp.WithString("related_product_id", mcp.Required()), mcp.WithString("usage", mcp.Required()),

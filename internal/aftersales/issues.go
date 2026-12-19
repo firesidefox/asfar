@@ -26,8 +26,38 @@ type Issue struct {
 	Summary         string `json:"summary"`
 	Details         string `json:"details,omitempty"`
 	Verified        bool   `json:"verified"`
+	StatusState     string `json:"status_state,omitempty"`
 	BodyState       string `json:"body_state,omitempty"`
 	AttachmentState string `json:"attachment_state,omitempty"`
+}
+
+// Query intent is derived from the current message. Neither the model nor
+// an adapter can add a request or put an arbitrary error in the trace.
+func (tools *turnTools) issueReads(q IssueQuery, item *Issue) {
+	if q.ProductID != "nsag" || q.Project != "nsag-redmine" || !q.Explicit || q.ID == "" {
+		item.StatusState, item.BodyState, item.AttachmentState = "", "", ""
+		return
+	}
+	switch item.StatusState {
+	case "read", "forbidden", "unavailable", "index_only":
+	default:
+		item.StatusState = "index_only"
+	}
+	tools.activity("issue_status", item.StatusState)
+	record := func(stage, state string, requested bool) string {
+		if !requested {
+			return ""
+		}
+		switch state {
+		case "read", "unverified", "forbidden", "unavailable", "not_read":
+		default:
+			state = "not_read"
+		}
+		tools.activity(stage, state)
+		return state
+	}
+	item.BodyState = record("issue_body", item.BodyState, q.ReadBody)
+	item.AttachmentState = record("issue_attachment", item.AttachmentState, q.Attachment != "")
 }
 
 var issueID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$`)
@@ -107,6 +137,7 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 			if !issueID.MatchString(item.ID) || q.ID != "" && item.ID != q.ID {
 				continue
 			}
+			tools.issueReads(q, &item)
 			item.ID = r.Ref + "/" + item.ID
 			item.Summary = sanitize(item.Summary)
 			if q.ID != "" {

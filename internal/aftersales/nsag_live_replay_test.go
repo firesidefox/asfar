@@ -344,6 +344,22 @@ func replayModel(ctx context.Context, db *gorm.DB, tenant uint64, channel string
 	return codex.Config{Model: model.Name, Provider: "deepseek", APIKey: model.Parameters.APIKey, Timeout: 110 * time.Second}, nil
 }
 
+func bindReplaySources(c *a.Config, root string, tenant uint64) error {
+	// Only an absent directory disables an optional reader. A broken
+	// inventory or an inaccessible path must fail as it does in serve.
+	optional := func(name string) string {
+		path := filepath.Join(root, "git", name)
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			return ""
+		}
+		return path
+	}
+	if err := c.BindSourceSnapshots(optional("gateway-sources"), optional("client-sources")); err != nil {
+		return err
+	}
+	return c.BindReleaseSource(optional("sources"), tenant)
+}
+
 func TestLiveNSAGReplay(t *testing.T) {
 	if *nsagLive == "" {
 		t.Skip("select cases with replay.py or visual_cases.py --live-deepseek")
@@ -413,6 +429,7 @@ func TestLiveNSAGReplay(t *testing.T) {
 	c.Knowledge, c.Products = bundle.Engine, bundle.Products
 	c.ClientKnowledge, c.ReadIssues = kb, idx.Read
 	c.Snapshot = strings.Join([]string{model.Model, bundle.ID, kb.Revision(), idx.Revision(), codex.BridgeRevision()}, "/")
+	require.NoError(t, bindReplaySources(&c, root, settings.Tenant))
 	require.NoError(t, images.configure(&c, filepath.Join(root, "bin", "aftersales-ocr"), *nsagDirect))
 	replayNSAG(t, c, turns, out)
 }

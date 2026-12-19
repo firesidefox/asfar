@@ -33,6 +33,7 @@ func TestEvidenceOptInAndExplicitScope(t *testing.T) {
 	q.Explicit, q.ID = true, "14"
 	unscoped, err := reader(ctx, q)
 	require.NoError(t, err)
+	require.Equal(t, "index_only", unscoped[0].StatusState)
 	require.Equal(t, "not_read", unscoped[0].BodyState)
 	require.Equal(t, "not_read", unscoped[0].AttachmentState)
 	require.NoFileExists(t, path+".calls")
@@ -41,6 +42,8 @@ func TestEvidenceOptInAndExplicitScope(t *testing.T) {
 	require.NoError(t, err)
 	result, err := statusOnly(ctx, q)
 	require.NoError(t, err)
+	require.Equal(t, "read", result[0].StatusState)
+	require.Contains(t, result[0].Details, "已关闭")
 	require.NotContains(t, result[0].Details, "复测通过")
 	calls := 0
 	reader, err = idx.withKWS(path, func(_ context.Context, _, _ string, id, project int, name string) (string, string) {
@@ -63,6 +66,9 @@ func TestEvidenceOptInAndExplicitScope(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, calls)
 	item := result[0]
+	require.Equal(t, "read", item.StatusState)
+	require.NotContains(t, item.Summary, "已关闭")
+	require.Contains(t, item.Details, "已关闭")
 	require.Equal(t, "read", item.BodyState)
 	require.Equal(t, "read", item.AttachmentState)
 	require.False(t, item.Verified)
@@ -96,8 +102,29 @@ func TestEvidenceDeniedUnavailableAndUnverified(t *testing.T) {
 		result, err := read(context.Background(), q)
 		require.NoError(t, err)
 		require.Equal(t, tc.state, result[0].BodyState)
+		if tc.state == "forbidden" {
+			require.Equal(t, "forbidden", result[0].StatusState)
+		} else {
+			require.Equal(t, "unavailable", result[0].StatusState)
+		}
 		require.Equal(t, "not_read", result[0].AttachmentState)
 		require.Contains(t, result[0].Summary, "索引快照")
 		require.NotContains(t, result[0].Details, "private")
 	}
+}
+
+func TestUnknownStatusDoesNotSuppressReadableEvidence(t *testing.T) {
+	idx, err := Open(snapshot(t, `[{"id":12,"role":"support","project":19}]`))
+	require.NoError(t, err)
+	reader, err := idx.WithEvidenceKWS(fakeKWS(t, strings.Replace(exampleIssue, "已关闭", "private", 1)))
+	require.NoError(t, err)
+	items, err := reader(context.Background(), a.IssueQuery{
+		ProductID: "nsag", Project: Project, ID: "12", Explicit: true, ReadBody: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, "unavailable", items[0].StatusState)
+	require.Equal(t, "read", items[0].BodyState)
+	require.Contains(t, items[0].Details, "复测通过")
+	require.NotContains(t, items[0].Details, "private")
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strings"
 	"unicode"
@@ -23,12 +24,15 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
+const pageSize = 1600
+
 type Hit struct {
 	ID         string `json:"id"`
 	Product    string `json:"product"`
 	Kind       string `json:"kind"`
 	Title      string `json:"title"`
 	Excerpt    string `json:"excerpt,omitempty"`
+	MatchStart int    `json:"match_start,omitempty"`
 	Answerable bool   `json:"answerable"`
 }
 
@@ -123,6 +127,36 @@ func queryTerms(q string) []string {
 	return terms[:min(24, len(terms))]
 }
 
+// Locate the first whole phrase or identifier in priority order. A partial
+// match is still useful if the user only knows part of a diagnostic code.
+func matchOffset(text string, terms []string) int {
+	body := strings.ToLower(text)
+	insideWord := func(i int) bool {
+		return i > 0 && i < len(body) && syntax.IsWordChar(rune(body[i-1])) && syntax.IsWordChar(rune(body[i]))
+	}
+	partial := -1
+	for _, term := range terms {
+		for from := 0; from < len(body); {
+			i := strings.Index(body[from:], term)
+			if i < 0 {
+				break
+			}
+			i += from
+			from = i + len(term)
+			if !insideWord(i) && !insideWord(from) {
+				return utf8.RuneCountInString(body[:i])
+			}
+			if partial < 0 {
+				partial = i
+			}
+		}
+	}
+	if partial >= 0 {
+		return utf8.RuneCountInString(body[:partial])
+	}
+	return -1
+}
+
 // Search allows a blank product for disambiguation. Only Read grants the
 // caller a full page, always with the exact product returned by Search.
 func (s *Store) Search(ctx context.Context, product, query string, limit int) ([]Hit, error) {
@@ -148,9 +182,8 @@ func (s *Store) Search(ctx context.Context, product, query string, limit int) ([
 	defer rows.Close()
 	type candidate struct {
 		Hit
-		score  int
-		body   string
-		offset int
+		score int
+		body  string
 	}
 	var best []candidate
 	for rows.Next() {
@@ -159,16 +192,12 @@ func (s *Store) Search(ctx context.Context, product, query string, limit int) ([
 			return nil, unavailable
 		}
 		title, body := strings.ToLower(c.Title), strings.ToLower(c.body)
-		c.offset = -1
 		for _, term := range terms {
 			if strings.Contains(title, term) {
 				c.score += 3
 			}
-			if i := strings.Index(body, term); i >= 0 {
+			if strings.Contains(body, term) {
 				c.score++
-				if c.offset < 0 {
-					c.offset = utf8.RuneCountInString(body[:i])
-				}
 			}
 		}
 		if c.score == 0 {
@@ -189,20 +218,35 @@ func (s *Store) Search(ctx context.Context, product, query string, limit int) ([
 		return nil, unavailable
 	}
 	slices.SortFunc(best, func(a, b candidate) int { return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.ID, b.ID)) })
-	best = best[:min(len(best), limit)]
-	hits := make([]Hit, 0, len(best))
+	// Read paginates the visible text, whose length may differ from the
+	// snapshot. Prefer the full query, then longer terms over generic words.
+	slices.SortStableFunc(terms, func(a, b string) int { return utf8.RuneCountInString(b) - utf8.RuneCountInString(a) })
+	terms = append([]string{q}, terms...)
+	hits := make([]Hit, 0, min(len(best), limit))
 	for _, c := range best {
-		runes := []rune(privacy.RepositoryText(c.body))
-		start := min(len(runes), max(0, c.offset-70))
+		if ctx.Err() != nil {
+			return nil, unavailable
+		}
+		body := privacy.RepositoryText(c.body)
 		c.Title = privacy.RepositoryText(c.Title)
+		offset := matchOffset(body, terms)
+		if offset >= 0 {
+			c.MatchStart = offset/pageSize + 1
+		} else if matchOffset(c.Title, terms) < 0 {
+			continue
+		}
+		runes := []rune(body)
+		start := max(0, offset-70)
 		c.Excerpt = string(runes[start:min(start+320, len(runes))])
 		hits = append(hits, c.Hit)
+		if len(hits) == limit {
+			break
+		}
 	}
 	return hits, nil
 }
 
 func (s *Store) Read(ctx context.Context, product, id string, start int) (Page, error) {
-	const pageSize = 1600
 	if !validProduct(product) || !idPattern.MatchString(id) || start < 1 || start > 1+(256<<10)/pageSize {
 		return Page{}, unavailable
 	}

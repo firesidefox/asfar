@@ -127,6 +127,10 @@ func (idx *Index) Read(ctx context.Context, q a.IssueQuery) ([]a.Issue, error) {
 		q.Version = query
 	}
 	var out []a.Issue
+	status := ""
+	if q.ID != "" {
+		status = "index_only"
+	}
 	for _, id := range ids {
 		var notes []string
 		for _, r := range idx.rows[id] {
@@ -138,10 +142,11 @@ func (idx *Index) Read(ctx context.Context, q a.IssueQuery) ([]a.Issue, error) {
 		}
 		if len(notes) > 0 {
 			out = append(out, a.Issue{
-				ID:       strconv.Itoa(id),
-				Summary:  "NSAG 索引快照（非实时）" + strings.Join(notes, "，"),
-				Details:  "仅有范围或补丁目录记录，未读取工单正文、附件或实时状态。不能据此确认标准版适用性、版本继承、交付或现场是否已解决。",
-				Verified: false,
+				ID:          strconv.Itoa(id),
+				StatusState: status,
+				Summary:     "NSAG 索引快照（非实时）" + strings.Join(notes, "，"),
+				Details:     "仅有范围或补丁目录记录，未读取工单正文、附件或实时状态。不能据此确认标准版适用性、版本继承、交付或现场是否已解决。",
+				Verified:    false,
 			})
 		}
 	}

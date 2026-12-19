@@ -407,6 +407,12 @@ func TestReleaseSourceUsesEnabledProductRepositoryOnly(t *testing.T) {
 	for _, tc := range []string{"online", "disabled", "missing-reader", "disabled-module"} {
 		t.Run(tc, func(t *testing.T) {
 			c := setup(t)
+			var events []string
+			c.Observe = func(d a.Diagnostic) {
+				if strings.HasPrefix(d.Stage, "source") {
+					events = append(events, d.Stage+"/"+d.Outcome)
+				}
+			}
 			c.Products = pair(t)
 			p := &c.Products[0]
 			bindReleaseSource(p)
@@ -468,6 +474,13 @@ func TestReleaseSourceUsesEnabledProductRepositoryOnly(t *testing.T) {
 				require.Contains(t, body, "NSAG 7.0.28 · admin")
 				require.Contains(t, body, "未找到可显示的匹配位置")
 				require.NotContains(t, body, "关键词命中")
+				require.Contains(t, events, "source_tool/release")
+				require.Contains(t, events, "source/unavailable")
+				require.Contains(t, events, "source/no_match")
+				require.Contains(t, events, "source_reply/status")
+				require.NotContains(t, events, "source_reply/locations")
+			} else if tc != "disabled-module" {
+				require.Contains(t, events, "source_tool/none")
 			}
 		})
 	}

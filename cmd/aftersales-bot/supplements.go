@@ -7,7 +7,6 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/clientkb"
-	"github.com/Tencent/WeKnora/internal/aftersales/clientsource"
 	"github.com/Tencent/WeKnora/internal/aftersales/issueindex"
 	"github.com/Tencent/WeKnora/internal/aftersales/screenocr"
 )
@@ -62,23 +61,8 @@ func (o options) supplements() (aftersales.Config, func(), error) {
 			c.Snapshot += fmt.Sprintf("/kws/%x", sha256.Sum256([]byte(o.kws)))
 		}
 	}
-	if o.gatewayRoot != "" {
-		reader, err := clientsource.NewGateway(o.gatewayRoot)
-		if err != nil {
-			return c, nil, err
-		}
-		c.ModuleSource = reader.Lookup
-		c.ModuleCoverage = reader.Coverage
-		c.Snapshot += "/module-source/" + reader.Revision()
-	}
-	if o.clientSourceRoot != "" {
-		reader, err := clientsource.New(o.clientSourceRoot)
-		if err != nil {
-			return c, nil, err
-		}
-		c.ClientSource = reader.Lookup
-		c.ClientCoverage = reader.Coverage
-		c.Snapshot += "/client-source/" + reader.Revision()
+	if err := c.BindSourceSnapshots(o.gatewayRoot, o.clientSourceRoot); err != nil {
+		return c, nil, err
 	}
 	if o.clientKB != "" {
 		kb, err := clientkb.Open(o.clientKB)

@@ -35,6 +35,58 @@ class ReplayReportTest(unittest.TestCase):
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
         return path
 
+    def test_packet_progress_retains_only_the_known_clarification_reason(self):
+        row = self.row(0, "recorded")
+        row["trace"][:0] = [dict(stage="clarification", outcome=reason)
+                           for reason in ("probe_progress", "internal-details")]
+        self.assertEqual(audit.outcome(row)["validation"], ["clarification/probe_progress"])
+
+    def test_source_and_ticket_operations_are_not_delivery_or_verification(self):
+        row = self.row(0, "recorded")
+        row["trace"][:0] = [
+            dict(stage="source_tool", outcome="release"),
+            dict(stage="source_tool", outcome="client"),
+            dict(stage="source", outcome="no_match"),
+            dict(stage="source", outcome="unavailable"),
+            dict(stage="source", outcome="matched", sources=["a"*16]),
+            dict(stage="source_reply", outcome="locations"),
+            dict(stage="issue_status", outcome="index_only"),
+            dict(stage="issue_status", outcome="forbidden"),
+            dict(stage="issue_status", outcome="forbidden"),
+            dict(stage="issue_body", outcome="unverified"),
+            dict(stage="issue_attachment", outcome="not_read"),
+            dict(stage="issue_reply", outcome="notice"),
+        ]
+        res = audit.outcome(row)
+        self.assertEqual(res["checks"], {
+            "source_tool": {"release": 1, "client": 1},
+            "source": {"matched": 1, "no_match": 1, "unavailable": 1},
+            "source_reply": {"locations": 1},
+            "issue_status": {"index_only": 1, "forbidden": 2},
+            "issue_body": {"unverified": 1}, "issue_attachment": {"not_read": 1},
+            "issue_reply": {"notice": 1},
+        })
+        self.assertEqual(res["output"], "recorded")
+        self.assertNotIn("accepted_by", res)
+        row["trace"][-1]["outcome"] = "unknown"
+        self.assertEqual(audit.outcome(row)["delivery"], "unknown")
+        self.assertNotIn("checks", audit.outcome(self.row(0)))
+
+    def test_source_and_ticket_counts_do_not_leak_private_data(self):
+        row = self.row(0, "recorded")
+        row["trace"][:0] = [dict(stage=k, outcome="internal-details") for k in
+                             ("issue_status", "issue_body", "issue_attachment", "source", "source_tool", "issue_reply")]
+        self.assertNotIn("checks", audit.outcome(row))
+        row["trace"].insert(0, dict(stage="source", outcome="missing_snapshot"))
+        row["trace"].insert(0, dict(stage="issue_status", outcome="unavailable"))
+        row["trace"].insert(0, dict(stage="issue_attachment", outcome="read"))
+        result = audit.outcome(row)
+        self.assertEqual(result["checks"], {
+            "source": {"missing_snapshot": 1}, "issue_status": {"unavailable": 1},
+            "issue_attachment": {"read": 1},
+        })
+        self.assertNotIn("internal-details", str(result))
+
     def test_client_login_after_rejected_draft(self):
         row = self.row(0)
         row["trace"][:1] = [dict(stage="repair", outcome="login_scope"),

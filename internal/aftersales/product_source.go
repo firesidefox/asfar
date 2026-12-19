@@ -77,6 +77,7 @@ func (tools *turnTools) queryRepository(ctx context.Context, req mcp.CallToolReq
 	sha, locations, err := tools.service.cfg.ProductSource(ctx, product.ID, repos[i], catalog.Module{RepositoryRef: ref}, query)
 	sha = strings.ToLower(sha)
 	if err != nil || !source.ValidCommit(sha) || tools.service.current(ctx, tools.turn) != nil {
+		tools.activity("source", "unavailable")
 		return mcp.NewToolResultError("本次未能读取仓库快照"), nil
 	}
 	const label = "仓库快照（未关联发布版）"
