@@ -23,7 +23,9 @@ var (
 	keyTiming      = regexp.MustCompile(`打开页面前|进入登录页前`)
 	keyStage       = regexp.MustCompile(`(?i)^(?:是|在|到了|进入)?(?:登录页(?:面)?|打开页面前|进入登录页前|建连时|(?:TLS\s*)?握手时)(?:签名时)?(?:才|就|需要|要|会|弹出|用\s*UKey\s*){0,4}(?:签名|选(?:择)?证书|证书选择框|用\s*UKey)[。.]?$`)
 	scopeAnswer    = regexp.MustCompile(`^(?:只|是|从|在|仅|允许|给)*(?:外地|远程|异地|公网|内网|本地)(?:实施人员?|用户|临时|维护|运维|访问|接入|的|，|,| )*(?:本机|本台|这台|另一台|对端)的?` + managementPage + `[。.]?$`)
-	scopeRequest   = regexp.MustCompile(`请(?:先)?(?:确认|补充)[^。；！？?\n]{0,24}目标设备[^。；！？?\n]{0,15}(?:网络|访问)范围`)
+	accessInvite   = regexp.MustCompile(`(?:^|[，,：:\s])(?:请(?:先)?(?:确认|补充|说明|回复)|先回复)`)
+	accessJoin     = regexp.MustCompile(`[；;][ \t]*同时确认`)
+	scopeRequest   = regexp.MustCompile(`^(?:[^。；！？?\n]{0,24}目标设备[^。；！？?\n]{0,15}(?:网络|访问)范围|(?:用途|访问来源)(?:和|与|、)目标设备)`)
 	loginDenied    = regexp.MustCompile(`(?i)(?:不用|不使用|不是|没有|无需)\s*UKey`)
 	passwordMethod = regexp.MustCompile(`(?:^|[。，,；;\n\s])(?:管理员)?(?:使用|用)?(?:口令|密码)(?:登录)?(?:[。，,；;\n\s]|$)`)
 	accessRelease  = regexp.MustCompile(`^[vV]?\d+(?:\.\d+){3}$`)
@@ -178,13 +180,23 @@ func accessFeedback(original, reply, answer string) bool {
 		return false
 	}
 	body, _, _ := strings.Cut(reply, "〔")
-	for _, sentence := range strings.FieldsFunc(inlineText(body), func(r rune) bool {
-		return strings.ContainsRune("。；！\n", r)
+	// “请说明……；同时确认……” is one request. A standalone “同时确认”
+	// or a statement in the following sentence is not an invitation.
+	body = accessJoin.ReplaceAllString(inlineText(body), "，同时确认")
+	for _, sentence := range strings.FieldsFunc(body, func(r rune) bool {
+		return strings.ContainsRune("。；;！\n", r)
 	}) {
-		if scopeRequest.MatchString(sentence) && accessScopeAnswer(answer) {
-			return true
-		}
-		if !strings.ContainsAny(sentence, "？?") && !strings.Contains(sentence, "请确认") && !strings.Contains(sentence, "请先确认") && !strings.Contains(sentence, "请补充") {
+		if request := accessInvite.FindStringIndex(sentence); request != nil {
+			// A prior description of UKey and password login cannot invite
+			// a method reply when the request only asks for the version.
+			target := strings.TrimSpace(sentence[request[1]:])
+			if target != "" && !strings.ContainsAny(sentence[:request[0]], "？?") {
+				sentence = target
+			}
+			if scopeRequest.MatchString(sentence) && accessScopeAnswer(answer) {
+				return true
+			}
+		} else if !strings.ContainsAny(sentence, "？?") {
 			continue
 		}
 		if strings.Contains(strings.ToLower(sentence), "ukey") {

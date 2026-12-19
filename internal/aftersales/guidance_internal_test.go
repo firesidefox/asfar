@@ -274,7 +274,7 @@ func TestMenuSwitchReplyNeedsTheSameVerifiedMenu(t *testing.T) {
 		Site: catalog.Observations{{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current",
 			Version: "7.0.29.2", VersionStatus: "confirmed"}},
 	}
-	for _, s := range []string{"开关已经打开，还是找不到链路检测。", "开关读取失败", "开关是关闭。"} {
+	for _, s := range []string{"开关已经打开，还是找不到链路检测。", "开关读取失败", "开关是关闭。", "开关开着，还是看不到链路检测。", "开关是关着的。"} {
 		require.True(t, prev.menuSwitchReply(s), s)
 	}
 	for _, s := range []string{"开关打开了吗？", "另一台开关已打开", "开关已开启，还是看不到网络诊断。", "开关关闭，登录失败"} {
@@ -292,6 +292,23 @@ func TestMenuSwitchReplyNeedsTheSameVerifiedMenu(t *testing.T) {
 	require.False(t, other.menuSwitchReply(state))
 	prev.Site[0].VersionStatus = "conflict"
 	require.False(t, prev.menuSwitchReply(state))
+}
+
+func TestMenuSwitchReplyNeedsPublishedField(t *testing.T) {
+	prev := conversation{
+		Original: "系统管理员登录后找不到网络诊断", LastComposed: true,
+		LastGuidance: "请只读核对“启用网络诊断工具”（networkDiagnosis）的实际状态。〔菜单矩阵〕",
+		Site: catalog.Observations{{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current",
+			Version: "7.0.29.2", VersionStatus: "confirmed"}},
+	}
+	for _, value := range []string{"networkDiagnosis=true，还是看不到网络诊断。", "networkDiagnosis = false", "开关已开启，还是看不到网络诊断。"} {
+		require.True(t, prev.menuSwitchReply(value), value)
+	}
+	for _, value := range []string{"networkDiagnosis=true 后试一下？", "改成 networkDiagnosis=true", "otherDiagnosis=true", "networkDiagnosis=true，还是看不到链路检测。", "开关开着吗？"} {
+		require.False(t, prev.menuSwitchReply(value), value)
+	}
+	prev.LastGuidance = "启用网络诊断工具。另一个开关（networkDiagnosis）。〔启用网络诊断工具（networkDiagnosis）〕"
+	require.False(t, prev.menuSwitchReply("networkDiagnosis=true"))
 }
 
 func TestMenuVisibilityDoesNotDetermineTheCause(t *testing.T) {

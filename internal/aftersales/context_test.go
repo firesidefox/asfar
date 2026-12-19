@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
@@ -91,6 +92,72 @@ func TestRecoverSecondDeviceAfterRestart(t *testing.T) {
 	s = open(t, c)
 	receive(t, s, message("answer", "alice", "第二台", 1100))
 	process(t, s)
+}
+
+func TestQuotedShortReplyRequiresCurrentReceipt(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	var calls []codex.Input
+	var quoteEvents []a.Diagnostic
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "quote_context" {
+			quoteEvents = append(quoteEvents, d)
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls = append(calls, in)
+		return ask("fault_time", "故障发生在什么时候？"), nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		name, receipt, quoted, text, outcome string
+	}{
+		{"no-receipt", "", "bot-reply", "右上角显示的是 7.0。", "missing_receipt"},
+		{"no-source", "bot-reply", "", "第二台", "missing_reference"},
+		{"other", "bot-reply", "older", "按上述步骤排查后仍报错", "other_message"},
+		{"sender", "bot-reply", "bot-reply", "今天上午十点", "unverified_sender"},
+		{"transfer", "", "bot-reply", "请转研发", "missing_receipt"},
+		{"expired", "bot-reply", "bot-reply", "今天上午十点", "stale"},
+		{"confirmed", "bot-reply", "bot-reply", "今天上午十点", "verified"},
+		{"independent", "", "bot-reply", "NSAG 管理端页面能否作为反向代理资源发布出去？", "missing_receipt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, quoteEvents = nil, nil
+			receive(t, s, message("q-"+tc.name, tc.name, "NSAG 代理出现异常", 900))
+			process(t, s)
+			ok, err := s.Deliver(context.Background(), func(_ context.Context, d a.Delivery) a.Confirmation {
+				return a.Confirmation{Status: "sent", MessageID: tc.receipt}
+			})
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Len(t, calls, 1)
+			m := message("a-"+tc.name, tc.name, tc.text, 1100)
+			if tc.name == "expired" {
+				m.CreatedAt += (11 * time.Minute).Milliseconds()
+			}
+			m.Quoted, m.ReplyToBot, m.QuotedID = true, tc.name != "sender", tc.quoted
+			m.QuotedText = "不可信引文"
+			receive(t, s, m)
+			process(t, s)
+			d := deliver(t, s, "sent")
+			require.Empty(t, d.AtUserIDs)
+			switch tc.name {
+			case "confirmed":
+				require.Len(t, calls, 2)
+				require.Contains(t, calls[1].Prompt, "previous_case")
+			case "independent":
+				require.Len(t, calls, 2)
+				require.NotContains(t, calls[1].Prompt, "previous_case")
+				require.NotContains(t, calls[1].Prompt, "不可信引文")
+			default:
+				require.Len(t, calls, 1)
+				require.Contains(t, d.Text, "原问题和补充信息")
+			}
+			require.Len(t, quoteEvents, 1)
+			require.Equal(t, a.Diagnostic{Turn: quoteEvents[0].Turn, Stage: "quote_context", Outcome: tc.outcome}, quoteEvents[0])
+		})
+	}
 }
 
 func TestPendingQuestionNeedsMatchingDelivery(t *testing.T) {

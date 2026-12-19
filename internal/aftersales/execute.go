@@ -11,10 +11,46 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
+
+// A successful webhook receipt may have no message ID. In that case even
+// a quote from this bot cannot be attributed to the current conversation.
+func (prev conversation) quoteStatus(m ingress.Message, revision int64, snapshot string) string {
+	switch {
+	case !m.ReplyToBot:
+		return "unverified_sender"
+	case m.QuotedID == "":
+		return "missing_reference"
+	case prev.CaseID == "" || prev.Revision != revision || prev.Snapshot != snapshot:
+		return "stale"
+	case prev.ReplyID == "":
+		return "missing_receipt"
+	case m.QuotedID != prev.ReplyID:
+		return "other_message"
+	case !prev.recentReply(m):
+		return "stale"
+	}
+	return "verified"
+}
+
+// Ask for the missing question only for dependent fragments. A complete
+// question can stand on its own without carrying over any quoted context.
+func dependentQuote(m ingress.Message) bool {
+	text := strings.TrimSpace(m.Text)
+	if requestsHandoff(m) {
+		return true
+	}
+	if len(m.Images) > 0 || newTopic.MatchString(text) {
+		return false
+	}
+	return text == "" || faultTime.MatchString(text) || displayReply.MatchString(text) ||
+		versionAnswer.MatchString(text) || imageSelection.MatchString(text) || siteNode.MatchString(text) ||
+		stepFeedback.MatchString(text) || stepQuestion.MatchString(text) || accessMethod.MatchString(text)
+}
 
 func (s *Service) execute(ctx context.Context, t turn, in input, prior conversation) (result output, runErr error) {
 	if err := s.checkAgent(ctx); err != nil {
@@ -28,6 +64,16 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 	}()
 	p := modelInput{Message: m.Text, MessageRef: t.ID, Site: catalog.Observe(s.cfg.Products, m.Text, t.ID, m.CreatedAt)}
+	if s.cfg.ComposeGuidance && m.Quoted {
+		status := prior.quoteStatus(m, t.BindingRevision, s.cfg.Snapshot)
+		s.observe(t, time.Time{}, Diagnostic{Stage: "quote_context", Outcome: status})
+		if status != "verified" {
+			if dependentQuote(m) {
+				return output{Body: "无法确认这条引用对应哪个问题。请直接 @ 我，在同一条消息里写上原问题和补充信息。", Snapshot: s.cfg.Snapshot}, nil
+			}
+			prior = conversation{}
+		}
+	}
 	defaults := s.cfg.Groups[t.ChatID]
 	renew, linked := false, false
 	if s.cfg.CorpID != "" {
@@ -200,6 +246,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		next.Site = next.Site.Merge(rows)
 	}
 	if p.Previous != nil {
+		if s.cfg.ComposeGuidance && !m.Quoted {
+			s.observe(t, time.Time{}, Diagnostic{Stage: "reply_context", Outcome: "continued"})
+		}
 		next.CaseID, next.Original = prior.CaseID, prior.Original
 		answer := m.Text
 		if field := p.standbyField(answer); field != "" && siteNode.MatchString(strings.TrimSpace(answer)) {

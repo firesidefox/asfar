@@ -289,9 +289,13 @@ const (
 )
 
 var (
-	commandImpact     = regexp.MustCompile(`^` + commandStatus + `(?:[，, ]+` + commandStatus + `)?[。.]?$`)
-	impactQuestion    = regexp.MustCompile(`(?:管理台登录|业务访问|业务)[^。！？?\n]{0,20}(?:正常|受影响|异常)[？?]`)
-	siteLoad          = regexp.MustCompile(`^(?:目前|现在|现场)?(?:这)?(?:两台|一台|主机|备机|主节点|备节点|两边|设备)[^。？！?！\n]{0,24}(?:在用|在线|承载业务|跑业务|有业务|新设备|没接线|未上线|没上线)[^。？！?！\n]{0,32}[。.]?$`)
+	commandImpact  = regexp.MustCompile(`^` + commandStatus + `(?:[，, ]+` + commandStatus + `)?[。.]?$`)
+	impactQuestion = regexp.MustCompile(`(?:管理台登录|业务访问|业务)[^。！？?\n]{0,20}(?:正常|受影响|异常)[？?]`)
+	// Never borrow a status from the next clause to qualify the first device.
+	siteLoad    = regexp.MustCompile(`^(?:目前|现在|现场)?(?:这)?(?:两台|一台|主机|备机|主节点|备节点|两边|设备)[^，,；;。？！?！\s]{0,24}(?:在用|在线|承载业务|跑业务|有业务|新设备|没接线|未上线|没上线)[^。？！?！\n]{0,32}[。.]?$`)
+	standbyLoad = regexp.MustCompile(`^(?:目前|现在|当前)?(?:业务(?:目前|现在|当前)?(?:跑)?在(主|备)(?:机|节点)上?|(主|备)(?:机|节点)(?:目前|现在|当前)?(?:正在|在)跑)` +
+		`(?:[，,；;]\s*(主|备)(?:机|节点)(?:还)?(?:没|未)(?:上线|接线))?[。.]?$`)
+	standbyBasis      = regexp.MustCompile(`^以(?:主机|备机|主节点|备节点)的为准[。.]?$`)
 	loadQuestion      = regexp.MustCompile(`(?:哪一?[台端]|是否|有没有|有无)[^，,。；;！？?\n]{0,12}(?:在用|承载(?:现有|现网)?业务|跑业务|有业务)[^。；;！？?\n]{0,30}[？?]`)
 	siteNode          = regexp.MustCompile(`^(?:主机|备机|主节点|备节点)[。.]?$`)
 	nodeQuestion      = regexp.MustCompile(`(?:^|[。！\n])\s*(?:请(?:先)?确认|请问)?(?:目前|现在|当前)?哪一?[台端](?:设备|机器|网关)?(?:目前|现在|当前)?(?:正在|在)?(?:承载(?:现有|现网)?业务|跑业务|在用|有业务)[？?]`)
@@ -324,7 +328,7 @@ func deploymentLoad(original, answer string) bool {
 // A node name alone answers only the specific question that was delivered.
 // Keep the label with the answer when that question drops out of history.
 func standbyReplyField(original, reply, answer string) string {
-	if !siteBasis.MatchString(answer) || deploymentMode(original) != "热备" {
+	if deploymentMode(original) != "热备" {
 		return ""
 	}
 	body, _, _ := strings.Cut(reply, "〔")
@@ -333,10 +337,18 @@ func standbyReplyField(original, reply, answer string) string {
 		return ""
 	}
 	switch {
-	case siteNode.MatchString(answer) && (reply == wiringCheck || nodeQuestion.MatchString(body)):
-		return loadField
+	case reply == wiringCheck || nodeQuestion.MatchString(body):
+		if siteNode.MatchString(answer) {
+			return loadField
+		}
+		// The optional offline node must differ from the active one.
+		if nodes := standbyLoad.FindStringSubmatch(answer); nodes != nil && (nodes[3] == "" || nodes[3] != nodes[1] && nodes[3] != nodes[2]) {
+			return loadField
+		}
 	case reply == wiringBasisCheck || basisOnly.MatchString(body):
-		return basisField
+		if siteBasis.MatchString(answer) || standbyBasis.MatchString(answer) {
+			return basisField
+		}
 	}
 	return ""
 }

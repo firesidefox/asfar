@@ -56,6 +56,16 @@ func TestContinuationAfterDeploymentQuestion(t *testing.T) {
 		keep                         bool
 	}{
 		{"active", question, active, "sent", 1100, true},
+		{"load-on-node", question, "业务在主机上。", "sent", 1100, true},
+		{"running", question, "备机在跑，主机还没上线。", "sent", 1100, true},
+		{"running-conflict", question, "主机在跑，主机还没上线。", "sent", 1100, false},
+		{"running-change", question, "主机在跑，备机还没上线，先切换主备。", "sent", 1100, false},
+		{"running-planned", "组建后计划由哪台设备承载业务？", "主机在跑，备机还没上线。", "sent", 1100, false},
+		{"running-multiple", "哪台设备承载业务？哪台还没接线？", "主机在跑，备机还没上线。", "sent", 1100, false},
+		{"load-basis", question, "以备机的为准。", "sent", 1100, false},
+		{"load-not-asked", "请核对地址。", "业务在主机上。", "sent", 1100, false},
+		{"load-unknown", question, "业务在主机上。", "unknown", 1100, false},
+		{"load-late", question, "业务在主机上。", "sent", 602000, false},
 		{"node", question, "主机。", "sent", 1100, true},
 		{"node-clarify", question, "备节点", "sent", 1100, true},
 		{"node-interrupted", question, "主机。", "sent", 1100, false},
@@ -164,6 +174,14 @@ func TestContinuationAfterDeploymentFallbackAdvancesPastKnownFacts(t *testing.T)
 	require.NotContains(t, both, "以哪台")
 	require.NotContains(t, both, "是否承载业务")
 	require.Contains(t, both, "同步方向")
+	require.Contains(t, send("again", original, 1500), "是否承载业务")
+	require.Contains(t, send("load", "主机在跑，备机还没上线。", 1600), "以哪台")
+	review := send("basis", "以备机的为准。", 1700)
+	require.Contains(t, prompt, original)
+	require.Contains(t, prompt, "主机在跑，备机还没上线。")
+	require.Contains(t, prompt, "以备机的为准。")
+	require.NotContains(t, review, "以哪台")
+	require.Contains(t, review, "同步方向")
 }
 
 func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *testing.T) {
@@ -203,6 +221,9 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 	}{
 		{"composed", "备机。", "", "sent", 1200, true},
 		{"clarify", "以备机的配置为准。", "", "sent", 1200, true},
+		{"spoken", "以备机的为准。", "", "sent", 1200, true},
+		{"two-sources", "以主机和备机的为准。", "", "sent", 1200, false},
+		{"modify", "以备机的为准，覆盖主机。", "", "sent", 1200, false},
 		{"fallback", "备节点", "", "sent", 1200, true},
 		{"wrong-person", "备机。", "other", "sent", 1200, false},
 		{"unknown", "备机。", "", "unknown", 1200, false},
@@ -224,7 +245,11 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 				return d.Text
 			}
 			require.Contains(t, send("first", tc.name, original, "sent", 900), "承载业务")
-			check := send("second", tc.name, "主机。", tc.status, 1100)
+			answer, fact := "主机。", "当前承载业务的设备：主机。"
+			if tc.name == "spoken" {
+				answer, fact = "业务在主机上。", "业务在主机上。"
+			}
+			check := send("second", tc.name, answer, tc.status, 1100)
 			require.Contains(t, prompt, original)
 			if mode == "instruction" {
 				require.NotContains(t, check, "重启")
@@ -243,7 +268,7 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 			}
 			require.Contains(t, prompt, original)
 			require.Contains(t, prompt, `"observed_version":"7.0.29.2"`)
-			require.Contains(t, prompt, "当前承载业务的设备：主机。")
+			require.Contains(t, prompt, fact)
 			require.Contains(t, prompt, basis)
 			require.Contains(t, last, "同步方向")
 			require.NotContains(t, last, "以哪台")

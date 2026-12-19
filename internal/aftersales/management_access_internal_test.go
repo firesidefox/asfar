@@ -123,12 +123,28 @@ func TestManagementAccessFollowupNeedsDeliveredRequest(t *testing.T) {
 	const remote = "NSAG 管理端页面能否作为反向代理资源发布出去？"
 	const stage = "请确认 UKey 是握手选证书，还是在登录页签名？"
 	const feedback = "打开页面前就要选证书。"
+	const scope = "外地临时维护本机管理台，用 UKey 登录。"
+	const details = "**请先说明管理页面的用途、允许访问的来源网络范围，并确认目标是本机管理台还是另一台设备；同时确认访问站点时的登录方式是用 UKey 还是用口令。**"
+	const request = "如果这三项还没定，先回复用途和目标设备，我再据此给具体配置入口。"
 	for _, tc := range []struct {
 		original, reply, answer string
 		keep                    bool
 	}{
 		{remote, stage, feedback, true},
+		{remote, details, scope, true},
+		{remote, details, "用 UKey 登录。", true},
+		{remote, "请说明本机还是另一台管理台; 同时确认管理员用 UKey 还是用口令。", "用 UKey 登录。", true},
+		{remote, details, feedback, false},
+		{remote, request, scope, true},
+		{remote, request, "内网访问另一台管理台。", true},
+		{remote, request, "用 UKey 登录。", false},
+		{remote, request, "内网访问另一台管理台。请直接发布。", false},
+		{remote, "UKey 和口令都需验证，请先说明设备版本。", "用 UKey 登录。", false},
+		{remote, "请先说明设备版本。目标是本机管理台还是另一台设备尚不清楚。", scope, false},
+		{remote, "已说明用途和目标设备；同时确认管理员使用 UKey 还是用口令。", "用 UKey 登录。", false},
+		{remote, "请确认设备版本。〔nsag · " + details + "〕", scope, false},
 		{remote, "管理员用 UKey 还是用口令？", "UKey 登录。", true},
+		{remote, "管理员用 UKey 还是口令，请确认。", "UKey 登录。", true},
 		{remote, "管理员用 UKey 还是用口令？", "为什么 UKey 登录失败？", false},
 		{remote, stage, "是登录页签名时才用 UKey。", true},
 		{remote, "请确认允许的来源、本机还是另一台管理台，管理员用 UKey 还是用口令？", "外地临时维护本机管理台，用 UKey 登录。", true},

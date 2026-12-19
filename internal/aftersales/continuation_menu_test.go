@@ -221,6 +221,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		{"bare-unrequested", original, "7.0.29.2", false},
 		{"patch-display", "需要确认补丁是否已经成功安装，升级历史在哪里？", "7.0.29.2", false},
 		{"checked-menu", original, report, true},
+		{"checked-menu-field", original, report, true},
 		{"readonly-menu", original, report, true},
 		{"direct", original, report, true},
 		{"reversed", original, "我确认登录的是 sys，还是没看到网络诊断，后台输出里 upgradeVersion=7.0.29.2。", true},
@@ -248,6 +249,10 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mode, first, confirmed, current = tc.name, tc.first, tc.bind, t
+			feedback := "开关已开启，还是看不到网络诊断。"
+			if mode == "checked-menu-field" {
+				mode, feedback = "checked-menu", "networkDiagnosis=true，还是看不到网络诊断。"
+			}
 			for i, question := range []string{first, display, tc.last} {
 				turn = i + 1
 				if mode == "direct" && turn == 2 {
@@ -312,7 +317,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 			}
 			if mode == "checked-menu" {
 				turn = 4
-				receive(t, s, message(tc.name+"d", tc.name, "开关已开启，还是看不到网络诊断。", 1300))
+				receive(t, s, message(tc.name+"d", tc.name, feedback, 1300))
 				process(t, s)
 				require.True(t, deliver(t, s, "sent").Composed)
 			}

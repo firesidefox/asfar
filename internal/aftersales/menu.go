@@ -28,7 +28,9 @@ var (
 	menuWarning    = regexp.MustCompile(`(?:不要|无需|不用|不需要|不建议|不应|不能|禁止|切勿|勿|不必|不)(?:保存|改动|修改|开启|关闭)?(?:或|和|、)?(?:直接|点击|按下)?[「“]?$`)
 	menuAttachment = regexp.MustCompile(`^(?:一张|一份)?(?:脱敏(?:后|的)?)?(?:截图|提示|输出|日志|证据|记录)`)
 	oemRoute       = regexp.MustCompile(`/system/oem[a-zA-Z0-9/_?&=#%.-]*`)
-	switchState    = regexp.MustCompile(`^开关(?:(?:已(?:经)?|是)?(?:开启|打开|关闭)|读取失败)$`)
+	switchState    = regexp.MustCompile(`^开关(?:(?:已(?:经)?|是)?(?:开启|打开|关闭)|是?[开关]着的?|读取失败)$`)
+	switchValue    = regexp.MustCompile(`^([a-z][A-Za-z0-9]{1,40})\s*=\s*(?:true|false)$`)
+	switchLabel    = regexp.MustCompile(`启用([\p{Han}]{2,24})[”」]?（([a-z][A-Za-z0-9]{1,40})）`)
 	menuRoute      = regexp.MustCompile(`/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)+`)
 	vagueRoute     = regexp.MustCompile(`(?:访问|打开|进入)(?:该|此|这个)路由(?:[，,。；;！？\n]|$)`)
 	missingMenu    = regexp.MustCompile(`^(?:我)?(?:用|以)?(?:系统管理员|sys)(?:登录后?)?(?:没(?:有)?看到|看不到|找不到)[「“]?([\p{Han}]{2,24})[」”]?(?:[，,]它?在(?:什么位置|哪里|哪儿))?[。？?]?$`)
@@ -100,12 +102,19 @@ func (prev conversation) menuSwitchReply(text string) bool {
 		return false
 	}
 	body, _, _ := strings.Cut(prev.LastGuidance, "〔")
-	if !strings.Contains(inlineText(body), "启用"+target[1]) {
+	body = inlineText(body)
+	if !strings.Contains(body, "启用"+target[1]) {
 		return false
 	}
 	state, rest, more := strings.Cut(strings.ReplaceAll(strings.TrimRight(text, "。！!"), ",", "，"), "，")
 	if !switchState.MatchString(state) {
-		return false
+		// Only a value for the field paired with this menu in the delivered
+		// reply is a continuation. A field assignment is not a change request.
+		value := switchValue.FindStringSubmatch(state)
+		labels := switchLabel.FindAllStringSubmatch(body, 2)
+		if value == nil || len(labels) != 1 || !strings.HasPrefix(labels[0][1], target[1]) || value[1] != labels[0][2] {
+			return false
+		}
 	}
 	feedback := menuFeedback.FindStringSubmatch(strings.TrimSpace(rest))
 	return !more || feedback != nil && feedback[1] == "" && feedback[2] == target[1]
