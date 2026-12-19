@@ -143,8 +143,8 @@ const echoSeq = `(?:序列?号|\bseq(?:uence)?)`
 
 var echoFields = regexp.MustCompile(`(?i)(` + echoID + `(?:\s*(?:、|和|与|及|/)\s*` + echoSeq + `)?|` + echoSeq +
 	`)\s*(?:均|都|完全)?(?:是|为)?(不同|不一致|不一样|相同|一样|一致)(?:[，,。；;！!\n]|$)`)
-var identifier = regexp.MustCompile(`(?i)` + echoID)
-var sequence = regexp.MustCompile(`(?i)` + echoSeq)
+var echoIdentifier = regexp.MustCompile(`(?i)` + echoID)
+var echoSequence = regexp.MustCompile(`(?i)` + echoSeq)
 var uncertainFields = regexp.MustCompile(`如果|假设|假如|若|即使|即便|可能|不一定|不确定|未确认|是否|能否|无法|不能|不要|假定|推断|不代表|未必|并非|核对|检查|假想`)
 
 type echoField uint8
@@ -162,10 +162,10 @@ func echoComparisons(text string) (same, different echoField) {
 			continue
 		}
 		var fields echoField
-		if identifier.MatchString(text[match[2]:match[3]]) {
+		if echoIdentifier.MatchString(text[match[2]:match[3]]) {
 			fields |= idField
 		}
-		if sequence.MatchString(text[match[2]:match[3]]) {
+		if echoSequence.MatchString(text[match[2]:match[3]]) {
 			fields |= seqField
 		}
 		if strings.HasPrefix(text[match[4]:match[5]], "不") {
@@ -443,17 +443,21 @@ func (target probeTarget) rejection(text, question string) string {
 	return ""
 }
 
+func probeOrigin(question string) string {
+	first, _, _ := strings.Cut(question, "\n")
+	if matches := failedProbeNode.FindAllStringSubmatch(first, 2); len(matches) == 1 {
+		return matches[0][1]
+	}
+	return "发起端"
+}
+
 // Use the user's latest packet observations, not the assistant's suggested
 // steps, to decide which boundary to check next.
 func nextPacketCheck(question string) (check string, replied bool) {
 	if !pairedProbe.MatchString(question) {
 		return "", false
 	}
-	first, _, _ := strings.Cut(question, "\n")
-	node := "发起端"
-	if matches := failedProbeNode.FindAllStringSubmatch(first, 2); len(matches) == 1 {
-		node = matches[0][1]
-	}
+	node := probeOrigin(question)
 	// An incorrect response association invalidates that response only.
 	// Keep the request observed at the backend and allow later confirmation.
 	received := false
@@ -515,11 +519,11 @@ func (target probeTarget) hint(question string) string {
 	switch target {
 	case applicationEndpoint:
 		if check, _ := nextPacketCheck(question); check != "" {
-			hint = "沿用到业务后端的同一探测，仅处理刚补充的结果。网关菜单只用于网关侧。复测先采集再探测，未抓到不代表未发出。不要引入现场未报告的网段重叠、过滤机制或其他故障。" + check
+			hint = "沿用同一次探测。简要说明新反馈改变了什么，只给下一处核对、判断条件和需要回传的结果。不重复已完成的步骤和菜单。网关菜单只用于网关侧。复测先采集再探测，未抓到不代表未发出。" + check
 		} else {
 			hint = "网关本机探测和用户经网关访问分别取证。逐端核对目标、出口、源地址、路由和邻居解析。直连时查目标 IP 对应的邻居，只有经路由转发时才查下一跳。网关发出但未见回包时，先查后端是否收到请求、是否发出响应，再查网关入口，不能直接归因于回程。"
 		}
-		hint = "目标链路是到业务后端。" + hint
+		hint = "目标链路是到业务后端。不要引入现场未报告的网段重叠、过滤机制或其他故障。" + hint
 	case peerLink:
 		hint = "目标链路是设备间通信。对齐告警时间、双端角色、接口和地址，分别从对应源接口向对端检查，再对照同期链路计数与同步事件。业务正常或一次探测成功都不能证明心跳正常。"
 	case bothLinks:
@@ -585,6 +589,32 @@ func (target probeTarget) fallback(question string) string {
 	return target.afterChange(question, body)
 }
 
+// A conditional decision can already cover the outbound reply without
+// asking a literal "whether" question. Require both ends of the same check.
+var echoExitDecision = regexp.MustCompile(`(?i)后端出口(?:确认已发出后|(?:匹配到|出现)[^。；;，,\n]{0,40}(?:响应|应答|回包|echo\s+reply))`)
+
+func coversEchoReply(question, body string) bool {
+	if !echoOnly(question) || !echoIdentifier.MatchString(body) || !echoSequence.MatchString(body) ||
+		!strings.Contains(body, "地址") || !strings.Contains(body, "时间") {
+		return false
+	}
+	node := probeOrigin(question)
+	if node == "发起端" {
+		return false
+	}
+	body = strings.ReplaceAll(strings.ReplaceAll(body, "主网关", "主机"), "备网关", "备机")
+	other := "主机"
+	if node == other {
+		other = "备机"
+	}
+	for _, match := range echoExitDecision.FindAllStringIndex(body, -1) {
+		if !strings.Contains(body[match[0]:match[1]], other) && strings.Contains(body[match[1]:], node+"入口") {
+			return true
+		}
+	}
+	return false
+}
+
 // Ask for missing observations only. A probe result cannot establish user
 // impact and the upgrade mentioned in the question may omit installed fixes.
 func (target probeTarget) afterChange(question, body string) string {
@@ -594,7 +624,7 @@ func (target probeTarget) afterChange(question, body string) string {
 	paired := target == applicationEndpoint && pairedProbe.MatchString(question)
 	if paired {
 		if check, replied := nextPacketCheck(question); check != "" {
-			if !replied && !checkReply.MatchString(body) {
+			if !replied && !checkReply.MatchString(body) && !coversEchoReply(question, body) {
 				return body + "\n\n" + check
 			}
 			return body

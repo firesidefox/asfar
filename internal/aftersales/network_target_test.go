@@ -302,6 +302,28 @@ func TestProbeDoesNotRepeatCompleteReplyCheck(t *testing.T) {
 	require.Equal(t, advice, applicationEndpoint.afterChange(correction, advice))
 }
 
+func TestEchoReplyDecisionAlreadyCoversBackendExit(t *testing.T) {
+	const q = "两台网关 ping 同一后端，备机不通，主机能通。\n后端已收到备机请求。\n之前看到的是主机响应。"
+	const fields = "按时间、实际源和目标地址、ICMP 标识符和序号核对。"
+	for _, decision := range []string{
+		"后端出口确认已发出后，再到备机入口按同组标识符、序号和时段查找。",
+		"后端出口匹配到对备机的响应，可确认后端已发出，转回备机入口对照。",
+		"后端出口出现上述匹配的备机 Echo Reply，才可确认后端已回备机，下一步请到备网关入口核对。",
+		"只有后端出口出现目的地址为备机实际源地址的 Echo Reply，才算确认后端已对备机这次请求发出响应。再到备机入口对照。",
+	} {
+		require.Equal(t, fields+decision, applicationEndpoint.afterChange(q, fields+decision))
+	}
+	for _, incomplete := range []string{
+		"后端出口匹配到对主机的响应，再到主机入口对照。",
+		fields + "后端出口出现备机的请求，查备机入口。",
+		fields + "后端出口未见匹配响应，先核对采集范围。",
+		fields + "后端出口出现给主机的响应，先看主机入口。",
+		fields + "后端出口出现给主网关的响应，先看备机入口。",
+	} {
+		require.Contains(t, applicationEndpoint.afterChange(q, incomplete), "是否发出响应")
+	}
+}
+
 func TestProbeSeparatesPhysicalPortsAndBusinessChecksFromEcho(t *testing.T) {
 	const ping = "主备心跳 IP 偶尔 ping 不通。"
 	const physical = ping + "交换机端口状态正常，网卡端口没有丢包。"
