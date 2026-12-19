@@ -137,6 +137,11 @@ func (p *modelInput) checkedClarification(item codex.AnswerItem, observations st
 	safe := codex.AnswerItem{Kind: "clarify", Field: "affected_object", Question: "请补充当前现象的原始提示或脱敏截图。"}
 	if stageQuestion && p.accessRequest(observations) == accessVersionCheck {
 		safe.Field, safe.Question = "version", accessVersionCheck
+	} else if !version && reason == "instruction" && accessProposal.MatchString(observations) &&
+		!pageFailure.MatchString(observations) && p.accessRequest(observations) == accessCheck {
+		// Before publication there is no failure screen to capture. Keep
+		// only the missing access conditions, never the proposed procedure.
+		safe.Field, safe.Question = "purpose", accessCheck
 	} else if p.Previous == nil && displayReply.MatchString(strings.TrimSpace(p.Message)) {
 		safe.Question = "请说明想确认的功能或当前遇到的具体问题。"
 	} else if version && !known {

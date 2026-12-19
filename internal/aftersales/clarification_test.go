@@ -11,6 +11,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestClarificationBeforePublishingAsksForAccessScope(t *testing.T) {
+	const first = "NSAG 管理端页面能否作为反向代理资源发布出去？"
+	const scope = "外地临时维护本机管理台，用 UKey 登录。"
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if strings.Contains(in.Prompt, scope) {
+			require.Contains(t, in.Prompt, `"previous_case"`)
+			require.Contains(t, in.Prompt, first)
+			require.NotContains(t, in.Prompt, "点击发布")
+			return ask("purpose", "请确认 UKey 是在握手选证书，还是在登录页签名？"), nil
+		}
+		return ask("purpose", "点击发布，然后告诉我页面提示。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("ask", "one", first, 900))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.NotContains(t, d.Text, "截图")
+	require.NotContains(t, d.Text, "点击发布")
+	require.Contains(t, d.Text, "用途")
+	require.Contains(t, d.Text, "本机还是另一台")
+	require.Contains(t, d.Text, "UKey")
+	receive(t, s, message("reply", "one", scope, 1001))
+	process(t, s)
+	require.Contains(t, deliver(t, s, "sent").Text, "握手")
+}
+
 func TestClarificationAfterFailedTurnDoesNotInventUpgradeMenu(t *testing.T) {
 	const first = "我用系统管理员登录后没看到“网络诊断”，它在什么位置？"
 	const display = "右上角显示的是 7.0。"
