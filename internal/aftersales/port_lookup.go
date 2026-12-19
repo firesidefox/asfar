@@ -3,6 +3,7 @@ package aftersales
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -139,6 +140,16 @@ func (tools *turnTools) includeCommandPort(ctx context.Context, q retrieval.Quer
 	}
 	tools.documentsRead("management_listener", "matched", begin, page.Passages[1:2], 0, 0)
 	return &entry
+}
+
+// A failed draft may have selected only the local API row. Offer its
+// already opened counterpart for correction without displacing any citation.
+func (tools *turnTools) withPairedListener(ids []string) []string {
+	local, entry := tools.listenerPair[0], tools.listenerPair[1]
+	if local == "" || entry == "" || len(ids) >= maxRepairPassages || !slices.Contains(ids, local) || slices.Contains(ids, entry) {
+		return ids
+	}
+	return append(slices.Clip(ids), entry)
 }
 
 var managementPortQuestion = regexp.MustCompile(`管理(?:面|台|路由|端口|接口|入口|页面)`)

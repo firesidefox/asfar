@@ -421,6 +421,15 @@ func TestManagementFinalRepairKeepsOnlyCitedDirection(t *testing.T) {
 			require.NotContains(t, body, "可以直接登录")
 			require.Equal(t, "access_verification", events[len(events)-1].Stage)
 			require.Equal(t, "accepted", events[len(events)-1].Outcome)
+			for _, question := range []string{
+				"外地临时维护本机管理台，不用 UKey，优先用什么接入方式？与内网访问另一台管理台有何区别？",
+				"外地临时维护本机管理台，优先用什么接入方式？与内网访问另一台管理台用 UKey 登录有何区别？",
+			} {
+				tools.question, tools.message = question, question
+				answer, ok := tools.accessDirection([]string{"route"}, "")
+				require.True(t, ok)
+				require.NotContains(t, answer.Text, "用原 UKey 实测管理员登录")
+			}
 		})
 	}
 }

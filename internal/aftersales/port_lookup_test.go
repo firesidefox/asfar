@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,9 +15,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCommandPortLookupOpensAdjacentManagementListener(t *testing.T) {
+func commandListenerConfig(t *testing.T) (a.Config, retrieval.Item, retrieval.Item, retrieval.Item) {
+	t.Helper()
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
+	c.Timeout = time.Minute
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: catalog.Scope{All: true}}}
 	all := retrieval.Scope{All: true}
 	part := func(id string, number int, text string) retrieval.Item {
@@ -33,6 +36,11 @@ func TestCommandPortLookupOpensAdjacentManagementListener(t *testing.T) {
 		{KBID: "kb", Scope: all, Items: []retrieval.Item{component, local, next, other}},
 	}}})
 	require.NoError(t, err)
+	return c, local, component, next
+}
+
+func TestCommandPortLookupOpensAdjacentManagementListener(t *testing.T) {
+	c, local, component, next := commandListenerConfig(t)
 	var opened, accepted []string
 	c.Observe = func(d a.Diagnostic) {
 		switch d.Stage {
@@ -77,6 +85,92 @@ func TestCommandPortLookupOpensAdjacentManagementListener(t *testing.T) {
 	require.Len(t, opened, 1)
 	require.Len(t, accepted, 2)
 	require.Contains(t, accepted, opened[0])
+}
+
+func TestCommandPortRepairUsesAdjacentListenerOnlyWithItsLocalRow(t *testing.T) {
+	for _, mode := range []string{"missing-entry", "already-cited", "component-only", "unsafe-repair"} {
+		t.Run(mode, func(t *testing.T) {
+			c, local, component, entry := commandListenerConfig(t)
+			var draft, selected, opened []string
+			c.Observe = func(d a.Diagnostic) {
+				switch d.Stage {
+				case "management_listener":
+					opened = d.Sources
+				case "guidance":
+					if d.Outcome == "unsafe_operation" {
+						draft = d.Sources
+					}
+				case "repair_passages":
+					selected = d.Sources
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				if !in.Repair {
+					var hits struct {
+						retrieval.Result
+						Listener *retrieval.Evidence `json:"management_listener"`
+					}
+					raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "controlplane"})
+					require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+					require.NotNil(t, hits.Listener)
+					r := guide(hits.Evidence[1].ID)
+					item := &r.AnswerItems[0]
+					item.Text = "**控制组件由版本决定。** 请重启服务。"
+					if mode != "component-only" {
+						item.EvidenceIDs = append(item.EvidenceIDs, hits.Evidence[0].ID)
+						item.Text += "核对本机端口 54123。"
+					}
+					if mode == "already-cited" {
+						item.EvidenceIDs = append(item.EvidenceIDs, hits.Listener.ID)
+						item.Text += "管理 Web/API HTTPS 入口为 54234。"
+					}
+					return r, nil
+				}
+				require.Nil(t, in.MCP)
+				require.Empty(t, in.ThreadID)
+				require.NotContains(t, in.Prompt, "请重启服务")
+				require.NotContains(t, in.Prompt, "54345")
+				var p struct {
+					Hint   string `json:"repair_hint"`
+					Manual []struct {
+						Text string `json:"passage"`
+					}
+				}
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				require.Len(t, opened, 1)
+				require.NotEmpty(t, draft)
+				require.Equal(t, mode == "already-cited", slices.Contains(draft, opened[0]))
+				r := guide("ev_1")
+				r.AnswerItems[0].Text = "**控制组件由版本决定。**"
+				if mode == "component-only" {
+					require.Len(t, p.Manual, 1)
+					require.NotContains(t, selected, opened[0])
+					return r, nil
+				}
+				require.Len(t, p.Manual, 3)
+				require.Equal(t, component.Content, p.Manual[0].Text)
+				require.Equal(t, local.Content, p.Manual[1].Text)
+				require.Equal(t, entry.Original, p.Manual[2].Text)
+				require.Contains(t, p.Hint, "ev_2 中的端口 54123")
+				require.Contains(t, p.Hint, "ev_3 中的管理 Web/API HTTPS 入口")
+				require.Contains(t, selected, opened[0])
+				r.AnswerItems[0].EvidenceIDs = []string{"ev_1", "ev_2", "ev_3"}
+				r.AnswerItems[0].Text += "本机端口 54123 是 API 网关管理端口，管理 Web/API HTTPS 入口为 54234。"
+				if mode == "unsafe-repair" {
+					r.AnswerItems[0].Text += "请重启服务。"
+				}
+				return r, nil
+			})
+			s := open(t, c)
+			receive(t, s, message(mode, mode, "NSAG 7.0.29.2 执行 docker exec demo 和 54123 端口查管理面路由，提示没有容器。", 100))
+			process(t, s)
+			reply := deliver(t, s, "sent")
+			require.NotEmpty(t, selected)
+			require.NotContains(t, reply.Text, "重启")
+			require.Equal(t, mode != "unsafe-repair", reply.Composed, reply.Text)
+			require.Equal(t, mode != "unsafe-repair" && mode != "component-only", strings.Contains(reply.Text, "54234"), reply.Text)
+		})
+	}
 }
 
 func TestCommandPortLookupKeepsComponentAndOnlyBoundRow(t *testing.T) {

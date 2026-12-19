@@ -304,6 +304,7 @@ func (tools *turnTools) accessBeforeVersion(p modelInput, items []codex.AnswerIt
 
 var beforeAccessChange = regexp.MustCompile(`(?:先|前.{0,6})(?:要|需|应)?(?:查|核对|确认|检查|核实)`)
 var accessIncident = regexp.MustCompile(`故障|异常|报错|失败|无法|不通|超时|打不开|登录不了|连不上`)
+var localKeyLogin = regexp.MustCompile(`(?i)` + remoteLocal.String() + `[，,。\s]*(?:管理员)?(?:使用|用)\s*UKey\s*登录(?:[，,。；;！？?\s]|$)`)
 
 // A preflight question about an existing intranet path needs a baseline,
 // not a recommendation to deploy a remote access channel.
@@ -372,7 +373,13 @@ func (tools *turnTools) accessDirection(selected []string, lastReply string) (co
 		if remoteLocal.MatchString(inputs) {
 			target = "远程运维本机管理台，"
 		}
-		text := "**" + target + "优先评估 L3VPN 等受控管理通道。**\n\n限定访问来源、目标和维护时段，保留独立管理通道，避免公网暴露。先核对实际管理地址和端口的连通与回程，再按原认证方式验证管理员登录，做一次只读查询。维护结束后收回临时权限。"
+		// A UKey mentioned only for the peer does not establish how the
+		// local administrator signs in, or vice versa.
+		login := "按原认证方式验证管理员登录"
+		if localKeyLogin.MatchString(inputs) && !loginDenied.MatchString(inputs) && !passwordMethod.MatchString(inputs) {
+			login = "用原 UKey 实测管理员登录"
+		}
+		text := "**" + target + "优先评估 L3VPN 等受控管理通道。**\n\n限定访问来源、目标和维护时段，保留独立管理通道，避免公网暴露。先核对实际管理地址和端口的连通与回程，再" + login + "，做一次只读查询。维护结束后收回临时权限。"
 		if sameManagementTarget(tools.question, lastReply, tools.message) && remoteMaintenance.MatchString(tools.message) &&
 			!strings.Contains(strings.ToLower(inputs), "ukey") && !accessAcceptance.MatchString(tools.message) {
 			local := "内网终端请先验证原管理入口的登录和只读查询，再明确反代需要解决的问题。"
@@ -381,7 +388,9 @@ func (tools *turnTools) accessDirection(selected []string, lastReply string) (co
 			}
 			return codex.AnswerItem{Kind: "guidance", Text: text + "\n\n" + local, EvidenceIDs: []string{id}}, true
 		}
-		if strings.Contains(inputs, "内网") {
+		if accessComparison(inputs) {
+			text += "\n\n内网访问另一台管理台，先验证原入口。若需国密通道，可在限定来源的前提下评估反代。"
+		} else if strings.Contains(inputs, "内网") {
 			text += "\n\n内网访问先核对原地址的连通性、允许来源和认证要求，再判断是否需要反代。"
 		}
 		ids := []string{id}
@@ -389,7 +398,7 @@ func (tools *turnTools) accessDirection(selected []string, lastReply string) (co
 			if accessComparison(inputs) {
 				for _, ref := range ranked {
 					if ref != id && (selected == nil || slices.Contains(selected, ref)) && certificateProxyBoundary(tools.evidence[ref].item.Excerpt) {
-						text += "若对端要求浏览器在 TLS 握手时提交客户端证书，不能假定 HTTPS 反代会保留原握手，需用原 UKey 实测登录。"
+						text += "若对端要求浏览器在 TLS 握手时提交客户端证书，不能假定 HTTPS 反代会保留原握手，需按对端原认证方式实测登录。"
 						ids = append(ids, ref)
 						break
 					}

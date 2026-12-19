@@ -371,7 +371,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		}
 	}
 	start := time.Now()
-	res, failure := tools.repairPublished(ctx, p, req, item.EvidenceIDs)
+	res, failure := tools.repairPublished(ctx, p, req, tools.withPairedListener(item.EvidenceIDs))
 	if failure != "" {
 		if failure != "skipped" {
 			tools.activity("guidance", "repair_failed")
@@ -448,6 +448,7 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	p.Manual = nil
 	labels := make([]string, 0, maxRepairPassages)
 	byLabel := make(map[string]string, maxRepairPassages)
+	var listenerLabel string
 	seen := make(map[string]bool, maxRepairPassages)
 	for _, id := range ids {
 		if seen[id] {
@@ -460,6 +461,9 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 		label := "ev_" + strconv.Itoa(len(labels)+1)
 		labels = append(labels, label)
 		byLabel[label] = id
+		if id == tools.listenerPair[1] {
+			listenerLabel = label
+		}
 		c := tools.evidence[id]
 		// Match the MCP excerpt without replacing the retained link marker.
 		passage := c.item.Excerpt
@@ -473,7 +477,13 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 		if port := tools.recoveryPort(tools.evidence[ids[0]]); port != "" {
 			for _, label := range labels {
 				if hasPortRow(tools.evidence[byLabel[label]].item, port) {
-					p.RepairHint += "按 " + label + " 中的端口 " + port + " 表行说明作用和所属组件，与命令的版本分界分别引用。另有管理页面入口依据时区分两者。只读核对实际监听，不能凭文档认定现场已开放。"
+					p.RepairHint += "按 " + label + " 中的端口 " + port + " 表行说明作用和所属组件，与命令的版本分界分别引用。"
+					if listenerLabel != "" && byLabel[label] == tools.listenerPair[0] {
+						p.RepairHint += "另列 " + listenerLabel + " 中的管理 Web/API HTTPS 入口，分别写明两个端口的号码与用途并各引其原文。"
+					} else {
+						p.RepairHint += "另有管理页面入口依据时区分两者。"
+					}
+					p.RepairHint += "只读核对实际监听，不能凭文档认定现场已开放。"
 					break
 				}
 			}

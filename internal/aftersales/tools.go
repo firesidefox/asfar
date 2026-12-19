@@ -49,6 +49,7 @@ type turnTools struct {
 	evidenceRefs   map[string]string
 	accessSteps    [2]string         // route and verification from a single scoped chapter
 	accessText     map[string]string // opened management passages by scoped retrieval ID
+	listenerPair   [2]string         // scoped handles for the matched local and adjacent HTTPS rows
 	manualRefs     map[string]manualSection
 	sources        map[string]sourceEvidence
 	sourceCalls    int
@@ -277,6 +278,14 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		}
 		if listener != nil {
 			tools.retainOriginal(q, listener)
+			// Keep the exact pair that survived search compaction. Another
+			// excerpt of this table must not expand the repair selection.
+			for _, row := range result.Evidence {
+				if row.DocumentID == listener.DocumentID && row.MatchStart+1 == listener.MatchStart && row.ApplicableTo == listener.ApplicableTo {
+					tools.listenerPair = [2]string{row.ID, listener.ID}
+					break
+				}
+			}
 		}
 		var direction *retrieval.Evidence
 		switch len(steps) {
