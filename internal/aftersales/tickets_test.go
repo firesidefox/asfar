@@ -255,14 +255,17 @@ func TestTicketSearchFiltersWholeHistoryBeforePagination(t *testing.T) {
  VALUES (?,1,'dingtalk','channel',?,?,?,'dingtalk:bot',1,?,1,?,'question','sent',?,?,?)`, id, room, "msg-"+id, ms, state, seq, ms, ticket, seal(input)).Error)
 	}
 	insert("old", "old", "state-a", "room-a", 1, first, map[string]any{"sender_name": "张三", "group_name": "实施群", "text": "NSAG 登录失败"})
-	insert("follow", "old", "state-a", "room-a", 2, first+1000, map[string]any{"text": "补充现场版本", "related_messages": []map[string]any{{"source_message_id": "quote", "sender_name": "研发", "text": "研判结果唯一标记", "created_ms": first + 2000}}})
+	insert("follow", "old", "state-a", "room-a", 2, first+1000, map[string]any{"text": "补充现场版本", "sender_departments": []string{"实施部"}, "related_messages": []map[string]any{{"source_message_id": "quote", "sender_name": "研发", "text": "研判结果唯一标记", "created_ms": first + 2000}}})
 	require.NoError(t, db.Exec(`INSERT INTO support_delivery_tasks(id,turn_id,kind,target,status,attempt_no) VALUES ('event','follow','escalation','nsag','sent',1)`).Error)
 	reply, err := utils.EncryptAESGCMAlways("TLS Handshake 检查结果", p.c.Key)
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(`INSERT INTO support_delivery_attempts(task_id,attempt_no,decision_revision,status,started_ms,archive_reply_cipher) VALUES ('event',1,1,'sent',1,?)`, reply).Error)
 	for i := 1; i <= 22; i++ {
 		id := fmt.Sprintf("new-%02d", i)
-		input := map[string]any{"sender_name": "李四", "group_name": "其他群", "text": "其他问题", "product_ids": []string{"aisg"}}
+		input := map[string]any{"sender_name": "李四", "sender_departments": []string{"交付部"}, "group_name": "其他群", "text": "其他问题", "product_ids": []string{"aisg"}}
+		if i == 2 {
+			input["sender_departments"] = []string{"交付部", "研发部"}
+		}
 		if i == 1 || i == 3 {
 			delete(input, "product_ids")
 		}
@@ -283,18 +286,36 @@ func TestTicketSearchFiltersWholeHistoryBeforePagination(t *testing.T) {
 	firstPage := query("")
 	require.EqualValues(t, 23, firstPage["total"])
 	require.Len(t, firstPage["items"], 20)
+	options := firstPage["options"].(map[string]any)
+	require.Len(t, options["departments"], 3)
+	for _, raw := range options["senders"].([]any) {
+		sender := raw.(map[string]any)
+		if sender["id"] == "alice" {
+			require.Equal(t, []any{"实施部"}, sender["departments"])
+		} else {
+			require.ElementsMatch(t, []any{"交付部", "研发部"}, sender["departments"])
+		}
+	}
 	for _, row := range firstPage["items"].([]any) {
 		require.NotEqual(t, "old", row.(map[string]any)["id"])
 	}
-	criteria := []string{"&q=补充现场版本", "&q=tls+研判结果唯一标记", "&q=登录失败", "&user_id=alice&chat_id=room-a&product_id=nsag&start_date=2026-12-17&end_date=2026-12-17&transfer_status=sent&resolution_status=open&q=TLS", "&start_date=2026-12-17&end_date=2026-12-17"}
+	criteria := []string{"&q=补充现场版本", "&q=tls+研判结果唯一标记", "&q=登录失败", "&user_id=alice&department=实施部&chat_id=room-a&product_id=nsag&start_date=2026-12-17&end_date=2026-12-17&transfer_status=sent&resolution_status=open&q=TLS", "&start_date=2026-12-17&end_date=2026-12-17", "&department=实施部", "&department=实施部&user_id=alice"}
 	for _, criteria := range criteria {
 		result := query(criteria)
 		require.EqualValues(t, 1, result["total"], criteria)
 		row := result["items"].([]any)[0].(map[string]any)
 		require.Equal(t, "old", row["id"])
+		require.Equal(t, []any{"实施部"}, row["sender_departments"])
 		require.Contains(t, row["product_ids"], "nsag")
 		require.Len(t, result["options"].(map[string]any)["senders"], 2)
 	}
+	require.EqualValues(t, 0, query("&department=实施部&user_id=bob")["total"])
+	secondPage := query("&department=交付部&user_id=bob&page=2")
+	require.EqualValues(t, 22, secondPage["total"])
+	require.Len(t, secondPage["items"], 2)
+	secondary := query("&department=研发部&user_id=bob")
+	require.EqualValues(t, 1, secondary["total"])
+	require.Equal(t, "new-02", secondary["items"].([]any)[0].(map[string]any)["id"])
 	matched := query("&q=tls+研判结果唯一标记")["items"].([]any)[0].(map[string]any)
 	require.EqualValues(t, 2, matched["search_hit_count"])
 	hits := matched["search_hits"].([]any)

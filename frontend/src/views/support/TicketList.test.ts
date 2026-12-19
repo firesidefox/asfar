@@ -36,7 +36,11 @@ test('ticket selection ignores a stale detail response and resolves the selected
 })
 
 test('filter changes reset pagination, preserve the applied query and persist conversation mode', async t => {
-  const options = { senders: [{ id: 'person', name: '张三' }], groups: [{ id: 'room', name: '售后群' }], products: [{ id: 'nsag', name: 'NSAG' }] }
+  const options = {
+    senders: [{ id: 'person', name: '张三', departments: ['实施部'] }, { id: 'other', name: '李四', departments: ['研发部'] }],
+    departments: [{ id: '实施部', name: '实施部' }, { id: '研发部', name: '研发部' }],
+    groups: [{ id: 'room', name: '售后群' }], products: [{ id: 'nsag', name: 'NSAG' }],
+  }
   const list = t.mock.fn(async (_channel: string, _page: number, _filters: TicketFilters) => ({ items: [ticket('match')], total: 30, page_size: 20, options }))
   const values = new Map<string,string>()
   const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key,value) }, removeItem: (key: string) => { values.delete(key) } }
@@ -46,15 +50,21 @@ test('filter changes reset pagination, preserve the applied query and persist co
   }, { roster })
   await flush()
   assert.equal(vm.senderOptions[0].label, '张三')
+  assert.deepEqual(Array.from(vm.departmentOptions.map((item: {value: string}) => item.value)), ['实施部', '研发部'])
   vm.draft.q = ' TLS 正文 '
   await vm.applyFilters()
   assert.equal(list.mock.calls.at(-1)?.arguments[2].q, 'TLS 正文')
   await vm.setFilter('user_id','person')
+  await vm.setFilter('department','实施部')
+  assert.deepEqual(Array.from(vm.senderOptions.map((item: {value: string}) => item.value)), ['person'])
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].user_id, 'person')
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].department, '实施部')
   await vm.setFilter('product_id','nsag')
   await vm.setDates(['2026-12-17','2026-12-18'])
   await vm.load(2)
   assert.equal(list.mock.calls.at(-1)?.arguments[1], 2)
   assert.equal(list.mock.calls.at(-1)?.arguments[2].user_id, 'person')
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].department, '实施部')
   assert.equal(list.mock.calls.at(-1)?.arguments[2].product_id, 'nsag')
   assert.equal(list.mock.calls.at(-1)?.arguments[2].end_date, '2026-12-18')
   await vm.setFilter('resolution_status','open')
@@ -64,6 +74,8 @@ test('filter changes reset pagination, preserve the applied query and persist co
   assert.equal(vm.hasFilters, false)
   assert.equal(list.mock.calls.at(-1)?.arguments[1], 1)
   assert.equal(list.mock.calls.at(-1)?.arguments[2].q, '')
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].department, '')
+  assert.equal(vm.senderOptions.length, 2)
   assert.equal(vm.conversationMode, 'split')
   vm.setConversationMode('left')
   assert.equal(vm.conversationMode, 'left')

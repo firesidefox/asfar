@@ -198,11 +198,12 @@ export interface TicketDetail extends SupportTicket {
   transfers: TicketTransfer[]
 }
 
-export interface TicketOption { id: string; name: string }
-export interface TicketOptions { senders: TicketOption[]; groups: TicketOption[]; products: TicketOption[] }
+export interface TicketOption { id: string; name: string; departments?: string[] }
+export interface TicketOptions { senders: TicketOption[]; departments: TicketOption[]; groups: TicketOption[]; products: TicketOption[] }
 export interface TicketFilters {
   q?: string
   user_id?: string
+  department?: string
   chat_id?: string
   product_id?: string
   start_date?: string

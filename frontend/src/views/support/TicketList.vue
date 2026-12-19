@@ -33,8 +33,11 @@
   <div class="ticket-filters">
     <span class="filter-heading"><t-icon name="filter" size="16px" />{{ labels.filter }}</span>
     <div class="filter-fields">
+      <div class="filter-field department-filter"><span>{{ labels.department }}</span>
+        <t-select :value="draft.department" :options="departmentOptions" filterable clearable borderless size="small" :placeholder="labels.all" :aria-label="labels.department" @change="setFilter('department', $event)" />
+      </div>
       <div class="filter-field"><span>{{ labels.sender }}</span>
-        <t-select :value="draft.user_id" :options="senderOptions" filterable clearable borderless size="small" :placeholder="labels.all" @change="setFilter('user_id', $event)" />
+        <t-select :value="draft.user_id" :options="senderOptions" filterable clearable borderless size="small" :placeholder="labels.all" :aria-label="labels.sender" @change="setFilter('user_id', $event)" />
       </div>
       <div class="filter-field"><span>{{ labels.group }}</span>
         <t-select :value="draft.chat_id" :options="groupOptions" filterable clearable borderless size="small" :placeholder="labels.all" @change="setFilter('chat_id', $event)" />
@@ -233,12 +236,15 @@ const labels = computed(() => locale.value.startsWith('zh') ? {
   displaySettings: 'Display settings', hitNavigation: 'Search match navigation', hitPosition: (current: number, total: number) => `Match ${current} / ${total}`,
   previousHit: 'Previous matching message', nextHit: 'Next matching message',
 })
-const draft = reactive<TicketFilters>({ q: '', user_id: '', chat_id: '', product_id: '', transfer_status: '', resolution_status: '' })
+const draft = reactive<TicketFilters>({ q: '', user_id: '', department: '', chat_id: '', product_id: '', transfer_status: '', resolution_status: '' })
 const dateRange = ref<string[]>([])
 const applied = ref<TicketFilters>({})
-const options = ref<TicketOptions>({ senders: [], groups: [], products: [] })
+const options = ref<TicketOptions>({ senders: [], departments: [], groups: [], products: [] })
 const hasFilters = computed(() => Object.values(applied.value).some(Boolean))
-const senderOptions = computed(() => options.value.senders.map(item => ({ value: item.id, label: item.name || `${labels.value.unknownSender} · ${item.id.slice(0, 8)}` })))
+const departmentOptions = computed(() => (options.value.departments ?? []).map(item => ({ value: item.id, label: item.name })))
+const senderOptions = computed(() => options.value.senders
+  .filter(item => !draft.department || item.departments?.includes(draft.department) || item.id === draft.user_id)
+  .map(item => ({ value: item.id, label: item.name || `${labels.value.unknownSender} · ${item.id.slice(0, 8)}` })))
 const groupOptions = computed(() => options.value.groups.map(item => ({ value: item.id, label: item.name || props.roster.groups.find(group => group.chat_id === item.id)?.name || item.id })))
 const productOptions = computed(() => [...options.value.products.map(item => ({ value: item.id, label: item.name || item.id.toUpperCase() })), { value: '__unknown__', label: labels.value.unknownProduct }])
 const transferOptions = computed(() => (['none', 'pending', 'sent', 'attention', 'resolved'] as const).map(value => ({ value, label: transferLabel(value) })))
@@ -336,7 +342,7 @@ function setDates(value: unknown) {
 }
 function clearSearch() { draft.q = ''; return applyFilters() }
 function resetFilters() {
-  Object.assign(draft, { q: '', user_id: '', chat_id: '', product_id: '', transfer_status: '', resolution_status: '' })
+  Object.assign(draft, { q: '', user_id: '', department: '', chat_id: '', product_id: '', transfer_status: '', resolution_status: '' })
   dateRange.value = []
   return applyFilters()
 }
@@ -352,7 +358,7 @@ async function load(next: number) {
     if (next > last) return await load(last)
     rows.value = data.items ?? []
     resultQuery.value = filters.q ?? ''
-    options.value = data.options ?? { senders: [], groups: [], products: [] }
+    options.value = data.options ?? { senders: [], departments: [], groups: [], products: [] }
     page.value = next
     pageSize.value = data.page_size
     total.value = data.total
@@ -458,12 +464,11 @@ load(1)
 .ticket-search :deep(.t-input__wrap) { flex: 1; min-width: 180px; }
 .ticket-filters { display: flex; align-items: flex-start; gap: 10px; padding: 10px; margin-bottom: 14px; background: color-mix(in srgb, var(--td-bg-color-secondarycontainer) 50%, var(--td-bg-color-container)); border: 1px solid var(--td-component-stroke); border-radius: var(--app-radius-md); container-type: inline-size; container-name: ticket-filters; }
 .filter-heading { display: inline-flex; align-items: center; gap: 5px; height: 32px; font-size: 12px; font-weight: 500; color: var(--td-text-color-secondary); white-space: nowrap; }
-.filter-fields { display: flex; flex: 1; flex-wrap: wrap; gap: 8px; min-width: 0; }
-.filter-field { display: flex; flex: 1 1 142px; align-items: center; gap: 5px; min-width: 130px; padding: 0 7px; height: 32px; box-sizing: border-box; border: 1px solid var(--td-component-stroke); border-radius: 5px; background: var(--td-bg-color-container); transition: border-color 150ms; }
+.filter-fields { display: grid; flex: 1; grid-template-columns: minmax(148px, 1.35fr) repeat(3, minmax(105px, 1fr)) minmax(240px, 1.8fr) repeat(2, minmax(112px, 1fr)); gap: 8px; min-width: 0; }
+.filter-field { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 0 7px; height: 32px; box-sizing: border-box; border: 1px solid var(--td-component-stroke); border-radius: 5px; background: var(--td-bg-color-container); transition: border-color 150ms; }
 .filter-field:focus-within { border-color: var(--td-brand-color); }
 .filter-field > span { font-size: 12px; color: var(--td-text-color-secondary); white-space: nowrap; flex-shrink: 0; }
 .filter-field :deep(.t-select), .filter-field :deep(.t-select__wrap), .filter-field :deep(.t-date-range-picker) { flex: 1; min-width: 0; }
-.date-filter { flex: 1.8 1 260px; min-width: 260px; }
 .filter-field :deep(.t-date-range-picker) { width: 100%; }
 .ticket-scroll { overflow: auto; border: 1px solid var(--td-component-stroke); border-radius: var(--app-radius-md); background: var(--td-bg-color-container); container-type: inline-size; container-name: ticket-table; }
 .ticket-table { width: 100%; min-width: 1080px; table-layout: fixed; border-collapse: separate; border-spacing: 0; text-align: left; font-size: var(--app-text-base); }
@@ -537,9 +542,9 @@ load(1)
 .screenshot-button { border: 1px solid var(--td-component-stroke); border-radius: 4px; padding: 7px 10px; }
 .transfer-row { padding: 12px 0; border-bottom: 1px solid var(--td-component-stroke); }
 .preview-image { display: block; max-width: 100%; max-height: 72vh; object-fit: contain; margin: auto; }
-@container ticket-filters (max-width: 1010px) {
-  .filter-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .filter-field { min-width: 0; }
+@container ticket-filters (max-width: 1100px) {
+  .filter-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .date-filter { grid-column: span 2; }
 }
 @container ticket-filters (max-width: 780px) {
   .filter-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }

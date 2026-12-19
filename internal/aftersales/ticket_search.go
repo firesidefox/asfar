@@ -21,6 +21,7 @@ const ticketPageSize = 20
 type ticketFilter struct {
 	terms                     []string
 	userID, chatID, productID string
+	department                string
 	transfer, resolution      string
 	startMS, endMS            int64
 }
@@ -28,10 +29,11 @@ type ticketFilter struct {
 func ticketFilterFromQuery(c *gin.Context) (ticketFilter, error) {
 	f := ticketFilter{
 		userID: c.Query("user_id"), chatID: c.Query("chat_id"), productID: c.Query("product_id"),
-		transfer: c.Query("transfer_status"), resolution: c.Query("resolution_status"),
+		department: strings.TrimSpace(c.Query("department")),
+		transfer:   c.Query("transfer_status"), resolution: c.Query("resolution_status"),
 	}
 	query := strings.TrimSpace(c.Query("q"))
-	if utf8.RuneCountInString(query) > 256 || len(f.userID) > 128 || len(f.chatID) > 128 || len(f.productID) > 128 {
+	if utf8.RuneCountInString(query) > 256 || len(f.userID) > 128 || len(f.chatID) > 128 || len(f.productID) > 128 || utf8.RuneCountInString(f.department) > 200 {
 		return f, ErrInput
 	}
 	f.terms = strings.Fields(strings.ToLower(query))
@@ -67,14 +69,16 @@ func ticketFilterFromQuery(c *gin.Context) (ticketFilter, error) {
 }
 
 type ticketOption struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Departments []string `json:"departments,omitempty"`
 }
 
 type ticketOptions struct {
-	Senders  []ticketOption `json:"senders"`
-	Groups   []ticketOption `json:"groups"`
-	Products []ticketOption `json:"products"`
+	Senders     []ticketOption `json:"senders"`
+	Departments []ticketOption `json:"departments"`
+	Groups      []ticketOption `json:"groups"`
+	Products    []ticketOption `json:"products"`
 }
 
 type ticketPage struct {
@@ -221,6 +225,7 @@ func (m *ticketMatch) search(terms []string, text string, hit *ticketHit) {
 func (m *ticketMatch) matches(f ticketFilter) bool {
 	h := m.head
 	if f.userID != "" && f.userID != h.UserID || f.chatID != "" && f.chatID != h.ChatID ||
+		f.department != "" && !slices.Contains(h.SenderDepartments, f.department) ||
 		f.transfer != "" && f.transfer != h.TransferStatus || f.resolution == "resolved" && h.ResolvedMS == 0 ||
 		f.resolution == "open" && h.ResolvedMS != 0 || f.startMS != 0 && h.CreatedMS < f.startMS ||
 		f.endMS != 0 && h.CreatedMS >= f.endMS {
@@ -269,7 +274,7 @@ func listTicketHistory(db *gorm.DB, tenant uint64, channel string, page int, fil
 			match.search(filter.terms, head.ID, nil)
 			matches[head.ID] = match
 		}
-		inputs, err := ticketScope(tx, tenant, channel).Select("t.ticket_id,t.id,t.seq,t.archive_input_cipher").Rows()
+		inputs, err := ticketScope(tx, tenant, channel).Select("t.ticket_id,t.id,t.seq,t.archive_input_cipher").Order("t.seq").Rows()
 		if err != nil {
 			return err
 		}
@@ -292,6 +297,9 @@ func listTicketHistory(db *gorm.DB, tenant uint64, channel string, page int, fil
 			match.head.ProductIDs = inputProducts(match.head.ProductIDs, value, products)
 			if match.head.SenderName == "" && value.SenderName != "" {
 				match.head.SenderName = value.SenderName
+			}
+			if len(match.head.SenderDepartments) == 0 && len(value.SenderDepartments) > 0 {
+				match.head.SenderDepartments = value.SenderDepartments
 			}
 			if match.head.GroupName == "" && value.GroupName != "" {
 				match.head.GroupName = value.GroupName
@@ -343,6 +351,8 @@ func listTicketHistory(db *gorm.DB, tenant uint64, channel string, page int, fil
 
 func finishTicketList(result *ticketPage, heads []ticketHead, matches map[string]*ticketMatch, products []catalog.Product, page int, filter ticketFilter) {
 	senders, groups, productNames := map[string]string{}, map[string]string{}, map[string]string{}
+	departments := map[string]string{}
+	senderDepartments := map[string][]string{}
 	for _, p := range products {
 		productNames[p.ID] = p.Name
 		if productNames[p.ID] == "" {
@@ -362,6 +372,15 @@ func finishTicketList(result *ticketPage, heads []ticketHead, matches map[string
 		if senders[h.UserID] == "" {
 			senders[h.UserID] = h.SenderName
 		}
+		for _, department := range h.SenderDepartments {
+			if department == "" {
+				continue
+			}
+			departments[department] = department
+			if !slices.Contains(senderDepartments[h.UserID], department) {
+				senderDepartments[h.UserID] = append(senderDepartments[h.UserID], department)
+			}
+		}
 		if groups[h.ChatID] == "" {
 			groups[h.ChatID] = h.GroupName
 		}
@@ -378,7 +397,12 @@ func finishTicketList(result *ticketPage, heads []ticketHead, matches map[string
 		}
 		result.Total++
 	}
-	result.Options = ticketOptions{Senders: sortedTicketOptions(senders), Groups: sortedTicketOptions(groups), Products: sortedTicketOptions(productNames)}
+	senderOptions := sortedTicketOptions(senders)
+	for i := range senderOptions {
+		senderOptions[i].Departments = senderDepartments[senderOptions[i].ID]
+		slices.Sort(senderOptions[i].Departments)
+	}
+	result.Options = ticketOptions{Senders: senderOptions, Departments: sortedTicketOptions(departments), Groups: sortedTicketOptions(groups), Products: sortedTicketOptions(productNames)}
 }
 
 func detailTicketProducts(db *gorm.DB, tenant uint64, detail *ticketDetail) error {
@@ -391,6 +415,9 @@ func detailTicketProducts(db *gorm.DB, tenant uint64, detail *ticketDetail) erro
 		detail.ProductIDs = inputProducts(detail.ProductIDs, turn.archivedInput, products)
 		if detail.SenderName == "" {
 			detail.SenderName = turn.SenderName
+		}
+		if len(detail.SenderDepartments) == 0 && len(turn.SenderDepartments) > 0 {
+			detail.SenderDepartments = turn.SenderDepartments
 		}
 		if detail.GroupName == "" {
 			detail.GroupName = turn.GroupName
