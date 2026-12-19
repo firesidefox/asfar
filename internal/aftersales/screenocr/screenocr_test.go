@@ -20,17 +20,23 @@ import (
 	"golang.org/x/image/math/fixed"
 )
 
-func screenshot(t *testing.T) []byte {
+func screenshot(t *testing.T, lines ...string) []byte {
 	t.Helper()
+	if len(lines) == 0 {
+		lines = []string{"NSAG 7.0.29.2"}
+	}
 	f, err := opentype.Parse(goregular.TTF)
 	require.NoError(t, err)
 	face, err := opentype.NewFace(f, &opentype.FaceOptions{Size: 48, DPI: 72})
 	require.NoError(t, err)
 	defer face.Close()
-	img := image.NewRGBA(image.Rect(0, 0, 620, 118))
+	img := image.NewRGBA(image.Rect(0, 0, 780, 118*len(lines)))
 	draw.Draw(img, img.Bounds(), image.White, image.Point{}, draw.Src)
-	d := font.Drawer{Dst: img, Src: image.NewUniform(color.Black), Face: face, Dot: fixed.P(32, 76)}
-	d.DrawString("NSAG 7.0.29.2")
+	d := font.Drawer{Dst: img, Src: image.NewUniform(color.Black), Face: face}
+	for i, line := range lines {
+		d.Dot = fixed.P(32, 76+118*i)
+		d.DrawString(line)
+	}
 	var data bytes.Buffer
 	require.NoError(t, png.Encode(&data, img))
 	return data.Bytes()
@@ -142,4 +148,7 @@ func TestLocalVision(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, text, "NSAG")
 	require.Contains(t, text, "7.0.29.2")
+	text, err = read(t.Context(), screenshot(t, "Product: NSAG", "Installed Version: 7.0.29.2"))
+	require.NoError(t, err)
+	require.Equal(t, "Product: NSAG\nInstalled Version: 7.0.29.2", text)
 }

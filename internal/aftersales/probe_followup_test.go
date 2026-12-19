@@ -226,6 +226,7 @@ func checkProbeObservations(t *testing.T, rejected bool) {
 	const replied = "后端确认已发出响应，主机没有收到回包。"
 	const corrected = "之前看到的响应是备机的。"
 	const compared = "我在后端看了两台的 ping 请求，主机和备机的 ICMP 标识和序号都不同。怎么确认后端有没有回主机？"
+	const across = "我想对照后端出口和主机入口的同一条回包，如果中间有地址转换，两边的源地址和目的地址该怎么比？"
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		require.Empty(t, in.ThreadID)
 		var p struct {
@@ -266,6 +267,10 @@ func checkProbeObservations(t *testing.T, rejected bool) {
 				require.Equal(t, []string{received, replied, corrected}, p.Previous.Answers)
 				require.Contains(t, p.Target, "不能只凭")
 				require.Contains(t, p.Target, "是否发出响应")
+			case across:
+				require.Equal(t, []string{received, replied, corrected, compared}, p.Previous.Answers)
+				require.Contains(t, p.Target, "同一条回包")
+				require.Contains(t, p.Target, "地址转换")
 			}
 		}
 		answer := guide(lookup(t, in).ID)
@@ -273,7 +278,7 @@ func checkProbeObservations(t *testing.T, rejected bool) {
 		return answer, nil
 	})
 	s := open(t, c)
-	for _, text := range []string{original, received, replied, corrected, compared} {
+	for _, text := range []string{original, received, replied, corrected, compared, across} {
 		now += 1000
 		receive(t, s, message(strconv.FormatInt(now, 10), "one", text, now-10))
 		process(t, s)
@@ -287,6 +292,11 @@ func checkProbeObservations(t *testing.T, rejected bool) {
 			continue
 		}
 		require.True(t, d.Composed)
+		if text == across {
+			require.Contains(t, d.Text, "源对源")
+			require.Contains(t, d.Text, "目的对目的")
+			require.Contains(t, d.Text, "转换前后")
+		}
 		if text == corrected || text == compared {
 			require.Contains(t, d.Text, "之前的回包属于备机")
 			require.Contains(t, d.Text, "收到主机的请求")

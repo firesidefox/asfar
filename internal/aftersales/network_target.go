@@ -137,6 +137,56 @@ func echoOnly(question string) bool {
 	return echoProbe.MatchString(question) && !connectionProbe.MatchString(linkPort.ReplaceAllString(question, ""))
 }
 
+const echoPairing = "在后端同一采集点，请求与回包方向相反。请把请求源地址与回包目的地址、请求目的地址与回包源地址配对。"
+const echoTracking = "两处对照同一条回包时方向不变，源对源、目的对目的。如果有地址转换，按本次回程转换前后的映射核对实际地址和可能改写的标识符。"
+
+var (
+	echoAddress       = regexp.MustCompile(`(?i)(?:源|目的|目标)(?:地址|\s*IP)`)
+	echoReply         = regexp.MustCompile(`回包|应答|响应`)
+	echoComparison    = regexp.MustCompile(`比|对照|对应|配对|匹配|核对|对齐|一致|相同`)
+	echoQuestion      = regexp.MustCompile(`[？?哪]|怎么|如何|应该|是否`)
+	echoTranslation   = regexp.MustCompile(`(?i)转换|映射|NAT`)
+	echoSameField     = regexp.MustCompile(`(请求|回包|应答|响应)包?的?(源|目的|目标)地址(?:和|与|跟)(请求|回包|应答|响应)包?的?(源|目的|目标)地址(?:应当?|必须|要|需)?(?:相同|一致|一样|对应|匹配|对照|比对|比较)`)
+	echoSameAddresses = regexp.MustCompile(`源(?:地址)?[、和与及](?:目标|目的)地址.{0,40}(?:与|跟|和).{0,10}(?:请求|探测|回包|响应|应答)(?:完全|保持)?(?:一致|相同|一样)`)
+)
+
+// Only the latest turn can ask for a field comparison. A question about
+// addresses is not itself a new observation of a packet.
+func echoAddressAdvice(text string) string {
+	text = strings.TrimSpace(text)
+	text = text[strings.LastIndexByte(text, '\n')+1:]
+	if differentProbe.MatchString(text) || connectionProbe.MatchString(text) || otherTest.MatchString(text) ||
+		!echoReply.MatchString(text) || !echoAddress.MatchString(text) || !echoComparison.MatchString(text) || !echoQuestion.MatchString(text) {
+		return ""
+	}
+	if strings.Contains(text, "请求") {
+		return echoPairing
+	}
+	if strings.Contains(text, "同一") {
+		return echoTracking
+	}
+	return ""
+}
+
+// Only compare the directions of a request and reply. Two observations of
+// the same reply can legitimately have the same source and destination.
+func wrongEchoDirection(text string) bool {
+	for _, part := range probeClause.FindAllString(text, -1) {
+		if !echoReply.MatchString(part) || uncertainFields.MatchString(part) || captureCaution.MatchString(part) {
+			continue
+		}
+		if (strings.Contains(part, "请求") || strings.Contains(part, "探测")) && echoSameAddresses.MatchString(part) {
+			return true
+		}
+		for _, match := range echoSameField.FindAllStringSubmatch(part, -1) {
+			if (match[1] == "请求") != (match[3] == "请求") && (match[2] == "源") == (match[4] == "源") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // The owner of a reply and the fields observed in two requests are
 // independent facts. A proposed comparison is not a measurement.
 const echoID = `(?:标识符?|\bidentifier|\bid)`
@@ -395,7 +445,7 @@ func (target probeTarget) rejection(text, question string) string {
 			if echoOnly(question) {
 				same, different := echoComparisons(text)
 				knownSame, knownDifferent := reportedEchoFields(question)
-				if same&^knownSame != 0 || different&^knownDifferent != 0 {
+				if same&^knownSame != 0 || different&^knownDifferent != 0 || wrongEchoDirection(text) {
 					return "probe_capture"
 				}
 			}
@@ -492,15 +542,26 @@ func nextPacketCheck(question string) (check string, replied bool) {
 			reassigned, replied = correction, false
 		}
 	}
+	echo := echoOnly(question)
+	if direction := echoAddressAdvice(question); echo && direction != "" {
+		check = direction + "请结合" + node + "这次探测的实际地址、时间、ICMP 标识和序号核实归属。"
+		if reassigned != "" && !replied {
+			check += "之前的回包属于" + reassigned + "，还不能确认后端已回复" + node + "。"
+		}
+		return check, replied
+	}
 	if !received && !replied {
 		return "", false
 	}
 	key := "时间、实际源和目标地址、报文标识"
-	if echoOnly(question) {
+	if echo {
 		key = "时间、实际源和目标地址、ICMP 标识和序号"
 	}
 	if replied {
-		return "请按" + key + "对齐同一次响应，从后端出口沿途核对到" + node + "入口。入口没看到时先核对采集接口、时段和过滤条件，再对照相邻观测点。入口已看到时再查本机接收和处理，暂不能确定具体丢包点。", true
+		if echo {
+			check = echoTracking
+		}
+		return check + "请按" + key + "对齐同一次响应，从后端出口沿途核对到" + node + "入口。入口没看到时先核对采集接口、时段和过滤条件，再对照相邻观测点。入口已看到时再查本机接收和处理，暂不能确定具体丢包点。", true
 	}
 	check = "后端已收到" + node + "的请求。"
 	if reassigned != "" {
@@ -508,8 +569,11 @@ func nextPacketCheck(question string) (check string, replied bool) {
 	} else {
 		check += "请说明在哪一端没看到响应。"
 	}
-	if same, different := reportedEchoFields(question); echoOnly(question) && (same != 0 || different != 0) {
-		check += "不能只凭标识和序号判断归属。请在同一采集点核对请求源地址与响应目标地址是否对应，并对照方向和时间。"
+	if echo {
+		if same, different := reportedEchoFields(question); same != 0 || different != 0 {
+			check += "不能只凭标识和序号判断归属。"
+		}
+		check += echoPairing
 	}
 	return check + "\n\n请按" + key + "核实后端出口是否发出响应，确认发出后再对照" + node + "入口。" +
 		"如需复测，请两端先开始采集，再由" + node + "单独向同一目标发起一次探测。未见匹配响应时先核对接口、时段和过滤条件，不能据此判定后端未发包。", false
@@ -625,6 +689,13 @@ func (target probeTarget) afterChange(question, body string) string {
 	paired := target == applicationEndpoint && pairedProbe.MatchString(question)
 	if paired {
 		if check, replied := nextPacketCheck(question); check != "" {
+			if direction := echoAddressAdvice(question); direction != "" && echoOnly(question) {
+				if !strings.Contains(body, "源") || !strings.Contains(body, "目的") && !strings.Contains(body, "目标") ||
+					direction == echoTracking && !echoTranslation.MatchString(body) {
+					return body + "\n\n" + check
+				}
+				return body
+			}
 			if !replied && !checkReply.MatchString(body) && !coversEchoReply(question, body) {
 				return body + "\n\n" + check
 			}

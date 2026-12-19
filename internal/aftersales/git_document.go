@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -30,6 +31,58 @@ func (tools *turnTools) includeVersionMethod(ctx context.Context, q retrieval.Qu
 			if h.Readable && h.SourceType == "document" && h.ReviewStatus == "approved" &&
 				strings.Contains(h.Excerpt, "右上角") && strings.Contains(h.Excerpt, "升级历史") && strings.Contains(h.Excerpt, "成功记录") {
 				return h
+			}
+		}
+		return nil
+	})
+}
+
+// Pairing a gateway's own ping with its peer's is distinct from forwarding
+// client traffic. Once packets have been observed, prefer capture settings
+// over configuration tables. Neither passage establishes who sent a reply.
+func (tools *turnTools) includeProbePassage(ctx context.Context, q retrieval.Query, r *retrieval.Result) {
+	if tools.probe != applicationEndpoint || len(tools.site) != 1 || tools.service.cfg.Handbook != nil ||
+		q.ProductID != "nsag" || q.Purpose != "answer" || q.VersionRole != "current" ||
+		q.ObjectRef == "" || q.Version == "" || strings.HasSuffix(q.Version, ".x") ||
+		(r.Status != "ok" && r.Status != "empty") || r.NoEligibleSources || r.Verification != "clear" {
+		return
+	}
+	o := tools.site[0]
+	if o.ProductID != q.ProductID || catalog.Role(o.Role) != q.VersionRole || o.ObjectRef != q.ObjectRef ||
+		o.VersionStatus != "confirmed" || o.Version != q.Version {
+		return
+	}
+	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
+	if !pairedProbe.MatchString(inputs) || !echoOnly(inputs) {
+		return
+	}
+	check, _ := nextPacketCheck(inputs)
+	keywords, stage := "主备机 独立配置 网络诊断 网卡 路由", "probe_network_lookup"
+	if check != "" {
+		keywords, stage = "抓包 网络接口 抓取时间 过滤表达式 复现", "probe_capture_lookup"
+	}
+	tools.includePassage(ctx, q, r, keywords, stage, func(hits []retrieval.Evidence) *retrieval.Evidence {
+		for i := range hits {
+			h := &hits[i]
+			if !approvedNSAGDocument(q.ProductID, h) || h.ApplicableTo != q.Version {
+				continue
+			}
+			if check != "" {
+				if strings.Contains(h.Excerpt, "数据包捕获") && strings.Contains(h.Excerpt, "网络接口") &&
+					strings.Contains(h.Excerpt, "抓取时间") && strings.Contains(h.Excerpt, "过滤表达式") {
+					return h
+				}
+				continue
+			}
+			for line := range strings.SplitSeq(h.Excerpt, "\n") {
+				// Only use the verified releases on this row, excluding
+				// adjacent patch names, source tags and unreleased builds.
+				_, verified, _ := strings.Cut(line, "已核")
+				verified, _, _ = strings.Cut(verified, "/")
+				if strings.Contains(verified, "`"+q.Version+"`") && strings.Contains(line, "主备") &&
+					strings.Contains(line, "网卡") && strings.Contains(line, "路由") && strings.Contains(line, "独立配置") {
+					return h
+				}
 			}
 		}
 		return nil

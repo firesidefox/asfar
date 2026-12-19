@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -217,6 +218,107 @@ func TestOCRFailureDoesNotRenumberOrExposeScreens(t *testing.T) {
 	require.Contains(t, sent.Text, "原图 1、2")
 	require.Contains(t, sent.Text, "文字")
 	require.NotContains(t, sent.Text, "unreadable")
+}
+
+func TestScreenVersionRequiresConfirmationOfSelectedImage(t *testing.T) {
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	first, second := pngData(t, 1), pngData(t, 2)
+	c.Image = func(_ context.Context, code string) ([]byte, error) {
+		if code == "one" {
+			return first, nil
+		}
+		return second, nil
+	}
+	const label = "产品名称：NSAG\n当前安装版本：7.0.29.2"
+	screen, selected := label, ""
+	c.ImageOCR = func(_ context.Context, data []byte) (string, error) {
+		if bytes.Equal(data, first) {
+			return "产品：NSAG\nupgradeVersion: 7.0.28.1", nil
+		}
+		return screen, nil
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var p struct {
+			Message  string
+			Ref      string `json:"message_ref"`
+			Images   []codex.Option
+			Site     catalog.Observations `json:"observations"`
+			Previous json.RawMessage      `json:"previous_case"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		switch p.Message {
+		case "哪台登录失败？":
+			require.Empty(t, p.Site)
+			require.Len(t, p.Images, 2)
+			selected = p.Images[1].ObjectRef
+			return ask("affected_object", "请确认是图一还是图二？"), nil
+		case "第二张":
+			require.Len(t, p.Images, 1)
+			require.Equal(t, selected, p.Images[0].ObjectRef)
+			require.NotContains(t, in.Prompt, "7.0.28.1")
+		case "确认", "NSAG 7.0.28.1":
+			require.NotEmpty(t, p.Previous)
+			require.Len(t, p.Site, 1)
+			require.Equal(t, selected, p.Site[0].ObjectRef)
+			require.Equal(t, "nsag", p.Site[0].ProductID)
+			if p.Message == "确认" {
+				require.Equal(t, "7.0.29.2", p.Site[0].Version)
+			} else {
+				require.Equal(t, "7.0.28.1", p.Site[0].Version)
+			}
+			require.Equal(t, p.Ref, p.Site[0].Source)
+			return ask("fault_time", "请补充故障时间。"), nil
+		case "不是":
+			require.Empty(t, p.Site)
+			require.Empty(t, p.Previous)
+			return ask("product", "请提供产品。"), nil
+		}
+		if p.Message == "NSAG 7.0.21.27" {
+			require.Len(t, p.Site, 1)
+			require.Equal(t, "7.0.21.27", p.Site[0].Version)
+		} else {
+			require.Empty(t, p.Site)
+		}
+		if len(p.Images) == 1 {
+			selected = p.Images[0].ObjectRef
+		}
+		return ask("version", "请提供当前安装版本。"), nil
+	})
+	s := open(t, c)
+	send := func(who, text string, at int64, images ...ingress.Image) string {
+		m := message(who+text, who, text, at)
+		m.Images = images
+		receive(t, s, m)
+		process(t, s)
+		return deliver(t, s, "sent").Text
+	}
+	one, two := ingress.Image{Number: 1, Code: "one"}, ingress.Image{Number: 2, Code: "two"}
+	send("a", "哪台登录失败？", 900, one, two)
+	q := send("a", "第二张", 1100)
+	require.Contains(t, q, "图 2")
+	require.Contains(t, q, "NSAG 7.0.29.2")
+	s = open(t, c)
+	send("a", "确认", 1200)
+	two.Number = 1
+	require.Contains(t, send("b", "", 900, two), "NSAG 7.0.29.2")
+	send("b", "不是", 1100)
+	require.NotContains(t, send("c", "NSAG 7.0.21.27", 900, two), "7.0.29.2")
+	screen = "Product: NSAG\nInstalled Version: 7.0.29.2"
+	require.Contains(t, send("d", "", 900, two), "NSAG 7.0.29.2")
+	send("d", "NSAG 7.0.28.1", 1100)
+	for name, value := range map[string]string{
+		"display":       "产品：NSAG\n版本号：7.0",
+		"target":        "产品：NSAG\n拟升级版本：7.0.29.2",
+		"conflict":      label + "\nupgradeVersion: 7.0.28.1",
+		"comparison":    "对照设备\n" + label,
+		"wrong-product": label + "\n产品：CA",
+		"truncated":     label + "\n" + strings.Repeat(" ", 1700) + "\n当前安装版本：7.0.28.1",
+	} {
+		screen = value
+		require.NotContains(t, send(name, "", 900, two), "7.0.29.2", name)
+	}
 }
 
 func TestSelectedImageKeepsOnlyApplicableObservations(t *testing.T) {

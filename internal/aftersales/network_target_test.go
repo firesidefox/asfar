@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/stretchr/testify/require"
 )
@@ -306,6 +307,68 @@ func TestProbeReplyOwnerDoesNotEstablishEchoFields(t *testing.T) {
 			require.Empty(t, applicationEndpoint.rejection(body, history))
 		}
 		require.Empty(t, applicationEndpoint.rejection(same, "两台设备检查 TCP 连接。"))
+	}
+}
+
+func TestProbeEchoAddressComparison(t *testing.T) {
+	const q = "两台网关 ping 同一后端，备机不通，主机能通。\n后端已收到备机请求。\n之前看到的是主机响应。"
+	for _, bad := range []string{
+		"请在后端出口按同一次探测核对：源地址、目标地址、ICMP 标识符、序号和时间都与备机这次探测一致的回包。",
+		"请求源地址和回包源地址应相同。",
+		"应答的目的地址与请求的目标地址一致。",
+		"回包的源地址和目的地址必须与请求相同。",
+		"请求的源、目的地址与响应一致。",
+	} {
+		require.Equal(t, "probe_capture", applicationEndpoint.rejection(bad, q), bad)
+		require.Empty(t, applicationEndpoint.rejection(bad, "两台网关 TCP 连接后端失败。"))
+	}
+	for _, ok := range []string{
+		"请求源地址和回包目的地址应相同，请求目标地址与应答源地址对应。",
+		"不能要求回包的源地址和目的地址与请求相同。",
+		"请求源地址和回包源地址不一致。",
+		"在后端出口和备机入口核对同一条回包的源地址和目的地址是否一致。",
+		"先核对与请求一致的标识符和序号，再看响应地址。",
+	} {
+		require.Empty(t, applicationEndpoint.rejection(ok, q), ok)
+	}
+	const ask = "你说地址一致，我应该拿备机请求的源地址和回包的源地址比，还是和回包的目的地址比？"
+	for _, history := range []string{q, q + "\n后端确认已发出响应。"} {
+		body := applicationEndpoint.fallback(history + "\n" + ask)
+		require.Contains(t, body, "请求源地址与回包目的地址")
+		require.Contains(t, body, "请求目的地址与回包源地址")
+		require.Contains(t, body, "ICMP 标识和序号")
+		require.Contains(t, body, "备机")
+		require.Empty(t, applicationEndpoint.rejection(body, history+"\n"+ask))
+		require.Equal(t, body, applicationEndpoint.afterChange(history+"\n"+ask, body))
+		require.Equal(t, history == q, strings.Contains(body, "还不能确认后端已回复备机"))
+	}
+	const across = "同一条回包两处源地址和目的地址怎么核对？"
+	body := applicationEndpoint.afterChange(q+"\n"+across, "请查后端源地址和目的地址。")
+	require.Contains(t, body, "源对源、目的对目的")
+	require.Contains(t, body, "回程转换前后的映射")
+	require.Equal(t, body, applicationEndpoint.afterChange(q+"\n"+across, body))
+}
+
+func TestProbeEchoAddressQuestionScope(t *testing.T) {
+	const pair = "两台网关 ping 同一后端，备机不通，主机能通。"
+	const ask = "备机请求的源地址该跟回包的哪个地址比？"
+	for _, tc := range []struct {
+		original, text string
+		keep           bool
+	}{
+		{pair, ask, true},
+		{pair, "另一个后端，" + ask, false},
+		{pair, "心跳链路上" + ask, false},
+		{pair, "TCP 连接中" + ask, false},
+		{pair, "回包的源地址怎么配置？", false},
+		{"主备心跳 ping 不通。", ask, false},
+		{"备机 ping 后端不通。", ask, false},
+		{"主备 HTTP 连接后端超时。", ask, false},
+	} {
+		prev := conversation{Original: tc.original, LastGuidance: "请对照回包。", LastComposed: true, AskedAt: 100}
+		p := modelInput{}
+		got := p.continueGuidance(ingress.Message{Text: tc.text, CreatedAt: 102}, prev)
+		require.Equal(t, tc.keep, got != nil, tc.original+tc.text)
 	}
 }
 

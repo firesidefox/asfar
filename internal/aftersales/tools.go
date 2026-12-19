@@ -239,6 +239,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		if s.cfg.ComposeGuidance {
 			listeners = tools.includeCommandPort(ctx, q, &result)
 			tools.includeVersionMethod(ctx, q, &result)
+			tools.includeProbePassage(ctx, q, &result)
 			tools.includeMenuRow(ctx, q, &result)
 			steps = tools.includeManagementRoute(ctx, q, &result)
 			if len(steps) == 1 {

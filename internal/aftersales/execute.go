@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -203,6 +204,14 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		// Only the immediately preceding accepted guidance can take feedback.
 		if prior.Question != nil || prior.AcceptedSeq == t.Seq-1 {
 			p.Previous = p.match(m, prior)
+			if version := p.confirmedImageVersion(m, prior); prior.AcceptedSeq == t.Seq-1 && version != "" {
+				pic := prior.Pictures[0]
+				p.Previous = &previousCase{Original: prior.Original, Question: prior.Question, Facts: prior.Facts}
+				p.Site = catalog.Observations{{ProductID: "nsag", Role: "current", ObjectRef: pic.ObjectRef,
+					Version: version, Source: t.ID, At: m.CreatedAt}}
+				// The confirmed image replaces only an unversioned product mention.
+				prior.Site = nil
+			}
 			if s.cfg.ComposeGuidance && p.Previous == nil && prior.AcceptedSeq == t.Seq-1 &&
 				(p.bindInstalledAccessVersion(m, prior) || p.answersAccessClarification(m, prior)) {
 				p.Previous = &previousCase{Original: prior.Original, Question: prior.Question, Facts: prior.Facts}
@@ -693,6 +702,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				}
 				// Resume only the delivered question, never the rejected SDK draft.
 				item, res.ThreadID = safe, ""
+			}
+		}
+		if request.ComposeGuidance && len(res.AnswerItems) == 1 && len(res.Escalations)+len(res.Images) == 0 && !compatibility {
+			if version := p.imageVersionCandidate(next, item); version != "" {
+				next.PendingImageVersion = version
+				item.Question = fmt.Sprintf("图 %d 识别到 NSAG %s。这是本机当前安装版本吗？是的话请回复「确认」，有出入请发产品名称和完整安装版本。", next.Pictures[0].Number, version)
+				res.ThreadID = ""
 			}
 		}
 		next.Question, next.AcceptedSeq = &item, t.Seq

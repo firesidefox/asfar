@@ -15,6 +15,77 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGitProbePassageFollowsReportedStage(t *testing.T) {
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	all := catalog.Scope{All: true}
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: all}}
+	const network = "| 网络配置全量 | 已核 `7.0.28.2`–`7.0.29.2`/源码标签 `7.0.29.3`；主备机网卡/IP/路由/诊断需各自独立配置 |"
+	const capture = "管理台数据包捕获\n网络接口：选择业务接口。抓取时间：覆盖一次复现。过滤表达式：限定目标。"
+	doc := func(id, body string) retrieval.Item {
+		return retrieval.Item{ID: id, Kind: "document", DocumentID: id, GitPath: id + ".md", GitPart: 1,
+			Title: id, Content: body, Original: body, Approved: true, Scope: all, Revision: "1"}
+	}
+	other := doc("other", strings.Replace(network, "7.0.29.2", "7.0.29.20", 1))
+	adjacent := strings.Replace(network, "7.0.29.2", "7.0.29.3", 1)
+	private := doc("unapproved", adjacent)
+	private.Approved = false
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{
+		{KBID: "kb", Scope: all, Items: []retrieval.Item{doc("proxy", "代理源地址透传"), doc("network", network), doc("capture", capture), other, private}},
+		{KBID: "unbound", Scope: all, Items: []retrieval.Item{doc("outside", adjacent)}},
+	}}})
+	require.NoError(t, err)
+	const probe = "两台 NSAG 7.0.29.2 到同一后端，主机 ping 不通，备机正常。"
+	var want string
+	var calls int
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		require.False(t, in.Repair)
+		var hit retrieval.Evidence
+		for _, expected := range []string{want, "proxy"} {
+			var res retrieval.Result
+			raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "代理源地址透传"})
+			require.NoError(t, json.Unmarshal([]byte(raw), &res))
+			require.NotEmpty(t, res.Evidence)
+			require.Equal(t, expected, res.Evidence[0].DocumentID)
+			require.Equal(t, "proxy", res.Evidence[len(res.Evidence)-1].DocumentID)
+			if expected != "proxy" {
+				hit = res.Evidence[0]
+				page := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": hit.DocumentID, "start": hit.MatchStart})
+				require.Contains(t, page, hit.ID)
+			}
+		}
+		if want == "network" {
+			answer := guide(hit.ID)
+			answer.AnswerItems[0].Text = "**请分别核对主备机网卡和路由。**"
+			return answer, nil
+		}
+		return ask("fault_time", "何时开始异常？"), nil
+	})
+	now := int64(1000)
+	c.Clock = func() time.Time { return time.UnixMilli(now) }
+	s := open(t, c)
+	for _, tc := range []struct{ user, message, doc string }{
+		{"pair", probe, "network"},
+		{"pair", "后端已收到主机的请求，没看到响应。", "capture"},
+		{"mixed", probe + "两台的心跳也超时。", "proxy"},
+		{"tcp", probe + "还需要检查 TCP 握手。", "proxy"},
+		{"unknown", strings.Replace(probe, "7.0.29.2", "", 1), "proxy"},
+		{"adjacent", strings.Replace(probe, "7.0.29.2", "7.0.29.3", 1), "proxy"},
+	} {
+		now += 1000
+		want, calls = tc.doc, 0
+		receive(t, s, message(tc.user+tc.doc, tc.user, tc.message, now-10))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Equal(t, 1, calls, tc.user)
+		if want == "network" {
+			require.True(t, d.Composed)
+		}
+	}
+}
+
 func TestGitDocumentHighlightsOnlyRequestedModeInCurrentPage(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance = true

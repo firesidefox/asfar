@@ -18,6 +18,7 @@ import (
 type conversation struct {
 	VerifiedUsage                                           string
 	PendingVersion                                          *catalog.Selection
+	PendingImageVersion                                     string `json:",omitempty"`
 	Site                                                    catalog.Observations
 	CaseID, ThreadID, Instance, Snapshot, Original, ReplyID string
 	Revision, AskedAt                                       int64
@@ -563,9 +564,8 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		return nil
 	}
 	target := currentProbe(prev.Original, prev.Facts)
-	if target == applicationEndpoint && pairedProbe.MatchString(prev.Original) && echoOnly(prev.Original) &&
-		echoOnly(text) && !clusterLink.MatchString(text) {
-		if same, different := reportedEchoFields(text); same != 0 || different != 0 {
+	if target == applicationEndpoint && pairedProbe.MatchString(prev.Original) && echoOnly(prev.Original) && !clusterLink.MatchString(text) {
+		if same, different := reportedEchoFields(text); echoAddressAdvice(text) != "" || echoOnly(text) && (same != 0 || different != 0) {
 			return out
 		}
 	}

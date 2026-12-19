@@ -10,6 +10,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestImageVersionConfirmationIsCaseBound(t *testing.T) {
+	prev := conversation{AskedAt: 100, ReplyID: "reply", PendingImageVersion: "7.0.29.2",
+		Question: &codex.AnswerItem{Field: "version"}, Pictures: []picture{{imageRef: imageRef{ObjectRef: "photo"}}}}
+	p := modelInput{}
+	for _, m := range []ingress.Message{
+		{CreatedAt: 101, Text: "确认", Quoted: true, ReplyToBot: true, QuotedID: "other"},
+		{CreatedAt: 101, Text: "确认", Images: []ingress.Image{{Number: 1}}},
+		{CreatedAt: 101, Text: "确认，另一台"},
+		{CreatedAt: 600101, Text: "确认"},
+	} {
+		require.Empty(t, p.confirmedImageVersion(m, prev))
+	}
+	m := ingress.Message{CreatedAt: 101, Text: "确认"}
+	require.Equal(t, "7.0.29.2", p.confirmedImageVersion(m, prev))
+	prev.PendingImageVersion = ""
+	require.Empty(t, p.confirmedImageVersion(m, prev))
+}
+
 func TestNamedVersionReplyContinuesOnlyTheRequestedDevice(t *testing.T) {
 	products := []catalog.Product{
 		{ID: "nsag", Name: "NSAG 网关", Aliases: []string{"安全网关"}, Enabled: true},

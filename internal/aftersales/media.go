@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -120,6 +122,63 @@ func (s *Service) pictures(ctx context.Context, t turn, in input, p *modelInput)
 		pics = append(pics, pic)
 	}
 	return pics, nil
+}
+
+// An explicit pair of fields can narrow a clarification, never grant a
+// version to a tool. Reject partial OCR, extra devices and comparison pages.
+var installedScreen = regexp.MustCompile(`(?i)^(?:(?:关于本机|系统信息|设备信息)[ \t]*\r?\n)?` +
+	`[ \t]*(?:产品(?:名称)?|product(?: name)?)[ \t]*[：:][ \t]*NSAG[ \t]*\r?\n` +
+	`[ \t]*(?:当前安装版本号?|已安装版本号?|installed version|upgradeVersion)[ \t]*[：:=][ \t]*v?(7\.0\.\d+\.\d+)$`)
+
+func (p *modelInput) imageVersionCandidate(next conversation, item codex.AnswerItem) string {
+	if item.Field != "version" && item.Field != "product_version" || len(item.Options)+len(p.Missing) != 0 ||
+		len(next.Pictures) != 1 || p.exactProduct("NSAG") != "nsag" || len(next.Site) > 1 {
+		return ""
+	}
+	pic := next.Pictures[0]
+	if pic.Text != "" || pic.OCR == "" || len([]rune(pic.OCR)) >= 1600 {
+		return ""
+	}
+	// A replacement screenshot can be a different device. Only prompt on
+	// the original turn or after a deliberate choice among those pictures.
+	if p.Previous != nil && (p.Previous.Selected == nil || p.Previous.Selected.ObjectRef != pic.ObjectRef) {
+		return ""
+	}
+	if len(next.Site) == 1 {
+		o := next.Site[0]
+		if o.ProductID != "nsag" || o.Version != "" || catalog.Role(o.Role) != "current" ||
+			o.ObjectRef != pic.ObjectRef && (o.Source != pic.MessageRef || deviceLabel.MatchString(next.Original)) {
+			return ""
+		}
+	}
+	if !p.versionSubject(item.Question, catalog.Observation{ProductID: "nsag", Role: "current"}) ||
+		deviceLabel.MatchString(item.Question) || otherVersion.MatchString(next.Original) ||
+		targetVersion.MatchString(next.Original) || releaseUpdate.MatchString(next.Original) {
+		return ""
+	}
+	match := installedScreen.FindStringSubmatch(pic.OCR)
+	if match == nil || catalog.NSAGIndexRef(match[1]) == "" {
+		return ""
+	}
+	return match[1]
+}
+
+func (p *modelInput) confirmedImageVersion(m ingress.Message, prev conversation) string {
+	if prev.PendingImageVersion == "" || prev.Question == nil || len(prev.Pictures) != 1 ||
+		len(m.Images)+len(m.QuotedImages) != 0 || len(prev.Facts) >= 8 || !prev.recentReply(m) {
+		return ""
+	}
+	text := strings.TrimSpace(m.Text)
+	if text == "确认" {
+		return prev.PendingImageVersion
+	}
+	// The user may correct the reading with an explicit product and release.
+	if parts := namedVersionAnswer.FindStringSubmatch(text); parts != nil && strings.EqualFold(parts[1], "NSAG") &&
+		!deviceLabel.MatchString(text) && len(p.Site) == 1 && p.Site[0].ProductID == "nsag" &&
+		catalog.Role(p.Site[0].Role) == "current" && catalog.NSAGIndexRef(p.Site[0].Version) != "" {
+		return p.Site[0].Version
+	}
+	return ""
 }
 
 func stageImages(pics []picture, in *codex.Input) (func(), error) {
