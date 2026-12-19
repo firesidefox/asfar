@@ -24,32 +24,85 @@ var (
 		`登录(?:身份|账号|账户|用户|角色)?(?:的)?(?:是|为|[:：])\s*(?:[a-z][\w.-]*|[\p{Han}]{0,5}管理员)`)
 	loginQuestion   = regexp.MustCompile(`(?i)登录(?:的)?(?:身份|账号|账户|用户|角色|是\s*(?:谁|哪|[a-z]))|(?:用|以)(?:.{0,12}(?:账号|用户|管理员|身份|角色).{0,5}|\s*[a-z][\w.-]*\s*)登录`)
 	explicitVersion = regexp.MustCompile(`(?i)(?:\bupgradeVersion\b|(?:当前|安装|现场)版本号?)\s*(?:是|为|[:：])?\s*v?\d+(?:\.\d+){3,}\b`)
-	otherVersion    = regexp.MustCompile(`目标|升级前|计划|拟升级|另一|对端|补丁|客户端|包名|构建|升级包`)
+	otherVersion    = regexp.MustCompile(`另一|对端|补丁|客户端|包名|构建|升级包`)
+	targetVersion   = regexp.MustCompile(`目标|计划|拟升级|准备升级`)
 )
+
+// Check the subject both before suppressing a duplicate clarification and
+// before accepting the user's short answer. A client release, for instance,
+// is independent of the gateway even when only the gateway is registered.
+func (p *modelInput) versionSubject(q string, o catalog.Observation) bool {
+	role := catalog.Role(o.Role)
+	if otherVersion.MatchString(q) || namedClient.MatchString(q) ||
+		o.ProductID != "ca" && certificateIssuer.MatchString(q) ||
+		role != "target" && targetVersion.MatchString(q) ||
+		role != "previous" && strings.Contains(q, "升级前") ||
+		role != "current" && strings.Contains(q, "当前") {
+		return false
+	}
+	for _, product := range p.Products {
+		if product.ID == o.ProductID {
+			continue
+		}
+		for _, label := range append([]string{product.ID, product.Name}, product.Aliases...) {
+			if label != "" && strings.Contains(strings.ToLower(q), strings.ToLower(label)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// A bare number still answers the delivered question. Only apply it to a
+// catalog observation when the question concerns that same version.
+func (p *modelInput) versionForSite(prev conversation) bool {
+	if prev.PendingVersion != nil {
+		return true // A compatibility check already selected the precise slot.
+	}
+	if len(prev.Site) != 1 {
+		return false
+	}
+	if prev.Question == nil {
+		return true // The service already checked the management access prompt.
+	}
+	q := inlineText(prev.Question.Question)
+	if !p.versionSubject(q, prev.Site[0]) {
+		return false
+	}
+	labels := deviceLabel.FindAllString(q, 2)
+	if len(labels) != 1 {
+		return len(labels) == 0
+	}
+	// The only remaining picture may have been selected as "第二张" and
+	// the follow-up may ask for "第二台". Use its actual original number.
+	if len(prev.Pictures) == 1 && prev.Pictures[0].ObjectRef == prev.Site[0].ObjectRef {
+		n := prev.Pictures[0].Number
+		numbers := [...]string{"1一", "2二", "3三", "4四"}
+		return n > 0 && n <= len(numbers) && strings.ContainsAny(labels[0], numbers[n-1])
+	}
+	original := deviceLabel.FindAllString(prev.Original, 2)
+	return len(original) == 1 && original[0] == labels[0]
+}
 
 // Use only the already selected case, never a failed turn, the model's
 // previous reply or an inferred version from a display label. This is a
 // duplicate-question check only. It cannot establish a catalog observation.
 func (p *modelInput) knownCurrentVersion(question, observations string) bool {
-	if len(p.Site) > 1 || deviceLabel.MatchString(question) || otherVersion.MatchString(question) {
+	if len(p.Site) > 1 || deviceLabel.MatchString(question) {
 		return false
 	}
-	for _, product := range p.Products {
-		if len(p.Site) == 1 && product.ID == p.Site[0].ProductID {
-			continue
-		}
-		if strings.Contains(strings.ToLower(question), strings.ToLower(product.ID)) || strings.Contains(question, product.Name) {
-			return false
-		}
-	}
+	var o catalog.Observation
 	if len(p.Site) == 1 {
-		o := p.Site[0]
-		if catalog.Role(o.Role) != "current" || o.VersionStatus == "conflict" {
-			return false
-		}
-		if o.VersionStatus == "confirmed" && (o.VersionGranularity == "exact" || o.VersionGranularity == "version" && strings.Count(o.Version, ".") >= 3) {
-			return true
-		}
+		o = p.Site[0]
+	}
+	if !p.versionSubject(question, o) {
+		return false
+	}
+	if catalog.Role(o.Role) != "current" || o.VersionStatus == "conflict" {
+		return false
+	}
+	if o.VersionStatus == "confirmed" && (o.VersionGranularity == "exact" || o.VersionGranularity == "version" && strings.Count(o.Version, ".") >= 3) {
+		return true
 	}
 	return explicitVersion.MatchString(observations)
 }

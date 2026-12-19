@@ -260,7 +260,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		next.Facts = append(prior.Facts, answer)
 		versionRequested := s.cfg.ComposeGuidance && prior.accessVersionReply(m.Text) ||
 			prior.Question != nil && (prior.Question.Field == "version" || prior.Question.Field == "product_version")
-		if versionRequested && len(next.Site) == 0 && versionAnswer.MatchString(strings.TrimSpace(m.Text)) && (len(prior.Site) == 1 || prior.PendingVersion != nil) {
+		if versionRequested && len(next.Site) == 0 && versionAnswer.MatchString(strings.TrimSpace(m.Text)) && p.versionForSite(prior) {
 			var old catalog.Observation
 			if prior.PendingVersion != nil {
 				var err error
