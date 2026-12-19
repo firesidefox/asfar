@@ -94,6 +94,23 @@ func newReader(root string, groups map[string][]string, common []string) (*Reade
 
 func (r *Reader) Revision() string { return r.revision }
 
+// OnlyRepository narrows both inventory and lookup before any Git command.
+// Preserve the family so a companion still cannot claim to be its main repo.
+func (r *Reader) OnlyRepository(family, repo string) (*Reader, error) {
+	if r != nil {
+		family = strings.ToLower(family)
+		for _, name := range r.groups[family] {
+			if strings.EqualFold(name, repo) {
+				view := *r
+				view.groups = map[string][]string{family: {name}}
+				view.shared = nil
+				return &view, nil
+			}
+		}
+	}
+	return nil, unavailable
+}
+
 func (r *Reader) Lookup(ctx context.Context, product, term string) ([]Hit, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -109,7 +126,7 @@ func (r *Reader) Lookup(ctx context.Context, product, term string) ([]Hit, error
 			if err != nil {
 				// Keep healthy product mirrors usable after a partial loss.
 				// Never turn a rejected query or timeout into an empty match.
-				if errors.Is(err, source.ErrPinnedSnapshot) && ctx.Err() == nil {
+				if ctx.Err() == nil && (errors.Is(err, source.ErrPinnedSnapshot) || errors.Is(err, source.ErrNoSourceFiles)) {
 					continue
 				}
 				return nil, unavailable

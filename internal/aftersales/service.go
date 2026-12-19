@@ -46,7 +46,7 @@ type Binding struct {
 
 // GuidanceRevision identifies the host's routing and conversation rules.
 // Replays and live service snapshots must invalidate old guidance together.
-const GuidanceRevision = "guidance-v124"
+const GuidanceRevision = "guidance-v125"
 
 type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)
@@ -100,6 +100,8 @@ type Config struct {
 	ModuleSource    func(context.Context, string, string) ([]clientsource.Hit, error)
 	ClientCoverage  func(string) (clientsource.Coverage, error)
 	ModuleCoverage  func(string) (clientsource.Coverage, error)
+	clientReader    *clientsource.Reader
+	moduleReader    *clientsource.Reader
 	TrialGroup      string
 	Products        []catalog.Product
 	ReplyImages     []PublishedImage

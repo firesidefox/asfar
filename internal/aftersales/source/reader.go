@@ -80,6 +80,10 @@ func (r *Reader) ReadPinnedSnapshot(ctx context.Context, name, sha, query string
 // ErrPinnedSnapshot distinguishes a missing pin from a rejected query.
 var ErrPinnedSnapshot = errors.New("源码快照已不可读")
 
+// ErrNoSourceFiles requires a readable commit. It says nothing about the
+// product or about files outside this reader's supported text formats.
+var ErrNoSourceFiles = errors.New("当前快照没有可检索的源码文本")
+
 // Check the installer-owned snapshot ref without loading mirror configuration.
 // Only the manifest's full commit ID is ever used to read objects.
 func (r *Reader) matchesPin(name, sha string) bool {
@@ -108,10 +112,11 @@ func (r *Reader) matchesPin(name, sha string) bool {
 	return err == nil && bytes.Contains(append([]byte{'\n'}, data...), []byte("\n"+sha+" refs/heads/snapshot\n"))
 }
 
-// PinnedSnapshotAvailable probes a configured tree without running a search.
-func (r *Reader) PinnedSnapshotAvailable(ctx context.Context, name, sha string) bool {
+// CheckPinnedSnapshot distinguishes a readable but unsearchable tree from
+// a missing pin. Neither one can authorize a shared-component lookup.
+func (r *Reader) CheckPinnedSnapshot(ctx context.Context, name, sha string) error {
 	_, err := r.read(ctx, name, sha, "", true)
-	return err == nil
+	return err
 }
 
 func (r *Reader) read(ctx context.Context, repoName, sha, query string, pinned bool) ([]Location, error) {
@@ -183,11 +188,30 @@ func (r *Reader) read(ctx context.Context, repoName, sha, query string, pinned b
 	}
 	// git grep can silently skip a missing blob. Check object connectivity
 	// against only this tree, not the absent parents of a shallow commit.
-	if pinned && git("rev-list", "--objects", "--no-object-names", "--missing=error", sha+"^{tree}").Run() != nil {
+	checkTree := func() error {
+		return git("rev-list", "--objects", "--no-object-names", "--missing=error", sha+"^{tree}").Run()
+	}
+	if pinned && checkTree() != nil {
 		return nil, pinFailure()
 	}
+	paths := []string{sha, "--"}
+	for _, ext := range strings.Fields("c h cc cpp cxx hpp go java kt scala js mjs jsx ts tsx vue php py sh bash lua rs rb cs swift") {
+		paths = append(paths, "*."+ext)
+	}
+	// Test the same paths and binary policy as the literal search, without
+	// returning filenames or text. A failed command is not an empty tree.
+	checkText := func() error {
+		cmd := git(append([]string{"grep", "--threads=1", "-I", "-q", "--no-textconv", "-e", "."}, paths...)...)
+		if err := cmd.Run(); err != nil {
+			if ctx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 {
+				return ErrNoSourceFiles
+			}
+			return unavailable
+		}
+		return nil
+	}
 	if probe {
-		return nil, nil
+		return nil, checkText()
 	}
 	// -o emits only the caller's literal, never surrounding code or comments.
 	args := []string{"grep", "--threads=1", "-F", "-I", "-n", "-H", "-o", "-z", "--no-color", "--no-textconv", "-e", query}
@@ -199,11 +223,7 @@ func (r *Reader) read(ctx context.Context, repoName, sha, query string, pinned b
 			args = append(args, "-e", gbk)
 		}
 	}
-	args = append(args, sha, "--")
-	for _, ext := range strings.Fields("c h cc cpp cxx hpp go java kt scala js mjs jsx ts tsx vue php py sh bash lua rs rb cs swift") {
-		args = append(args, "*."+ext)
-	}
-	cmd := git(args...)
+	cmd := git(append(args, paths...)...)
 	out, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
 		return nil, unavailable
@@ -216,6 +236,12 @@ func (r *Reader) read(ctx context.Context, repoName, sha, query string, pinned b
 	wait := cmd.Wait()
 	if err != nil || ctx.Err() != nil || len(data) < limit && wait != nil && !(cmd.ProcessState.ExitCode() == 1 && len(data) == 0) {
 		return nil, unavailable
+	}
+	if len(data) == 0 {
+		if !pinned && checkTree() != nil {
+			return nil, unavailable
+		}
+		return nil, checkText()
 	}
 	var found []Location
 	for len(data) > 0 && len(found) < 5 {

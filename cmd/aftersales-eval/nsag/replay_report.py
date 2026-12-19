@@ -298,7 +298,7 @@ CHECKS = {
     "simulated_handoff": {"registered", "notified", "existing_open", "existing_resolved", "existing_cancelled",
                           "blocked", "cancelled", "unconfirmed"},
     "source_tool": {"none", "release", "repository", "client", "module"},
-    "source": {"matched", "no_match", "missing_snapshot", "unavailable"},
+    "source": {"matched", "no_match", "missing_snapshot", "no_source_files", "unavailable"},
     "source_reply": {"locations", "status"},
     "issue_lookup": {"no_match"},
     "issue_status": {"index_only", "read", "forbidden", "unavailable"},

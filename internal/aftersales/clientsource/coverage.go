@@ -2,9 +2,12 @@ package clientsource
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/source"
 )
 
 // Coverage describes the readable inventory, independently of any search
@@ -15,6 +18,7 @@ type Coverage struct {
 	Available      []string `json:"available"`
 	Missing        []string `json:"missing"`
 	Unavailable    []string `json:"unavailable,omitempty"` // configured but unreadable
+	NoSourceFiles  []string `json:"no_source_files,omitempty"`
 	Shared         []string `json:"shared"`
 	SharedOnly     bool     `json:"shared_only"`
 }
@@ -57,22 +61,30 @@ func (r *Reader) Coverage(product string) (Coverage, error) {
 	// A reader's pinned manifest stays fixed, but files can disappear.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	readable := func(name string) bool {
-		if r.git.PinnedSnapshotAvailable(ctx, name, r.pins[name]) {
+	readable := func(name string, shared bool) bool {
+		err := r.git.CheckPinnedSnapshot(ctx, name, r.pins[name])
+		switch {
+		case err == nil:
 			return true
+		case shared && len(c.Available) == 0:
+			// An unusable dependency says nothing about the missing product.
+			return false
+		case errors.Is(err, source.ErrNoSourceFiles):
+			c.NoSourceFiles = append(c.NoSourceFiles, name)
+		default:
+			c.Unavailable = append(c.Unavailable, name)
 		}
-		c.Unavailable = append(c.Unavailable, name)
 		return false
 	}
 	for _, name := range repos {
 		if r.pins[name] == "" {
 			c.Missing = append(c.Missing, name)
-		} else if readable(name) {
+		} else if readable(name, false) {
 			c.Available = append(c.Available, name)
 		}
 	}
 	for _, name := range r.shared {
-		if r.pins[name] != "" && readable(name) {
+		if r.pins[name] != "" && readable(name, true) {
 			c.Shared = append(c.Shared, name)
 		}
 	}

@@ -62,6 +62,23 @@ func TestReadPinnedLiteralLocationsOnly(t *testing.T) {
 	require.Empty(t, rows)
 }
 
+func TestDamagedReleaseBlobCannotProveEmptySource(t *testing.T) {
+	root, module, tree := fixture(t)
+	dir := filepath.Join(root, "nsag.git")
+	blob, err := exec.Command("git", "--git-dir="+dir, "rev-parse", tree+":a.ts").Output()
+	require.NoError(t, err)
+	id := strings.TrimSpace(string(blob))
+	file := filepath.Join(dir, "objects", id[:2], id[2:])
+	require.NoError(t, os.Remove(file))
+	r, err := New(root)
+	require.NoError(t, err)
+	_, err = r.Read(t.Context(), module, "doesNotExist")
+	require.ErrorIs(t, err, unavailable)
+	require.NoError(t, os.WriteFile(file, []byte("corrupt"), 0600))
+	_, err = r.Read(t.Context(), module, "doesNotExist")
+	require.ErrorIs(t, err, unavailable)
+}
+
 func TestRefuseUntrustedInputsAndNonCommits(t *testing.T) {
 	root, module, tree := fixture(t)
 	r, err := New(root)

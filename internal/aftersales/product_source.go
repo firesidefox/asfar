@@ -2,6 +2,7 @@ package aftersales
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -23,7 +24,7 @@ func (tools *turnTools) readProductSource(ctx context.Context, product catalog.P
 				return nil, catalog.ErrSource
 			}
 			sha, hits, err := cfg.ProductSource(ctx, product.ID, r, m, query)
-			if err == nil && !strings.EqualFold(sha, m.CommitSHA) {
+			if (err == nil || errors.Is(err, source.ErrNoSourceFiles)) && !strings.EqualFold(sha, m.CommitSHA) {
 				return nil, catalog.ErrSource
 			}
 			return hits, err
@@ -48,8 +49,9 @@ func (tools *turnTools) sourceRepositories(product catalog.Product) []catalog.Re
 		return nil
 	}
 	var repos []catalog.Resource
+	only, limited := tools.repositoryLimit()
 	for _, r := range product.Resources {
-		if r.Kind == "repository" && !r.SourceDisabled && r.GitURL != "" && r.Scope.Covers("") {
+		if r.Kind == "repository" && !r.SourceDisabled && r.GitURL != "" && r.Scope.Covers("") && (!limited || strings.EqualFold(only, r.Ref)) {
 			repos = append(repos, r)
 		}
 	}
@@ -76,14 +78,18 @@ func (tools *turnTools) queryRepository(ctx context.Context, req mcp.CallToolReq
 	}
 	sha, locations, err := tools.service.cfg.ProductSource(ctx, product.ID, repos[i], catalog.Module{RepositoryRef: ref}, query)
 	sha = strings.ToLower(sha)
-	if err != nil || !source.ValidCommit(sha) || tools.service.current(ctx, tools.turn) != nil {
+	const label = "仓库快照（未关联发布版）"
+	subject := strings.ToUpper(product.ID) + " " + label + " · " + ref
+	if !source.ValidCommit(sha) || tools.service.current(ctx, tools.turn) != nil || err != nil && !errors.Is(err, source.ErrNoSourceFiles) {
 		tools.activity("source", "unavailable")
 		return mcp.NewToolResultError("本次未能读取仓库快照"), nil
 	}
-	const label = "仓库快照（未关联发布版）"
+	if err != nil {
+		return tools.emptySource(subject)
+	}
 	var hits []sourceEvidence
 	for _, loc := range locations {
 		hits = append(hits, sourceEvidence{Product: product.ID, Version: label, Module: ref, Commit: sha[:12], Scope: "branch", Location: loc})
 	}
-	return tools.sourceLocations(hits, nil, strings.ToUpper(product.ID)+" "+label+" · "+ref)
+	return tools.sourceLocations(hits, nil, subject)
 }

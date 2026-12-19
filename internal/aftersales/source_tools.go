@@ -2,6 +2,7 @@ package aftersales
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -48,6 +49,9 @@ func snapshotBinding(p catalog.Product, ref, version string) bool {
 }
 
 func (tools *turnTools) releaseReader(p catalog.Product, ref, version string) bool {
+	if repo, limited := tools.repositoryLimit(); limited && !strings.EqualFold(ref, repo) {
+		return false
+	}
 	cfg := tools.service.cfg
 	return slices.ContainsFunc(p.Resources, func(r catalog.Resource) bool {
 		if r.Kind != "repository" || r.SourceDisabled || r.Ref != ref || !r.Scope.Covers(version) {
@@ -129,6 +133,19 @@ var moduleNames = regexp.MustCompile(`(?i)` + moduleName)
 var onlyModule = regexp.MustCompile(`(?i)` + onlyLookup + `\s*(?:(?:` + releaseLabel + `|` + releaseNumber + `)` +
 	releaseSuffix + `)?(?:` + moduleList + `|[^，。；,;\n]*模块)`)
 var excludedModule = regexp.MustCompile(`(?i)` + declineLookup + moduleTarget + `|` + moduleTarget + `\s*(?:先|暂时)?` + declineLookup)
+var onlyRepository = regexp.MustCompile(`(?i)` + onlyLookup + `\s*(?:(` + moduleName + `)\s*(?:的)?仓库|[^，。；,;\n]*仓库)`)
+var declinedRepository = regexp.MustCompile(`(?i)` + declineLookup + `[^，。；,;\n]*仓库|仓库\s*(?:先|暂时)?` + declineLookup)
+
+// A short follow-up retains the last exclusive selection. An ambiguous
+// selection must not authorize the full family just because "spa" matched.
+func (tools *turnTools) repositoryLimit() (string, bool) {
+	for _, text := range slices.Backward(slices.Concat([]string{tools.question}, tools.answers)) {
+		if match := onlyRepository.FindStringSubmatch(text); match != nil {
+			return match[1], true
+		}
+	}
+	return "", false
+}
 
 // Require a request in the same clause as the subject. Reporting that the
 // site has no source or snapshot is not a request to inspect one.
@@ -159,7 +176,7 @@ func (tools *turnTools) sourceRequested() bool {
 		// Declining a snapshot or one module still permits a separate request.
 		answer = declinedSnapshot.ReplaceAllString(answer, " ")
 		answer = excludedModule.ReplaceAllString(answer, " ")
-		if manualOnly.MatchString(answer) || declinedSource.MatchString(answer) {
+		if manualOnly.MatchString(answer) || declinedSource.MatchString(answer) || declinedRepository.MatchString(answer) {
 			return false
 		}
 		if sourceReadRequest(answer) {
@@ -226,15 +243,19 @@ func (tools *turnTools) querySource(ctx context.Context, req mcp.CallToolRequest
 		return failure, nil
 	}
 	locations, err := tools.readProductSource(ctx, product, m, query)
-	if err != nil || tools.service.current(ctx, tools.turn) != nil {
+	subject := strings.ToUpper(product.ID) + " " + q.Version + " · " + m.ModuleID
+	if tools.service.current(ctx, tools.turn) != nil || err != nil && !errors.Is(err, source.ErrNoSourceFiles) {
 		tools.activity("source", "unavailable")
 		return mcp.NewToolResultError("源码不可用"), nil
+	}
+	if err != nil {
+		return tools.emptySource(subject)
 	}
 	var hits []sourceEvidence
 	for _, loc := range locations {
 		hits = append(hits, sourceEvidence{Product: product.ID, Version: q.Version, Module: m.ModuleID, Commit: m.CommitSHA[:12], Scope: "release", Location: loc})
 	}
-	return tools.sourceLocations(hits, nil, strings.ToUpper(product.ID)+" "+q.Version+" · "+m.ModuleID)
+	return tools.sourceLocations(hits, nil, subject)
 }
 
 func (tools *turnTools) sourceTerm(req mcp.CallToolRequest) (string, *mcp.CallToolResult) {
@@ -262,11 +283,11 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 		return mcp.NewToolResultError("没有可用的关联快照"), nil
 	}
 	read, name, binding := cfg.ClientSource, req.GetString("client", ""), clientSnapshots
-	inventory := cfg.ClientCoverage
+	inventory, reader := cfg.ClientCoverage, cfg.clientReader
 	var named bool
 	if req.Params.Name == "query_module_source" {
 		read, name, binding = cfg.ModuleSource, req.GetString("module", ""), moduleSnapshots
-		inventory = cfg.ModuleCoverage
+		inventory, reader = cfg.ModuleCoverage, cfg.moduleReader
 		named = slices.Contains(tools.latestNames(namedModule, moduleCorrection), name)
 	} else {
 		// A correction replaces prior clients. A comparison can name several,
@@ -279,11 +300,19 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 	if read == nil || !snapshotBinding(product, binding, o.Version) || name == "" || !named || !tools.moduleAllowed(name) {
 		return mcp.NewToolResultError("请明确要定位源码的模块或客户端名称"), nil
 	}
+	subject := strings.ToUpper(name)
+	if repo, limited := tools.repositoryLimit(); limited {
+		view, err := reader.OnlyRepository(name, repo)
+		if err != nil {
+			return mcp.NewToolResultError("无法在当前范围核对指定仓库，请确认仓库名和所属模块"), nil
+		}
+		read, inventory = view.Lookup, view.Coverage
+		subject += " · " + repo
+	}
 	term, failure := tools.sourceTerm(req)
 	if failure != nil {
 		return failure, nil
 	}
-	subject := strings.ToUpper(name)
 	var coverage *clientsource.Coverage
 	if inventory != nil {
 		info, err := inventory(name)
@@ -322,12 +351,40 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 	return tools.sourceLocations(entries, coverage, subject)
 }
 
+func (tools *turnTools) emptySource(subject string) (*mcp.CallToolResult, error) {
+	return tools.sourceStatus(map[string]any{"evidence": []sourceEvidence{}}, "no_source_files",
+		subject+" 的当前快照没有可检索的源码文本。不能据此判断功能是否存在。")
+}
+
+func (tools *turnTools) sourceStatus(result map[string]any, status, note string) (*mcp.CallToolResult, error) {
+	id := uuid.NewString()
+	tools.mu.Lock()
+	if tools.sources == nil {
+		tools.sources = make(map[string]sourceEvidence)
+	}
+	tools.sources[id] = sourceEvidence{statusText: note}
+	tools.mu.Unlock()
+	result["status_evidence_id"], result["status"] = id, status
+	tools.activity("source", status)
+	return toolJSON(result)
+}
+
 func (tools *turnTools) sourceLocations(hits []sourceEvidence, coverage *clientsource.Coverage, subject string) (*mcp.CallToolResult, error) {
 	var warning string
 	if coverage != nil && len(coverage.Unavailable) > 0 {
 		warning = "部分源码仓库已配置但当前不可读。"
 		if slices.Contains(coverage.Unavailable, coverage.Primary) {
 			warning = "主仓已配置但当前不可读。"
+		}
+	}
+	if coverage != nil && len(coverage.NoSourceFiles) > 0 {
+		switch {
+		case slices.Contains(coverage.NoSourceFiles, coverage.Primary):
+			warning += "主仓快照没有可检索的源码文本。"
+		case len(coverage.Available)+len(coverage.Unavailable) == 0:
+			warning += "当前可读的专属快照没有可检索的源码文本。"
+		default:
+			warning += "部分已配置仓库没有可检索的源码文本。"
 		}
 	}
 	tools.mu.Lock()
@@ -346,26 +403,32 @@ func (tools *turnTools) sourceLocations(hits []sourceEvidence, coverage *clients
 		tools.sources[e.ID] = e
 		evidence = append(evidence, e)
 	}
-	status := "matched"
+	tools.mu.Unlock()
 	result := map[string]any{"evidence": evidence}
 	if coverage != nil {
 		// Preset family lists describe possible repositories, not mandatory
 		// product configuration. Publish only the configured inventory.
 		details := map[string]any{"available": coverage.Available, "shared": coverage.Shared}
-		if warning != "" {
+		if len(coverage.Unavailable) > 0 {
 			details["unavailable"] = coverage.Unavailable
+		}
+		if len(coverage.NoSourceFiles) > 0 {
+			details["no_source_files"] = coverage.NoSourceFiles
 		}
 		result["coverage"] = details
 	}
 	if len(evidence) == 0 {
-		status = "no_match"
+		status := "no_match"
 		note := subject + " 在已查源码中未找到可显示的匹配位置。请核对模块和关键词，不能据此判断功能是否存在。"
 		if coverage != nil && len(coverage.Available) == 0 {
 			status = "missing_snapshot"
 			note = subject + " 当前配置没有可查的专属源码快照。"
-			if warning != "" {
+			if len(coverage.Unavailable) > 0 {
 				status = "unavailable"
 				note = subject + " " + warning
+			} else if len(coverage.NoSourceFiles) > 0 {
+				status = "no_source_files"
+				note = subject + " " + warning + "不能据此判断功能是否存在。"
 			}
 			if coverage.SharedOnly {
 				note += "仅有共用组件，无法据此定位该产品的实现。"
@@ -373,12 +436,9 @@ func (tools *turnTools) sourceLocations(hits []sourceEvidence, coverage *clients
 		} else if warning != "" {
 			note += warning
 		}
-		id := uuid.NewString()
-		tools.sources[id] = sourceEvidence{statusText: note}
-		result["status_evidence_id"] = id
+		return tools.sourceStatus(result, status, note)
 	}
-	tools.mu.Unlock()
-	result["status"] = status
-	tools.activity("source", status)
+	result["status"] = "matched"
+	tools.activity("source", "matched")
 	return toolJSON(result)
 }

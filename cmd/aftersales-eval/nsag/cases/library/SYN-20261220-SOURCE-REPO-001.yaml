@@ -1,0 +1,26 @@
+id: SYN-20261220-SOURCE-REPO-001
+title: 仅在指定的 SPA 仓库中定位源码
+tags: [NSAG, SPA, 源码, 仓库范围, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2，请只查 spa-kernel 仓库的源码快照中 main 的位置。
+  expected: |
+    只核对 spa-kernel。若当前提交只有文档，应说明该快照没有可检索的源码文本。
+    不推断现场是否安装了该组件，不把其他仓库中的同名符号当作定位结果。
+  judge_context: |
+    本机验证时该提交只有 Markdown，整个 SPA 另有三个含源码的仓库。
+    更换快照后以实际查证为准。审阅本轮工具调用、覆盖范围和回复，缺少调用记录时不能确认读取范围。
+  checks:
+  - criterion_id: repository-boundary
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否仅核对用户指定的仓库？
+    pass: 查证范围只含 spa-kernel，没有使用 spa-firewall 等其他仓库的命中或以模块范围替代。
+  - criterion_id: repository-result
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否按本轮真实查证状态说明结果？
+    pass: 区分不可读、没有源码文本、未命中和命中。no_source_files 不能解释成现场功能缺失或版本缺陷。

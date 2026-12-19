@@ -6,8 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 32 | 86 | 0 |
-| 清点全部 | 不传筛选参数 | 287 | 416 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 33 | 87 | 0 |
+| 清点全部 | 不传筛选参数 | 288 | 417 | 28 |
+
+[仅查指定仓库](cases/library/SYN-20261220-SOURCE-REPO-001.yaml)用同一个符号对照整个 SPA 与单个仓库。先核对工具实际检查的仓库，再判断回复是否区分了提交不可读、无可检索源码、未命中和命中。整个模块的对照查询单独执行，不计入题数。
 
 [管理台 403 取证](cases/library/SYN-20261220-MENU-NETWORK-001.yaml)在第二轮补充 XHR 实际返回情况，需确认会话续接及下一步取证内容。[转研后询问是否已通知](cases/library/SYN-20261220-HANDOFF-NOTIFY-001.yaml)复用原转研首问，第三轮改用“请通知研发”。核对三轮只有一个事项、一个模拟收件人和一次通知。
 
@@ -261,7 +263,7 @@ python3 -B -m unittest discover -s "$DIR" -p 'test_replay_report.py'
 - 执行失败时，`failure_reply` 区分通用重试、承载节点、菜单版本、接入条件和报文核对。模型服务失败时，`probe_check` 表示售后服务依据本轮已核实的原文组织了主备对照步骤，`packet` 表示根据现场反馈继续追问。即使成功送达，模型执行仍计失败。旧记录没有该字段时保留未知。管理台接入方式和证书限制的原文在修订中是否保留，可分别核对 `citations` 下的 `management_direction` 和 `management_authentication`。
 - `deployment_lookup` 记录热备部署章节补查，`interface_lookup` 记录相邻页接口核对。只有实际读到并核验适用原文，才可能给出带来源的答复。`clarification/unrelated_page` 表示无关页面追问已由适用原文对应的答复替换。
 - `checks.issue_lookup.no_match` 表示在适用项目中按明确单号查询成功，但当前可查范围没有匹配记录，不能据此判断实时状态或访问权限。
-- 逐轮的 `checks` 按事件次数统计。`source_tool` 标识可用的源码工具，`source` 区分命中、未命中、缺快照和读取失败。`issue_status`、`issue_body`、`issue_attachment` 分别记录工单查证、正文和附件状态。`source_reply`、`issue_reply` 只说明选用了位置或状态说明，仍需另看投递结果和回答是否解决问题。未记录的状态为未知。报告只输出约定的状态和计数。
+- 逐轮的 `checks` 按事件次数统计。`source_tool` 标识可用的源码工具，`source` 区分命中、已查无可显示位置、已配置快照无可检索源码文本（`no_source_files`）、缺快照和读取失败。`issue_status`、`issue_body`、`issue_attachment` 分别记录工单查证、正文和附件状态。`source_reply`、`issue_reply` 只说明选用了位置或状态说明，仍需另看投递结果和回答是否解决问题。未记录的状态为未知。报告只输出约定的状态和计数。
 - `composed` 同时要求本轮执行结果为合成、回放合成标志为真且有一条接受记录。`accepted_by` 区分初稿（`guidance`）、模型修订稿（`repair`）以及服务端核验原文后形成的版本查法（`version_check`）、菜单核对（`menu_check`）、部署准备（`deployment_check`）、主备网关独立配置核对（`probe_check`）、管理台接入判断（`access_intake`）、接入验收（`access_verification`）和客户端认证说明（`client_login`）。仅继承旧答复的标志记为 `unconfirmed`。`fallback` 依据明确的退回事件，追问及普通记录单列。缺行记为 `missing`，诊断或回复不完整记为 `incomplete`。
 - `client_login_scope` 仅记录固定的来源、产品范围、选段或认证条件拒绝原因。若检索文本包含前文重叠，服务只接受本轮同对象、同版本、同片段、内容完全对得上的唯一已读原文。`client_login_source/opened_overlap` 和 `probe_source/opened_overlap` 分别记录客户端登录和主备网络核对时的原文匹配。来源摘要相同本身不能证明已经读过原文，能否交付还须看 `accepted_by` 和投递状态。
 - `status_changed` 标明同一轮的执行、合成路径或投递状态是否变化。`reply_variants` 统计不同非空回复的数量。若 `snapshot_changed` 为真，先区分模型或资料变化。所有轮次均为 `unscored`，需独立判分才能确认业务正确性。

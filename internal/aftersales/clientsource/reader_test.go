@@ -15,6 +15,11 @@ import (
 
 func snapshot(t *testing.T, root, project, content string) string {
 	t.Helper()
+	return snapshotFiles(t, root, project, content, "client.cpp", "private_key.hpp")
+}
+
+func snapshotFiles(t *testing.T, root, project, content string, files ...string) string {
+	t.Helper()
 	dir := filepath.Join(root, project+".git")
 	git := func(in string, args ...string) string {
 		t.Helper()
@@ -29,7 +34,11 @@ func snapshot(t *testing.T, root, project, content string) string {
 	}
 	git("", "init", "--bare", "--template=")
 	blob := git(content, "hash-object", "-w", "--stdin")
-	tree := git("100644 blob "+blob+"\tclient.cpp\n100644 blob "+blob+"\tprivate_key.hpp\n", "mktree")
+	var entries string
+	for _, file := range files {
+		entries += "100644 blob " + blob + "\t" + file + "\n"
+	}
+	tree := git(entries, "mktree")
 	commit := git("", "commit-tree", tree, "-m", "snapshot")
 	git("", "update-ref", "refs/heads/snapshot", commit)
 	require.NoError(t, os.Rename(dir, filepath.Join(root, project+"-"+commit+".git")))

@@ -359,8 +359,58 @@ func TestQueryRepositoryStaysOnTheObservedProduct(t *testing.T) {
 	require.NotContains(t, body, "git.example.test")
 }
 
+func TestEmptyRepositoryReportsOnlyVerifiedCommitStatus(t *testing.T) {
+	for _, tool := range []string{"query_repository", "query_source"} {
+		t.Run(tool, func(t *testing.T) {
+			c := setup(t)
+			c.Products = pair(t)
+			bindReleaseSource(&c.Products[0])
+			c.Products[0].Resources[0].GitURL = "https://git.example.test/gateway/console.git"
+			c.ProductSource = func(_ context.Context, _ string, _ catalog.Resource, _ catalog.Module, term string) (string, []source.Location, error) {
+				pin := strings.Repeat("a", 40)
+				if term == "WrongPin" {
+					pin = strings.Repeat("b", 40)
+					if tool == "query_repository" {
+						pin = "bad"
+					}
+				}
+				return pin, nil, source.ErrNoSourceFiles
+			}
+			q := "NSAG 请查源码，定位 LoginCheck 和 WrongPin。"
+			args := map[string]any{"product_id": "nsag", "repository_ref": "console"}
+			if tool == "query_source" {
+				q = "NSAG 7.0.28，请查 admin 模块源码，定位 LoginCheck 和 WrongPin。"
+				args = map[string]any{"product_id": "nsag", "module_id": "admin", "version": "7.0.28"}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				args["query"] = "WrongPin"
+				require.Equal(t, "error", toolResult(t, in, tool, args))
+				args["query"] = "LoginCheck"
+				var r struct {
+					Status   string
+					ID       string `json:"status_evidence_id"`
+					Evidence []json.RawMessage
+				}
+				require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, tool, args)), &r))
+				require.Equal(t, "no_source_files", r.Status)
+				require.NotEmpty(t, r.ID)
+				require.Empty(t, r.Evidence)
+				return guide(r.ID), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("q", "me", q, 100))
+			process(t, s)
+			body := deliver(t, s, "sent").Text
+			require.Contains(t, body, "没有可检索的源码文本")
+			require.Equal(t, tool == "query_source", strings.Contains(body, "7.0.28"))
+			require.NotContains(t, body, "关键词命中")
+			require.NotContains(t, body, "git.example.test")
+		})
+	}
+}
+
 func TestQueryRepositoryHiddenWithoutAnUnversionedBinding(t *testing.T) {
-	for _, tc := range []string{"ordinary", "no-snapshot", "only-modules", "except-modules", "current", "target", "ambiguous", "disabled", "no-reader", "restricted", "other-product"} {
+	for _, tc := range []string{"ordinary", "no-snapshot", "only-modules", "only-repository", "except-modules", "current", "target", "ambiguous", "disabled", "no-reader", "restricted", "other-product"} {
 		t.Run(tc, func(t *testing.T) {
 			c := setup(t)
 			c.Products = pair(t)
@@ -374,6 +424,8 @@ func TestQueryRepositoryHiddenWithoutAnUnversionedBinding(t *testing.T) {
 				question = "NSAG 源码中定位 LoginCheck，不查快照。"
 			case "only-modules":
 				question = "NSAG 只查 admin 和 gateway 模块的源码定位 LoginCheck。"
+			case "only-repository":
+				question = "NSAG 只查 spa-kernel 仓库的源码快照定位 LoginCheck。"
 			case "except-modules":
 				question = "NSAG 源码定位 LoginCheck，不查 web 和 worker 模块。"
 			case "current":
@@ -522,6 +574,7 @@ func TestReleaseSourceHonorsExplicitModuleScope(t *testing.T) {
 	}{
 		{"both", "请只查 admin 模块源码中的 LoginCheck 位置，不要查 gateway 模块。", []string{"admin"}},
 		{"only", "仅查 GATEWAY 模块源码中的 LoginCheck。", []string{"gateway"}},
+		{"only-repo", "仅看 gateway 仓库的源码定位 LoginCheck。", []string{"gateway"}},
 		{"except", "请查源码定位 LoginCheck，不要查 gateway 模块。", []string{"admin", "worker"}},
 		{"open", "admin 模块报错，查源码定位 LoginCheck。", []string{"admin", "gateway", "worker"}},
 		{"pair", "只查 admin、gateway 两个模块的源码定位 LoginCheck。", []string{"admin", "gateway"}},

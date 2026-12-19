@@ -132,6 +132,7 @@ class ReplayReportTest(unittest.TestCase):
             dict(stage="source_tool", outcome="release"),
             dict(stage="source_tool", outcome="client"),
             dict(stage="source", outcome="no_match"),
+            dict(stage="source", outcome="no_source_files"),
             dict(stage="source", outcome="unavailable"),
             dict(stage="source", outcome="matched", sources=["a"*16]),
             dict(stage="source_reply", outcome="locations"),
@@ -147,7 +148,7 @@ class ReplayReportTest(unittest.TestCase):
         res = audit.outcome(row)
         self.assertEqual(res["checks"], {
             "source_tool": {"release": 1, "client": 1},
-            "source": {"matched": 1, "no_match": 1, "unavailable": 1},
+            "source": {"matched": 1, "no_match": 1, "no_source_files": 1, "unavailable": 1},
             "source_reply": {"locations": 1},
             "issue_lookup": {"no_match": 1},
             "issue_status": {"index_only": 1, "forbidden": 2},

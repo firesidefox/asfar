@@ -48,6 +48,7 @@ func (c *Config) BindSourceSnapshots(gatewayRoot, clientRoot string) error {
 		}
 		c.ModuleSource = reader.Lookup
 		c.ModuleCoverage = reader.Coverage
+		c.moduleReader = reader
 		c.Supplements.GatewaySources = reader.Revision()
 		c.Snapshot += "/module-source/" + reader.Revision()
 	}
@@ -58,6 +59,7 @@ func (c *Config) BindSourceSnapshots(gatewayRoot, clientRoot string) error {
 		}
 		c.ClientSource = reader.Lookup
 		c.ClientCoverage = reader.Coverage
+		c.clientReader = reader
 		c.Supplements.ClientSources = reader.Revision()
 		c.Snapshot += "/client-source/" + reader.Revision()
 	}

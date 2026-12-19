@@ -211,3 +211,119 @@ func TestCoverageDetectsDamagedPin(t *testing.T) {
 	_, err = reader.Lookup(t.Context(), "apisix", "common")
 	require.Error(t, err)
 }
+
+func TestSnapshotsWithoutSearchableTextCannotAuthorizeSharedHits(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		files      []string
+	}{
+		{"docs", "common", []string{"README.md"}},
+		{"empty-tree", "", nil},
+		{"empty-file", "", []string{"empty.c"}},
+		{"binary", "common\x00binary", []string{"binary.cpp"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeManifest(t, root, map[string]string{
+				"sslclient":  snapshotFiles(t, root, "sslclient", tc.text, tc.files...),
+				"cmake-base": snapshot(t, root, "cmake-base", "common"),
+			})
+			r, err := clientsource.New(root)
+			require.NoError(t, err)
+			c, err := r.Coverage("sslclient")
+			require.NoError(t, err)
+			require.Empty(t, c.Available)
+			require.Empty(t, c.Unavailable)
+			require.NotContains(t, c.Missing, "sslclient")
+			require.True(t, c.SharedOnly)
+			require.Empty(t, c.Scope("cmake-base"))
+			raw, err := json.Marshal(c)
+			require.NoError(t, err)
+			require.Contains(t, string(raw), `"no_source_files":["sslclient"]`)
+			hits, err := r.Lookup(t.Context(), "sslclient", "common")
+			require.Error(t, err)
+			require.Empty(t, hits)
+		})
+	}
+}
+
+func TestSnapshotWithDocsAndCodeKeepsActualSearchScope(t *testing.T) {
+	root := t.TempDir()
+	writeManifest(t, root, map[string]string{
+		"spa-firewall": snapshot(t, root, "spa-firewall", "dispatchLogin"),
+		"spa-kernel":   snapshotFiles(t, root, "spa-kernel", "docsOnly", "README.md"),
+	})
+	r, err := clientsource.NewGateway(root)
+	require.NoError(t, err)
+	c, err := r.Coverage("spa")
+	require.NoError(t, err)
+	require.Equal(t, []string{"spa-firewall"}, c.Available)
+	require.Empty(t, c.Scope("spa-kernel"))
+	require.Empty(t, c.Unavailable)
+	require.False(t, c.PrimaryMissing)
+	hits, err := r.Lookup(t.Context(), "spa", "docsOnly")
+	require.NoError(t, err)
+	require.Empty(t, hits)
+	hits, err = r.Lookup(t.Context(), "spa", "dispatchLogin")
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	require.Equal(t, "spa-firewall", hits[0].Repo)
+}
+
+func TestUnusableSharedRepoDoesNotDescribeAnAbsentClient(t *testing.T) {
+	root := t.TempDir()
+	writeManifest(t, root, map[string]string{
+		"cmake-base": snapshotFiles(t, root, "cmake-base", "docs", "README.md"),
+		"codesign":   strings.Repeat("a", 40),
+	})
+	r, err := clientsource.New(root)
+	require.NoError(t, err)
+	c, err := r.Coverage("sslclient")
+	require.NoError(t, err)
+	require.Empty(t, c.NoSourceFiles)
+	require.Empty(t, c.Unavailable)
+	require.False(t, c.SharedOnly)
+	require.Contains(t, c.Missing, "sslclient")
+}
+
+func TestFilteredLocationsAreNotEmptySource(t *testing.T) {
+	root := t.TempDir()
+	writeManifest(t, root, map[string]string{
+		"apisix": snapshotFiles(t, root, "apisix", "common", "private_key.hpp"),
+	})
+	r, err := clientsource.NewGateway(root)
+	require.NoError(t, err)
+	c, err := r.Coverage("apisix")
+	require.NoError(t, err)
+	require.Equal(t, []string{"apisix"}, c.Available)
+	hits, err := r.Lookup(t.Context(), "apisix", "common")
+	require.NoError(t, err)
+	require.Empty(t, hits)
+}
+
+func TestRepositoryLimitAppliesBeforeCoverageAndLookup(t *testing.T) {
+	root := t.TempDir()
+	inventory(t, root, "sslclient", "PMEngine", "cmake-base")
+	r, err := clientsource.New(root)
+	require.NoError(t, err)
+	only, err := r.OnlyRepository("sslclient", "pmengine")
+	require.NoError(t, err)
+	c, err := only.Coverage("sslclient")
+	require.NoError(t, err)
+	require.Equal(t, []string{"PMEngine"}, c.Available)
+	require.Empty(t, c.Shared)
+	require.Empty(t, c.Missing)
+	require.Equal(t, "companion", c.Scope("PMEngine"))
+	hits, err := only.Lookup(t.Context(), "sslclient", "common")
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	require.Equal(t, "PMEngine", hits[0].Repo)
+	for _, name := range []string{"cmake-base", "spa-kernel", "not-configured", "../sslclient"} {
+		_, err := r.OnlyRepository("sslclient", name)
+		require.Error(t, err)
+	}
+	full, err := r.Coverage("sslclient")
+	require.NoError(t, err)
+	require.Equal(t, []string{"sslclient", "PMEngine"}, full.Available)
+	require.Equal(t, []string{"cmake-base"}, full.Shared)
+}

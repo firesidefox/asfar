@@ -11,6 +11,7 @@ import (
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/source"
 	"github.com/stretchr/testify/require"
 )
 
@@ -128,10 +129,11 @@ func TestReplaySourcePublicationTenant(t *testing.T) {
 		require.NotContains(t, c.Snapshot, root)
 		got, hits, err := c.ProductSource(t.Context(), "nsag", repo, catalog.Module{RepositoryRef: repo.Ref}, "lookup")
 		if tenant == 42 {
-			require.NoError(t, err)
+			require.ErrorIs(t, err, source.ErrNoSourceFiles)
 			require.Equal(t, sha, got)
 		} else {
 			require.Error(t, err)
+			require.NotErrorIs(t, err, source.ErrNoSourceFiles)
 			require.Empty(t, got)
 		}
 		require.Empty(t, hits)
