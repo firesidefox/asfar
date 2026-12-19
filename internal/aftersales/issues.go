@@ -18,7 +18,7 @@ import (
 type IssueQuery struct {
 	ProductID, Project, Version string
 	Query, ID                   string
-	Explicit                    bool // The user named this ticket, independent of model/tool output.
+	Explicit                    bool // The current message names one ticket and allows a live lookup.
 	ReadBody                    bool
 	Attachment                  string
 }
@@ -133,9 +133,10 @@ const (
 
 var (
 	doNotQuery = regexp.MustCompile(`(?i)` + issueDecline +
-		`(?:联网|(?:` + issueLookup + `)?(?:实时|在线)?(?:工单|redmine|[#＃]|/issues/)|` + issueLookup + `(?:` + issueStatus + `|了?\s*(?:[，,。？！?!；;]|$)))` +
+		`(?:联网|(?:` + issueLookup + `)?(?:实时|在线)?(?:工单|redmine|kws\b|[#＃]|/issues/)|` + issueLookup + `(?:` + issueStatus + `|了?\s*(?:[，,。？！?!；;]|$)))` +
 		`|(?:取消|撤销|暂停|停止)\s*(?:这次|本次|本轮)?(?:实时|在线)?(?:工单)?` + issueLookup +
-		`|(?:只|仅)(?:` + issueLookup + `)?` + sameClause + `索引`)
+		`|` + issueDecline + `(?:使用|用|调用|通过)\s*(?:kws|redmine)\b`)
+	indexOnly       = regexp.MustCompile(`(?:只|仅)(?:` + issueLookup + `)?` + sameClause + `(?:索引|本地快照|本地缓存)|离线\s*` + issueLookup)
 	statusRequest   = regexp.MustCompile(issueLookup + sameClause + issueStatus)
 	declinedDetails = regexp.MustCompile(`(?:^|[，,。；;\n])\s*(?:(?:正文和)?附件(?:\s+[a-zA-Z0-9_.-]+)?|正文)\s*(?:暂时|先)?` + issueDecline + issueLookup + `了?\s*(?:[，,。？！?!；;]|$)`)
 	doNotRead       = regexp.MustCompile(`不用|不要|不必|不许|不需|不能|勿|禁止|无需|无须|(?:不|别)\s*(?:再|去)?(?:看|读|查|下载|访问|分析|核对|打开)|(?:只|仅)` + sameClause + `(?:状态|进度)|(?:状态|进度)(?:即可|就行|就好)`)
@@ -148,18 +149,25 @@ var (
 		`(?:已经?|未能?|无法|没能|成功)(?:查|核验|确认|读|下载|关闭|解决|修复|受理)`)
 )
 
+func singleTicket(message string) string {
+	matches := ticketMention.FindAllStringSubmatch(message, 2)
+	if len(matches) == 1 && matches[0][2] == "" {
+		return matches[0][1]
+	}
+	return ""
+}
+
 // Tool parameters cannot request body or attachment access. Use only the
 // current user's message, never an earlier turn, quote or model instruction.
 func (q *IssueQuery) request(message string) {
 	q.ReadBody, q.Attachment = false, ""
-	matches := ticketMention.FindAllStringSubmatch(message, 2)
 	// A separate "附件暂时不要查" clause can qualify an explicit status
 	// request. It may never enable the body or attachment reader.
 	status := message
 	if statusRequest.MatchString(message) {
 		status = declinedDetails.ReplaceAllString(message, "。")
 	}
-	q.Explicit = len(matches) == 1 && matches[0][1] == q.ID && matches[0][2] == "" && !doNotQuery.MatchString(status)
+	q.Explicit = q.ID != "" && singleTicket(message) == q.ID && !doNotQuery.MatchString(status) && !indexOnly.MatchString(message)
 	if !q.Explicit || status != message || doNotRead.MatchString(message) {
 		return
 	}
@@ -167,6 +175,31 @@ func (q *IssueQuery) request(message string) {
 	if match := fileRequest.FindStringSubmatch(message); match != nil && len(textFiles.FindAllString(message, 2)) == 1 && !strings.Contains(match[1], "..") {
 		q.Attachment = match[1]
 	}
+}
+
+// An index hit can answer a question about a specific ticket, including
+// the bare number from a product clarification. Never authorize live
+// access or issue a technical citation based on that match.
+func (tools *turnTools) indexTicket() string {
+	if doNotQuery.MatchString(tools.message) && !indexOnly.MatchString(tools.message) {
+		return ""
+	}
+	if bareIssue.MatchString(tools.question) && !ticketMention.MatchString(tools.message) {
+		return singleTicket(tools.question)
+	}
+	return singleTicket(tools.message)
+}
+
+func (tools *turnTools) rememberIndexHit(id string) {
+	tools.mu.Lock()
+	if tools.issueReply != "" {
+		// A later index search must not replace a more specific get_issue result.
+		tools.mu.Unlock()
+		return
+	}
+	tools.issueReply = "工单 #" + id + " · 本地索引已匹配，未读取工单正文、附件或实时状态。"
+	tools.mu.Unlock()
+	tools.activity("issue_status", "index_only")
 }
 
 // A miss or a failed reader has a safe explanation, but cannot issue an
@@ -223,7 +256,12 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 			continue
 		}
 		q.Project = r.Ref
-		named := q.Explicit && q.ProductID == "nsag" && q.Project == "nsag-redmine"
+		nsag := q.ProductID == "nsag" && q.Project == "nsag-redmine"
+		var indexID string
+		if nsag && !q.Explicit && o.Source != "" && tools.service.cfg.ComposeGuidance {
+			indexID = tools.indexTicket()
+		}
+		named := nsag && q.ID != "" && (q.Explicit || q.ID == indexID)
 		items, err := read(ctx, q)
 		if err != nil {
 			if named && o.Source != "" {
@@ -243,12 +281,19 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 			if !issueID.MatchString(item.ID) || q.ID != "" && item.ID != q.ID {
 				continue
 			}
+			if q.ID == "" && start > 1 {
+				start--
+				continue
+			}
+			if item.ID == indexID {
+				tools.rememberIndexHit(item.ID)
+			}
 			tools.issueReads(q, &item)
 			item.ID = r.Ref + "/" + item.ID
 			item.Summary = sanitize(item.Summary)
 			if q.ID != "" {
 				item.Details = sanitize(item.Details)
-				if named && tools.service.cfg.ComposeGuidance {
+				if named && q.Explicit && tools.service.cfg.ComposeGuidance {
 					// A status notice is rendered verbatim. It cannot answer a
 					// product question or substantiate the resolution of a case.
 					id := uuid.NewString()
@@ -268,10 +313,6 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 				return toolJSON(item)
 			}
 			item.Details = ""
-			if start > 1 {
-				start--
-				continue
-			}
 			rows = append(rows, item)
 			if len(rows) == limit {
 				return toolJSON(rows)

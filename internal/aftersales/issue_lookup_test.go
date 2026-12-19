@@ -344,6 +344,9 @@ func TestNSAGIssueClarificationCannotClaimReadOrResolution(t *testing.T) {
 			c.Products, c.ComposeGuidance = pair(t), true
 			c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}}}
 			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+				if q.Query == "#321" {
+					return []a.Issue{{ID: "321", Summary: "索引快照"}}, nil
+				}
 				require.True(t, q.Explicit && q.ReadBody)
 				require.Equal(t, "a.log", q.Attachment)
 				if tc.state == "no_match" {
@@ -356,6 +359,10 @@ func TestNSAGIssueClarificationCannotClaimReadOrResolution(t *testing.T) {
 			}
 			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 				raw := toolResult(t, in, "get_issue", map[string]any{"product_id": "nsag", "issue_id": "nsag-redmine/321"})
+				if tc.state == "forbidden" {
+					// A lower-quality search result cannot supersede the actual refusal.
+					require.Contains(t, toolResult(t, in, "search_issues", map[string]any{"product_id": "nsag", "query": "#321"}), "索引快照")
+				}
 				r := ask("purpose", tc.question)
 				if tc.citeFirst {
 					var ticket struct {
@@ -373,6 +380,60 @@ func TestNSAGIssueClarificationCannotClaimReadOrResolution(t *testing.T) {
 			require.Contains(t, text, "#321")
 			require.Equal(t, 1, strings.Count(text, tc.details), text)
 			require.NotContains(t, text, tc.question)
+		})
+	}
+}
+
+func TestNSAGIndexOnlyLookupNeverConfirmsLiveState(t *testing.T) {
+	const unverified = "工单 #321 已关闭，已读取附件 a.log，请问还需要排查吗？"
+	for _, tc := range []struct{ name, message string }{
+		{"index", "NSAG 工单 #321 请只查本地索引。"},
+		{"offline", "NSAG 工单 #321 请离线查询，不要调用 KWS。"},
+		{"clarified", "NSAG，客户端登录异常。"},
+		{"search", "NSAG 工单 #321 当前进度？"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := setup(t)
+			c.Clock = func() time.Time { return time.UnixMilli(1000) }
+			c.Products, c.ComposeGuidance = pair(t), true
+			c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}}}
+			var lookups []string
+			c.Observe = func(d a.Diagnostic) {
+				if strings.HasPrefix(d.Stage, "issue_") {
+					lookups = append(lookups, d.Stage+"/"+d.Outcome)
+				}
+			}
+			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+				if q.Explicit || q.ReadBody || q.Attachment != "" {
+					t.Error("index request must not enable a live reader")
+				}
+				if q.Query == "#321" {
+					return []a.Issue{{ID: "321", Summary: "工单索引快照"}}, nil
+				}
+				return []a.Issue{{ID: q.ID, Summary: "索引快照", Details: "未读取工单正文、附件或实时状态。", StatusState: "index_only"}}, nil
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				tool, args := "get_issue", map[string]any{"product_id": "nsag", "issue_id": "nsag-redmine/321"}
+				if tc.name == "search" {
+					tool, args = "search_issues", map[string]any{"product_id": "nsag", "query": "#321"}
+				}
+				raw := toolResult(t, in, tool, args)
+				require.NotContains(t, raw, "evidence_id")
+				return ask("purpose", unverified), nil
+			})
+			s := open(t, c)
+			if tc.name == "clarified" {
+				receive(t, s, message("first", "one", "#321", 900))
+				process(t, s)
+				require.Contains(t, deliver(t, s, "sent").Text, "产品")
+			}
+			receive(t, s, message("lookup", "one", tc.message, 1100))
+			process(t, s)
+			text := deliver(t, s, "sent").Text
+			require.NotContains(t, text, unverified)
+			require.Contains(t, text, "#321")
+			require.Contains(t, text, "未读取工单正文、附件或实时状态")
+			require.Equal(t, []string{"issue_status/index_only", "issue_reply/notice"}, lookups)
 		})
 	}
 }
