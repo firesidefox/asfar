@@ -491,6 +491,7 @@ func TestEchoAbsenceDoesNotEstablishNontransmission(t *testing.T) {
 		"主机入口没看到响应，不能据此判定为后端未发出。",
 		"入口未见响应，先核对采集范围，也不能直接判断后端没有发出响应。",
 		"入口未见应答。后端人员确认本次没有发送响应。",
+		"仍未见匹配报文时先核对接口、方向和时段是否覆盖本次探测，不要据此判定后端未发包。",
 	} {
 		require.Empty(t, applicationEndpoint.rejection(text, history), text)
 	}
