@@ -54,6 +54,10 @@ var (
 	checkReceipt      = regexp.MustCompile(`(?:目标|后端|服务器).{0,12}(?:是否|有没有|有无|能否).{0,6}(?:收到|接收|看到)`)
 	checkReply        = regexp.MustCompile(`(?i)(?:(?:后端|目标|服务器)[^。；;\n]{0,36}(?:是否|有没有|有无|能否).{0,6}(?:发出|发送|返回|回包|响应|回显应答|应答)|(?:是否有?|有没有|有无)\s*echo reply\s*(?:发出|发送|返回))`)
 	backendMenu       = regexp.MustCompile(`(?:在|到|从)(?:后端|目标端|业务服务器)[^。；;\n]{0,50}?(?:网络配置\s*→\s*网络诊断|进入.{0,10}数据包捕获)`)
+	serverConsole     = regexp.MustCompile(`(?:后端(?:服务器)?|目标端|业务服务器)的?管理台(?:的|中|里|上|进入|打开|使用|选择|[「“\s])*(?:网络配置|网络诊断|数据包捕获)`)
+	onlyProbe         = regexp.MustCompile(`(?:只有|只会有)(?:主机|备机)(?:的|这)?一条请求|不会与(?:主机|备机)混淆|(?:单独|单台)(?:复测|探测)(?:即)?可保证唯一归属`)
+	renewProbe        = regexp.MustCompile(`(?i)复测|重(?:新)?(?:测|探测)|发起一次\s*(?:ping|探测)`)
+	previousPacket    = regexp.MustCompile(`(?:与|和|拿|用)(?:后端)?(?:已配对的那条|上次(?:抓到)?的|上一轮的|之前的|原来那条|旧的)(?:回包|响应|包|记录)(?:进行)?(?:核对|配对|比对|对照|对齐)`)
 	sharedProbeMenu   = regexp.MustCompile(`(?:(?:后端|服务器)(?:和|与|、)(?:网关|主机|备机)|(?:网关|主机|备机)(?:和|与|、)(?:后端|服务器))(?:两端|双方)?(?:先|都|各自|均|分别|同时|一起|在|进入|打开|登录|管理台|使用|[「“\s]){1,12}网络配置\s*→\s*网络诊断`)
 	peerSource        = regexp.MustCompile(`(?i)(主机|备机)(?:上|侧)?(?:指定|使用|设置|改用|选择|用)(?:与|和)?(主机|备机)(?:相同|一样|选[中用择])?的?(?:那个|该)?(?:实际)?源(?:地址|\s*IP)`)
 	missingCoverage   = regexp.MustCompile(`(?:没有匹配|未匹配|未见(?:包|响应|回包)?|没抓到回包)[，,\s]*(?:只|只能|就)?(?:说明|证明|表明)(?:本次|这次|该范围|采集范围)?(?:未|没|没有)覆盖`)
@@ -472,11 +476,26 @@ func (target probeTarget) rejection(text, question string) string {
 	if target == applicationEndpoint || target == bothLinks {
 		// The server and gateway need simultaneous observations, but only
 		// the gateway owns its console and each node owns its own addresses.
-		if captureAction(text, sharedProbeMenu) || missingCoverage.MatchString(text) {
+		if captureAction(text, sharedProbeMenu) || captureAction(text, serverConsole) || missingCoverage.MatchString(text) {
 			return "probe_capture"
 		}
 		if pairedProbe.MatchString(question) && echoOnly(question) {
+			// Isolating the sender reduces ambiguity. It cannot rule out
+			// background probes or make an older response part of a new test.
+			for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;\n", r) }) {
+				if !renewProbe.MatchString(sentence) || !previousPacket.MatchString(sentence) {
+					continue
+				}
+				for _, part := range probeClause.FindAllString(sentence, -1) {
+					if previousPacket.MatchString(part) && !captureCaution.MatchString(part) && !uncertainCheck.MatchString(part) {
+						return "probe_capture"
+					}
+				}
+			}
 			for _, part := range probeClause.FindAllString(text, -1) {
+				if onlyProbe.MatchString(part) && !uncertainCheck.MatchString(part) && !captureCaution.MatchString(part) {
+					return "probe_capture"
+				}
 				// A warning after the instruction does not negate it.
 				for _, pair := range peerSource.FindAllStringSubmatchIndex(part, -1) {
 					node, source := part[pair[2]:pair[3]], part[pair[4]:pair[5]]
@@ -622,7 +641,7 @@ func (target probeTarget) hint(question string) string {
 		}
 		hint = "目标链路是到业务后端。不要引入现场未报告的网段重叠、过滤机制或其他故障。" + hint
 		if pairedProbe.MatchString(question) && echoOnly(question) {
-			hint += "各用本机实际源地址，网关菜单只写给网关。未见和未发分开。"
+			hint += "各用本机实际源地址。后端由服务器管理员核对实际出口，不能从两台网关的出口推断后端出口。写抓包菜单须注明仅网关侧适用。未见和未发分开。"
 			if !strings.Contains(strings.TrimSpace(question), "\n") {
 				hint += "查找并引用当前版本主备网络独立配置的依据。未说明业务接入方式时只问实际业务影响，不假设使用 VPN。"
 			}
@@ -643,7 +662,7 @@ func (target probeTarget) hint(question string) string {
 	if echoOnly(question) {
 		hint += echoHint
 		if pairedProbe.MatchString(question) {
-			hint += "未提供时不得断言两台的标识或序号相同或不同。按实际地址、方向和时间区分，无法区分时先采集再由故障端单独复测。"
+			hint += "未提供时不得断言两台的标识或序号相同或不同。按实际地址、方向和时间区分，无法区分时两端先采集再由故障端单独复测，只比较同一轮的新记录。单独复测不能保证唯一归属。"
 		}
 	}
 	return hint + "用中文说明检查位置和判据，避免照搬手册中的内部页面路由或参数不完整的命令。"
@@ -695,6 +714,7 @@ func (target probeTarget) fallback(question string) string {
 // A conditional decision can already cover the outbound reply without
 // asking a literal "whether" question. Require both ends of the same check.
 var echoExitDecision = regexp.MustCompile(`(?i)后端出口(?:确认已发出后|(?:匹配到|出现)[^。；;，,\n]{0,40}(?:响应|应答|回包|echo\s+reply))`)
+var echoIngressDecision = regexp.MustCompile(`(?:^|[。；;\n])\s*确认匹配的?(?:回包|响应|应答)已发出后[，,]\s*再(?:对照|查|看)(主机|备机)入口(?:同一时段)?是否收到(?:来自后端(?:目标地址)?[、，,])?发往(主机|备机)(?:实际)?源地址的(?:对应)?(?:回包|响应|应答)`)
 var echoSentDecision = regexp.MustCompile(`(?:后端确认已发出(?:响应|应答|回包)后|(?:若|如果)配到[^。；;\n]{0,22}的(?:响应|回包|应答)[，,]说明后端已发出)[，,](?:下一步|再)?(?:转到|在|到|查|看)(主机|备机)入口`)
 var echoMatchedDecision = regexp.MustCompile(`(?i)(?:^|[：:，,。；;\n])\s*(?:若|如果)?出现(?:这条)?(?:上述|对应的?|匹配的?)\s*(?:回包|响应|应答|echo\s*reply)[，,：:]\s*(?:表明|说明|可确认)后端已(?:向|对)(主机|备机)发出(?:响应|回包|应答)[，,；;。]\s*(?:下一步)?再(?:到|看|查|对照)(主机|备机)入口`)
 
@@ -715,12 +735,14 @@ func missingEchoCheck(question, body, check string) string {
 	}
 	// The capture point may be in another step. In this form the
 	// conditional reply and the next ingress check must name the same node.
-	for _, match := range echoMatchedDecision.FindAllStringSubmatch(body, -1) {
-		if match[1] == node && match[2] == node {
-			if !strings.Contains(body, "后端出口") {
-				return "请在后端出口核实是否发出响应。"
+	for _, decision := range []*regexp.Regexp{echoMatchedDecision, echoIngressDecision} {
+		for _, match := range decision.FindAllStringSubmatch(body, -1) {
+			if match[1] == node && match[2] == node {
+				if !strings.Contains(body, "后端出口") {
+					return "请在后端出口核实是否发出响应。"
+				}
+				return ""
 			}
-			return ""
 		}
 	}
 	other := "主机"

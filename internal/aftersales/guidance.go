@@ -382,9 +382,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	} else if commandFailure.MatchString(tools.question) && commandImpact.MatchString(strings.TrimSpace(tools.message)) {
 		p.RepairHint += "这是命令报错后的现场反馈。只回答新增结果，沿用本轮原文能验证的组件判断。成功只说明本次请求正常，不能推断其他路由。若只有命令报错，保留服务现状，只读核对对应组件和目标路由。若实际访问也失败，核对该次失败请求。不要复述端口表、命令或已知条件，不评价整体可用性。"
 	} else if commandFailure.MatchString(tools.message) {
-		p.RepairHint += "先写现场版本实际使用的组件和原命令适用范围。原文写明新旧组件的分界时，同时给出旧组件的最后版本和新组件的起始版本，不能自行推算。用“请核对”直接写只读动作，避免“可用”“支持”等措辞，不复制命令或原文里的比较符。"
+		p.RepairHint += "先按原文说明当前版本标准部署使用的组件和原命令适用范围。缺少版本依据时请核实现有组件。原文写明新旧组件的分界时，同时给出旧组件的最后版本和新组件的起始版本，不能自行推算。用“请核对”直接写只读动作，避免“可用”“支持”等措辞，不复制命令或原文里的比较符。"
 		if strings.Contains(tools.message, "端口") {
-			p.RepairHint += "分别保留组件的版本分界与端口用途。原文列明端口分工时保留具体数字和对应引用。只有组件依据时明确端口用途待核实，建议只读核对实际监听进程。"
+			p.RepairHint += "分别保留组件的版本分界与端口用途。仅列与提问相关且有原文依据的端口号和引用。只有组件依据时明确端口用途待核实，建议只读核对实际监听进程。"
 		}
 	}
 	start := time.Now()
@@ -523,7 +523,8 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 				if hasPortRow(tools.evidence[byLabel[label]].item, port) {
 					p.RepairHint += "按 " + label + " 中的端口 " + port + " 表行说明作用和所属组件，与命令的版本分界分别引用。"
 					if listenerLabel != "" && byLabel[label] == tools.listenerPair[0] {
-						p.RepairHint += "另列 " + listenerLabel + " 中的管理 Web/API HTTPS 入口，分别写明两个端口的号码与用途并各引其原文。表中由多个组件共用的端口不能按命令版本分界排除任一组件。"
+						p.RepairHint += "另列 " + listenerLabel + " 中的管理 Web/API HTTPS 入口，分别写明两个端口的号码与用途并各引其原文，省略相邻的数据面端口。" +
+							"若原文明确表中组件分属不同版本，说明这是跨版本汇总，优先核对当前版本标准部署对应组件的监听和目标路由。仅凭端口表无法确定现场组件，不能推断多个组件同时运行。"
 					} else {
 						p.RepairHint += "另有管理页面入口依据时区分两者。"
 					}

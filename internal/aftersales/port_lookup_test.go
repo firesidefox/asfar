@@ -153,6 +153,11 @@ func TestCommandPortRepairUsesAdjacentListenerOnlyWithItsLocalRow(t *testing.T) 
 				require.Equal(t, entry.Original, p.Manual[2].Text)
 				require.Contains(t, p.Hint, "ev_2 中的端口 54123")
 				require.Contains(t, p.Hint, "ev_3 中的管理 Web/API HTTPS 入口")
+				require.Contains(t, p.Hint, "跨版本")
+				require.Contains(t, p.Hint, "标准部署")
+				require.Contains(t, p.Hint, "优先核对")
+				require.NotContains(t, p.Hint, "排除任一组件")
+				require.Contains(t, p.Hint, "省略相邻的数据面端口")
 				require.Contains(t, selected, opened[0])
 				r.AnswerItems[0].EvidenceIDs = []string{"ev_1", "ev_2", "ev_3"}
 				r.AnswerItems[0].Text += "本机端口 54123 是 API 网关管理端口，管理 Web/API HTTPS 入口为 54234。"
@@ -167,6 +172,7 @@ func TestCommandPortRepairUsesAdjacentListenerOnlyWithItsLocalRow(t *testing.T) 
 			reply := deliver(t, s, "sent")
 			require.NotEmpty(t, selected)
 			require.NotContains(t, reply.Text, "重启")
+			require.NotContains(t, reply.Text, "54125", "adjacent data-plane row must not be appended to the repair")
 			require.Equal(t, mode != "unsafe-repair", reply.Composed, reply.Text)
 			require.Equal(t, mode != "unsafe-repair" && mode != "component-only", strings.Contains(reply.Text, "54234"), reply.Text)
 		})
@@ -210,6 +216,8 @@ func TestCommandPortUnissuedCitationUsesBothListenerOriginals(t *testing.T) {
 		require.Equal(t, entry.Original, p.Manual[1].Text)
 		require.Contains(t, p.Hint, "ev_1 中的端口 54123")
 		require.Contains(t, p.Hint, "ev_2 中的管理 Web/API HTTPS 入口")
+		require.Contains(t, p.Hint, "仅凭端口表无法确定")
+		require.NotContains(t, strings.ToLower(p.Hint), "kong", "no component release evidence was selected")
 		r := guide("ev_1")
 		item := &r.AnswerItems[0]
 		item.EvidenceIDs = []string{"ev_1", "ev_2"}

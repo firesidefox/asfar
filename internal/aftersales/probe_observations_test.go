@@ -144,4 +144,13 @@ func TestEchoComparisonAlreadyCoversDecisionAndRetest(t *testing.T) {
 	require.Equal(t, complete, applicationEndpoint.afterChange(question, complete))
 	other := strings.ReplaceAll(body, "主机", "备机")
 	require.Contains(t, applicationEndpoint.afterChange(question, other), "是否发出响应")
+	const acrossSteps = "请按时间、地址、ICMP 标识和序号配对，方向要确认是从后端出口发出的。未见时核对采集和过滤范围；确认匹配回包已发出后，再对照主机入口同一时段是否收到来自后端目标地址、发往主机源地址的对应回包。"
+	require.Equal(t, acrossSteps, applicationEndpoint.afterChange(question, acrossSteps))
+	for _, change := range [][2]string{
+		{"主机入口", "备机入口"}, {"主机源地址", "备机源地址"},
+		{"确认匹配", "尚未确认匹配"}, {"匹配回包", "匹配请求"}, {"序号", ""},
+	} {
+		incomplete := strings.Replace(acrossSteps, change[0], change[1], 1)
+		require.Contains(t, applicationEndpoint.afterChange(question, incomplete), "是否发出响应")
+	}
 }

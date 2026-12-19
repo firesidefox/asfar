@@ -155,6 +155,35 @@ func TestProbeCaptureObservationLimits(t *testing.T) {
 	require.Empty(t, applicationEndpoint.rejection(body, question))
 }
 
+func TestProbeMenuOwnershipAndRetestLimits(t *testing.T) {
+	const q = "两台 NSAG 网关 ping 同一后端，备机不通，主机能通。\n后端收到备机的请求，但没看到响应。"
+	for _, advice := range []string{
+		"上述采集可在后端管理台的数据包捕获中完成。",
+		"两端先开始采集；采集沿用后端管理台「网络配置 → 网络诊断 → 数据包捕获」。",
+		"在备机确认入口，再登录业务服务器的管理台打开「数据包捕获」。",
+		"再让备机单独探测。此时段内只有备机这一条请求，不会与主机混淆。",
+		"由主机单独复测即可保证唯一归属。",
+		"请先开启采集，再由主机单独向后端同一目标发起一次 ping，并按本次的 ICMP 标识符、序号、地址和时间与后端已配对的那条回包核对。",
+		"重新探测后，将这次的响应与后端上次抓到的包比对。",
+		"不能强行判断故障，重新探测后，将这次的响应与后端上次抓到的包比对。",
+	} {
+		require.Equal(t, "probe_capture", applicationEndpoint.rejection(advice, q), advice)
+	}
+	for _, advice := range []string{
+		"后端由服务器管理员采集，备机管理台进入「网络配置 → 网络诊断 → 数据包捕获」。",
+		"后端管理台不一定有数据包捕获功能。",
+		"不要在后端管理台找数据包捕获。",
+		"不要假设只有备机这一条请求。单独复测不能保证唯一归属。",
+		"若能确认该时段只有备机这一条请求，再结合地址和时间核实。",
+		"重新探测时，不能将这次的响应与后端上次抓到的包比对。",
+		"先核对上次同一轮记录。若要复测，请两端先同时采集，再由备机单独发起一次 ping。",
+		"先由两端开始采集，再由备机单独发起一次 ping，并与后端本轮抓到的回包比对。",
+		"先请后端管理员核对服务器收发。网关侧到管理台打开「数据包捕获」。",
+	} {
+		require.Empty(t, applicationEndpoint.rejection(advice, q), advice)
+	}
+}
+
 func TestProbeMustNotBorrowAnotherNodesSource(t *testing.T) {
 	const q = "两台 NSAG 网关 ping 同一后端，备机不通，主机能通。"
 	for _, unsafe := range []string{
