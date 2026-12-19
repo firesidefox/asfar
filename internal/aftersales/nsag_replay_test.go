@@ -168,6 +168,9 @@ func TestPublishedNSAGDiagnosticChecks(t *testing.T) {
 				require.Contains(t, p.Manual[1].Text, tc.boundary)
 				r := guide(p.Manual[0].ID)
 				r.AnswerItems[0].Text = tc.draft
+				if tc.topic == "SPA-ACCEPTANCE" && deliveries == 0 {
+					r.AnswerItems[0].Text = "**请核对真实业务访问结果。** 请访问 https://example.invalid/internal 。"
+				}
 				if tc.topic == "SELFLOAD-STATUS" && deliveries == 1 {
 					r.AnswerItems[0].Text = "**请查负载状态。** 备节点的转发地址是 192.168.66.45。"
 				}
@@ -187,6 +190,7 @@ func TestPublishedNSAGDiagnosticChecks(t *testing.T) {
 				require.Equal(t, 1, strings.Count(d.Text, "〔nsag · "))
 				require.NotContains(t, d.Text, "管理台登录")
 				require.NotContains(t, d.Text, "192.168.66.45")
+				require.NotContains(t, d.Text, "example.invalid")
 				require.NotContains(t, d.Text, "说明 SM2 配置失效")
 				for _, term := range tc.want {
 					require.Contains(t, d.Text, term)
@@ -198,6 +202,9 @@ func TestPublishedNSAGDiagnosticChecks(t *testing.T) {
 			require.Equal(t, 1, continued)
 			if tc.topic == "SELFLOAD-STATUS" {
 				require.Equal(t, []string{"diagnostic_incomplete", "private_or_invalid"}, reasons)
+			}
+			if tc.topic == "SPA-ACCEPTANCE" {
+				require.Equal(t, []string{"private_or_invalid", "diagnostic_incomplete"}, reasons)
 			}
 		})
 	}

@@ -30,7 +30,9 @@ func (tools *turnTools) diagnosticCheck(p modelInput, draft codex.AnswerItem, re
 	switch reason {
 	case "", "unverified_claim", "absent_client", "handshake_inference", "reachability_inference", "passage_not_used":
 	case "private_or_invalid":
-		if privacyCategory(draft.Text) != "address" {
+		// Discard a draft containing an example endpoint. Other failures
+		// such as fabricated citations or delivery receipts stay blocked.
+		if category := privacyCategory(draft.Text); category != "address" && category != "url" {
 			return "", false
 		}
 	default:

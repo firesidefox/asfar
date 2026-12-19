@@ -23,7 +23,7 @@ func TestDiagnosticReviewRequiresTwoCurrentOriginals(t *testing.T) {
 	for _, tc := range []string{
 		"valid", "missing", "search", "other_grant", "other_object", "other_product", "other_role",
 		"other_document", "other_source", "other_text", "other_version", "overlap", "ambiguous", "unapproved", "no_rule", "no_boundary",
-		"withdrawn", "negative", "different_task", "changed", "handoff", "clarify", "images", "different_material", "format", "private", "receipt",
+		"withdrawn", "negative", "different_task", "changed", "handoff", "clarify", "images", "different_material", "format", "private", "url", "receipt",
 	} {
 		t.Run(tc, func(t *testing.T) {
 			a, b := part("a", first, 1, 0), part("b", second, 2, len(first))
@@ -83,18 +83,22 @@ func TestDiagnosticReviewRequiresTwoCurrentOriginals(t *testing.T) {
 				reason = "restricted_markup"
 			case "receipt":
 				d.Text, reason = "**已通知研发。**", "private_or_invalid"
-			case "private":
+			case "private", "url":
 				d.Text = "**请访问 192.168.66.45 核对真实业务访问结果。**"
+				if tc == "url" {
+					d.Text = "**请访问 https://example.invalid/internal 核对真实业务访问结果。**"
+				}
 				tools.evidence = map[string]citation{"a": a, "b": b}
 				_, reason = tools.draftGuidance(d)
 				require.Equal(t, "private_or_invalid", reason)
 			}
 			tools.evidence = map[string]citation{"a": a, "b": b}
 			body, handled := tools.diagnosticCheck(p, d, reason, "guidance")
-			require.Equal(t, tc == "valid" || tc == "private", handled)
+			require.Equal(t, tc == "valid" || tc == "private" || tc == "url", handled)
 			if handled {
 				require.Contains(t, body, "受保护")
 				require.NotContains(t, body, "192.168.66.45")
+				require.NotContains(t, body, "example.invalid")
 			} else {
 				require.Empty(t, body)
 			}
