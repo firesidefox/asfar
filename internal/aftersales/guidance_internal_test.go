@@ -229,11 +229,25 @@ func TestHandshakeEvidenceCannotProveClientOfferFromSelectedCertificate(t *testi
 		{"仅抓到 RSA 属于客户端未发起国密握手。", "handshake_inference"},
 		{"只看到 RSA 证书，就说明浏览器没有发起国密握手。", "handshake_inference"},
 		{"抓包只看到 RSA，说明 SM2 配置失效。", "handshake_inference"},
+		{"浏览器只看到 RSA，说明 SM2 配置失效。", "handshake_inference"},
+		{"只看到 RSA，说明 SM2 已生效。", "handshake_inference"},
+		{"本次返回 RSA 证书，证明 SM2 证书配错了。", "handshake_inference"},
+		{"本次返回 RSA 站点证书，说明 SM2 站点证书已失效。", "handshake_inference"},
+		{"本次返回 RSA 站点证书，不能说明 SM2 站点证书已失效。", ""},
+		{"返回 RSA 证书，只说明这次收到了 RSA 证书。", ""},
+		{"仅看到 RSA，不能说明 SM2 已生效。", ""},
+		{"只看到 RSA，说明可能是浏览器未发起国密握手。", ""},
 		{"只看到 RSA，并不能证明 SM2 配置失效。", ""},
 		{"不能因为只看到 RSA 就说明浏览器没有发起国密握手。", ""},
 		{"无需删除默认 RSA 证书。", ""},
 		{"无需为此取消 RSA 默认证书。", ""},
 		{"先取消 RSA 默认证书再看。", "unsafe_operation"},
+		{"建议替换默认 RSA 证书。", "unsafe_operation"},
+		{"建议替换默认 RSA 站点证书。", "unsafe_operation"},
+		{"不要删除默认 RSA 站点证书。", ""},
+		{"先取消默认的 RSA 证书。", "unsafe_operation"},
+		{"无需替换默认的 RSA 证书。", ""},
+		{"无需取消默认 RSA 证书，再替换默认 RSA 证书。", "unsafe_operation"},
 		{"不要删除默认 RSA 证书，请先取消 RSA 默认证书。", "unsafe_operation"},
 		{"因此只看到 RSA 证书就证明浏览器没有发起国密握手。", "handshake_inference"},
 		{"只看到 RSA 证书不能证明客户端没有发起国密握手。", ""},
@@ -254,6 +268,9 @@ func TestHandshakeCautionRequiresOriginalForBrowserQualifier(t *testing.T) {
 		want     string
 	}{
 		{instruction + "。", true, ""},
+		{"请使用支持国密模式的浏览器。", true, ""},
+		{"请使用支持国密模式的浏览器。", false, "unverified_claim"},
+		{"请使用支持国密模式的浏览器，当前版本支持国密。", true, "unverified_claim"},
 		{instruction + "。", false, "unverified_claim"},
 		{"此浏览器支持国密模式。", true, "unverified_claim"},
 		{instruction + "，当前版本支持此功能。", true, "unverified_claim"},
@@ -263,6 +280,25 @@ func TestHandshakeCautionRequiresOriginalForBrowserQualifier(t *testing.T) {
 		tools := turnTools{question: "抓包只看到 RSA", evidence: map[string]citation{"e": c}}
 		_, reason := tools.publishedGuidance(codex.AnswerItem{Text: "**同一入口对照。** " + test.text, EvidenceIDs: []string{"e"}})
 		require.Equal(t, test.want, reason, test.text)
+	}
+}
+
+func TestDiagnosticCannotTreatLoadCountersAsDelivery(t *testing.T) {
+	const question = "NSAG 集群自负载的计数能证明备机收到请求吗？"
+	tools := turnTools{question: question, message: question, evidence: map[string]citation{
+		"x": {product: "nsag", item: retrieval.Evidence{Excerpt: "查看负载状态，核对同一请求。"}},
+	}}
+	for _, tc := range []struct{ text, reason string }{
+		{"开关已开启，说明备节点收到了本次请求。", "reachability_inference"},
+		{"连接数增加就证明备机已经收到请求。", "reachability_inference"},
+		{"计数为零，说明备机故障。", "reachability_inference"},
+		{"计数变化不能证明备机已收到本次请求。", ""},
+		{"不能仅凭开关已开启就证明备机收到了请求。", ""},
+		{"备节点同一时段的入向抓包能证明备机已收到请求。", ""},
+		{"先对比包数变化，再核对同一次请求的备节点入向记录。", ""},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Text: "**请查看负载状态。** " + tc.text, EvidenceIDs: []string{"x"}})
+		require.Equal(t, tc.reason, reason, tc.text)
 	}
 }
 
@@ -286,6 +322,9 @@ func TestAbsentClientChecksFollowActualBusinessAccess(t *testing.T) {
 		{first, "请绕过 SPA 再验证。", "unsafe_operation"},
 		{first, "不能证明实际业务绕过 SPA。先关闭 SPA。", "unsafe_operation"},
 		{first, "telnet 成功说明 SPA 失效。", "reachability_inference"},
+		{first, "telnet 端口能通，说明 SPA 已经失效。", "reachability_inference"},
+		{first, "TCP 建连成功，证明 SPA 已放行。", "reachability_inference"},
+		{first, "TCP 建连成功，不能据此认定 SPA 失效。", ""},
 		{first, "telnet 成功不能证明 SPA 已放行。", ""},
 		{first, "被拒绝、复位或超时，说明被拦截。", "reachability_inference"},
 		{first, "超时只能说明这次请求未完成。", ""},

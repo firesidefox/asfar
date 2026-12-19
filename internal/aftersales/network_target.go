@@ -88,7 +88,9 @@ const nodeChange = `(?:在(?:[主备从]节点|主机|备机|两端|各节点)�
 const disconnectHeartbeat = `(?:断开|拔掉|拔出|关闭|禁用)(?:主机|备机|两端)?(?:的)?心跳(?:网线|线|网口|口|接口|链路)?`
 const cautionAction = `(?:切换主备|主备切换|` + routeChange + `|` + nodeChange + `|` + disconnectHeartbeat + `|` + protectionChange + `|重启(?:设备|服务|网关|系统|主机|备机)?|回退|安装补丁)`
 
-const protectionChange = `(?i:(?:删除|取消|移除|关闭|禁用)\s*(?:默认\s*RSA\s*证书|RSA\s*默认证书|SPA\b))`
+const disableProtection = `(?:删除|取消|移除|关闭|禁用)`
+const defaultRSACert = `(?:默认的?\s*RSA\s*|RSA\s*默认)(?:站点)?证书`
+const protectionChange = `(?i:(?:` + disableProtection + `|替换)\s*` + defaultRSACert + `|` + disableProtection + `\s*SPA\b)`
 
 var (
 	removeProtection    = regexp.MustCompile(protectionChange)
@@ -97,7 +99,7 @@ var (
 	telnetProbe         = regexp.MustCompile(`(?i)\btelnet\b`)
 	clientInstalled     = regexp.MustCompile(`(?i)(?:已经?|后来|现在)(?:安装|装好)了?\s*(?:SPA\s*)?客户端`)
 	clientInvestigation = regexp.MustCompile(`(?i)客户端(?:侧|的|运行|程序){0,2}日志|客户端.{0,24}(?:发包|发.{0,8}报文|向.{0,8}UDP)|cgroup|BPF\s*挂载`)
-	probeVerdict        = regexp.MustCompile(`(?i)(?:telnet|端口)\s*(?:连接|连通|通|成功){1,2}[，,]?\s*(?:就)?(?:说明|证明|意味着)\s*SPA\s*(?:已)?(?:失效|放行)|` +
+	probeVerdict        = regexp.MustCompile(`(?i)(?:telnet|端口|TCP)\s*(?:连接|建连|连通|能通|通|成功){1,2}[，,]?\s*(?:就)?(?:说明|证明|意味着)\s*SPA\s*(?:已经?)?(?:失效|放行)|` +
 		`(?:超时|复位|被拒绝)[，,]?\s*(?:就)?(?:说明|证明|意味着)\s*(?:请求|业务)?被\s*(?:SPA\s*)?拦截`)
 )
 

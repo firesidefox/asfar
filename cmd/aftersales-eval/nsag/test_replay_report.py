@@ -1010,8 +1010,8 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(result["failure_reply"], "probe_check")
         self.assertNotIn("accepted_by", result)
 
-    def test_probe_lookup_does_not_imply_final_citation(self):
-        for lookup in ("probe_network_lookup", "probe_capture_lookup"):
+    def test_preloaded_original_does_not_imply_final_citation(self):
+        for lookup in ("probe_network_lookup", "probe_capture_lookup", "diagnostic_lookup"):
             row = self.row(0, "fallback")
             row["trace"].insert(0, dict(stage=lookup, outcome="matched"))
             result = audit.outcome(row)

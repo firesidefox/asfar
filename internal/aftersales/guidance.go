@@ -41,8 +41,12 @@ var (
 	// A separate observation from a preview or body capture is valid.
 	bodyFromHeaders = regexp.MustCompile(`(?i)(?:Content-Type|响应头|状态码)\s*(?:只能|只|能|足以|直接|已经|已)?(?:说明|证明|表明|确认|断定)` +
 		`(?:[^，,。；;？?！!不未无\n]{0,36}、)?(?:实际|响应)?(?:(?:正文|响应体)(?:就是|为|是[^否])|返回的?是\s*(?:HTML|JSON|图片|验证码|登录页|错误页)\s*(?:正文|内容))`)
-	// A selected certificate alone does not tell us what the client offered.
-	offerFromCert   = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n]|因此)\s*(?:抓包)?(?:只|仅)(?:抓到|看到|见到|见)\s*RSA\s*(?:证书)?[，,]?\s*(?:就)?(?:证明|说明|属于|意味着|是因为)\s*(?:(?:客户端|浏览器)(?:未|没有)发起国密握手|SM2\s*(?:证书)?配置(?:已)?失效)`)
+	// A selected certificate alone proves neither the client's offer nor
+	// the state of another certificate. Keep the deduction explicit.
+	offerFromCert = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n]|因此)\s*(?:本次|这次)?(?:浏览器|客户端|抓包)?(?:只|仅)?(?:抓到|看到|见到|见|收到|拿到|返回)\s*RSA\s*(?:站点证书|证书)?` +
+		`[，,]?\s*(?:就)?(?:证明|说明|属于|意味着|是因为)\s*` +
+		`(?:(?:客户端|浏览器)(?:未|没有)发起国密握手|SM2\s*(?:站点证书|证书)?(?:配置)?(?:已经?)?(?:失效|生效|配错))`)
+	browserStep     = regexp.MustCompile(`(改用|使用)支持国密模式的浏览器`)
 	hypothesis      = regexp.MustCompile(`支持(\s*(?:该|这个|这一|上述|[A-Za-z0-9_-]+\s*(?:方向)?的)假设)`)
 	commandTemplate = regexp.MustCompile(`\x60([\w./-]+(?:[ \t]+[\w./-]+)*)[ \t]+<([^<>\x60\n]+)>`)
 	runCommand      = regexp.MustCompile(`(?:执行|运行|查看|看)[ \t:：]*(?:\x60[^\x60\n]+\x60[ \t、，,和]+)*$`)
@@ -93,12 +97,11 @@ func (tools *turnTools) maskCitedLabels(text string, ids []string) string {
 	})
 	// A browser qualification in a cited diagnostic step is not a verdict
 	// about a product. Keep every other claim in the sentence intact.
-	const step = "改用支持国密模式的浏览器"
-	if strings.Contains(text, step) {
+	if browserStep.MatchString(text) {
 		for _, id := range ids {
 			c := tools.evidence[id]
-			if c.original && approvedNSAGDocument(c.product, &c.item) && strings.Contains(c.item.Excerpt, step) {
-				text = strings.ReplaceAll(text, step, "改用国密浏览器")
+			if c.original && approvedNSAGDocument(c.product, &c.item) && browserStep.MatchString(c.item.Excerpt) {
+				text = browserStep.ReplaceAllString(text, "${1}国密浏览器")
 				break
 			}
 		}
@@ -629,6 +632,9 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	}
 	// Only this isolated correction sees positional labels. Never accept
 	// them on the MCP path, or infer a passage from a misspelled ID.
+	if p.DiagnosticFocus != "" && (len(p.Manual) != 1 || !slices.Contains(ids, p.Manual[0].ID)) {
+		p.DiagnosticFocus = ""
+	}
 	p.Manual = nil
 	labels := make([]string, 0, maxRepairPassages)
 	byLabel := make(map[string]string, maxRepairPassages)
@@ -857,6 +863,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 	if offerFromCert.MatchString(plain) {
 		return "", "handshake_inference"
+	}
+	if strings.Contains(inputs, "自负载") && loadStatusVerdict.MatchString(plain) {
+		return "", "reachability_inference"
 	}
 	if absentClientProbe(tools.message) {
 		if probeVerdict.MatchString(plain) {

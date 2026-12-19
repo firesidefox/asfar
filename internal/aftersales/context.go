@@ -86,6 +86,7 @@ type modelInput struct {
 	ClientComparison  []string                `json:"client_comparison,omitempty"`
 	RepairHint        string                  `json:"repair_hint,omitempty"`
 	ProbeTarget       string                  `json:"probe_target,omitempty"`
+	DiagnosticFocus   string                  `json:"diagnostic_focus,omitempty"`
 	ProbeObservations *probeObservations      `json:"probe_observations,omitempty"`
 	Recent            []string                `json:"recent_messages,omitempty"`
 	IssueLookup       bool                    `json:"issue_lookup,omitempty"`

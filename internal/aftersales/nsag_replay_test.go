@@ -66,6 +66,55 @@ func TestPublishedNSAGProbeProviderFailure(t *testing.T) {
 	checkProviderProbe(t, pilot(t), turns[0])
 }
 
+func TestPublishedNSAGDiagnosticOriginals(t *testing.T) {
+	pilot := publishedPilot(t)
+	for _, tc := range []struct{ topic, title, passage, answer string }{
+		{"SM2-HANDSHAKE", "站点证书与发布异常", "签名/加密双证书", "请核对资源前端 SSL 是否启用国密协议。"},
+		{"SPA-ACCEPTANCE", "SPA单包认证故障分诊", "真实业务访问结果", "请核对同一终端的真实业务访问结果。"},
+		{"SELFLOAD-STATUS", "双机与高可用", "备节点在真实业务接口收到同一请求", "请在负载状态查看节点的转发地址和计数。"},
+	} {
+		t.Run(tc.topic, func(t *testing.T) {
+			c := pilot(t)
+			var last string
+			var opened []string
+			c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "retrieval" || d.Stage == "read_document" || d.Stage == "diagnostic_lookup" {
+					opened = append(opened, d.Origin+"/"+d.Stage+"/"+d.Outcome)
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				var p struct {
+					Manual []struct {
+						ID   string `json:"evidence_id"`
+						Text string `json:"passage"`
+					}
+				}
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				require.NotEmpty(t, p.Manual)
+				require.Contains(t, p.Manual[0].Text, tc.passage)
+				require.Regexp(t, "^ev_[0-9]{15}$", p.Manual[0].ID)
+				require.NotEqual(t, last, p.Manual[0].ID)
+				last = p.Manual[0].ID
+				r := guide(last)
+				r.AnswerItems[0].Text = "**" + tc.answer + "**"
+				return r, nil
+			})
+			s := open(t, c)
+			for i, text := range fixtureQuestions(t, "SYN-20261218-"+tc.topic+"-001") {
+				t.Logf("turn %d", i+1)
+				receive(t, s, message(strconv.Itoa(i), "me", text, c.Clock().UnixMilli()+int64(i)))
+				process(t, s)
+				d := deliver(t, s, "sent")
+				require.Equal(t, []string{"host/retrieval/ok", "host/read_document/ok", "/diagnostic_lookup/matched"}, opened)
+				opened = nil
+				require.Empty(t, d.AtUserIDs)
+				require.Contains(t, d.Text, tc.answer)
+				require.Contains(t, strings.ReplaceAll(d.Text, " ", ""), tc.title)
+			}
+		})
+	}
+}
+
 func TestPublishedNSAGMenuAndHandoff(t *testing.T) {
 	pilot := publishedPilot(t)
 	denial := []string{"不能确定", "页面跳转", "具体请求", "脱敏路径", "请求方法", "状态码", "发生时间"}

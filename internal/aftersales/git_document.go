@@ -112,9 +112,23 @@ func (tools *turnTools) preloadProbe(ctx context.Context, p *modelInput, capture
 		keywords, stage, matches = captureKeywords, "probe_capture_lookup", captureSettings
 	}
 	q := tools.knowledgeQuery(o, "answer", keywords)
-	if len(q.AllowedKBs) == 0 || !s.publicationCurrent(ctx) {
-		return
+	if id := tools.preloadOriginal(ctx, p, q, stage, matches); id != "" {
+		if !capture {
+			tools.probeNetwork = id
+		}
+		tools.preloadQuery = q.Query
 	}
+}
+
+// A hit may include text from an adjacent chunk. Grant only the matching
+// original at the server-issued position, in the same publication and turn.
+func (tools *turnTools) preloadOriginal(ctx context.Context, p *modelInput, q retrieval.Query, stage string,
+	matches func(retrieval.Query, *retrieval.Evidence) bool) string {
+	s := tools.service
+	if len(q.AllowedKBs) == 0 || !s.publicationCurrent(ctx) {
+		return ""
+	}
+	var id string
 	tools.extraLookup.Do(func() {
 		start := time.Now()
 		r, err := s.cfg.Knowledge.Search(ctx, q)
@@ -139,16 +153,14 @@ func (tools *turnTools) preloadProbe(ctx context.Context, p *modelInput, capture
 			}
 			tools.documentsRead("read_document", "ok", start, []retrieval.Evidence{original}, 0, 0)
 			tools.retainOriginal(q, &original)
-			if !capture {
-				tools.probeNetwork = original.ID
-			}
-			tools.preloadQuery = q.Query
+			id = original.ID
 			p.Manual = []manualSection{{ID: original.ID, DocumentID: original.DocumentID, Title: original.Title, Text: original.Excerpt}}
 			tools.activity(stage, "matched")
 			return
 		}
 		tools.activity(stage, "no_exact_row")
 	})
+	return id
 }
 
 // Pairing a gateway's own ping with its peer's is distinct from forwarding

@@ -350,7 +350,7 @@ def outcome(row):
             result["reply_context"] = context[0]
         elif not context and [v for k, v in stages if k == "quote_context"] == ["verified"]:
             result["reply_context"] = "quoted"
-    for stage in ("deployment_lookup", "interface_lookup", "probe_network_lookup", "probe_capture_lookup"):
+    for stage in ("deployment_lookup", "interface_lookup", "probe_network_lookup", "probe_capture_lookup", "diagnostic_lookup"):
         lookups = [v for k, v in stages if k == stage]
         if len(lookups) == 1 and lookups[0] in ("matched", "unavailable", "ambiguous", "no_exact_row"):
             result[stage] = lookups[0]

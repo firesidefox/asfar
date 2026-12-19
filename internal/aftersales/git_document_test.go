@@ -18,6 +18,65 @@ import (
 
 const probeCaptureText = "管理台数据包捕获\n网络接口：选择业务接口。抓取时间：覆盖一次复现。过滤表达式：限定目标。"
 
+func TestDiagnosticOriginalNeedsSingleScopeAndCompletePassage(t *testing.T) {
+	const spa = "没安装 SPA 客户端，telnet 资源端口通。"
+	const cert = "浏览器握手收到 RSA，SM2 站点证书有问题吗？"
+	const body = "SPA telnet TCP 真实业务访问 放行名单 在线终端"
+	for _, tc := range []struct {
+		name, question, original, outcome string
+	}{
+		{"single_default", spa, body, "matched"},
+		{"no_default", spa, body, ""},
+		{"other_product", "AISG " + spa, body, ""},
+		{"mixed_products", "NSAG、AISG 都" + spa, body, ""},
+		{"other_catalog_product", "CA 证书服务 " + spa, body, ""},
+		{"multi_topic", spa + cert, body, ""},
+		{"ticket", spa + "请看工单记录。", body, ""},
+		{"installed", spa + "后来安装了客户端。", body, ""},
+		{"named_client", spa + "请查 OneConnect。", body, ""},
+		{"overlap_only", spa, "真实业务访问 放行名单 在线终端", "no_exact_row"},
+		{"not_approved", spa, body, "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := probePublication(t)
+			if tc.name != "no_default" {
+				c.Groups = map[string][]string{"room": {"nsag"}}
+			}
+			all := catalog.Scope{All: true}
+			doc := retrieval.Item{ID: "part", Kind: "document", DocumentID: "doc", GitPath: "spa.md", GitPart: 1, Title: "SPA",
+				Content: body, Original: tc.original, Approved: tc.name != "not_approved", Scope: all, Revision: "1"}
+			var err error
+			c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{
+				{KBID: "kb", Scope: all, Items: []retrieval.Item{doc}},
+			}}})
+			require.NoError(t, err)
+			var outcome string
+			c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "diagnostic_lookup" {
+					outcome = d.Outcome
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				var p struct {
+					Manual []json.RawMessage
+					Focus  string `json:"diagnostic_focus"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				require.Equal(t, tc.outcome == "matched", len(p.Manual) == 1 && p.Focus != "")
+				if tc.outcome != "matched" {
+					require.Empty(t, p.Manual)
+					require.Empty(t, p.Focus)
+				}
+				return ask("fault_time", "请问发生时间？"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("test", "me", tc.question, 100))
+			process(t, s)
+			require.Equal(t, tc.outcome, outcome)
+		})
+	}
+}
+
 func probePublication(t *testing.T) a.Config {
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
