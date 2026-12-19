@@ -164,6 +164,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			return output{Body: "当前会话未找到可关联的转研事项。", Snapshot: s.cfg.Snapshot}, nil
 		}
 	}
+	if s.canClarifyIssue(m) && bareIssue.MatchString(m.Text) {
+		next.Question = &codex.AnswerItem{Kind: "clarify", Field: "product", Question: "请补充这张工单对应的产品名称和问题简述。"}
+		next.AcceptedSeq = t.Seq
+		return output{Body: next.Question.Question, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+	}
 	if s.cfg.Knowledge != nil || len(s.cfg.Products) > 0 {
 		p.Products = s.products()
 		for _, id := range defaults {
@@ -203,7 +208,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		// A failed delivery may leave an older extract available for repeat.
 		// Only the immediately preceding accepted guidance can take feedback.
 		if prior.Question != nil || prior.AcceptedSeq == t.Seq-1 {
-			p.Previous = p.match(m, prior)
+			if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && s.cfg.ReadIssues != nil &&
+				prior.Question != nil && (prior.Question.Field == "product" || prior.Question.Field == "product_id") &&
+				len(prior.Site) == 0 && ticketMention.MatchString(prior.Original) {
+				if prior.AcceptedSeq == t.Seq-1 && s.canClarifyIssue(m) && p.continuesIssue(m, prior) {
+					p.Previous = &previousCase{Original: prior.Original, Question: prior.Question}
+				}
+			} else {
+				p.Previous = p.match(m, prior)
+			}
 			if version := p.confirmedImageVersion(m, prior); prior.AcceptedSeq == t.Seq-1 && version != "" {
 				pic := prior.Pictures[0]
 				outcome := "confirmed"

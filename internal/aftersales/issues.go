@@ -6,7 +6,9 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -65,6 +67,33 @@ var issueID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$`)
 // Capture an invalid suffix instead of consuming a valid separator. The
 // separator itself may introduce another ticket, as in "#12#34".
 var ticketMention = regexp.MustCompile(`(?i)(?:工单(?:号)?[：:]?\s*|redmine\s*|/issues/|[#＃]\s*)([1-9][0-9]{0,8})([0-9a-z_.-]?)`)
+
+// Never keep a URL, credentials, query string or fragment. A bare reference
+// asks for the product first, even if the group has a default product.
+var (
+	issueLink   = regexp.MustCompile(`^https://dev\.koal\.com/issues/([1-9][0-9]{0,8})$`)
+	bareIssue   = regexp.MustCompile(`^(?:工单\s*)?[#＃][1-9][0-9]{0,8}$`)
+	issueChange = regexp.MustCompile(`取消|撤销|暂停|停止|不查|别查|不再|不用|不要|算了|换单|另.*单|不是|[＃#]`)
+)
+
+func (s *Service) canClarifyIssue(m ingress.Message) bool {
+	return s.cfg.ComposeGuidance && s.cfg.Handbook == nil && s.cfg.ReadIssues != nil &&
+		!m.Quoted && len(m.Images)+len(m.QuotedImages) == 0
+}
+
+// Carry only the index reference. The reader still checks the current
+// message independently before accessing a status, body or attachment.
+func (p *modelInput) continuesIssue(m ingress.Message, prev conversation) bool {
+	if !prev.recentReply(m) || !bareIssue.MatchString(prev.Original) || len(prev.Facts)+len(prev.Question.Options) != 0 ||
+		newTopic.MatchString(m.Text) || ticketMention.MatchString(m.Text) || issueChange.MatchString(m.Text) ||
+		doNotQuery.MatchString(m.Text) || strings.Contains(m.Text, types.RedactedMemoryPlaceholder) || requestsHandoff(m) || len(p.Site) > 1 {
+		return false
+	}
+	if len(p.Site) == 1 {
+		return p.onlyProduct(p.Site[0].ProductID, m.Text)
+	}
+	return p.exactProduct(strings.TrimSpace(m.Text)) != ""
+}
 
 const sameClause = `[^。？！?!，,；;\n]{0,36}`
 

@@ -6,12 +6,102 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestIssueLinkFollowupIsAnIndexHintOnly(t *testing.T) {
+	const link = "https://dev.koal.com/issues/321"
+	for _, tc := range []struct {
+		reply        string
+		late, linked bool
+	}{
+		{"NSAG", false, true},
+		{"NSAG，客户端登录失败。", false, true},
+		{"产品是 NSAG，客户端登录失败。", false, true},
+		{"NSAG，请查看正文和附件 a.log", false, true},
+		{"NSAG，另一个问题，登录失败。", false, false},
+		{"NSAG 和 CA，登录失败。", false, false},
+		{"NSAG，先不要查了。", false, false},
+		{"NSAG，查 #123 和 #456。", false, false},
+		{"NSAG，客户端登录失败。", true, false},
+	} {
+		t.Run(tc.reply, func(t *testing.T) {
+			c := setup(t)
+			c.Clock = func() time.Time { return time.UnixMilli(1000) }
+			c.Products, c.ComposeGuidance = pair(t), true
+			c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}}}
+			calls := 0
+			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+				calls++
+				require.False(t, q.Explicit || q.ReadBody)
+				require.Empty(t, q.Attachment)
+				return []a.Issue{{ID: "321", Summary: "索引快照", StatusState: "index_only"}}, nil
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				require.NotContains(t, in.Prompt, "dev.koal.com")
+				require.Equal(t, tc.linked, strings.Contains(in.Prompt, "工单 #321"), in.Prompt)
+				if tc.linked {
+					raw := toolResult(t, in, "get_issue", map[string]any{"product_id": "nsag", "issue_id": "nsag-redmine/321"})
+					require.Contains(t, raw, "索引快照")
+					require.NotContains(t, raw, "evidence_id")
+				}
+				return ask("time", "故障时间？"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("first", "one", link, 900))
+			process(t, s)
+			require.Contains(t, deliver(t, s, "sent").Text, "产品")
+			require.Zero(t, calls)
+			at := int64(1100)
+			if tc.late {
+				at += (10 * time.Minute).Milliseconds()
+			}
+			receive(t, s, message("second", "one", tc.reply, at))
+			process(t, s)
+			require.Contains(t, deliver(t, s, "sent").Text, "故障时间")
+			require.Equal(t, tc.linked, calls == 1)
+		})
+	}
+}
+
+func TestIssueLinkDoesNotLoosenURLRedaction(t *testing.T) {
+	const link = "https://dev.koal.com/issues/321"
+	for _, enabled := range []bool{false, true} {
+		c := setup(t)
+		c.Products, c.ComposeGuidance = pair(t), true
+		if enabled {
+			c.ReadIssues = func(context.Context, a.IssueQuery) ([]a.Issue, error) {
+				t.Error("unexpected lookup")
+				return nil, nil
+			}
+		}
+		c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+			var prompt struct{ Message string }
+			require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+			require.Contains(t, prompt.Message, "【已隐藏】")
+			require.NotContains(t, prompt.Message, "321")
+			require.NotContains(t, in.Prompt, "dev.koal.com")
+			return ask("purpose", "请补充问题。"), nil
+		})
+		s := open(t, c)
+		urls := []string{link}
+		if enabled {
+			urls = []string{link + "?token=test", link + "#a", link + "/", "请看 " + link, link + " " + link,
+				"http://dev.koal.com/issues/321", "https://dev.koal.com.invalid/issues/321", "https://dev.koal.com/issues/0321"}
+		}
+		for i, url := range urls {
+			id := strconv.Itoa(i + 1)
+			receive(t, s, message(id, id, url, int64(i+100)))
+			process(t, s)
+			require.Equal(t, "请补充问题。", deliver(t, s, "sent").Text)
+		}
+	}
+}
 
 func TestNSAGNamedTicketAndPatchList(t *testing.T) {
 	c := setup(t)

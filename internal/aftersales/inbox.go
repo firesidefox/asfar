@@ -50,6 +50,11 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 	if s.cfg.ComposeGuidance {
 		m.Text = passwordLoginMethod.ReplaceAllString(m.Text, "${1}${2}用口令。")
 	}
+	if s.canClarifyIssue(m) {
+		if match := issueLink.FindStringSubmatch(m.Text); match != nil {
+			m.Text = "工单 #" + match[1]
+		}
+	}
 	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil {
 		m.Text = privacy.ProblemText(m.Text)
 	} else {
