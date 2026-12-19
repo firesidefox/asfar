@@ -263,6 +263,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			return "", 0, nil
 		}
 	}
+	if first.product == "nsag" && first.role == "current" && first.item.ApplicableTo == "all" {
+		if checked := tools.accessIntake(p, item.EvidenceIDs); checked != "" {
+			return checked, 0, nil
+		}
+	}
 	body, reason := tools.publishedGuidance(item)
 	// A model can cite the interface table yet leave out the mode-specific
 	// roles or the chapter. Independently verify a complete plan from the

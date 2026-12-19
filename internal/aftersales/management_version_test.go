@@ -14,6 +14,65 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// The same short publication question produced both a premature promise
+// and a generic fallback. A later observation cannot confirm a TLS event.
+func TestManagementConsultationBeforeConfiguration(t *testing.T) {
+	const route = "远程运维优先受控管理通道，限定来源的内网国密访问再评估反代，见[管理页面作为 L3VPN 资源](vpn.md)。"
+	c := setup(t)
+	c.ComposeGuidance, c.Timeout = true, time.Minute
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	c.Products = []catalog.Product{{Code: "NSAG", Name: "网关", Enabled: true, Resources: []catalog.Resource{{Kind: "document", Ref: "docs", Purpose: "answer", Scope: catalog.Scope{All: true}}}}}
+	c.Groups = map[string][]string{"room": {"nsag"}}
+	all := retrieval.Scope{All: true}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []retrieval.Binding{{KBID: "docs", Scope: all, Items: []retrieval.Item{{
+		ID: "a", Title: "运维", DocumentID: "index", GitPath: "index.md", GitPart: 1, Scope: all, Content: route, Original: route, Revision: "1", Approved: true,
+	}}}}}})
+	require.NoError(t, err)
+	var turn int
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.False(t, in.Repair)
+		var got struct {
+			Direction *retrieval.Evidence `json:"management_direction"`
+		}
+		data := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "远程运维"})
+		require.NoError(t, json.Unmarshal([]byte(data), &got))
+		require.NotNil(t, got.Direction)
+		r := guide(got.Direction.ID)
+		r.AnswerItems[0].Text = []string{
+			"**可以代理发布。** 远程运维优先受控管理通道。做法是新增一个反向代理入口。",
+			"**远程运维本机管理台优先评估 L3VPN。** 不要把 60443 管理入口暴露到公网。请观察 UKey 是在登录页出现前要求选择证书，还是进入登录页后才使用？",
+			"**打开页面前就弹出证书选择，只说明选证书发生在 TLS 握手阶段。** 远程运维优先受控管理通道。",
+		}[turn]
+		return r, nil
+	})
+	s := open(t, c)
+	for i, text := range []string{"NSAG 管理端页面能否作为反向代理资源发布出去？", "外地临时维护本机管理台，用 UKey 登录。", "打开页面前就要选证书。"} {
+		turn = i
+		receive(t, s, message(fmt.Sprint(i), "consult", text, 1001+int64(i)))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Contains(t, d.Text, "L3VPN")
+		require.Contains(t, d.Text, "〔nsag · 运维〕")
+		switch i {
+		case 0:
+			for _, term := range []string{"访问来源", "本机", "另一台", "UKey", "公网", "内网"} {
+				require.Contains(t, d.Text, term)
+			}
+			require.NotContains(t, d.Text, "可以代理发布")
+			require.NotContains(t, d.Text, "新增")
+		case 1:
+			require.NotContains(t, d.Text, "60443")
+			require.Contains(t, d.Text, "管理员登录")
+			require.Contains(t, d.Text, "登录页出现前")
+		case 2:
+			require.Contains(t, d.Text, "本机管理台")
+			require.Contains(t, d.Text, "是否")
+			require.NotContains(t, d.Text, "发生在 TLS")
+		}
+	}
+}
+
 func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 	const first = "外地实施人员临时维护 NSAG 本机管理台，用 UKey 登录，还没发布资源。我去现场先选哪种接入方式，开通后怎样确认能用？内网人员访问另一台管理台也照这个方案吗？"
 	const version = "这台 NSAG 当前安装的完整版本号是 7.0.29.2。"

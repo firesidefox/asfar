@@ -42,6 +42,7 @@ VALIDATION = {
     "access_verification": REJECTIONS,
     "management_procedure": {"unavailable", "ambiguous", "no_link", "incomplete"},
     "management_direction": {"unavailable"},
+    "management_authentication": {"unavailable", "no_exact_row"},
     "access_planning": {"different_subject", "no_eligible_direction"},
     "structure_repair": REPAIR_ERRORS | {"no_eligible_passages", "skipped", "valid_structure"},
     "citation_repair": REPAIR_ERRORS | {"no_eligible_passages", "skipped", "valid_structure"},
@@ -55,7 +56,7 @@ VALIDATION = {
     "operation_check": {"service_state", "destructive", "force", "bypass", "command"},
     "management_check": {"premature_promise", "tcp_mandate", "public_exposure",
                          "authentication_inference", "scope_missing", "certificate_change", "intranet_inference",
-                         "unconfirmed_port", "unpublished_resource", "unrequested_proxy", "route_target"},
+                         "unconfirmed_port", "unpublished_resource", "unrequested_proxy", "unrequested_change", "route_target"},
 }
 
 
@@ -75,9 +76,9 @@ def unique(pairs):
     return row
 
 
-ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check", "access_verification")
+ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check", "access_verification", "access_intake")
 ORIGINAL_READS = {"read_document": "ok", "client_read": "ok", "deployment_rows": "matched",
-                  "management_procedure": "matched", "management_direction": "matched"}
+                  "management_procedure": "matched", "management_direction": "matched", "management_authentication": "matched"}
 SKILLS = {
     sha256(f".agents/skills/{name}/SKILL.md".encode()).hexdigest()[:16]: name for name in (
         "nsag-client-support", "nsag-diagnostic-next-action", "nsag-management-surface-verification",
@@ -163,7 +164,7 @@ def citation_counts(events, accepted_by):
         if final:
             counts["in_selection"] = len(selected & final)
     for stage, key in (("deployment_rows", "deployment"), ("management_procedure", "management_procedure"),
-                       ("management_direction", "management_direction")):
+                       ("management_direction", "management_direction"), ("management_authentication", "management_authentication")):
         shown = groups[stage]
         if shown:
             counts[key] = {"shown": len(shown), candidate: len(shown & draft)}

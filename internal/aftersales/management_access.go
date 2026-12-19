@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
@@ -18,7 +19,7 @@ var (
 		`|(?:异地|远程|外地|内网|公网)(?:实施人员?)?(?:临时)?(?:维护|运维|访问)(?:本机|本台|这台|另一台|对端)的?` + managementPage)
 	// Treat a bare yes before the prerequisites as a commitment. A
 	// conditional assessment after establishing the scope is still valid.
-	accessPromise = regexp.MustCompile(`^(?:NSAG\s*)?(?:` + managementPage + `)?\s*(?:可以|能)(?:直接)?(?:(?:把|将)` + managementPage + `)?(?:发布|反代|反向代理|(?:作为|经|通过)反向代理(?:资源|入口)|[，。！])`)
+	accessPromise = regexp.MustCompile(`^(?:NSAG\s*)?(?:` + managementPage + `)?\s*(?:可以|能)(?:直接)?(?:(?:把|将)` + managementPage + `)?(?:(?:代理)?发布|反代|反向代理|(?:作为|经|通过)反向代理(?:资源|入口)|[，。！])`)
 	accessPublish = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n])\s*(?:并|请|建议|直接)?(?:按|用|通过)(?:手册的?)?\s*(?:L3VPN|反向代理|反代)\s*(?:方式)?(?:直接)?发布`)
 	accessMandate = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n]|UKey|证书)\s*(?:只能|必须)(?:改为|改用|采用|通过|使用|用|走)?\s*TCP\s*(?:反代|反向代理|透传)|` +
 		`(?:^|[，,。；;！？\n])\s*(?:请|建议)?(?:直接)?(?:将|把)?` + managementPage + `(?:直接)?(?:反代|发布|开放|暴露)(?:到|至|在|给)公网`)
@@ -217,6 +218,38 @@ func (p *modelInput) bindInstalledAccessVersion(m ingress.Message, prev conversa
 	return true
 }
 
+// An unscoped proposal needs a decision about access, not a procedure.
+// Keep specific requirements, existing failures and follow-ups separate.
+func (tools *turnTools) openAccessProposal() bool {
+	q := tools.question
+	return len(tools.answers) == 0 && managementAccess.MatchString(q) && accessProposal.MatchString(q) &&
+		!accessOrigin.MatchString(q) && !accessDestination.MatchString(q) && !pageFailure.MatchString(q) &&
+		!strings.ContainsAny(strings.TrimRight(q, "？?。"), "。，,；;？?\n") &&
+		!strings.Contains(q, "国密") && !strings.Contains(q, "证书") && !strings.Contains(q, "端口") &&
+		!loginGiven.MatchString(q) && !passwordMethod.MatchString(q) && !strings.Contains(strings.ToLower(q), "ukey")
+}
+
+// Ask for the next missing fact on a bare proposal or a short reply
+// about the target and UKey. The site has not supplied any listener or
+// proxy configuration. Do not promote an example port or infer TLS.
+func (tools *turnTools) accessIntake(p modelInput, selected []string) string {
+	if !needsAccessVersion(tools.site) || tools.probe != unspecified || len(p.Images) != 0 || tools.skipRecovery(p) {
+		return ""
+	}
+	first := p.Previous == nil && tools.openAccessProposal()
+	keyScope := accessScopeAnswer(tools.message) && strings.Contains(strings.ToLower(tools.message), "ukey")
+	if !first && !((keyScope || keyStage.MatchString(tools.message)) && tools.planningAccess(p)) {
+		return ""
+	}
+	if item, ok := tools.accessDirection(selected); ok {
+		if body, _ := tools.publishedGuidance(item); body != "" {
+			tools.citations("access_intake", "accepted", time.Time{}, item.EvidenceIDs)
+			return body
+		}
+	}
+	return ""
+}
+
 // A version clarification alone can discard an already opened, general
 // access recommendation. Keep only the verified direction and the question.
 // The normal guidance checks still run before the answer can be delivered.
@@ -287,11 +320,17 @@ func (tools *turnTools) accessDirection(selected []string) (codex.AnswerItem, bo
 			!strings.Contains(s, "管理页面作为 L3VPN 资源") || !strings.Contains(s, "限定来源的内网国密访问再评估反代") {
 			continue
 		}
+		if tools.openAccessProposal() {
+			text := "**先确认管理台的访问范围，避免把管理入口直接暴露到公网。**\n\n" +
+				"远程运维优先评估 L3VPN 等受控管理通道。限定来源的内网若有国密访问需求，可再评估反代。保留独立管理通道，接通后单独验证管理员登录。\n\n" +
+				"请确认用途、访问来源和目标是本机还是另一台管理台。管理员用 UKey 还是用口令？"
+			return codex.AnswerItem{Kind: "guidance", Text: text, EvidenceIDs: []string{id}}, true
+		}
 		target := "远程运维"
 		if remoteLocal.MatchString(inputs) {
 			target = "远程运维本机管理台，"
 		}
-		text := "**" + target + "优先评估 L3VPN 等受控管理通道。**\n\n限定访问来源、目标和维护时段，保留独立管理通道。接通后再验证管理员登录，做一次只读查询。维护结束后收回临时权限。"
+		text := "**" + target + "优先评估 L3VPN 等受控管理通道。**\n\n限定访问来源、目标和维护时段，保留独立管理通道，避免公网暴露。先核对实际管理地址和端口的连通与回程，再按原认证方式验证管理员登录，做一次只读查询。维护结束后收回临时权限。"
 		if strings.Contains(inputs, "内网") {
 			text += "\n\n内网访问先核对原地址的连通性、允许来源和认证要求，再判断是否需要反代。"
 		}

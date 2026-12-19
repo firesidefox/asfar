@@ -125,7 +125,7 @@ class ReplayReportTest(unittest.TestCase):
         row = self.row(0, "fallback")
         categories = ["premature_promise", "tcp_mandate", "public_exposure",
                       "authentication_inference", "scope_missing", "certificate_change", "intranet_inference",
-                      "unconfirmed_port", "unpublished_resource", "unrequested_proxy", "route_target"]
+                      "unconfirmed_port", "unpublished_resource", "unrequested_proxy", "unrequested_change", "route_target"]
         row["trace"][:0] = [dict(stage="management_check", outcome=v) for v in categories + ["draft-private"]]
         self.assertEqual(audit.outcome(row)["validation"], ["management_check/" + v for v in categories])
         row = self.row(0, "fallback")
@@ -158,6 +158,25 @@ class ReplayReportTest(unittest.TestCase):
         self.assertNotIn(check, json.dumps(result))
         row["trace"][5]["outcome"] = "accepted"
         self.assertEqual(audit.outcome(row)["output"], "unconfirmed")
+
+    def test_access_intake_and_authentication_require_separate_evidence(self):
+        route, cert = "1"*16, "2"*16
+        row = self.row(0)
+        row["trace"][:1] = [
+            dict(stage="management_direction", outcome="matched", sources=[route]),
+            dict(stage="management_authentication", outcome="matched", sources=[cert]),
+            dict(stage="access_intake", outcome="accepted", sources=[route]),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["output"], "composed")
+        self.assertEqual(result["accepted_by"], "access_intake")
+        self.assertEqual(result["citations"]["management_authentication"]["accepted"], 0)
+        row["trace"][2] = dict(stage="guidance", outcome="accepted", sources=[route, cert])
+        self.assertEqual(audit.outcome(row)["citations"]["in_read"], 2)
+        row["trace"][1]["outcome"] = "no_exact_row"
+        result = audit.outcome(row)
+        self.assertEqual(result["citations"]["in_read"], 1)
+        self.assertEqual(result["validation"], ["management_authentication/no_exact_row"])
 
     def test_general_management_read_is_not_a_versioned_procedure(self):
         row = self.row(0, "fallback")

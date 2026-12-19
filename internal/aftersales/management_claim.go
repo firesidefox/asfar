@@ -68,7 +68,7 @@ var (
 	retireResource      = regexp.MustCompile(`(?:下线|停用|删除|禁用)(?:测试|原有|已有|现有|临时|原)?(?:业务|代理)?(?:资源|代理|入口)`)
 	keyTransport        = regexp.MustCompile(`(?i)UKey(?:证书)?登录[，,]?(?:应|建议)?优先(?:采用|评估|使用)TCP(?:反代|反向代理|透传)`)
 	handshakeStage      = regexp.MustCompile(`打开页面前|进入登录页前|握手时|建连时`)
-	confirmedHandshake  = regexp.MustCompile(`(?i)(?:^|[，,。；;！\n])(?:已确认|可以确定|说明)[^。！？?；;\n]{0,35}(?:TLS握手|双向TLS)`)
+	confirmedHandshake  = regexp.MustCompile(`(?i)(?:^|[，,。；;！\n])(?:已确认|可以确定|(?:只)?说明)[^。！？?；;\n]{0,35}(?:TLS握手|双向TLS)`)
 	proxySetupRequested = regexp.MustCompile(`(?i)(?:如何配置|怎么配|要配|新建|已确定使用)\s*TCP\s*(?:反代|反向代理)|TCP\s*(?:反代|反向代理).{0,8}(?:怎么配|如何配置|配置步骤)`)
 	createProxy         = regexp.MustCompile(`(?i)(?:TCP反向代理|TCP反代)[」”"]?(?:中)?(?:新建|创建|启用|发布)|(?:新建|创建|启用|发布)(?:一个)?TCP(?:反向代理|反代)`)
 	managementRebuttal  = regexp.MustCompile(`^(?:[吗么]?[？?]|[”」"]?(?:这(?:一|种)?说法)?(?:并)?(?:不成立|不准确|有误|是错误的|没有依据))`)

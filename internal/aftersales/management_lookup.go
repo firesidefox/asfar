@@ -59,7 +59,7 @@ func (tools *turnTools) includeManagementRoute(ctx context.Context, q retrieval.
 	if selected == nil || selected.MatchStart < 1 || selected.DocumentID == "" {
 		return nil
 	}
-	if q.Version == "" && needsAccessVersion(tools.site) && remoteMaintenance.MatchString(inputs) {
+	if q.Version == "" && needsAccessVersion(tools.site) && (remoteMaintenance.MatchString(inputs) || tools.openAccessProposal()) {
 		// Open only the all-version recommendation. The linked configuration
 		// page can belong to a specific release and must wait for a version.
 		begin := time.Now()

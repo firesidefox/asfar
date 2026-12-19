@@ -150,6 +150,7 @@ func TestManagementAccessDoesNotPromoteExamplesToSiteFacts(t *testing.T) {
 		{remote, "若握手时需保留客户端认证，再评估 TCP 反代。", ""},
 		{remote + "打开页面前就要选证书。", "请在「资源发布 → TCP 反向代理」新建并启用资源。", "unrequested_proxy"},
 		{remote + "打开页面前就要选证书。", "已确认：这台管理台在打开登录页之前，也就是 TLS 握手阶段，就要求浏览器提交客户端证书。", "authentication_inference"},
+		{remote + "打开页面前就要选证书。", "打开页面前就弹出证书选择，只说明选证书发生在 TLS 握手阶段。", "authentication_inference"},
 		{remote + "打开页面前就要选证书。", "请核实原管理地址是否在 TLS 握手时请求客户端证书。", ""},
 		{remote + "打开页面前就要选证书。", "若已确认原入口在 TLS 握手阶段要求提交客户端证书，请保留原认证。", ""},
 		{remote + "打开页面前就要选证书。", "UKey 证书登录优先评估 TCP 反代。", "authentication_inference"},
