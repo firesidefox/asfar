@@ -162,13 +162,17 @@ func Merge(ctx context.Context, p *catalog.Product, index []byte, sourceRoot str
 			}
 			m := catalog.Module{ModuleID: name, RepositoryRef: name, Ref: ref, CommitSHA: sha}
 			prior := slices.IndexFunc(v.Modules, func(pin catalog.Module) bool { return pin.ModuleID == name })
-			if prior >= 0 && v.Modules[prior].RepositoryRef != name {
-				continue // A manually mapped module belongs to a different repository.
-			}
-			if binding.GitURL == "" {
-				if prior >= 0 && !strings.EqualFold(v.Modules[prior].CommitSHA, sha) {
+			if prior >= 0 {
+				pin := v.Modules[prior]
+				// The index does not manage a custom repository or remote ref.
+				if pin.RepositoryRef != name || binding.GitURL != "" && pin.Ref != ref {
+					continue
+				}
+				if !strings.EqualFold(pin.CommitSHA, sha) {
 					return Report{}, fmt.Errorf("%s 的 %s 源码快照冲突，拒绝替换", number, name)
 				}
+			}
+			if binding.GitURL == "" {
 				checks[name] = append(checks[name], m)
 			} else if prior < 0 {
 				key := [2]string{name, ref}

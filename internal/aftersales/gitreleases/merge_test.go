@@ -130,6 +130,51 @@ func TestMergeRemotePinsOnlyWithinScopeWithoutLocalGit(t *testing.T) {
 	require.Equal(t, "refs/tags/7.0.21.1", p.Versions[0].Modules[0].Ref)
 }
 
+func TestMergeRechecksExistingRemoteTags(t *testing.T) {
+	_, index, _ := setup(t)
+	p := localProduct()
+	for i := range p.Resources {
+		p.Resources[i].GitURL = "https://git.example.com/g/" + p.Resources[i].Ref + ".git"
+	}
+	for range 2 {
+		report, err := gitreleases.Merge(t.Context(), &p, []byte(index), "")
+		require.NoError(t, err)
+		require.Equal(t, 3, report.Mappings)
+		require.NoError(t, catalog.Normalize(&p))
+	}
+	before, err := json.Marshal(p)
+	require.NoError(t, err)
+	for _, pin := range p.Versions[0].Modules {
+		t.Run(pin.ModuleID, func(t *testing.T) {
+			moved := strings.Replace(index, pin.CommitSHA, strings.Repeat("b", 40), 1)
+			report, err := gitreleases.Merge(t.Context(), &p, []byte(moved), "")
+			require.ErrorContains(t, err, "冲突")
+			require.Zero(t, report)
+			after, err := json.Marshal(p)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+}
+
+func TestMergeSkipsManualRemoteMappings(t *testing.T) {
+	_, index, _ := setup(t)
+	p := localProduct()
+	p.Resources[0].GitURL = "https://git.example.com/g/nsag.git"
+	p.Resources[1].GitURL = "https://git.example.com/g/console.git"
+	p.Resources = append(p.Resources, catalog.Resource{Kind: "repository", Ref: "custom", Scope: catalog.Scope{All: true}})
+	manual := []catalog.Module{
+		{ModuleID: "nsag", RepositoryRef: "nsag", Ref: "refs/heads/custom", CommitSHA: strings.Repeat("a", 40)},
+		{ModuleID: "console", RepositoryRef: "custom", Ref: "refs/tags/NSAG-7.0.21", CommitSHA: strings.Repeat("b", 40)},
+	}
+	p.Versions = []catalog.Version{{Version: "7.0.21.1", Status: "draft", Modules: manual}}
+	report, err := gitreleases.Merge(t.Context(), &p, []byte(index), "")
+	require.NoError(t, err)
+	require.NoError(t, catalog.Normalize(&p))
+	require.Equal(t, manual, p.Versions[0].Modules)
+	require.Equal(t, 1, report.Mappings) // Only 7.0.21.2 uses the indexed mapping.
+}
+
 func TestMergeDoesNotCreateConflictingRemotePins(t *testing.T) {
 	_, index, _ := setup(t)
 	p := catalog.Product{Code: "NSAG", Name: "网关", Resources: []catalog.Resource{{
