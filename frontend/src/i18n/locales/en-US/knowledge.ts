@@ -26,9 +26,9 @@ export default {
     emptyDirectory: 'Sync the organization directory to select people',
     emptyGroups: 'No service groups yet',
     vacant: 'Unassigned',
-    shiftHint: 'Escalations use the original registration date. If the shift is empty or any engineer cannot be mentioned in the original group, the whole notification is held.',
+    shiftHint: 'Escalations use the original registration date and notify mentionable on-call engineers within the channel limit. Unavailable engineers are skipped. Delivery is blocked if none can be mentioned.',
     unavailable: 'Includes inactive staff or people outside the current directory',
-    missing: 'Check members in {groups}',
+    missing: 'Unavailable engineers in {groups} will be skipped',
     stale: 'Settings changed. Your draft is here for comparison. Refresh before editing again.',
     groupHint: 'Only enabled groups receive support. Defaults help identify products.',
     directorySearch: 'Search by name, department or staff ID',
@@ -85,7 +85,7 @@ export default {
       cancelled: 'Cancelled'
     },
     reason: {
-      roster_unavailable: 'No shift or incomplete group membership',
+      roster_unavailable: 'No mentionable on-call engineers',
       invalid_webhook: 'Invalid reply address',
       message_limit: 'Message or mention limit exceeded',
       publication_changed: 'Published material changed',

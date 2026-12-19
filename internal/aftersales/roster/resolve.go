@@ -44,8 +44,8 @@ func GroupFor(db *gorm.DB, tenant uint64, channelID, chatID string) (Group, erro
 	return g, err
 }
 
-// Resolve uses the first registration's business day, never the server's
-// current date. A single unavailable developer invalidates the entire list.
+// Resolve uses the first registration's business day and returns the on-call
+// developers who can be mentioned in the configured source group.
 func Resolve(db *gorm.DB, tenant uint64, channelID, chatID, corpID, productID, date string) (duty.Roster, error) {
 	if !validID(corpID) {
 		return nil, duty.ErrRoster
@@ -72,35 +72,47 @@ func Resolve(db *gorm.DB, tenant uint64, channelID, chatID, corpID, productID, d
 	return result, nil
 }
 
-// CheckMembers verifies a previous attempt's exact recipients, without
-// substituting a later shift or silently omitting a disabled person.
-func CheckMembers(db *gorm.DB, tenant uint64, channelID, chatID string, staffIDs []string) error {
+// MentionableMembers filters a frozen recipient list against the current
+// source group and enabled staff, without substituting a later shift.
+func MentionableMembers(db *gorm.DB, tenant uint64, channelID, chatID string, staffIDs []string) ([]Staff, error) {
 	g, rev, err := groupFor(db, tenant, channelID, chatID)
 	if errors.Is(err, ErrUnconfigured) {
-		return duty.ErrRoster
-	}
-	if err != nil {
-		return err
-	}
-	_, err = members(db, tenant, channelID, g, rev, staffIDs)
-	return err
-}
-
-func members(db *gorm.DB, tenant uint64, channelID string, g Group, rev int64, ids []string) ([]Staff, error) {
-	if len(ids) == 0 {
 		return nil, duty.ErrRoster
 	}
-	for _, id := range ids {
-		if !validID(id) || !slices.Contains(g.StaffIDs, id) {
-			return nil, duty.ErrRoster
-		}
-	}
-	var people []Staff
-	err := db.Table("support_developers").Where("tenant_id=? AND channel_id=? AND revision=? AND staff_id IN ? AND enabled=?", tenant, channelID, rev, ids, true).Order("staff_id").Find(&people).Error
 	if err != nil {
 		return nil, err
 	}
-	if len(people) != len(ids) {
+	return members(db, tenant, channelID, g, rev, staffIDs)
+}
+
+// CheckMembers verifies an exact recipient list for callers that require it.
+func CheckMembers(db *gorm.DB, tenant uint64, channelID, chatID string, staffIDs []string) error {
+	people, err := MentionableMembers(db, tenant, channelID, chatID, staffIDs)
+	if err != nil {
+		return err
+	}
+	if len(people) != len(staffIDs) {
+		return duty.ErrRoster
+	}
+	return nil
+}
+
+func members(db *gorm.DB, tenant uint64, channelID string, g Group, rev int64, ids []string) ([]Staff, error) {
+	var eligible []string
+	for _, id := range ids {
+		if validID(id) && slices.Contains(g.StaffIDs, id) {
+			eligible = append(eligible, id)
+		}
+	}
+	if len(eligible) == 0 {
+		return nil, duty.ErrRoster
+	}
+	var people []Staff
+	err := db.Table("support_developers").Where("tenant_id=? AND channel_id=? AND revision=? AND staff_id IN ? AND enabled=?", tenant, channelID, rev, eligible, true).Order("staff_id").Find(&people).Error
+	if err != nil {
+		return nil, err
+	}
+	if len(people) == 0 {
 		return nil, duty.ErrRoster
 	}
 	return people, nil

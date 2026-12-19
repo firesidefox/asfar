@@ -170,8 +170,8 @@ func (s *Service) Deliver(ctx context.Context, send Sender) (bool, error) {
 
 func blocked(reason string) Confirmation { return Confirmation{Status: "blocked", Reason: reason} }
 
-// Read the original business day up to the first handoff. Thereafter the
-// saved recipients are frozen, but every member must still be eligible.
+// Read the original business day up to the first handoff. Thereafter retry
+// only the still-mentionable subset of the frozen recipients.
 func (s *Service) recipients(tx *gorm.DB, d *dispatch) (duty.Roster, error) {
 	t := d.turn
 	if d.StaffJSON == "" {
@@ -181,12 +181,13 @@ func (s *Service) recipients(tx *gorm.DB, d *dispatch) (duty.Roster, error) {
 	if err := json.Unmarshal([]byte(d.StaffJSON), &ids); err != nil {
 		return nil, err
 	}
-	if err := roster.CheckMembers(tx, t.TenantID, t.ChannelID, t.ChatID, ids); err != nil {
+	people, err := roster.MentionableMembers(tx, t.TenantID, t.ChannelID, t.ChatID, ids)
+	if err != nil {
 		return nil, err
 	}
 	var rows duty.Roster
-	for _, id := range ids {
-		rows = append(rows, duty.Shift{StaffID: id, ProductID: d.Target, Date: d.BusinessDate, CorpID: s.cfg.CorpID, Enabled: true})
+	for _, person := range people {
+		rows = append(rows, duty.Shift{StaffID: person.StaffID, Name: person.Name, ProductID: d.Target, Date: d.BusinessDate, CorpID: s.cfg.CorpID, Enabled: true})
 	}
 	return rows, nil
 }
@@ -255,6 +256,9 @@ func (s *Service) compose(tx *gorm.DB, d *dispatch, short bool) (Delivery, error
 		notice, err := e.Notification(rows)
 		if err != nil {
 			return msg, err
+		}
+		if s.cfg.MaxMentions > 0 && len(notice.UserIDs) > s.cfg.MaxMentions {
+			notice.UserIDs = notice.UserIDs[:s.cfg.MaxMentions]
 		}
 		msg.ProductID, msg.AtUserIDs = e.ProductID, notice.UserIDs
 		lines = append(lines, notice.Text)

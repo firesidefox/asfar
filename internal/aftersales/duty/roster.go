@@ -8,7 +8,7 @@ import (
 )
 
 var (
-	ErrRoster     = errors.New("duty: no complete on-call roster for this product and date")
+	ErrRoster     = errors.New("duty: no mentionable on-call engineer for this product and date")
 	ErrNotPending = errors.New("duty: event is not pending")
 )
 

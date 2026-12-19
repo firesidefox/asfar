@@ -139,13 +139,13 @@ func TestT10T12ReassignmentAndMissingMember(t *testing.T) {
 	}
 	changed = strings.Replace(saved, `"staff_ids":["a","b","c","d"]`, `"staff_ids":["a","c","d"]`, 1)
 	changed = call(t, r, 1, "PUT", "/roster", changed, 200)
-	get(date)
+	get(date, "c", "d")
 	require.ErrorIs(t, roster.CheckMembers(db, 1, "c", "room", []string{"a", "b", "c"}), duty.ErrRoster)
-	// An inactive staff member blocks the complete day even when listed in the group.
+	// An inactive staff member is skipped even when listed in the group.
 	changed = strings.Replace(changed, `"staff_ids":["a","c","d"]`, `"staff_ids":["a","b","c","d"]`, 1)
 	changed = call(t, r, 1, "PUT", "/roster", changed, 200)
 	require.NoError(t, db.Exec("UPDATE support_developers SET enabled=false WHERE staff_id='c'").Error)
-	get(date)
+	get(date, "b", "d")
 	require.ErrorIs(t, roster.CheckMembers(db, 1, "c", "room", []string{"a", "b", "c"}), duty.ErrRoster)
 	changed = strings.Replace(changed, `"name":"综合服务群","enabled":true`, `"name":"综合服务群","enabled":false`, 1)
 	call(t, r, 1, "PUT", "/roster", changed, 200)

@@ -26,9 +26,9 @@ export default {
     emptyDirectory: '暂无可选人员，请先同步组织通讯录',
     emptyGroups: '尚未添加服务群',
     vacant: '未排班',
-    shiftHint: '转研时按首次登记日期通知该产品全部值班研发。无人值班或任一人无法在原群被提及时，系统会拦截整条通知。',
+    shiftHint: '转研按首次登记日期匹配值班研发，自动跳过无法在原群提及的人员，并遵循渠道单次提及上限。无人可提及时记录为投递受阻。',
     unavailable: '含停用或不在当前通讯录的人员',
-    missing: '{groups} 未核实全员',
+    missing: '将在 {groups} 跳过不可提及人员',
     stale: '配置已被更新。草稿仍在，请核对差异后刷新重填。',
     groupHint: '仅已启用的服务群接收支持。默认产品用于辅助识别。',
     directorySearch: '搜索姓名、部门或员工 ID',
@@ -85,7 +85,7 @@ export default {
       cancelled: '已取消'
     },
     reason: {
-      roster_unavailable: '无人值班或无法在群内提及全部人员',
+      roster_unavailable: '无人值班或无可提及的值班人员',
       invalid_webhook: '原群回复地址无效',
       message_limit: '消息或提及人数超限',
       publication_changed: '资料已变更，请重新核验',

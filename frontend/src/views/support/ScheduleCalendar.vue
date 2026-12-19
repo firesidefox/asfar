@@ -5,9 +5,7 @@
         <t-button theme="default" variant="outline" size="small" @click="goToday">{{ labels.today }}</t-button>
         <t-button theme="default" variant="text" shape="square" :aria-label="labels.previous" @click="movePeriod(-1)"><t-icon name="chevron-left" /></t-button>
         <t-button theme="default" variant="text" shape="square" :aria-label="labels.next" @click="movePeriod(1)"><t-icon name="chevron-right" /></t-button>
-        <t-date-picker :value="focusDate" value-type="YYYY-MM-DD" format="YYYY-MM-DD" :clearable="false" allow-input :popup-props="{ placement: 'bottom-left' }" @change="jumpDate">
-          <template #prefix-icon><t-icon name="calendar" /></template>
-        </t-date-picker>
+        <t-date-picker :value="focusDate" value-type="YYYY-MM-DD" format="YYYY-MM-DD" :clearable="false" allow-input :popup-props="{ placement: 'bottom-left' }" @change="jumpDate" />
         <h3>{{ periodTitle }}</h3>
       </div>
       <div class="calendar-controls">
@@ -297,7 +295,7 @@ function confirmCopy() {
 .calendar-toolbar, .period-controls, .calendar-controls, .calendar-summary, .coverage, .summary-item { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .calendar-toolbar { justify-content: space-between; margin: 6px 0 14px; gap: 12px; }
 .period-controls { gap: 3px; }
-.period-controls :deep(.t-date-picker) { width: 126px; }
+.period-controls :deep(.t-date-picker) { width: 138px; }
 .period-controls h3 { margin: 0 0 0 9px; font-size: 20px; font-weight: 600; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
 .calendar-controls { gap: 8px; }
 .product-filter { width: 168px; }

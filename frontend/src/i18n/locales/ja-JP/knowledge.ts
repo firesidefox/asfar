@@ -26,9 +26,9 @@ export default {
     emptyDirectory: '組織の連絡先を同期して担当者を選択してください',
     emptyGroups: 'サービスグループがありません',
     vacant: '未設定',
-    shiftHint: '初回登録日の担当者全員に通知します。担当者がいない場合や元のグループで一人でもメンションできない場合は、通知全体を保留します。',
+    shiftHint: '初回登録日の当番担当者のうちメンションできる人に、チャネルの上限内で通知します。メンションできない人は除外し、誰にも通知できない場合は配信を保留します。',
     unavailable: '無効または連絡先にない担当者が含まれています',
-    missing: '{groups} のメンバーを確認',
+    missing: '{groups} でメンションできない担当者は除外されます',
     stale: '設定が更新されました。下書きを確認し、再読み込み後に編集してください。',
     groupHint: '有効なグループだけが対象です。既定の製品は識別の参考にします。',
     directorySearch: '氏名、部署、社員 ID で検索',
@@ -85,7 +85,7 @@ export default {
       cancelled: '取消済み'
     },
     reason: {
-      roster_unavailable: '当番なし、または全員にメンションできません',
+      roster_unavailable: 'メンション可能な当番担当者がいません',
       invalid_webhook: '返信先が無効',
       message_limit: 'メッセージまたは人数が上限超過',
       publication_changed: '公開資料が変更されました',

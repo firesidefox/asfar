@@ -67,6 +67,7 @@ type Config struct {
 	ConfiguredGroupsOnly bool
 	OnlyChatID           string // Optional single-group pilot, including recovery of queued work.
 	ValidateDelivery     func(Delivery) error
+	MaxMentions          int // Verified channel limit; zero means no limit supplied by the caller.
 	DB                   *gorm.DB
 	Key                  []byte
 	// ArchiveKey protects business records accessible to the tenant administrator.

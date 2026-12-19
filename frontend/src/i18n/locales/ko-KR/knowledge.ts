@@ -26,9 +26,9 @@ export default {
     emptyDirectory: '조직 주소록을 동기화한 후 담당자를 선택하세요',
     emptyGroups: '아직 서비스 그룹이 없습니다',
     vacant: '미배정',
-    shiftHint: '최초 등록일의 당직자 전원에게 알립니다. 당직자가 없거나 원래 그룹에서 한 명이라도 멘션할 수 없으면 알림 전체를 보류합니다.',
+    shiftHint: '최초 등록일의 당직자 중 멘션 가능한 사람에게 채널 한도 내에서 알립니다. 멘션할 수 없는 사람은 제외하고, 가능한 사람이 없으면 발송을 보류합니다.',
     unavailable: '비활성 상태이거나 현재 주소록에 없는 담당자가 있습니다',
-    missing: '{groups} 구성원 확인 필요',
+    missing: '{groups}에서 멘션할 수 없는 담당자는 제외됩니다',
     stale: '설정이 변경되었습니다. 초안을 확인하고 새로 고친 후 다시 입력하세요.',
     groupHint: '활성 그룹만 지원합니다. 기본 제품은 식별에 참고합니다.',
     directorySearch: '이름, 부서 또는 직원 ID 검색',
@@ -85,7 +85,7 @@ export default {
       cancelled: '취소됨'
     },
     reason: {
-      roster_unavailable: '당직자 없음 또는 전체 멘션 불가',
+      roster_unavailable: '멘션 가능한 당직자 없음',
       invalid_webhook: '잘못된 답변 주소',
       message_limit: '메시지 또는 멘션 인원 제한 초과',
       publication_changed: '게시 자료 변경됨',

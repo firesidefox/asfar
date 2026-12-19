@@ -26,9 +26,9 @@ export default {
     emptyDirectory: '暫無可選人員，請先同步組織通訊錄',
     emptyGroups: '尚未新增服務群組',
     vacant: '未排班',
-    shiftHint: '轉研時按首次登記日期通知該產品全部值班研發。無人值班或任一人無法在原群組被提及時，系統會攔截整則通知。',
+    shiftHint: '轉研依首次登記日期匹配值班研發，自動略過無法在原群組提及的人員，並遵循管道單次提及上限。無人可提及時記為投遞受阻。',
     unavailable: '含停用或不在目前通訊錄的人員',
-    missing: '{groups} 未核實全員',
+    missing: '將在 {groups} 略過不可提及的人員',
     stale: '設定已更新。草稿仍在，請核對差異後重新整理再填寫。',
     groupHint: '僅已啟用的服務群組接收支援。預設產品用於輔助識別。',
     directorySearch: '搜尋姓名、部門或員工 ID',
@@ -85,7 +85,7 @@ export default {
       cancelled: '已取消'
     },
     reason: {
-      roster_unavailable: '無人值班或無法在群組內提及全部人員',
+      roster_unavailable: '無人值班或沒有可提及的值班人員',
       invalid_webhook: '原群組回覆位址無效',
       message_limit: '訊息或提及人數超限',
       publication_changed: '資料已變更，請重新核驗',
