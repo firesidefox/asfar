@@ -210,6 +210,11 @@ func TestMixedProbeRetainsVersionAndNarrowsOnlyAfterDelivery(t *testing.T) {
 }
 
 func TestComposedProbeFollowsObservationsAndCorrection(t *testing.T) {
+	t.Run("guidance", func(t *testing.T) { checkProbeObservations(t, false) })
+	t.Run("rejected clarification", func(t *testing.T) { checkProbeObservations(t, true) })
+}
+
+func checkProbeObservations(t *testing.T, rejected bool) {
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
@@ -242,8 +247,14 @@ func TestComposedProbeFollowsObservationsAndCorrection(t *testing.T) {
 			case received:
 				require.Empty(t, p.Previous.Answers)
 				require.Contains(t, p.Target, "是否发出响应")
+				if rejected {
+					r := ask("affected_object", "点击管理台取证，选主机还是备机？")
+					r.AnswerItems[0].Options = []codex.Option{{Label: "主机"}, {Label: "备机"}}
+					return r, nil
+				}
 			case replied:
 				require.Equal(t, []string{received}, p.Previous.Answers)
+				require.NotContains(t, in.Prompt, "点击管理台取证")
 				require.Contains(t, p.Target, "入口")
 				require.NotContains(t, p.Target, "是否发出响应")
 			case corrected:
@@ -267,6 +278,14 @@ func TestComposedProbeFollowsObservationsAndCorrection(t *testing.T) {
 		receive(t, s, message(strconv.FormatInt(now, 10), "one", text, now-10))
 		process(t, s)
 		d := deliver(t, s, "sent")
+		if rejected && text == received {
+			require.False(t, d.Composed)
+			require.Contains(t, d.Text, "后端出口是否发出响应")
+			require.Contains(t, d.Text, "主机入口")
+			require.NotContains(t, d.Text, "截图")
+			require.NotContains(t, d.Text, "点击")
+			continue
+		}
 		require.True(t, d.Composed)
 		if text == corrected || text == compared {
 			require.Contains(t, d.Text, "之前的回包属于备机")

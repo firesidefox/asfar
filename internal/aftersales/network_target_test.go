@@ -86,6 +86,27 @@ func TestProbeEvidenceStages(t *testing.T) {
 	require.Equal(t, "probe_protocol", peerLink.rejection("请提供 ping 目标端口。", "主备心跳 IP 偶尔 ping 不通。"))
 }
 
+func TestRouteAndNeighborChecksDoNotProveTransmission(t *testing.T) {
+	const q = "两台网关 ping 同一后端，备机不通，主机能通。"
+	for _, body := range []string{
+		"若备机选路和邻居均正常，说明请求已经发出：先在后端侧核对。",
+		"主机的路由和邻居解析都正常，所以主机已发出 ICMP 请求。",
+		"ARP 表项正常就能证明备机已发包。",
+		"路由正确，表明探测包已从主机发出。",
+	} {
+		require.Equal(t, "probe_capture", applicationEndpoint.rejection(body, q), body)
+	}
+	for _, body := range []string{
+		"选路和邻居均正常，不能说明请求已经发出。",
+		"路由正常不代表备机已发包。",
+		"若邻居正常，请核实请求是否已发出。",
+		"路由和邻居正常，后端看到该次请求，说明请求已发出。",
+		"路由检查正常。出口抓包记录显示主机已发出请求。",
+	} {
+		require.Empty(t, applicationEndpoint.rejection(body, q), body)
+	}
+}
+
 func TestProbeCaptureObservationLimits(t *testing.T) {
 	const question = "两台网关 ping 同一后端，主机不通，备机能通。\n后端收到了主机的请求。\n之前看到的响应是备机的。"
 	for _, advice := range []string{

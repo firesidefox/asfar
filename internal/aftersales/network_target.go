@@ -57,6 +57,7 @@ var (
 	gatewayContext    = regexp.MustCompile(`(?i)(?:在|到|从)\s*(?:主用|备用|主、?备)?\s*(?:网关|NSAG|主机|备机|主用设备|备用设备)`)
 	lateCapture       = regexp.MustCompile(`(?i)(?:^|[。；;\n])\s*请?先[^，,。；;\n]{0,20}\bping\b[^，,。；;\n]{0,12}[，,]\s*再(?:开始|启动|开启)(?:抓包|采集)`)
 	captureVerdict    = regexp.MustCompile(`(?:只见请求|仅见请求|未见|不见|没(?:有)?(?:看到|抓到)|未(?:看到|抓到))[^。；;\n]{0,22}[：:，,]\s*(?:说明|证明|表明|可见|所以)?(?:后端|目标端|服务器)(?:并)?(?:未|没有|没)[^，,。；;\n]{0,12}(?:发出|发送|返回|回复|响应|回包|应答)`)
+	routeImpliesSend  = regexp.MustCompile(`(?i)(?:选路|路由|邻居|arp|ndp)[^，,。；;\n]{0,16}(?:正常|正确|可达)[，,]?\s*(?:就能|即可|就)?(?:说明|证明|表明|所以|因此)(?:主机|备机|网关)?(?:探测包|请求包?)?已经?(?:从(?:主机|备机|网关))?(?:发出|发包|发送)`)
 	ingressVerdict    = regexp.MustCompile(`入口(?:未见|没(?:有)?(?:看到|抓到)|未(?:看到|抓到))[^。；;，,\n]{0,22}?(?:[：:，,]|则)\s*(?:说明|证明|表明)?(?:断点|丢包点)在`)
 	captureUpload     = regexp.MustCompile(`(?i)(?:pcap|抓包文件|Redmine|工单).{0,12}上传|上传.{0,12}(?:pcap|抓包文件|Redmine|工单)`)
 	captureTicket     = regexp.MustCompile(`(?i)(?:创建|新建|提交|提)\s*(?:Redmine\s*)?工单`)
@@ -387,7 +388,7 @@ func (target probeTarget) rejection(text, question string) string {
 				return "probe_capture"
 			}
 		}
-		if captureVerdict.MatchString(text) || ingressVerdict.MatchString(text) || lateCapture.MatchString(text) {
+		if captureVerdict.MatchString(text) || ingressVerdict.MatchString(text) || lateCapture.MatchString(text) || routeImpliesSend.MatchString(text) {
 			return "probe_capture"
 		}
 		if pairedProbe.MatchString(question) {
@@ -521,7 +522,7 @@ func (target probeTarget) hint(question string) string {
 		if check, _ := nextPacketCheck(question); check != "" {
 			hint = "沿用同一次探测。简要说明新反馈改变了什么，只给下一处核对、判断条件和需要回传的结果。不重复已完成的步骤和菜单。网关菜单只用于网关侧。复测先采集再探测，未抓到不代表未发出。" + check
 		} else {
-			hint = "网关本机探测和用户经网关访问分别取证。逐端核对目标、出口、源地址、路由和邻居解析。直连时查目标 IP 对应的邻居，只有经路由转发时才查下一跳。网关发出但未见回包时，先查后端是否收到请求、是否发出响应，再查网关入口，不能直接归因于回程。"
+			hint = "网关本机探测和用户经网关访问分别取证。逐端核对目标、出口、源地址、路由和邻居解析。直连时查目标 IP 对应的邻居，只有经路由转发时才查下一跳。选路和邻居正常不能证明已发包，须以故障端出口发出或后端收到同次请求为据。网关发出但未见回包时，先查后端是否收到请求、是否发出响应，再查网关入口，不能直接归因于回程。"
 		}
 		hint = "目标链路是到业务后端。不要引入现场未报告的网段重叠、过滤机制或其他故障。" + hint
 	case peerLink:
