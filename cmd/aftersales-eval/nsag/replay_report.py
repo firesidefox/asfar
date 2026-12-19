@@ -13,7 +13,7 @@ from replay import SUITES, SUPPLEMENTAL
 
 KEYS = ("suite", "case_id", "turn_id", "turn_index", "input_fingerprint")
 FIELDS = {*KEYS, "snapshot", "simulated_reply", "composed", "execution_failed", "trace"}
-MISSING = {"delivery": "missing", "output": "missing"}
+MISSING = {"delivery": "missing", "output": "missing", "answer_origin": "unknown"}
 REPLY_CONTEXTS = {"continued", "independent", "corrected"}
 # Never copy an unrecognized event or free-form model error into the report.
 PROBE_REJECTIONS = {"target_mismatch", "probe_change", "probe_neighbor", "probe_protocol", "probe_inference", "probe_capture", "probe_basis", "probe_origin"}
@@ -370,6 +370,44 @@ CHECKS = {
 }
 
 
+def answer_origin(events, stages, result):
+    # The same guidance validator checks both first drafts and rebuilt results.
+    # Require the runtime outcomes in order. Legacy traces may omit these.
+    accepted = result.get("accepted_by")
+    if result["delivery"] != "sent" or any(k == "failure_reply" for k, _ in stages):
+        return "unknown"
+    if result["output"] == "fallback":
+        return "host_fallback"
+    if not accepted:
+        return "unknown"
+    chain = [(k, v) for k, v in stages if k in (
+        "runtime", "repair_runtime", "structure_repair", "citation_repair", "repair", "answer_path",
+        "repair_result", "repair_citations",
+    ) or (k, v) == (accepted, "accepted")]
+    rejected = any(k in ("model_result", "verification", "repair_passages") or
+                   k == "guidance" and v != "accepted" for k, v in stages)
+    if accepted not in ("guidance", "repair"):
+        # Missing runtime telemetry alone never establishes a direct check.
+        if (not rejected and chain == [(accepted, "accepted"), ("answer_path", "host_direct")]
+                and not any(e["stage"] == "mcp_dispatch" or e.get("origin") == "mcp" for e in events)):
+            return "host_direct"
+        if ([v for k, v in chain if k == "runtime"] == ["ok"]
+                and not any(k == "answer_path" for k, _ in chain)
+                and chain[-1] == (accepted, "accepted")):
+            return "host_checked"
+        return "unknown"
+    if not rejected and chain == [("runtime", "ok"), ("guidance", "accepted")]:
+        return "model_first"
+    if chain == [("runtime", "ok"), ("repair_runtime", "ok"), ("repair", "accepted")]:
+        return "model_repair"
+    if (len(chain) == 4 and chain[0] in (("runtime", "ok"), ("runtime", "failed"))
+            and chain[1] == ("repair_runtime", "ok")
+            and chain[2] in (("structure_repair", "valid_structure"), ("citation_repair", "valid_structure"))
+            and chain[3] == ("guidance", "accepted")):
+        return "model_repair"
+    return "unknown"
+
+
 def outcome(row):
     events = row["trace"]
     if not isinstance(events, list) or any(not isinstance(e, dict) or
@@ -510,6 +548,7 @@ def outcome(row):
     citations = citation_counts(events, result.get("accepted_by"), activity)
     if citations:
         result["citations"] = citations
+    result["answer_origin"] = answer_origin(events, stages, result)
     return result
 
 
@@ -572,10 +611,11 @@ def read_run(path, refs, number):
                 replies[i] = sha256(row["simulated_reply"].encode()).digest()
         except (KeyError, TypeError, ValueError, RecursionError):
             raise ValueError(f"第 {number} 份文件第 {n} 行不匹配，请核对题号、轮次、指纹、快照和记录格式") from None
-    counts = {}
+    counts, origins = {}, {}
     for i, ref in enumerate(refs):
         c = counts.setdefault(ref["suite"], Counter(total=0, sent=0, composed=0, fallback=0, failed=0, missing=0))
         status = results.get(i, MISSING)
+        origins.setdefault(ref["suite"], Counter())[status["answer_origin"]] += 1
         c["total"] += 1
         c["sent"] += status["delivery"] == "sent"
         c[status["output"]] += 1
@@ -584,7 +624,8 @@ def read_run(path, refs, number):
         if status["delivery"] == "failed" and status["output"] != "failed":
             c["failed"] += 1
     evidence = dict(run=number, file_sha256=sha256(raw).hexdigest(),
-                    snapshot_sha256=sha256(snapshot.encode()).hexdigest() if snapshot else None, counts=counts)
+                    snapshot_sha256=sha256(snapshot.encode()).hexdigest() if snapshot else None,
+                    counts=counts, answer_origins=origins)
     if mode:
         evidence["image_mode"] = mode
     return evidence, results, replies
@@ -631,7 +672,7 @@ def report(refs, files):
     for i, ref in enumerate(refs):
         states = [result.get(i, MISSING) for _, result, _ in records]
         variants = {replies[i] for _, _, replies in records if i in replies}
-        statuses = {(s["delivery"], s["output"], s.get("accepted_by"), s.get("handoff_chain"),
+        statuses = {(s["delivery"], s["output"], s["answer_origin"], s.get("accepted_by"), s.get("handoff_chain"),
                      s.get("direct_handoff"), s.get("provider_failure")) for s in states}
         turns.append(dict(ref, runs=states, status_changed=len(statuses) > 1,
                           composition_changes=composition_changes(states), reply_variants=len(variants)))

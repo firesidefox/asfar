@@ -6,8 +6,8 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 42 | 108 | 0 |
-| 清点全部 | 不传筛选参数 | 297 | 438 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 43 | 111 | 0 |
+| 清点全部 | 不传筛选参数 | 298 | 441 | 28 |
 
 [更换输入法重发转研请求](cases/library/SYN-20261220-HANDOFF-PUNCTUATION-001.yaml)用认证超时和更换网络复测作为首问。第二轮改变代号大小写、逗号和通知措辞，第三轮查进度。三轮只有首轮应产生转研通知。
 
@@ -26,6 +26,8 @@
 [改写转研请求](cases/library/SYN-20261220-HANDOFF-REPEAT-001.yaml)与[原文重发](cases/library/SYN-20261219-HANDOFF-001.yaml)共用首问，首轮不重复计为独立样本。第二轮指定 NSAG 查进度，第三轮把请求改为“麻烦帮忙转给研发”。用单人模拟排班和成功回执核对三轮是否沿用原编号，累计只有一个事项和一次转研通知。
 
 [相邻版本与端口](cases/library/SYN-20261220-PORT-ROLE-001.yaml)要求逐一核对两台设备的管理网关组件和监听用途。[源码范围变更](cases/library/SYN-20261220-SOURCE-SCOPE-001.yaml)从允许读取快照改为只看现场版本，最后只看手册。判定后两轮时需核对工具实际读取记录，仅凭回复不能确认范围合规。
+
+[备机单独复测](cases/library/SYN-20261220-HA-RETEST-001.yaml)用三轮区分同一节点先后两次请求。第二轮给出后端已响应和备机入口未见回包，第三轮只提供复测请求到达的事实，检查是否错误沿用上一次响应。
 
 [主备请求归属更正](cases/library/SYN-20261220-HA-REQUEST-OWNER-001.yaml)沿用主备升级现场原题作为首轮，后三轮为合成追问。先报告主机请求到达，再更正为只收到备机请求，最后单独复测主机。检查每次答复的取证位置是否跟随当前观测变化，不能把首轮重复计算成新现场样本。
 
@@ -212,6 +214,19 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 
 `elapsed_ms.runtime` 统计首次调用运行时的耗时，含工具往返和返回检查。`elapsed_ms.repair_runtime` 记录无工具校订调用。`elapsed_ms.execute` 记录整轮执行，已包含前两项，投递另计。各项独立读取，缺失、重复或无效数值省略，不能根据总时长推算模型生成时间。运行时返回成功仍需核对结果校验和最终采用情况。
 
+逐轮 `turns[].runs[].answer_origin` 记录模拟送达答复的来源。每次运行的 `runs[].answer_origins` 按套件汇总，每个预期轮次只计一类。原有 `counts`、`accepted_by` 和成文变化继续单独统计。归因需要核对事件的先后顺序，不根据回复文字或耗时推断。
+
+| 来源 | 判定依据 |
+| --- | --- |
+| `model_first` | 首次运行成功，初稿由 `guidance` 接受，未见修订或拒绝 |
+| `model_repair` | 校订运行成功，修订稿由 `repair` 接受，或结构、引用重建成功后由 `guidance` 接受 |
+| `host_direct` | 服务查证后明确记录 `answer_path/host_direct`，没有模型或 MCP 调用痕迹 |
+| `host_checked` | 已调用模型，最终由服务进行原文核验并组织答复。主备问题中可见初稿校验拒绝、修订超时和 `probe_check/accepted` |
+| `host_fallback` | 服务明确回退，另看 `fallback_evidence` 核对是否读到原文 |
+| `unknown` | 缺轮、投递未确认、执行失败、追问、转研、事件冲突或历史记录不足。旧回放仅有 `probe_check/accepted` 时无法确认是否调用过模型 |
+
+例如，四轮均已送达、服务核验一轮、回退三轮时，原统计仍为 `sent=4`、`composed=1` 和 `fallback=3`。此时没有证据表明任何一轮采用了模型首稿。业务正确性仍需逐轮按判据验证。
+
 当 `failure_reply` 为 `diagnostic_check` 时，模型结果无效且无工具校订超时。服务丢弃两次输出，依靠本轮重新打开的两段正式原文核对已收到的现场观察。该轮仍按执行失败统计，不计入模型答题成功数。
 
 `mcp_knowledge` 按本轮工具服务关闭时的 `mcp_dispatch` 记录和正式资料的来源摘要区分以下情况。
@@ -307,9 +322,9 @@ python3 -B -m unittest discover -s "$DIR" -p 'test_replay_report.py'
 - `references.searches` 包含多词查证成功次数，`multi_term_searches` 只计其中短语未命中、同一可读页及其路径包含全部词的结果。跨行共现仅提供阅读位置。`reference_search_failures` 区分路径错误、检索词无效、没有命中和查证库不可用。
 - `checks.issue_lookup.no_match` 表示在适用项目中按明确单号查询成功，但当前可查范围没有匹配记录，不能据此判断实时状态或访问权限。
 - 逐轮的 `checks` 按事件次数统计。`source_tool` 标识可用的源码工具，`source` 区分命中、已查无可显示位置、已配置快照无可检索源码文本（`no_source_files`）、缺快照和读取失败。`issue_status`、`issue_body`、`issue_attachment` 分别记录工单查证、正文和附件状态。`source_reply`、`issue_reply` 只说明选用了位置或状态说明，仍需另看投递结果和回答是否解决问题。未记录的状态为未知。报告只输出约定的状态和计数。
-- `composed` 同时要求本轮执行结果为合成、回放合成标志为真且有一条接受记录。`accepted_by` 区分初稿（`guidance`）、模型修订稿（`repair`）以及服务端核验原文后形成的版本查法（`version_check`）、菜单核对（`menu_check`）、部署准备（`deployment_check`）、主备网关独立配置核对（`probe_check`）、管理台接入判断（`access_intake`）、接入验收（`access_verification`）和客户端认证说明（`client_login`）。仅继承旧答复的标志记为 `unconfirmed`。`fallback` 依据明确的退回事件，追问及普通记录单列。缺行记为 `missing`，诊断或回复不完整记为 `incomplete`。
+- `composed` 同时要求本轮执行结果为合成、回放合成标志为真且有一条接受记录。`accepted_by` 标出最终接受答复的校验环节。初稿和重建稿都可能经 `guidance` 接受，常规修订由 `repair` 接受。服务端核验原文形成答复的环节包括版本查法（`version_check`）、菜单核对（`menu_check`）、部署准备（`deployment_check`）、主备核对（`probe_check`）、诊断步骤（`diagnostic_check`）、管理台接入判断（`access_intake`）、接入验收（`access_verification`）和客户端认证说明（`client_login`）。仅继承旧答复的标志记为 `unconfirmed`。`fallback` 依据明确的退回事件，追问及普通记录单列。缺行记为 `missing`，诊断或回复不完整记为 `incomplete`。
 - `client_login_scope` 仅记录固定的来源、产品范围、选段或认证条件拒绝原因。若检索文本包含前文重叠，服务只接受本轮同对象、同版本、同片段、内容完全对得上的唯一已读原文。`client_login_source/opened_overlap` 和 `probe_source/opened_overlap` 分别记录客户端登录和主备网络核对时的原文匹配。来源摘要相同本身不能证明已经读过原文，能否交付还须看 `accepted_by` 和投递状态。
-- `status_changed` 标明同一轮的执行、合成路径或投递状态是否变化。`reply_variants` 统计不同非空回复的数量。若 `snapshot_changed` 为真，先区分模型或资料变化。所有轮次均为 `unscored`，需独立判分才能确认业务正确性。
+- `status_changed` 标明同一轮的执行、合成路径、答复来源或投递状态是否变化。`reply_variants` 统计不同非空回复的数量。若 `snapshot_changed` 为真，先区分模型或资料变化。所有轮次均为 `unscored`，需独立判分才能确认业务正确性。
 - `composition_changes` 逐轮比较相邻两次运行，只记录已模拟送达的成文答复与回退、执行失败或投递失败之间的双向变化。缺轮、回执未知、追问或结果无法确认时中断比较。
 - 从每题第 2 轮起，`runs[].reply_context` 记录服务实际采用的续接方式。`continued` 表示承接前文，`corrected` 表示纠正此前已核实的用途，`independent` 表示明确按独立问题处理。只有已核对的引用关系时记为 `quoted`。缺少、重复或无法识别的续接标记记为 `unknown`，不能据此认定对话已断开。
 - `context_comparisons` 按同题同轮比较相邻运行的续接方式，缺轮不跨过。只有两边的处理方式都明确时，`comparison` 才为 `same` 或 `different`，否则为 `unknown`。即使成文结果相同也保留对照。续接方式相同不代表上轮答复和现场事实相同，分析成文变化时还要核对前文及快照。

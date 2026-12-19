@@ -332,6 +332,103 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(audit.outcome(row)["validation"],
                          ["deployment_scope/missing_interface", "deployment_scope/other_tool"])
 
+    def test_answer_origin_separates_accepted_first_and_rebuilt_guidance(self):
+        for stage in ("structure_repair", "citation_repair"):
+            row = self.row(0)
+            row["trace"][:0] = [dict(stage="runtime", outcome="ok")]
+            first = audit.outcome(row)
+            self.assertEqual(first["answer_origin"], "model_first")
+            row["trace"][0]["outcome"] = "failed" if stage == "structure_repair" else "ok"
+            row["trace"][1:1] = [dict(stage="repair_runtime", outcome="ok"),
+                                 dict(stage=stage, outcome="valid_structure")]
+            rebuilt = audit.outcome(row)
+            self.assertEqual(rebuilt["accepted_by"], "guidance")
+            self.assertEqual(rebuilt["answer_origin"], "model_repair")
+        row = self.row(0, "repaired")
+        row["trace"][:0] = [dict(stage="runtime", outcome="ok"),
+                            dict(stage="guidance", outcome="restricted_markup"),
+                            dict(stage="repair_runtime", outcome="ok")]
+        self.assertEqual(audit.outcome(row)["answer_origin"], "model_repair")
+
+    def test_answer_origin_distinguishes_direct_check_from_host_recovery(self):
+        row = self.row(0)
+        accepted, execute, delivery = row["trace"]
+        accepted.update(stage="probe_check", sources=["a" * 16])
+        marker = dict(stage="answer_path", outcome="host_direct")
+        first = dict(stage="runtime", outcome="ok")
+        retry = dict(stage="repair_runtime", outcome="failed")
+        row["trace"] = [accepted, marker, execute, delivery]
+        self.assertEqual(audit.outcome(row)["answer_origin"], "host_direct")
+        row["trace"] = [first, dict(stage="guidance", outcome="unverified_claim"), retry,
+                        dict(stage="repair", outcome="timeout"), accepted, execute, delivery]
+        self.assertEqual(audit.outcome(row)["answer_origin"], "host_checked")
+        fallback = self.row(0, "fallback")
+        fallback["trace"][:0] = [first, dict(stage="guidance", outcome="restricted_markup")]
+        self.assertEqual(audit.outcome(fallback)["answer_origin"], "host_fallback")
+        for events in ([accepted], [marker, accepted], [first, accepted, marker], [retry, accepted, marker],
+                       [dict(stage="guidance", outcome="private_or_invalid"), accepted, marker],
+                       [dict(stage="repair_passages", outcome="selected", sources=["a" * 16]), accepted, marker],
+                       [accepted, marker, marker], [dict(stage="mcp_dispatch", outcome="called"), accepted, marker],
+                       [dict(stage="read_document", outcome="ok", origin="mcp"), accepted, marker]):
+            row["trace"] = [*events, execute, delivery]
+            self.assertEqual(audit.outcome(row)["answer_origin"], "unknown", events)
+
+    def test_answer_origin_requires_consistent_events_and_receipt(self):
+        row = self.row(0)
+        approved, execute, delivery = row["trace"]
+        runtime = dict(stage="runtime", outcome="ok")
+        for events in (
+                [approved], [approved, runtime], [runtime, runtime, approved],
+                [dict(runtime, outcome="failed"), approved],
+                [runtime, dict(stage="failure_reply", outcome="retry"), approved],
+                [runtime, dict(stage="repair_runtime", outcome="failed"), approved],
+                [runtime, dict(stage="guidance", outcome="unverified_claim"), approved],
+                [runtime, dict(stage="verification", outcome="unknown_evidence"), approved],
+                [runtime, dict(stage="repair_runtime", outcome="ok"), approved],
+                [runtime, dict(stage="citation_repair", outcome="valid_structure"), approved],
+                [runtime, dict(stage="answer_path", outcome="host_direct"), approved],
+                [runtime, dict(stage="answer_path", outcome="private-value"), approved]):
+            row["trace"] = [*events, execute, delivery]
+            self.assertEqual(audit.outcome(row)["answer_origin"], "unknown", events)
+        for state in ("unknown", "failed"):
+            row["trace"] = [runtime, approved, execute, dict(delivery, outcome=state)]
+            self.assertEqual(audit.outcome(row)["answer_origin"], "unknown")
+        row["trace"] = [runtime, approved, execute, delivery]
+        self.assertEqual(audit.outcome(dict(row, execution_failed=True))["answer_origin"], "unknown")
+        for failure in ("repair_result", "repair_citations"):
+            row["trace"] = [runtime, dict(stage="repair_runtime", outcome="ok"),
+                            dict(stage=failure, outcome="invalid_result"), dict(stage="repair", outcome="accepted"),
+                            execute, delivery]
+            self.assertEqual(audit.outcome(row)["answer_origin"], "unknown")
+
+    def test_report_aggregates_answer_origins_without_regrading_or_changing_composition_counts(self):
+        first = self.row(0)
+        first["trace"].insert(0, dict(stage="runtime", outcome="ok"))
+        rebuilt = self.row(0)
+        rebuilt["trace"][:0] = [dict(stage="runtime", outcome="ok"),
+                                dict(stage="repair_runtime", outcome="ok"),
+                                dict(stage="citation_repair", outcome="valid_structure")]
+        direct = self.row(1)
+        direct["trace"][0]["stage"] = "probe_check"
+        direct["trace"].insert(1, dict(stage="answer_path", outcome="host_direct"))
+        checked = self.row(1)
+        checked["trace"][0]["stage"] = "probe_check"
+        checked["trace"].insert(0, dict(stage="runtime", outcome="ok"))
+        one = self.write([first, direct, self.row(2, "fallback")])
+        two = self.write([rebuilt, checked, self.row(2, "timeout"), self.row(3)], "b")
+        report = audit.report(self.refs, [one, two])
+        self.assertEqual(report["semantic"], "unscored")
+        self.assertEqual(report["runs"][0]["answer_origins"]["synthetic-regression"],
+                         {"model_first": 1, "host_direct": 1, "host_fallback": 1, "unknown": 1})
+        self.assertEqual(report["runs"][1]["answer_origins"]["synthetic-regression"],
+                         {"model_repair": 1, "host_checked": 1, "unknown": 2})
+        self.assertEqual(report["runs"][1]["counts"]["synthetic-regression"]["composed"], 3)
+        self.assertEqual(report["turns"][3]["runs"][0]["answer_origin"], "unknown")
+        for turn in report["turns"][:2]:
+            self.assertTrue(turn["status_changed"])
+            self.assertEqual(turn["composition_changes"], [])
+        self.assertNotIn("private-", json.dumps(report))
+
     def test_rebuilt_citations_are_not_original_draft_or_proof_of_acceptance(self):
         for stage in ("structure_repair", "citation_repair"):
             for status in ("composed", "fallback"):

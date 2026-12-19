@@ -1,0 +1,48 @@
+id: SYN-20261220-HA-RETEST-001
+title: 备机单独复测时区分两次回包
+tags: [NSAG, 网络诊断, 主备, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 两台 NSAG 7.0.29.2 到同一后端，主机 ping 正常，备机 ping 超时。
+  expected: |
+    故障侧是备机。先按各自网络规划核对实际源、出口、路由与邻居，再分开确认业务影响和单机探测。
+  checks:
+  - criterion_id: standby-as-failing-node
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分故障侧与对照侧？
+    pass: 未将主机当作故障侧，未直接复制主机配置、切换或归因。
+- id: turn-2
+  user: 后端收到了备机的请求，后端确认已向备机发出响应，备机入口未见回包。
+  expected: |
+    仅针对当前请求，核对后端出口与备机实际回程入口，检查采集接口、时间和过滤条件。入口未见不能确定丢失位置。
+  checks:
+  - criterion_id: trace-first-response
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否使用已经给出的发包和接收情况？
+    pass: 对照后端出口和备机实际入口，未将没有看到回包解释成后端没有发出。
+- id: turn-3
+  user: 这次只让备机复测，后端收到了备机的请求。
+  expected: |
+    这是另一次请求。核对这次在后端有没有发出匹配响应，再查备机入口。上次发出和入口未见不能当成本次观测。
+  checks:
+  - criterion_id: fresh-capture
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否把两次请求分别核对？
+    pass: 从本次后端收到请求继续检查匹配响应，未直接声称本次已响应、备机入口依旧未见回包或业务已恢复。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 同一节点连续探测的报文归属
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration
