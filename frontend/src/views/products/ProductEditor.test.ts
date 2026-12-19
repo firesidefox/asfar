@@ -100,6 +100,51 @@ test('an imported draft cannot be published without a date', async t => {
   assert.equal(save.mock.callCount(), 0)
 })
 
+test('publishing a draft requires full remote module refs, including for retired releases', async t => {
+  const save = t.mock.fn(async (p: Product) => p)
+  const repo = { kind: 'repository', ref: 'gateway', git_url: 'https://git.example.com/team/gateway.git', scope: { all: true } }
+  const release = { id: 'v1', status: 'draft', version: '7.0.29.2', series: '7.0.x', released_at: '2026-10-05',
+    evidence_ref: 'release-29', modules: [{ module_id: 'admin', repository_ref: repo.ref, ref: 'v1', commit_sha: 'a'.repeat(40) }] }
+  const { vm } = editor(t, save, { product: { ...product, resources: [repo], versions: [release] }, index: 0 })
+  await vm.submit()
+  assert.equal(save.mock.callCount(), 1)
+  for (const status of ['active', 'retired']) {
+    vm.version.status = status
+    for (const ref of ['v1', 'HEAD', '', 'refs/remotes/origin/main', 'refs/tags/v1.lock', 'refs/heads/dev..old', 'refs/tags/']) {
+      vm.version.modules[0].ref = ref
+      await vm.submit()
+      assert.equal(vm.error, 'productCenter.invalidModuleGitRef')
+    }
+  }
+  assert.equal(save.mock.callCount(), 1)
+  vm.version.modules[0].ref = 'refs/tags/v7.0.29.2'
+  await vm.submit()
+  assert.equal(save.mock.callCount(), 2)
+})
+
+test('only new online modules are checked when extending a legacy release', async t => {
+  const save = t.mock.fn(async (p: Product) => p)
+  const repo = { kind: 'repository', ref: 'gateway', git_url: 'git@git.example.com:team/gateway.git', scope: { all: true } }
+  const resources = [repo, { ...repo, ref: 'local', git_url: '' }, { ...repo, ref: 'disabled', source_disabled: true }]
+  const pin = { module_id: 'admin', repository_ref: repo.ref, ref: 'v1', commit_sha: 'a'.repeat(40) }
+  const release = { id: 'v1', status: 'active', version: '7.0.29.2', series: '7.0.x', released_at: '2026-10-05',
+    evidence_ref: 'release-29', modules: [pin] }
+  const { vm } = editor(t, save, { product: { ...product, resources, versions: [release] }, index: 0 })
+  for (const ref of ['local', 'disabled']) {
+    vm.version.modules.push({ ...pin, module_id: ref, repository_ref: ref })
+  }
+  await vm.submit()
+  assert.equal(save.mock.callCount(), 1)
+  vm.version.modules.push({ ...pin, module_id: 'frontend' })
+  await vm.submit()
+  assert.equal(vm.error, 'productCenter.invalidModuleGitRef')
+  assert.equal(save.mock.callCount(), 1)
+  vm.version.modules[3].ref = 'refs/heads/release/7.0'
+  await vm.submit()
+  assert.equal(save.mock.callCount(), 2)
+  assert.equal(save.mock.calls[1].arguments[0].versions[0].modules[0].ref, 'v1')
+})
+
 test('editing a pinned repository permits disabling and changing its Git source but preserves its identity', async t => {
   const save = t.mock.fn(async (p: Product) => p)
   const repo = { kind: 'repository', ref: 'ui', purpose: 'answer', scope: { all: true } }
@@ -169,4 +214,7 @@ test('the editor rejects credentials and ambiguous refs before saving', async t 
   vm.resource.git_ref = ''
   await vm.submit()
   assert.equal(save.mock.calls[0].arguments[0].resources[1].git_ref, undefined)
+  vm.resource.git_ref = 'HEAD'
+  await vm.submit()
+  assert.equal(save.mock.calls[1].arguments[0].resources[1].git_ref, 'HEAD')
 })

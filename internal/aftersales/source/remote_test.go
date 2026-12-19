@@ -102,6 +102,53 @@ func TestPullProductAndVerifyBeforePublishing(t *testing.T) {
 	require.NoError(t, read(7, p.ID, b, head))
 }
 
+func TestPullDefersDraftTagUntilRelease(t *testing.T) {
+	r, remote, p, b, release := remoteFixture(t)
+	ctx := t.Context()
+	p.Versions[0].Status = "active"
+	next := release
+	next.Ref = "refs/tags/v2"
+	p.Versions = append(p.Versions, catalog.Version{Version: "2.0", Status: "draft", Modules: []catalog.Module{next}})
+	read := func(m catalog.Module) error {
+		_, _, err := r.ReadProduct(ctx, 7, p.ID, b, m, "LoginCheck")
+		return err
+	}
+	result, err := r.Pull(ctx, 7, p, b, []string{"git.test"})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.VerifiedModules)
+	require.NoError(t, read(release))
+	require.Error(t, read(next))
+
+	for _, status := range []string{"active", "retired"} {
+		p.Versions[1].Status = status
+		_, err = r.Pull(ctx, 7, p, b, []string{"git.test"})
+		require.Error(t, err, "missing %s tag must block publication", status)
+		require.NoError(t, read(release))
+		require.NoError(t, read(catalog.Module{RepositoryRef: b.Ref}))
+		require.Error(t, read(next))
+	}
+	require.NoError(t, exec.Command("git", "--git-dir="+remote, "update-ref", next.Ref, next.CommitSHA).Run())
+	result, err = r.Pull(ctx, 7, p, b, []string{"git.test"})
+	require.NoError(t, err)
+	require.Equal(t, 2, result.VerifiedModules)
+	require.NoError(t, read(next))
+}
+
+func TestPullDraftOnlyPublishesRepositorySnapshot(t *testing.T) {
+	r, _, p, b, draft := remoteFixture(t)
+	ctx := t.Context()
+	p.Versions[0].Status = "draft"
+	result, err := r.Pull(ctx, 7, p, b, []string{"git.test"})
+	require.NoError(t, err)
+	require.Zero(t, result.VerifiedModules)
+	sha, _, err := r.ReadProduct(ctx, 7, p.ID, b, catalog.Module{RepositoryRef: b.Ref}, "LoginCheck")
+	require.NoError(t, err)
+	require.Equal(t, draft.CommitSHA, sha)
+	// Matching the repository's configured tag does not verify a draft release.
+	_, _, err = r.ReadProduct(ctx, 7, p.ID, b, draft, "LoginCheck")
+	require.Error(t, err)
+}
+
 func TestProductSourceRequiresCurrentRefAndCommit(t *testing.T) {
 	r, remote, p, b, release := remoteFixture(t)
 	ctx := t.Context()

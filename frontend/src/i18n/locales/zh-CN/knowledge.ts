@@ -160,6 +160,7 @@ export default {
     sourceHint: '留空使用 HEAD，也可填写 refs/heads/main 或 refs/tags/v1。关闭源码查询会保留版本与提交的映射。',
     invalidGitURL: '请填写不含凭据和端口的 Git 地址，例如 https://host/group/repo.git。',
     invalidGitRef: '请填写 HEAD、refs/heads/分支名 或 refs/tags/标签名，或留空。',
+    invalidModuleGitRef: '请为模块「{module}」填写完整的 Git 标签或分支，例如 refs/tags/v7.0.29.2 或 refs/heads/main。',
     sourceDisabled: '已关闭源码查询',
     localSource: '本地源码',
     pullSource: '在线拉取',

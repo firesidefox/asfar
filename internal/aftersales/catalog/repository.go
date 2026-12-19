@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 )
@@ -24,6 +25,33 @@ func validGitPath(path string) bool {
 
 func ValidGitRef(ref string) bool {
 	return (strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/tags/")) && validGitPath(ref)
+}
+
+// ReleasePins applies the same constraints before a release is locked and
+// before a pull. A single remote ref can resolve to only one commit.
+func (p Product) ReleasePins(repository string) (map[string]string, int, error) {
+	pins := map[string]string{}
+	count := 0
+	for _, v := range p.Versions {
+		if v.Status == "draft" {
+			continue
+		}
+		for _, m := range v.Modules {
+			if m.RepositoryRef != repository {
+				continue
+			}
+			sha := strings.ToLower(m.CommitSHA)
+			if !ValidGitRef(m.Ref) || !shaPattern.MatchString(sha) {
+				return nil, 0, errors.New("在线仓库的版本模块须填写完整引用 refs/tags/… 或 refs/heads/… 及完整提交 SHA")
+			}
+			if prior, ok := pins[m.Ref]; ok && prior != sha {
+				return nil, 0, errors.New("同一在线仓库的同名 Git 引用必须指向同一提交")
+			}
+			pins[m.Ref] = sha
+			count++
+		}
+	}
+	return pins, count, nil
 }
 
 func (r Resource) GitHost() string {

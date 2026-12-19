@@ -160,6 +160,7 @@ export default {
     sourceHint: '空欄では HEAD を使用します。refs/heads/main や refs/tags/v1 も指定できます。検索を無効にしてもバージョンとコミットの対応は保持されます。',
     invalidGitURL: '認証情報やポート番号を含まない Git URL を入力してください。例 https://host/group/repo.git',
     invalidGitRef: 'HEAD、refs/heads/ブランチ名、refs/tags/タグ名を指定するか、空欄にしてください。',
+    invalidModuleGitRef: 'モジュール「{module}」の Git タグまたはブランチを refs/tags/v7.0.29.2 や refs/heads/main のように完全な参照名で入力してください。',
     sourceDisabled: 'ソース検索は無効',
     localSource: 'ローカルソース',
     pullSource: 'ソースを取得',

@@ -160,6 +160,7 @@ export default {
     sourceHint: '비워 두면 HEAD를 사용합니다. refs/heads/main 또는 refs/tags/v1을 입력해도 됩니다. 조회를 꺼도 버전과 커밋의 연결은 유지됩니다.',
     invalidGitURL: '인증 정보와 포트가 없는 Git URL을 입력하세요. 예 https://host/group/repo.git',
     invalidGitRef: 'HEAD, refs/heads/브랜치명 또는 refs/tags/태그명을 입력하거나 비워 두세요.',
+    invalidModuleGitRef: '“{module}” 모듈의 Git 태그 또는 브랜치 전체 경로를 refs/tags/v7.0.29.2 또는 refs/heads/main 형식으로 입력하세요.',
     sourceDisabled: '소스 조회 꺼짐',
     localSource: '로컬 소스',
     pullSource: '소스 가져오기',

@@ -79,20 +79,9 @@ func (r *Reader) Pull(ctx context.Context, tenant uint64, p catalog.Product, b c
 	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
 	git := func(args ...string) (string, error) { return r.remoteGit(ctx, repo, "", args...) }
-	pins := map[string]string{}
-	count := 0
-	for _, v := range p.Versions {
-		for _, m := range v.Modules {
-			if m.RepositoryRef != b.Ref {
-				continue
-			}
-			sha := strings.ToLower(m.CommitSHA)
-			if !catalog.ValidGitRef(m.Ref) || !commit.MatchString(sha) || pins[m.Ref] != "" && pins[m.Ref] != sha {
-				return result, errors.New("版本模块须登记完整且一致的 Git 标签或分支及提交")
-			}
-			pins[m.Ref] = sha
-			count++
-		}
+	pins, count, err := p.ReleasePins(b.Ref)
+	if err != nil {
+		return result, err
 	}
 	if _, err := os.Lstat(repo); os.IsNotExist(err) {
 		if _, err = git("init", "--quiet", "--bare", "--template="); err != nil {

@@ -58,7 +58,7 @@
           <label>{{ t('productCenter.repository') }}
             <t-select v-model="module.repository_ref" :disabled="i < pinnedCount" :options="repositories" filterable />
           </label>
-          <label>{{ t('productCenter.ref') }}<t-input v-model="module.ref" :disabled="i < pinnedCount" placeholder="v7.0.29.2" /></label>
+          <label>{{ t('productCenter.ref') }}<t-input v-model="module.ref" :disabled="i < pinnedCount" placeholder="refs/tags/v7.0.29.2" /></label>
           <label>{{ t('productCenter.sha') }}<t-input v-model="module.commit_sha" :disabled="i < pinnedCount" :maxlength="64" /></label>
           <t-button size="small" variant="text" theme="danger" :disabled="i < pinnedCount" @click="version.modules.splice(i, 1)">{{ t('common.remove') }}</t-button>
         </div>
@@ -225,6 +225,10 @@ function validGitPath(path: string) {
     /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part) && !part.endsWith('.') && !part.endsWith('.lock'))
 }
 
+function validGitRef(ref: string) {
+  return /^refs\/(heads|tags)\//.test(ref) && validGitPath(ref)
+}
+
 function projectResource(): Resource {
   if (repositoryPinned && (resource.kind !== 'repository' || resource.ref !== props.product?.resources[row].ref)) {
     throw new Error(t('productCenter.releaseLocked'))
@@ -237,7 +241,7 @@ function projectResource(): Resource {
   if (!url) return item
   const path = /^(?:https:\/\/[a-zA-Z0-9][a-zA-Z0-9.-]*\/|git@[a-zA-Z0-9][a-zA-Z0-9.-]*:)(.+\/.+)$/.exec(url)?.[1]
   if (url.length > 768 || !path || !validGitPath(path)) throw new Error(t('productCenter.invalidGitURL'))
-  if (ref && ref !== 'HEAD' && (!/^refs\/(heads|tags)\//.test(ref) || !validGitPath(ref))) {
+  if (ref && ref !== 'HEAD' && !validGitRef(ref)) {
     throw new Error(t('productCenter.invalidGitRef'))
   }
   return { ...item, git_url: url, ...(ref && { git_ref: ref }) }
@@ -257,6 +261,15 @@ async function submit() {
         }
         if (dateRequired.value && !version.released_at) {
           throw new Error(`${t('productCenter.releasedAt')} · ${t('mcpMetadata.required')}`)
+        }
+        if (version.status !== 'draft') {
+          for (const m of version.modules.slice(pinnedCount)) {
+            const online = draft.resources.some(r => r.kind === 'repository' && r.ref === m.repository_ref
+              && r.git_url?.trim() && !r.source_disabled)
+            if (online && !validGitRef(m.ref)) {
+              throw new Error(t('productCenter.invalidModuleGitRef', { module: m.module_id || m.repository_ref }))
+            }
+          }
         }
         next.versions = upsert(draft.versions, version)
         break

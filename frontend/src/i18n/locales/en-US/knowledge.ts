@@ -160,6 +160,7 @@ export default {
     sourceHint: 'Leave blank for HEAD or enter refs/heads/main or refs/tags/v1. Turning off queries preserves version-to-commit mappings.',
     invalidGitURL: 'Enter a Git URL without credentials or a port, such as https://host/group/repo.git.',
     invalidGitRef: 'Enter HEAD, refs/heads/branch or refs/tags/tag, or leave blank.',
+    invalidModuleGitRef: 'Enter a full Git tag or branch ref for module “{module}”, such as refs/tags/v7.0.29.2 or refs/heads/main.',
     sourceDisabled: 'Source queries off',
     localSource: 'Local source',
     pullSource: 'Pull repository',

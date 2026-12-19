@@ -160,6 +160,7 @@ export default {
     sourceHint: 'По умолчанию используется HEAD. Можно указать refs/heads/main или refs/tags/v1. При отключении поиска связи версий с коммитами сохраняются.',
     invalidGitURL: 'Введите URL Git без учётных данных и порта, например https://host/group/repo.git.',
     invalidGitRef: 'Введите HEAD, refs/heads/ветка или refs/tags/тег либо оставьте поле пустым.',
+    invalidModuleGitRef: 'Для модуля «{module}» укажите полную ссылку на тег или ветку Git, например refs/tags/v7.0.29.2 или refs/heads/main.',
     sourceDisabled: 'Поиск по коду отключён',
     localSource: 'Локальный код',
     pullSource: 'Загрузить код',

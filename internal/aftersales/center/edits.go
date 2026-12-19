@@ -15,8 +15,21 @@ func checkChildren(old, next *catalog.Product, origin saveOrigin) error {
 	for _, v := range old.Versions {
 		releases[v.ID] = v
 	}
-	for _, v := range next.Versions {
+	changed := map[string]bool{}
+	for i := range next.Versions {
+		v := &next.Versions[i]
+		// Match Normalize's default before checking the pending release pins.
+		if v.Status == "" {
+			v.Status = "draft"
+		}
 		prior, ok := releases[v.ID]
+		if v.Status == "active" || v.Status == "retired" {
+			for _, pin := range v.Modules {
+				if !ok || prior.Status == "draft" || !slices.Contains(prior.Modules, pin) {
+					changed[pin.RepositoryRef] = true
+				}
+			}
+		}
 		// Only the importer can establish distribution without a date.
 		// Editing a previously imported release must preserve that evidence.
 		if origin == manualEdit && (v.Status == "active" || v.Status == "retired") &&
@@ -35,13 +48,28 @@ func checkChildren(old, next *catalog.Product, origin saveOrigin) error {
 		if prior.Status == "draft" {
 			continue
 		}
-		if v.Status == "" || v.Status == "draft" || v.Version != prior.Version || v.Branch != prior.Branch || v.Model != prior.Model || v.Build != prior.Build {
+		if v.Status == "draft" || v.Version != prior.Version || v.Branch != prior.Branch || v.Model != prior.Model || v.Build != prior.Build {
 			return invalid("已发布版本不可更换标识或退回草稿，请另建版本")
 		}
 		for _, pin := range prior.Modules {
 			if !slices.Contains(v.Modules, pin) {
 				return invalid("不能替换或删除已发布模块的源码快照")
 			}
+		}
+	}
+	// Do not block an unrelated edit on a legacy label. A new online
+	// binding or a new pin must be fetchable together with all prior pins.
+	for _, r := range next.Resources {
+		if r.Kind != "repository" || r.SourceDisabled || r.GitURL == "" {
+			continue
+		}
+		if !changed[r.Ref] && slices.ContainsFunc(old.Resources, func(prev catalog.Resource) bool {
+			return prev.Kind == r.Kind && prev.Ref == r.Ref && !prev.SourceDisabled && prev.GitURL == r.GitURL
+		}) {
+			continue
+		}
+		if _, _, err := next.ReleasePins(r.Ref); err != nil {
+			return invalid(err.Error())
 		}
 	}
 	records := map[string]bool{}

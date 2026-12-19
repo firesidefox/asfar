@@ -15,6 +15,32 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+func TestOnlineReleasePinsAreCheckedBeforeTheyBecomeImmutable(t *testing.T) {
+	const product = `{"code":"gw","name":"网关","enabled":true,"resources":[
+		{"kind":"repository","ref":"console","scope":{"all":true},"git_url":"https://git.example.test/team/repo.git","git_ref":"HEAD"}],
+		"versions":[{"version":"7.0.28","series":"7.x","status":"active","released_at":"2026-12-10","evidence_ref":"release-28",
+		"modules":[{"module_id":"admin","repository_ref":"console","ref":"v7.0.28","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}`
+	c := api(testDB(t), 1)
+	for _, ref := range []string{"v7.0.28", "HEAD", "refs/tags/bad..ref"} {
+		c.call(t, "POST", "", strings.Replace(product, "v7.0.28", ref, 1), 400)
+	}
+	draft := c.call(t, "POST", "", strings.Replace(product, "active", "draft", 1), 200)
+	activated := strings.Replace(draft, "draft", "active", 1)
+	c.call(t, "PUT", "/gw", activated, 400)
+	require.JSONEq(t, draft, c.call(t, "GET", "/gw", "", 200))
+	saved := c.call(t, "PUT", "/gw", strings.Replace(activated, "v7.0.28", "refs/tags/v7.0.28", 1), 200)
+	const another = `{"module_id":"api","repository_ref":"console","ref":"refs/tags/v7.0.28","commit_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`
+	conflict := strings.Replace(saved, `"modules":[`, `"modules":[`+another+`,`, 1)
+	c.call(t, "PUT", "/gw", conflict, 400)
+	c.call(t, "PUT", "/gw", strings.Replace(conflict, "refs/tags/v7.0.28", "refs/heads/v7.0.28", 1), 200)
+
+	// Disabled repositories can retain local labels. Enabling the URL
+	// must not turn an ambiguous label into an online release pin.
+	c = api(testDB(t), 1)
+	disabled := c.call(t, "POST", "", strings.Replace(product, `"git_ref"`, `"source_disabled":true,"git_ref"`, 1), 200)
+	c.call(t, "PUT", "/gw", strings.Replace(disabled, `"source_disabled":true`, `"source_disabled":false`, 1), 400)
+}
+
 func TestSourcePullRequiresSavedRepositoryAndAdmin(t *testing.T) {
 	db := testDB(t)
 	editor := api(db, 1)
