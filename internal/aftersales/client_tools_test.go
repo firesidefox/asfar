@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -183,6 +184,51 @@ func TestClientCorrectionAppliesToSearchAndLoginGuidance(t *testing.T) {
 		receive(t, s, m)
 		process(t, s)
 		require.Contains(t, deliver(t, s, "sent").Text, client+" 登录")
+	}
+}
+
+func TestClientSourceFollowsLatestNamedClients(t *testing.T) {
+	c := scopedClientSources(t)
+	c.ClientKnowledge = nil
+	now := int64(1000)
+	c.Clock = func() time.Time { return time.UnixMilli(now) }
+	c.ClientSource = func(_ context.Context, client, term string) ([]clientsource.Hit, error) {
+		return []clientsource.Hit{{Repo: client, File: "client.cpp", Line: 7, Commit: "abc123def456"}}, nil
+	}
+	var want []string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var got []string
+		for _, client := range []string{"sslclient", "oneconnect", "sslproxy", "scp"} {
+			raw := toolResult(t, in, "query_client_source", map[string]any{"product_id": "nsag", "client": client, "query": "ERR_SCP_RUN"})
+			if raw != "error" {
+				require.Contains(t, raw, `"status":"matched"`)
+				got = append(got, client)
+			}
+		}
+		if !slices.Equal(want, got) {
+			t.Errorf("expected client sources %v, got %v", want, got)
+		}
+		return ask("purpose", "请确认本次需要定位的客户端和使用场景。"), nil
+	})
+	s := open(t, c)
+	for _, step := range []struct {
+		id, replyTo, text string
+		clients           []string
+	}{
+		{"a", "", "NSAG 7.0.29.2，请在 SSLClient 源码定位 ERR_SCP_RUN。", []string{"sslclient"}},
+		{"b", "a", "更正，实际使用的是 OneConnect。", []string{"oneconnect"}},
+		{"c", "b", "登录时出现。", []string{"oneconnect"}},
+		{"d", "c", "再对比 OneConnect 和 SSLProxy。", []string{"oneconnect", "sslproxy"}},
+	} {
+		now += 1000
+		want = step.clients
+		m := message(step.id, "one", step.text, now-10)
+		if step.replyTo != "" {
+			m.Quoted, m.ReplyToBot, m.QuotedID = true, true, "out-"+step.replyTo
+		}
+		receive(t, s, m)
+		process(t, s)
+		deliver(t, s, "sent")
 	}
 }
 

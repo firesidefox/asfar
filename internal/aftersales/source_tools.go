@@ -150,14 +150,20 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 	}
 	read, name, binding := cfg.ClientSource, req.GetString("client", ""), clientSnapshots
 	inventory := cfg.ClientCoverage
+	var named bool
 	if req.Params.Name == "query_module_source" {
 		read, name, binding = cfg.ModuleSource, req.GetString("module", ""), moduleSnapshots
 		inventory = cfg.ModuleCoverage
 		if o.Version != "" && !strings.Contains(tools.question, "快照") {
 			return mcp.NewToolResultError("指定版本请查该发布版登记的模块"), nil
 		}
+		named = strings.Contains(strings.ToLower(tools.question+" "+strings.Join(tools.answers, " ")), name)
+	} else {
+		// A correction replaces prior clients. A comparison can name several,
+		// but a substring of an error code is not a client selection.
+		named = slices.Contains(namedClient.FindAllString(strings.ToLower(tools.clientContext()), -1), name)
 	}
-	if read == nil || !snapshotBinding(product, binding, o.Version) || name == "" || !strings.Contains(strings.ToLower(tools.question+" "+strings.Join(tools.answers, " ")), name) {
+	if read == nil || !snapshotBinding(product, binding, o.Version) || name == "" || !named {
 		return mcp.NewToolResultError("请明确要定位源码的模块或客户端名称"), nil
 	}
 	term, failure := tools.sourceTerm(req)
