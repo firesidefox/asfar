@@ -83,6 +83,11 @@ def attempt(home, path, binding):
     cmd = [str(home / "bin/aftersales-sync"), "-db", str(home / "state/weknora.sqlite"),
            "-tenant", binding["tenant_id"]]
     root = home / "git"
+
+    def select_versions(commit):
+        return json.loads(subprocess.check_output(
+            [*cmd, "-root", str(root), "-expected-commit", commit, "-list-source-versions"], timeout=30))
+
     stage("list_source_modules")
     try:
         modules = json.loads(subprocess.check_output([*cmd, "-list-source-modules"], timeout=30))
@@ -90,7 +95,8 @@ def attempt(home, path, binding):
                 isinstance(m, str) and m in fetch_nsag.SOURCES for m in modules):
             raise ValueError()
         stage("fetch_knowledge")
-        sha = fetch_nsag.fetch(root, modules, on_sources=lambda: stage("fetch_sources"))
+        sha = fetch_nsag.fetch(root, modules, on_sources=lambda: stage("fetch_sources"),
+                               select_versions=select_versions)
         if not re.fullmatch("[0-9a-f]{40}", sha):
             raise ValueError()
         stage("publish_full")

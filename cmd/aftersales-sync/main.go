@@ -46,6 +46,7 @@ type options struct {
 	refreshLinks             bool
 	bindIssues               bool
 	listSources              bool
+	listVersions             bool
 	refresh                  []string
 }
 
@@ -72,6 +73,7 @@ func main() {
 	})
 	flag.BoolVar(&o.bindIssues, "bind-issue-index", false, "Bind the local nsag-redmine scope and patch index once")
 	flag.BoolVar(&o.listSources, "list-source-modules", false, "Print the enabled local NSAG mirror names as JSON and exit (requires -db and -tenant)")
+	flag.BoolVar(&o.listVersions, "list-source-versions", false, "Print the in-scope incoming versions per local mirror as JSON (requires -db, -tenant, -root and -expected-commit)")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
@@ -121,17 +123,39 @@ func listSourceModules(ctx context.Context, o options, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(out).Encode(gitreleases.LocalModules(p))
+	if !o.listVersions {
+		return json.NewEncoder(out).Encode(gitreleases.LocalModules(p))
+	}
+	if !filepath.IsAbs(o.root) || !fullCommit.MatchString(o.expectedCommit) {
+		return errors.New("列出源码适用版本需要 -root 绝对路径和 -expected-commit")
+	}
+	repo := filepath.Join(o.root, "knowledge.git")
+	sha, err := resolveMain(ctx, repo, o.expectedCommit)
+	if err != nil {
+		return err
+	}
+	index, err := readGit(ctx, repo, "show", sha+":"+indexPath)
+	if err != nil {
+		return fmt.Errorf("读取版本清单失败: %w", err)
+	}
+	versions, err := gitreleases.LocalVersions(p, index)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(versions)
 }
 
 func run(ctx context.Context, o options) error {
+	if o.listVersions && (o.listSources || o.publishFull || o.refreshLinks || len(o.refresh) != 0 || o.bindIssues || o.template != "") {
+		return errors.New("-list-source-versions 须单独使用")
+	}
 	if o.refreshLinks && (!o.publishFull || len(o.refresh) != 0 || o.template != "" || o.listSources || o.bindIssues) {
 		return errors.New("-refresh-links 仅可用于已绑定的 Git 知识库，须与 -publish-full 单独使用")
 	}
 	if len(o.refresh) > 0 && (!o.publishFull || o.template != "" || o.listSources || o.bindIssues) {
 		return errors.New("重新处理指定对象需要已有知识库和 -publish-full")
 	}
-	if o.listSources {
+	if o.listSources || o.listVersions {
 		return listSourceModules(ctx, o, os.Stdout)
 	}
 	id, err := uuid.Parse(o.kb)

@@ -2,6 +2,7 @@ from contextlib import ExitStack
 from datetime import date
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -20,6 +21,7 @@ class ScheduledNSAGTest(unittest.TestCase):
         self.status = self.home / "state/git-sync/status.json"
         self.status.parent.parent.mkdir()
         self.output = stack.enter_context(patch.object(job.subprocess, "check_output"))
+        self.real_fetch = job.fetch_nsag.fetch
         self.fetch = stack.enter_context(patch.object(job.fetch_nsag, "fetch"))
         self.err = stack.enter_context(patch("sys.stderr", new_callable=io.StringIO))
         self.now = stack.enter_context(patch.object(job, "timestamp", return_value="2026-12-19T08:00:00+08:00"))
@@ -34,6 +36,11 @@ class ScheduledNSAGTest(unittest.TestCase):
         if "-list-source-modules" in cmd:
             self.assertEqual(self.read()["stage"], "list_source_modules")
             return b'["console"]'
+        if "-list-source-versions" in cmd:
+            self.assertEqual(self.read()["stage"], "fetch_sources")
+            self.assertEqual(cmd[cmd.index("-expected-commit") + 1], self.fetch.return_value)
+            self.assertEqual(cmd[cmd.index("-root") + 1], str(self.home / "git"))
+            return b'{"console":["7.0.21.1"]}'
         self.assertIn("-publish-full", cmd)
         self.assertIn("-expected-commit", cmd)
         self.assertEqual(cmd[cmd.index("-expected-commit") + 1], self.fetch.return_value)
@@ -45,6 +52,30 @@ class ScheduledNSAGTest(unittest.TestCase):
 
     def read(self):
         return json.loads(self.status.read_text())
+
+    def test_schedule_limits_sources_to_fetched_commit_and_skips_unbound(self):
+        self.fetch.side_effect = self.real_fetch
+        index = json.dumps({"releases": {"7.0.21.1": {}, "7.0.21.2": {}}})
+        with (patch.dict(os.environ), patch.object(os, "umask"),
+              patch.object(job.fetch_nsag, "prepare"), patch.object(job.fetch_nsag, "git") as git,
+              patch.object(job.fetch_nsag, "sync_source") as source):
+            git.side_effect = ["", self.report["commit"], index]
+            self.assertTrue(self.sync())
+            source.assert_called_once_with(self.home / "git", {"releases": {"7.0.21.1": {}}}, "console")
+
+            source.reset_mock()
+            git.side_effect = ["", self.report["commit"], index]
+            self.output.side_effect = [b'["console"]', b'{}']
+            self.assertFalse(self.sync())
+            state = self.read()
+            self.assertEqual((state["state"], state["stage"], state["reason"]),
+                             ("failed", "fetch_sources", "invalid"))
+            self.assertEqual(state["last_success_commit"], self.report["commit"])
+
+            git.side_effect = ["", self.report["commit"]]
+            self.output.side_effect = [b'[]', json.dumps(self.report).encode()]
+            self.assertTrue(self.sync())
+            source.assert_not_called()
 
     def test_no_change_then_new_commit(self):
         for changed, sha in [(False, "a" * 40), (True, "b" * 40)]:
@@ -67,7 +98,7 @@ class ScheduledNSAGTest(unittest.TestCase):
         good = self.read()
         self.now.return_value = "2026-12-19T09:00:00+08:00"
 
-        def sources(root, modules, on_sources):
+        def sources(root, modules, on_sources, select_versions):
             self.assertEqual(self.read()["stage"], "fetch_knowledge")
             on_sources()
             self.assertEqual(self.read()["stage"], "fetch_sources")

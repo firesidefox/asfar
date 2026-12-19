@@ -118,6 +118,16 @@ func TestSyncExistingTenant(t *testing.T) {
 		selected.Reset()
 		require.NoError(t, listSourceModules(ctx, o, &selected))
 		require.JSONEq(t, `["nsag"]`, selected.String())
+		versions := o
+		versions.listVersions = true
+		selected.Reset()
+		require.Error(t, listSourceModules(ctx, versions, &selected))
+		versions.expectedCommit = strings.Repeat("0", 40)
+		require.ErrorContains(t, listSourceModules(ctx, versions, &selected), "main 已更新")
+		require.Empty(t, selected.String())
+		versions.expectedCommit = git("knowledge", "", "rev-parse", "refs/heads/main")
+		require.NoError(t, listSourceModules(ctx, versions, &selected))
+		require.JSONEq(t, `{"nsag":["7.0.21.1"]}`, selected.String())
 		require.NoError(t, run(ctx, o))
 		bound, err := product(ctx, db, o.tenant)
 		require.NoError(t, err)

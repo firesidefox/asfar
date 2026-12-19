@@ -70,15 +70,60 @@ type release struct {
 	} `json:"components"`
 }
 
+func readIndex(index []byte) (indexFile, error) {
+	var file indexFile
+	if json.Unmarshal(index, &file) != nil || file.Schema != 1 || file.Deployment.Repository != "NSAG" || len(file.Releases) == 0 {
+		return indexFile{}, errors.New("无效的 NSAG 版本清单")
+	}
+	for number, r := range file.Releases {
+		if catalog.NSAGIndexRef(number) == "" || r.Ref != "refs/tags/"+number || !shaRE.MatchString(r.SHA) {
+			return indexFile{}, errors.New("无效的 NSAG 部署版本、标签或提交")
+		}
+		for name := range r.Components {
+			if !slices.Contains(repositories[1:], name) {
+				return indexFile{}, fmt.Errorf("%s 包含未知组件", number)
+			}
+		}
+	}
+	return file, nil
+}
+
+// LocalVersions applies the importer's scope rules to the incoming releases,
+// including versions not yet in the product catalog. Keep empty selections
+// explicit so the fetcher can distinguish them from a missing binding.
+func LocalVersions(p catalog.Product, index []byte) (map[string][]string, error) {
+	file, err := readIndex(index)
+	if err != nil {
+		return nil, err
+	}
+	versions := slices.Sorted(maps.Keys(file.Releases))
+	result := map[string][]string{}
+	for name, r := range bindings(p) {
+		if r.GitURL != "" {
+			continue
+		}
+		if err := r.Scope.Validate(); err != nil {
+			return nil, err
+		}
+		result[name] = []string{}
+		for _, version := range versions {
+			if r.Scope.Covers(version) {
+				result[name] = append(result[name], version)
+			}
+		}
+	}
+	return result, nil
+}
+
 // Merge never changes p on failure. New versions have no ID until center
 // checks existing children and assigns IDs as part of the save.
 func Merge(ctx context.Context, p *catalog.Product, index []byte, sourceRoot string) (Report, error) {
 	if p == nil || !strings.EqualFold(p.Code, "NSAG") || p.ID != "" && p.ID != "nsag" {
 		return Report{}, errors.New("需要 NSAG 产品")
 	}
-	var file indexFile
-	if json.Unmarshal(index, &file) != nil || file.Schema != 1 || file.Deployment.Repository != "NSAG" || len(file.Releases) == 0 {
-		return Report{}, errors.New("无效的 NSAG 版本清单")
+	file, err := readIndex(index)
+	if err != nil {
+		return Report{}, err
 	}
 	versions, resources := slices.Clone(p.Versions), bindings(*p)
 	checks := map[string][]catalog.Module{}
@@ -96,14 +141,6 @@ func Merge(ctx context.Context, p *catalog.Product, index []byte, sourceRoot str
 	for _, number := range slices.Sorted(maps.Keys(file.Releases)) {
 		r := file.Releases[number]
 		indexRef := catalog.NSAGIndexRef(number)
-		if indexRef == "" || r.Ref != "refs/tags/"+number || !shaRE.MatchString(r.SHA) {
-			return Report{}, errors.New("无效的 NSAG 部署版本、标签或提交")
-		}
-		for name := range r.Components {
-			if !slices.Contains(repositories[1:], name) {
-				return Report{}, fmt.Errorf("%s 包含未知组件", number)
-			}
-		}
 		i := slices.IndexFunc(versions, func(v catalog.Version) bool {
 			return v.Version == number && v.Model == "" && v.Build == "" && v.Branch == ""
 		})

@@ -62,6 +62,34 @@ func localProduct() catalog.Product {
 	}}
 }
 
+func TestLocalVersionsFollowRepositoryScopeInFetchedIndex(t *testing.T) {
+	_, index, _ := setup(t)
+	p := localProduct()
+	// Neither release has been imported yet. Future versions can match a
+	// series or a range, while explicit inclusions stay fixed.
+	p.Resources = append(p.Resources,
+		catalog.Resource{Kind: "repository", Ref: "trp", Scope: catalog.Scope{Series: []string{"7.0.x"}, Exclude: []string{"7.0.21.1"}}},
+		catalog.Resource{Kind: "repository", Ref: "vpn", Scope: catalog.Scope{From: "7.0.21.1", Until: "7.0.21.2"}},
+		catalog.Resource{Kind: "repository", Ref: "rms", Scope: catalog.Scope{Include: []string{"7.0.21.9"}}},
+		catalog.Resource{Kind: "repository", Ref: "dms", Scope: catalog.Scope{All: true}, SourceDisabled: true},
+		catalog.Resource{Kind: "repository", Ref: "pps", Scope: catalog.Scope{All: true}, GitURL: "https://example.com/org/pps.git"},
+	)
+	got, err := gitreleases.LocalVersions(p, []byte(index))
+	require.NoError(t, err)
+	require.Equal(t, map[string][]string{
+		"nsag": {"7.0.21.1", "7.0.21.2"}, "console": {"7.0.21.1"},
+		"trp": {"7.0.21.2"}, "vpn": {"7.0.21.1"}, "rms": {},
+	}, got)
+	p.Resources = nil
+	got, err = gitreleases.LocalVersions(p, []byte(index))
+	require.NoError(t, err)
+	require.Equal(t, map[string][]string{}, got)
+	for _, bad := range []string{"{}", strings.Replace(index, "7.0.21.1", "bad", 1), strings.Replace(index, "product_commit", "missing", 1)} {
+		_, err = gitreleases.LocalVersions(localProduct(), []byte(bad))
+		require.Error(t, err)
+	}
+}
+
 func TestMergeWithoutBindingsOnlyImportsVersions(t *testing.T) {
 	_, index, _ := setup(t)
 	p := catalog.Product{Code: "NSAG", Name: "网关"}

@@ -120,6 +120,38 @@ class FetchNSAGTest(unittest.TestCase):
         self.assertEqual(transitions, [2])
         self.assertEqual(sha, "a" * 40)
 
+    def test_fetch_uses_only_selected_versions_before_validating_tags(self):
+        # An out-of-scope release must not block in-scope publication.
+        self.index["releases"]["7.0.21.3"]["components"]["console"]["source_ref"] = "bad"
+        self.git.side_effect = ["", "a" * 40, json.dumps(self.index), "", ""]
+        sync.fetch(self.root, ["console", "nsag"],
+                   select_versions=lambda sha: {"console": ["7.0.21.2"], "nsag": []})
+        repo = self.root / "sources" / "console.git"
+        self.assertEqual([call.args[0] for call in self.prepare.call_args_list],
+                         [self.root / "knowledge.git", repo])
+        fetches = [call.args for call in self.git.call_args_list if call.args[0] == repo and call.args[1] == "fetch"]
+        self.assertEqual(len(fetches), 1)
+        self.assertEqual(fetches[0][-2:], (self.index["component_definitions"]["console"]["source_remote"],
+                                           "refs/tags/NSAG-2:refs/tags/NSAG-2"))
+
+    def test_invalid_selection_never_expands_to_unrestricted_fetch(self):
+        with patch.object(sync, "sync_source") as source:
+            for plan in (None, ["console"], {}, {"vpn": []}, {"console": None},
+                         {"console": "7.0.21.1"}, {"console": ["7.0.99.1"]},
+                         {"console": ["7.0.21.1", "7.0.21.1"]}, {"console": ["7.0.21.1"], "nsag": []}):
+                with self.subTest(plan=plan):
+                    self.git.side_effect = ["", "a" * 40, json.dumps(self.index)]
+                    with self.assertRaises(ValueError):
+                        sync.fetch(self.root, ["console"], select_versions=lambda sha: plan)
+            source.assert_not_called()
+
+    def test_in_scope_release_without_component_needs_no_remote(self):
+        self.index["component_definitions"].pop("console")
+        self.index["releases"]["7.0.21.1"]["components"].clear()
+        self.git.side_effect = ["", "a" * 40, json.dumps(self.index)]
+        sync.fetch(self.root, ["console"], select_versions=lambda sha: {"console": ["7.0.21.1"]})
+        self.prepare.assert_called_once_with(self.root / "knowledge.git")
+
     def test_invalid_refs_and_commits_do_not_reach_git(self):
         component = self.index["releases"]["7.0.21.1"]["components"]["console"]
         for ref in ("HEAD", "refs/heads/main", "refs/tags/../main", "refs/tags/a..b",

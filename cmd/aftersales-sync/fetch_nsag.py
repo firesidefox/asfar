@@ -92,13 +92,13 @@ def pins(index, module):
 
 
 def sync_source(root, index, module):
+    refs = pins(index, module)
+    if not refs:
+        return
     url = HOST + SOURCES[module] + ".git"
     metadata = index["deployment"] if module == "nsag" else index["component_definitions"][module]
     if metadata["source_remote"] != url:
         raise ValueError("仓库地址与本地清单不同: " + module)
-    refs = pins(index, module)
-    if not refs:
-        return
     repo = root / "sources" / (module + ".git")
     prepare(repo)
     # Never force-update a previously fetched release tag.
@@ -113,7 +113,24 @@ def sync_source(root, index, module):
     print(module, "cached", len(refs), "tags", flush=True)
 
 
-def fetch(root, modules=(), *, on_sources=None):
+def scoped_indexes(index, modules, selection):
+    # Validate the whole response before starting any worker. An empty
+    # selection means no fetch, never all releases.
+    if not isinstance(selection, dict) or selection.keys() != set(modules) or not selection.keys() <= SOURCES.keys():
+        raise ValueError("源码仓库清单已变化或无效")
+    releases = index["releases"]
+    selected = {}
+    for module, versions in selection.items():
+        if (not isinstance(versions, list)
+                or not all(isinstance(v, str) and v in releases for v in versions)
+                or len(set(versions)) != len(versions)):
+            raise ValueError("源码适用版本清单无效")
+        if versions:
+            selected[module] = dict(index, releases={v: releases[v] for v in versions})
+    return selected
+
+
+def fetch(root, modules=(), *, on_sources=None, select_versions=None):
     os.umask(0o077)
     os.environ.update(GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND=(
         "ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no"))
@@ -126,10 +143,13 @@ def fetch(root, modules=(), *, on_sources=None):
     if modules:
         if on_sources:
             on_sources()
-        (root / "sources").mkdir(exist_ok=True)
         index = json.loads(git(kb, "show", sha + ":" + INDEX))
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-            list(pool.map(lambda m: sync_source(root, index, m), dict.fromkeys(modules)))
+        indexes = (scoped_indexes(index, modules, select_versions(sha))
+                   if select_versions is not None else dict.fromkeys(modules, index))
+        if indexes:
+            (root / "sources").mkdir(exist_ok=True)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                list(pool.map(lambda m: sync_source(root, indexes[m], m), indexes))
     print("knowledge", sha, flush=True)
     return sha
 
