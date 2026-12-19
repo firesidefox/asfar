@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
@@ -18,9 +19,66 @@ var (
 	menuQualifier = regexp.MustCompile(`不|未|没|无|非|否|禁|勿|错误|仅|若|如果|条件|关闭|隐藏|停用|移除|取消|废弃`)
 	menuSuffix    = regexp.MustCompile(`^(?:→[\p{Han}A-Za-z0-9_-]+)+$`)
 	menuChild     = regexp.MustCompile(`[「“]([^「」“”\n]+→[^「」“”\n]+)[」”](?:下的?|中的?|里的?|的)[「“]([^「」“”\n]+)[」”](?:页|选项卡|菜单|子项)`)
+	menuCause     = regexp.MustCompile(`唯一的?(?:根因|原因)|(?:一定|必然|肯定|只能)是[^，,。；;！？\n]{0,16}开关(?:被|已|被人)?关闭`)
+	menuCaution   = regexp.MustCompile(`(?:不能|不一定|无法|尚未|并非|不是|不代表|未必|是否|不可)[^，,。；;！？\n]{0,12}$`)
+	switchState   = regexp.MustCompile(`^开关(?:(?:已(?:经)?|是)?(?:开启|打开|关闭)|读取失败)$`)
+	menuRoute     = regexp.MustCompile(`/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)+`)
+	vagueRoute    = regexp.MustCompile(`(?:访问|打开|进入)(?:该|此|这个)路由(?:[，,。；;！？\n]|$)`)
 	missingMenu   = regexp.MustCompile(`^(?:我)?(?:用|以)?(?:系统管理员|sys)(?:登录后?)?(?:没(?:有)?看到|看不到|找不到)[「“]?([\p{Han}]{2,24})[」”]?(?:[，,]它?在(?:什么位置|哪里|哪儿))?[。？?]?$`)
 	visibilityRow = regexp.MustCompile(`^\| *[0-9]+ *\| *([a-z][A-Za-z0-9]{1,40}) *\| *(启用[\p{Han}]{2,24}) *\| *(?:true|false) *\| *sys「([\p{Han}]+ *→ *([\p{Han}]+))」（/[A-Za-z0-9_/.-]+）(?:及[\p{Han}]{1,24}入口)? *\| *共有 *\|$`)
 )
+
+// A settings page and the feature that it controls can have different
+// access rules. The next check must say which page to open.
+func ambiguousMenuRoute(text string) bool {
+	for _, loc := range vagueRoute.FindAllStringIndex(text, -1) {
+		routes := menuRoute.FindAllString(text[:loc[0]], -1)
+		for i := 1; i < len(routes); i++ {
+			if routes[i] != routes[0] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A visibility rule describes one reason a menu can be hidden. Even a
+// confirmed switch value cannot exclude other causes on the device.
+func unverifiedMenuCause(text string) bool {
+	for _, m := range menuCause.FindAllStringIndex(text, -1) {
+		if !strings.HasSuffix(text[:m[0]], "不") && !menuCaution.MatchString(text[:m[0]]) {
+			return true
+		}
+	}
+	return false
+}
+
+// A status report can refer to the control in the last reply, even if the
+// user never mentioned it before. It does not establish a new device.
+func (prev conversation) menuSwitchReply(text string) bool {
+	if len(prev.Site) != 1 || !prev.LastComposed {
+		return false
+	}
+	o := prev.Site[0]
+	if o.ProductID != "nsag" || o.ObjectRef != "nsag-1" || catalog.Role(o.Role) != "current" ||
+		o.Version == "" || o.VersionStatus != "confirmed" {
+		return false
+	}
+	target := missingMenu.FindStringSubmatch(strings.ReplaceAll(prev.Original, " ", ""))
+	if target == nil {
+		return false
+	}
+	body, _, _ := strings.Cut(prev.LastGuidance, "〔")
+	if !strings.Contains(inlineText(body), "启用"+target[1]) {
+		return false
+	}
+	state, rest, more := strings.Cut(strings.ReplaceAll(strings.TrimRight(text, "。！!"), ",", "，"), "，")
+	if !switchState.MatchString(state) {
+		return false
+	}
+	feedback := menuFeedback.FindStringSubmatch(strings.TrimSpace(rest))
+	return !more || feedback != nil && feedback[1] == "" && feedback[2] == target[1]
+}
 
 func (tools *turnTools) missingMenuName() string {
 	target := missingMenu.FindStringSubmatch(strings.ReplaceAll(tools.question, " ", ""))
@@ -109,13 +167,16 @@ func (tools *turnTools) menuCheck(ids []string) string {
 				return ""
 			}
 			path = menuSpacing.Replace(row[3])
-			opening := "系统管理员（sys）的标准入口是「" + row[3] + "」。"
+			prefix := "系统管理员（sys）的"
 			if tools.message != tools.question {
-				opening = "已确认用 sys 登录，下一步先查入口的显示条件。"
+				prefix = "已确认用 sys 登录，"
+				if scope != "all" {
+					prefix = "现场版本 " + scope + "，" + prefix
+				}
 			}
 			check = codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{id},
-				Text: "**" + opening + "**\n\n请先只读核对“" + row[2] + "”（" + row[1] +
-					"）的实际状态。关闭时入口会隐藏。若已开启，请核对当前会话的登录身份和菜单权限。读取失败时请保留提示，不能据此判断开关状态。"}
+				Text: "**" + prefix + "标准入口是「" + row[3] + "」。**\n\n请只读核对“" + row[2] + "”（" + row[1] +
+					"）的实际状态。关闭时入口会隐藏。若已开启，请核对当前菜单权限，并反馈实际显示的菜单项。字段缺失或读取失败时请保留提示，不能据此判断开关状态。"}
 		}
 	}
 	if check.Text == "" || !verifiedMenuPath(path, true, passages) {

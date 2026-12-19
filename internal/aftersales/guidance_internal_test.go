@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
@@ -64,9 +65,65 @@ func TestMenuCheckRequiresSingleReviewedCurrentRow(t *testing.T) {
 		require.Empty(t, check())
 	}
 	tools.evidence["x"] = c
+	tools.message = "登录的是 sys，展开“维护”后还是没看到链路检测。"
+	reply := check()
+	require.Contains(t, reply, "维护 → 链路检测")
+	require.Contains(t, reply, "启用链路检测")
+	require.NotContains(t, reply, "已关闭")
 	for _, msg := range []string{"登录的是 admin，还是没看到链路检测。", "还是没看到其他入口。", "右上角显示的是 7.0。"} {
 		tools.message = msg
 		require.Empty(t, check())
+	}
+}
+
+func TestMenuSwitchReplyNeedsTheSameVerifiedMenu(t *testing.T) {
+	prev := conversation{
+		Original: "系统管理员登录后找不到链路检测", LastComposed: true,
+		LastGuidance: "请核对启用链路检测。〔菜单矩阵〕",
+		Site: catalog.Observations{{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current",
+			Version: "7.0.29.2", VersionStatus: "confirmed"}},
+	}
+	for _, s := range []string{"开关已经打开，还是找不到链路检测。", "开关读取失败", "开关是关闭。"} {
+		require.True(t, prev.menuSwitchReply(s), s)
+	}
+	for _, s := range []string{"开关打开了吗？", "另一台开关已打开", "开关已开启，还是看不到网络诊断。", "开关关闭，登录失败"} {
+		require.False(t, prev.menuSwitchReply(s), s)
+	}
+	const state = "开关已开启。"
+	other := prev
+	other.LastGuidance = "请核对启用网络诊断工具。〔启用链路检测〕"
+	require.False(t, other.menuSwitchReply(state))
+	other = prev
+	other.LastComposed = false
+	require.False(t, other.menuSwitchReply(state))
+	other = prev
+	other.Site = append(other.Site, prev.Site[0])
+	require.False(t, other.menuSwitchReply(state))
+	prev.Site[0].VersionStatus = "conflict"
+	require.False(t, prev.menuSwitchReply(state))
+}
+
+func TestMenuVisibilityDoesNotDetermineTheCause(t *testing.T) {
+	const question = "系统管理员登录后找不到链路检测"
+	const row = "| 3 | linkTest | 启用链路检测 | false | sys「维护 → 链路检测」（/check/link） | 共有 |"
+	tools := turnTools{question: question, message: question, evidence: map[string]citation{
+		"x": {product: "nsag", role: "current", item: retrieval.Evidence{Excerpt: row, SourceType: "document", Readable: true, ReviewStatus: "approved", ApplicableTo: "all"}},
+	}}
+	for _, tc := range []struct{ text, want string }{
+		{"若显示关闭，菜单缺失即属预期，这是需要处理的唯一原因。", "menu_inference"},
+		{"没看到入口，一定是开关关闭了。", "menu_inference"},
+		{"开关关闭是唯一的根因。", "menu_inference"},
+		{"入口是 /check/link，开关在 /system/settings。请直接访问该路由，观察结果。", "menu_route"},
+		{"入口是 /check/link，开关在 /system/settings。请直接访问 /check/link，观察结果。", ""},
+		{"入口是 /check/link，确认 /check/link 后访问该路由。", ""},
+		{"不能确认这是唯一原因。", ""},
+		{"不一定是开关关闭导致的。", ""},
+		{"开关关闭不一定是唯一原因。", ""},
+		{"入口不显示不能证明开关已关闭。", ""},
+		{"如果关闭，入口会隐藏。若已开启，请核对菜单权限。", ""},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**请核对启用链路检测。** " + tc.text, EvidenceIDs: []string{"x"}})
+		require.Equal(t, tc.want, reason, tc.text)
 	}
 }
 

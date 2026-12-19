@@ -329,7 +329,7 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		newTopic.MatchString(m.Text) || releaseUpdate.MatchString(m.Text) || p.differentProduct(prev.Site, p.Site, m.Text) {
 		return nil
 	}
-	if prev.ProbeRequest == accessVersionCheck {
+	if prev.accessVersionReply(m.Text) {
 		text := strings.TrimSpace(m.Text)
 		if len(m.Images)+len(m.QuotedImages) != 0 || !needsAccessVersion(prev.Site) || !managementAccess.MatchString(prev.Original) {
 			return nil
@@ -344,7 +344,7 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		} else if len(p.Site) != 0 {
 			return nil
 		}
-		if !accessRelease.MatchString(text) {
+		if !accessRelease.MatchString(text) || prev.ProbeRequest == "" && catalog.NSAGIndexRef(strings.TrimLeft(text, "vV")) == "" {
 			return nil
 		}
 		return &previousCase{Original: prev.Original, Facts: prev.Facts}
@@ -387,7 +387,8 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 	if probeResult(currentProbe(prev.Original, prev.Facts), text) || patchFeedback(prev.Original, text) {
 		return out
 	}
-	if prev.LastComposed && len(m.QuotedImages) == 0 && siteFeedback(prev.Original, prev.LastGuidance, text) {
+	if prev.LastComposed && len(m.QuotedImages) == 0 &&
+		(siteFeedback(prev.Original, prev.LastGuidance, text) || len(p.Site) == 0 && prev.menuSwitchReply(text)) {
 		return out
 	}
 	// A short UI label can clarify a menu question without establishing

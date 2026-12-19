@@ -251,6 +251,10 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return "", 0
 	}
 	switch reason {
+	case "menu_route":
+		p.RepairHint = "菜单入口和开关设置页是两个页面。若要打开页面，写明具体页面名。不要用“该路由”指代多个页面，也不要把通用的路由检查说成某一页必然执行的步骤。"
+	case "menu_inference":
+		p.RepairHint = "按同一条原文保留角色、完整菜单路径和开关。只说明显示条件与只读核对方法，不从菜单缺失推断开关状态，不把一个条件当成唯一原因。"
 	case "build_inference":
 		p.RepairHint = "选段含相邻版本反例或源码分支的交付限制。省略自动校验和报错预测，只写进场前要逐台核对的字段和停止条件。"
 	case "management_access":
@@ -510,6 +514,14 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 
 	first := tools.evidence[item.EvidenceIDs[0]]
+	if first.product == "nsag" && missingMenu.MatchString(strings.ReplaceAll(tools.question, " ", "")) {
+		if unverifiedMenuCause(plain) {
+			return "", "menu_inference"
+		}
+		if ambiguousMenuRoute(plain) {
+			return "", "menu_route"
+		}
+	}
 	if first.product == "nsag" && managementAccess.MatchString(inputs) &&
 		(accessPromise.MatchString(plain) || accessMandate.MatchString(plain) || unverifiedManagementClaim(plain)) {
 		return "", "management_access"

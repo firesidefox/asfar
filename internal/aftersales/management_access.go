@@ -26,6 +26,8 @@ var (
 	accessRelease  = regexp.MustCompile(`^[vV]?\d+(?:\.\d+){3}$`)
 )
 
+var accessVersionPrompt = regexp.MustCompile(`(?i)(?:^|[。；！\n])\s*请(?:补充|提供|告知|回传|确认)\s*(?:这台|本机|现场)?\s*(?:NSAG|网关|设备)?\s*的?(?:当前|实际|现场)(?:安装|运行)?的?(?:完整)?版本号?(?:[？?。；！\n]|$)`)
+
 const (
 	accessScopeCheck   = "请保留原有管理通道。需要从哪里访问，目标是本机还是另一台管理台？"
 	accessLoginCheck   = "请保留原有管理通道。管理员用 UKey 还是用口令？"
@@ -54,6 +56,26 @@ func needsAccessVersion(site catalog.Observations) bool {
 	o := site[0]
 	return o.ProductID == "nsag" && o.ObjectRef == "nsag-1" && o.Source != "" && catalog.Role(o.Role) == "current" &&
 		o.Version == "" && o.VersionStatus != "conflict"
+}
+
+// Only a request in the delivered body can invite a bare version. A
+// citation title or a description of what an operator checked cannot.
+func (prev conversation) accessVersionReply(answer string) bool {
+	if deviceLabel.MatchString(answer) {
+		return false
+	}
+	if prev.ProbeRequest != "" {
+		return prev.ProbeRequest == accessVersionCheck
+	}
+	if !prev.LastComposed || !needsAccessVersion(prev.Site) || !managementAccess.MatchString(prev.Original) {
+		return false
+	}
+	answer = strings.TrimSpace(answer)
+	if !versionAnswer.MatchString(answer) && !namedVersionAnswer.MatchString(answer) {
+		return false
+	}
+	body, _, _ := strings.Cut(prev.LastGuidance, "〔")
+	return strings.Count(body, "版本") == 1 && accessVersionPrompt.MatchString(inlineText(body))
 }
 
 func accessPrompt(s string) bool {

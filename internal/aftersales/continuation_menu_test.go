@@ -67,9 +67,10 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 			return codex.Result{}, codex.ErrResult
 		}
 		var p struct {
-			Ref      string               `json:"message_ref"`
-			Site     catalog.Observations `json:"observations"`
-			Previous *struct {
+			LastReply string               `json:"last_delivered_reply"`
+			Ref       string               `json:"message_ref"`
+			Site      catalog.Observations `json:"observations"`
+			Previous  *struct {
 				Original string
 				Answers  []string
 			} `json:"previous_case"`
@@ -123,7 +124,16 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 			require.NotContains(t, raw, "版本取证.md")
 		}
 		id, body := "where", general
-		if turn == 3 && confirmed {
+		if turn == 4 {
+			require.NotNil(t, p.Previous)
+			require.Equal(t, first, p.Previous.Original)
+			require.Equal(t, []string{display, report}, p.Previous.Answers)
+			require.Contains(t, p.LastReply, "启用网络诊断工具")
+			require.Equal(t, "7.0.29.2", hits.Version)
+			require.Len(t, p.Site, 1)
+			require.Equal(t, int64(1200), p.Site[0].At)
+			id, body = "switch", specific
+		} else if turn == 3 && confirmed {
 			require.NotNil(t, p.Previous)
 			require.Equal(t, first, p.Previous.Original)
 			if mode == "direct" {
@@ -158,7 +168,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 				return ask("affected_object", "请发当前页面的脱敏截图。"), nil
 			}
 		}
-		if mode == "checked-menu" && turn != 2 {
+		if mode == "checked-menu" && (turn == 1 || turn == 3) {
 			id, body = "visibility", row
 		}
 		read := toolResult(t, in, "read_document", map[string]any{"product_id": product, "document_id": id})
@@ -173,8 +183,11 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		require.Equal(t, body, page.Passages[0].Text)
 		r := guide(page.Passages[0].ID)
 		r.AnswerItems[0].Text = "**" + body + "**"
-		if mode == "checked-menu" && turn != 2 {
+		if id == "visibility" {
 			r.AnswerItems[0].Text = "**请进入「错误的入口 → 网络诊断」。**"
+			if turn == 3 {
+				r.AnswerItems[0].Text = "**请核对启用网络诊断工具。** 若显示关闭，菜单缺失即属预期，这是需要处理的唯一原因。"
+			}
 		}
 		if mode == "requested" && turn == 2 {
 			r.AnswerItems[0].Text += " 请提供本机后台输出里的 upgradeVersion 字段值。"
@@ -240,10 +253,14 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 				d := deliver(t, s, status)
 				if mode == "checked-menu" && turn != 2 {
 					require.True(t, d.Composed, d.Text)
-					if turn == 1 {
-						require.Contains(t, d.Text, "网络配置 → 网络诊断")
-					} else {
+					require.Contains(t, d.Text, "网络配置 → 网络诊断")
+					if turn == 3 {
 						require.Contains(t, d.Text, "已确认用 sys 登录")
+						require.Contains(t, d.Text, "7.0.29.2")
+						require.NotContains(t, d.Text, "唯一原因")
+						require.NotContains(t, d.Text, "核对当前会话的登录身份")
+					} else {
+						require.NotContains(t, d.Text, "7.0.29.2")
 					}
 					require.Contains(t, d.Text, "启用网络诊断工具")
 					require.Contains(t, d.Text, "networkDiagnosis")
@@ -270,6 +287,12 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 					require.True(t, d.Composed)
 					require.Contains(t, d.Text, specific)
 				}
+			}
+			if mode == "checked-menu" {
+				turn = 4
+				receive(t, s, message(tc.name+"d", tc.name, "开关已开启，还是看不到网络诊断。", 1300))
+				process(t, s)
+				require.True(t, deliver(t, s, "sent").Composed)
 			}
 		})
 	}

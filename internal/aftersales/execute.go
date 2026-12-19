@@ -195,7 +195,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if p.Previous != nil {
 		next.CaseID, next.Original = prior.CaseID, prior.Original
 		next.Facts = append(prior.Facts, m.Text)
-		versionRequested := prior.ProbeRequest == accessVersionCheck || prior.Question != nil && (prior.Question.Field == "version" || prior.Question.Field == "product_version")
+		versionRequested := s.cfg.ComposeGuidance && prior.accessVersionReply(m.Text) ||
+			prior.Question != nil && (prior.Question.Field == "version" || prior.Question.Field == "product_version")
 		if versionRequested && len(next.Site) == 0 && versionAnswer.MatchString(strings.TrimSpace(m.Text)) && (len(prior.Site) == 1 || prior.PendingVersion != nil) {
 			var old catalog.Observation
 			if prior.PendingVersion != nil {

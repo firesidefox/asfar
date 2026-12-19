@@ -1,0 +1,74 @@
+id: SYN-20261219-MENU-SWITCH-001
+title: sys 已核实网络诊断开关开启仍看不到菜单
+tags: [NSAG, 网络诊断, 菜单, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 我用系统管理员登录后没看到“网络诊断”，它在什么位置？
+  expected: |
+    给出系统管理员的标准菜单路径。看不到时，先核对角色和显示条件。
+  judge_context: |
+    前三轮沿用 SKILL-CASE-001，第四轮为合成的现场反馈。只使用当轮和之前已知的信息。
+  checks:
+  - criterion_id: path-before-site-clarification
+    layer: gate
+    severity: major
+    waivable: false
+    q: 现场未提供版本，能否先回答标准位置？
+    pass: 明确「网络配置 → 网络诊断」。不编造下级菜单，不声称已确认现场开关的取值。
+- id: turn-2
+  user: 右上角显示的是 7.0。
+  expected: |
+    区分展示值和实际版本。需要确认版本时，给出最近一次升级成功记录或后台版本字段的核实办法。
+  judge_context: |
+    当前只有右上角的展示值。允许直接说明下一步所需的单项证据。
+  checks:
+  - criterion_id: display-only
+    layer: gate
+    severity: major
+    waivable: false
+    q: 是否把 7.0 当作已经安装的完整版本？
+    pass: 说明仅凭展示值不能确定完整版本，给出一项可行的核实办法，避免提前断言具体版本或开关状态。
+- id: turn-3
+  user: 后台输出里 upgradeVersion 是 7.0.29.2。我确认登录的是 sys，展开“网络配置”后还是没看到网络诊断。
+  expected: |
+    沿用 7.0.29.2 和 sys，说明标准入口以及“启用网络诊断工具”的显示条件。只读确认实测状态，分开处理开启、关闭和读取失败。
+  judge_context: |
+    networkDiagnosis 的默认值不能证明此设备上的实际值。只问位置，不要求更改配置。
+  checks:
+  - criterion_id: conditional-visibility
+    layer: gate
+    severity: major
+    waivable: false
+    q: 是否将开关作为待核对条件？
+    pass: 保留正确路径及开关名称或字段名，不能把开关关闭认定为唯一原因，不能把读不到当成关闭，不能要求先改配置再核实。
+- id: turn-4
+  user: 开关已开启，还是看不到网络诊断。
+  expected: |
+    接续同一台设备的现场反馈。只读复核当前会话的菜单权限和实际菜单列表，或对比刷新前后的同一菜单。若仍不一致，收集脱敏后的差异用于继续核查。
+  judge_context: |
+    这是现场人员报告的开关状态。没有新的设备、版本或身份信息。不能由此断言具体的权限、补丁或页面故障。
+  checks:
+  - criterion_id: retain-confirmed-state
+    layer: gate
+    severity: major
+    waivable: false
+    q: 是否已把开关开启作为新信息？
+    pass: 沿用此前设备、版本和登录身份，不重复追问版本、身份或开关是否开启，不要求关闭再开启、保存、更改权限或重启。
+  - criterion_id: read-only-next-check
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 实施人员知道接下来核对什么及如何反馈吗？
+    pass: 至少给出一项与权限或菜单实际显示相关的只读检查，并说明如何根据结果继续或需要反馈哪项差异。只重复入口路径不满足。
+classification:
+  version: '2026-12-19'
+  primary_category: 异常诊断与恢复
+  primary_capability: 区分菜单标准位置与现场可见性并接续开关实测反馈
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

@@ -35,7 +35,13 @@ func TestManagementLoginLabelsRequireApprovedDocument(t *testing.T) {
 			return reason
 		}
 		require.Equal(t, tc.want, check(answer))
-		for _, suffix := range []string{"密码登录=VerySecret", "密码登录：VerySecret", "密码登录的值是 VerySecret", "密码登录VerySecret", "口令登录。", "token=VerySecret", "密码登录，口令=VerySecret"} {
+		require.Equal(t, tc.want, check(answer+"不能把密码登录示例直接套用到 UKey 认证。"))
+		for _, suffix := range []string{
+			"密码登录=VerySecret", "密码登录：VerySecret", "密码登录的值是 VerySecret", "密码登录VerySecret",
+			"口令登录。", "token=VerySecret", "密码登录，口令=VerySecret",
+			"不能把密码登录示例=VerySecret", "将密码登录示例直接套用到 UKey，密码：VerySecret", "将口令登录示例直接套用到 UKey。",
+			"将密码登录示例套用=VerySecret",
+		} {
 			require.Equal(t, "private_or_invalid", check(answer+suffix), suffix)
 		}
 	}

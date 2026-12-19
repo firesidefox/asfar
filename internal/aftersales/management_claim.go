@@ -7,7 +7,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 )
 
-var citedLoginMethod = regexp.MustCompile(`(?:使用|采用|核对|确认|管理员|账号)(密码登录|口令登录|口令认证)[，。；、！？]`)
+var citedLoginMethod = regexp.MustCompile(`(?:使用|采用|核对|确认|管理员|账号|把|将)(密码登录|口令登录|口令认证)(?:示例(?:直接)?套用(?:到|于)|[，。；、！？])`)
 var citedDiagnostic = regexp.MustCompile(privacy.ClientAuthError + `|密码卡与外接密码机|密码机(?:配置|连接|证书|测试|异常|连通性|设备|模式)?|密钥不落地`)
 
 // Mask only the validation copy. Browser and device terms must have been
