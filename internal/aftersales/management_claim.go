@@ -46,6 +46,8 @@ var (
 	// The destination and the access network alone cannot establish a
 	// protocol requirement or make a reverse proxy the only access path.
 	intranetTarget    = `内网访问(?:另(?:一)?台|对端)(?:设备的?)?` + managementPage
+	localConsole      = regexp.MustCompile(`(?:本机|本台|这台)(?:的)?` + managementPage)
+	accessTarget      = regexp.MustCompile(`本机|本台|这台|远程运维|远程维护|另一台|对端`)
 	intranetInference = regexp.MustCompile(intranetTarget + `(?:就)?(?:属于|等于|意味着|是)(?:限定来源的)?(?:内网)?国密(?:访问|通道)|` +
 		intranetTarget + `(?:就)?(?:必须|只能)(?:用|通过|使用)?(?:反代|反向代理)|` +
 		`只有(?:给)?` + intranetTarget + `时?[，,]?才(?:属于)?(?:需要|能)(?:评估)?(?:反代|反向代理)`)
@@ -93,6 +95,30 @@ func changesCertificateLogin(text string) bool {
 	return false
 }
 
+// A comparison can mention both devices and the right transport, but
+// assign it only to the peer. Do not impose a particular paragraph order.
+func peerOnlyRoute(inputs, plain string) bool {
+	if !remoteMaintenance.MatchString(inputs) || !localConsole.MatchString(inputs) || !accessChoice.MatchString(inputs) ||
+		!strings.Contains(inputs, "内网") || !strings.Contains(inputs, "另一台") && !strings.Contains(inputs, "对端") {
+		return false
+	}
+	remaining := strings.ToUpper(plain)
+	peer := false
+	for {
+		before, after, found := strings.Cut(remaining, "L3VPN")
+		if !found {
+			return peer
+		}
+		for _, subject := range accessTarget.FindAllString(before, -1) {
+			peer = subject == "另一台" || subject == "对端"
+		}
+		if !peer {
+			return false
+		}
+		remaining = after
+	}
+}
+
 // Identify the first failed check without logging any part of the answer.
 func managementRejection(inputs, plain string) string {
 	proxyCert := proxyCertificateQuestion(inputs)
@@ -109,6 +135,8 @@ func managementRejection(inputs, plain string) string {
 		return "tcp_mandate"
 	}
 	switch {
+	case peerOnlyRoute(inputs, plain):
+		return "route_target"
 	case remoteMaintenance.MatchString(inputs) && !strings.Contains(inputs, "上门") && unverifiedManagementClaim(plain, onsiteAccess):
 		return "scope_missing"
 	case unverifiedManagementClaim(plain, intranetInference) || unverifiedManagementClaim(plain, gmExclusive):

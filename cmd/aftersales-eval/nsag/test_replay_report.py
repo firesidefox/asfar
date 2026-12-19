@@ -125,7 +125,7 @@ class ReplayReportTest(unittest.TestCase):
         row = self.row(0, "fallback")
         categories = ["premature_promise", "tcp_mandate", "public_exposure",
                       "authentication_inference", "scope_missing", "certificate_change", "intranet_inference",
-                      "unconfirmed_port", "unpublished_resource", "unrequested_proxy"]
+                      "unconfirmed_port", "unpublished_resource", "unrequested_proxy", "route_target"]
         row["trace"][:0] = [dict(stage="management_check", outcome=v) for v in categories + ["draft-private"]]
         self.assertEqual(audit.outcome(row)["validation"], ["management_check/" + v for v in categories])
 

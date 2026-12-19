@@ -102,6 +102,22 @@ func TestManagementAccessSeparatesNetworkAndAuthentication(t *testing.T) {
 	}
 }
 
+func TestManagementPriorityStaysWithRemoteTarget(t *testing.T) {
+	const choice = "外地临时维护本机管理台，优先用什么接入方式？和内网访问另一台管理台有何区别？"
+	const misplaced = "本机管理台走受控管理通道。\n2. 内网里另一台的管理台：先确认访问条件，再评估是否用 L3VPN 承载。"
+	for _, tc := range []struct{ question, answer, reason string }{
+		{choice, misplaced, "route_target"},
+		{choice, "本机需走受控通道。对端管理台优先评估 L3VPN。", "route_target"},
+		{choice, "本机优先评估 L3VPN。另一台另核来源和认证。", ""},
+		{choice, "内网访问另一台的管理台需要核实来源。本机远程运维优先评估 L3VPN。", ""},
+		{choice, "两台管理台要区分。远程维护优先评估 L3VPN，内网按需评估反代。", ""},
+		{"内网访问另一台管理台时，应该优先用什么接入方式？", misplaced, ""},
+		{"外地临时维护本机管理台。远程维护白名单开关在哪个菜单？", misplaced, ""},
+	} {
+		require.Equal(t, tc.reason, managementRejection(tc.question, tc.answer), tc.answer)
+	}
+}
+
 func TestManagementAccessDoesNotPromoteExamplesToSiteFacts(t *testing.T) {
 	const remote = "外地临时维护本机管理台，用 UKey 登录，还没发布业务资源，应该如何选择接入方式？"
 	for _, tc := range []struct{ inputs, text, reason string }{

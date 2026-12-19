@@ -104,7 +104,7 @@ func accessRepairHint(question string, sections []manualSection) string {
 		if route != "" {
 			hint = "沿用已知用途、来源、目标和认证方式，只问缺项。范围未定时不给发布指令。"
 			if remote {
-				hint = "先答远程维护场景，沿用已给的用途、目标和认证方式。临时运维限定目标和时段，实测登录后按期收回权限。不要引用无关的临时开放端口或漏洞处置资料。"
+				hint = "先答远程维护场景，沿用已给的用途、目标和认证方式。首句把推荐通道写在实际维护的设备下，另起一段对比其他设备。临时运维限定目标和时段，实测登录后按期收回权限。不要用白名单菜单代替接入方案，不引用无关的临时开放端口或漏洞处置资料。"
 				if !strings.Contains(question, "双机") && !strings.Contains(question, "主备") && !strings.Contains(question, "端口") {
 					hint += "省略双机端口及其引用。"
 				}
@@ -213,9 +213,14 @@ func (p *modelInput) bindInstalledAccessVersion(m ingress.Message, prev conversa
 // The normal guidance checks still run before the answer can be delivered.
 func (tools *turnTools) accessBeforeVersion(p modelInput, item codex.AnswerItem) (codex.AnswerItem, bool) {
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
+	// A short answer to an access question supplies the scope or login
+	// stage without repeating the original request for a recommendation.
+	progress := accessProposal.MatchString(tools.question) && localConsole.MatchString(inputs) &&
+		(accessScopeAnswer(tools.message) || keyStage.MatchString(tools.message))
 	if item.Kind != "clarify" || len(item.Options) != 0 || item.Field != "version" && item.Field != "product_version" ||
 		!needsAccessVersion(tools.site) || tools.probe != unspecified || !managementAccess.MatchString(tools.question) ||
-		!remoteMaintenance.MatchString(inputs) || !(accessAcceptance.MatchString(inputs) || accessChoice.MatchString(inputs)) ||
+		!remoteMaintenance.MatchString(inputs) || !(accessAcceptance.MatchString(inputs) || accessChoice.MatchString(inputs) || progress) ||
+		proxySetupRequested.MatchString(inputs) ||
 		!p.versionSubject(item.Question, tools.site[0]) || tools.skipRecovery(p) {
 		return item, false
 	}
@@ -226,12 +231,23 @@ func (tools *turnTools) accessBeforeVersion(p modelInput, item codex.AnswerItem)
 			!strings.Contains(s, "管理页面作为 L3VPN 资源") || !strings.Contains(s, "限定来源的内网国密访问再评估反代") {
 			continue
 		}
-		text := "**远程运维优先评估 L3VPN 等受控管理通道。**\n\n限定访问目标和维护时段，保留独立管理通道。接通后再验证管理员登录，做一次只读查询。维护结束后收回临时权限。"
+		target := "远程运维"
+		if localConsole.MatchString(inputs) {
+			target = "远程运维本机管理台，"
+		}
+		text := "**" + target + "优先评估 L3VPN 等受控管理通道。**\n\n限定访问来源、目标和维护时段，保留独立管理通道。接通后再验证管理员登录，做一次只读查询。维护结束后收回临时权限。"
 		if strings.Contains(inputs, "内网") {
 			text += "\n\n内网访问先核对原地址的连通性、允许来源和认证要求，再判断是否需要反代。"
 		}
-		if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(inputs, "")), "ukey") && !reportedKeyStage(inputs) {
-			text += "\n\n请观察 UKey 是在登录页出现前要求选择证书，还是进入登录页后才使用？"
+		if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(inputs, "")), "ukey") {
+			switch stage := lastKeyStage(inputs); {
+			case stage == "":
+				text += "\n\n请观察 UKey 是在登录页出现前要求选择证书，还是进入登录页后才使用？"
+			case handshakeStage.MatchString(stage):
+				text += "\n\n请核实该管理入口是否在 TLS 握手时请求 UKey 客户端证书。保留原认证方式，不凭弹窗新增代理。"
+			default:
+				text += "\n\n请在登录页沿用原 UKey 操作核实管理员身份，不据此推断 TLS 握手要求。"
+			}
 		}
 		return codex.AnswerItem{Kind: "guidance", Text: text + "\n\n" + accessVersionAsk, EvidenceIDs: []string{id}}, true
 	}

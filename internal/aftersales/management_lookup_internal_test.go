@@ -312,6 +312,56 @@ func TestManagementStageFactsAndRequestedVersion(t *testing.T) {
 	require.Empty(t, p.accessRequest(accessRemote+"\n登录页才用 UKey。"))
 }
 
+func TestManagementScopeBeforeVersion(t *testing.T) {
+	const original = "NSAG 管理端页面能否作为反向代理资源发布出去？"
+	const scope = "外地临时维护本机管理台，用 UKey 登录。"
+	const route = "远程运维优先受控管理通道，限定来源的内网国密访问再评估反代，见管理页面作为 L3VPN 资源。"
+	item := codex.AnswerItem{Kind: "clarify", Field: "version", Question: "请补充这台 NSAG 当前安装的完整版本号，以便确认「远程维护」白名单的准确菜单路径。"}
+	for _, test := range []struct {
+		reply string
+		want  string
+	}{
+		{"", "登录页出现前"},
+		{"打开页面前就要选证书。", "握手"},
+		{"登录页才用 UKey。", "登录页"},
+	} {
+		tools := turnTools{question: original, message: scope, answers: []string{scope},
+			site:     catalog.Observations{{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current", Source: "first"}},
+			evidence: map[string]citation{}}
+		if test.reply != "" {
+			tools.message = test.reply
+			tools.answers = append(tools.answers, test.reply)
+		}
+		c := citation{original: true, product: "nsag", role: "current", object: "nsag-1", item: retrieval.Evidence{Readable: true, ReviewStatus: "approved", SourceType: "document", ApplicableTo: "all", Excerpt: route, DocumentID: "index"}}
+		tools.evidence["route"] = c
+		answer, ok := tools.accessBeforeVersion(modelInput{}, item)
+		require.True(t, ok)
+		require.Equal(t, "guidance", answer.Kind)
+		require.Equal(t, []string{"route"}, answer.EvidenceIDs)
+		body, reason := tools.publishedGuidance(answer)
+		require.Empty(t, reason)
+		for _, want := range []string{"本机", "L3VPN", "独立管理通道", "管理员登录", "收回临时权限", test.want} {
+			require.Contains(t, body, want)
+		}
+		require.NotContains(t, body, "白名单")
+		if test.reply == "" {
+			require.True(t, accessFeedback(original, body, "打开页面前就要选证书。"))
+		} else {
+			require.NotContains(t, body, "还是")
+		}
+		for _, question := range []string{"另一台网关的版本？", "OneConnect 客户端版本？"} {
+			other := item
+			other.Question = question
+			_, ok = tools.accessBeforeVersion(modelInput{}, other)
+			require.False(t, ok)
+		}
+		c.original = false
+		tools.evidence["route"] = c
+		answer, _ = tools.accessBeforeVersion(modelInput{}, item)
+		require.NotEqual(t, "guidance", answer.Kind)
+	}
+}
+
 func TestManagementAccessAskOnlyMissingScope(t *testing.T) {
 	const first = "NSAG 管理端页面能否作为反向代理资源发布出去？"
 	const passage = "远程运维优先受控管理通道，限定来源的内网国密访问再评估反代。"
