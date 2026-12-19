@@ -126,6 +126,7 @@ func (tools *turnTools) standbyPlanning() bool {
 }
 
 const managementRule = "管理口 IP 必须是真实网卡 IP，不应配置为 VRRP VIP"
+const standbyPlanTerms = "热备模式 部署介绍 首次组建"
 
 // A whole planning question may return only leads. Retry once on the
 // deployment chapter, preserving the release, object and KB restrictions.
@@ -142,7 +143,7 @@ func (tools *turnTools) includeStandbyPlan(ctx context.Context, q retrieval.Quer
 	if !eligible {
 		return
 	}
-	tools.includePassage(ctx, q, r, "热备模式 部署介绍 首次组建", "deployment_lookup", func(hits []retrieval.Evidence) *retrieval.Evidence {
+	tools.includePassage(ctx, q, r, standbyPlanTerms, "deployment_lookup", func(hits []retrieval.Evidence) *retrieval.Evidence {
 		for i := range hits {
 			h := &hits[i]
 			if approvedNSAGDocument(q.ProductID, h) && h.ApplicableTo == q.Version &&

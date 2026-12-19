@@ -388,7 +388,7 @@ def outcome(row):
         _, link = stages.pop(-2)
         sources = links[0].get("sources", [])
         if link == "attached":
-            if (not row["composed"] or row["execution_failed"] or stages[-2][1] != "composed"
+            if (not row["composed"]
                     or not isinstance(sources, list) or len(sources) != 1
                     or not isinstance(sources[0], str) or not re.fullmatch(r"[0-9a-f]{16}", sources[0])):
                 raise ValueError("资料入口缺少成文记录或摘要")
@@ -438,6 +438,13 @@ def outcome(row):
             result["failure_reply"] = "diagnostic_check"
         if action in ("provider_unavailable", "provider_usage_limit"):
             result["provider_failure"] = action
+            # The host can deliver an independently checked plan after the
+            # provider fails. Attribute only the reply, never a model success.
+            if (row["execution_failed"] and row["composed"] and receipt == "sent" and row["simulated_reply"].strip()
+                    and not fallback and len(replies) == 1 and replies == accepted
+                    and replies[0] in ("deployment_check", "access_intake")
+                    and stages.index((replies[0], "accepted")) < stages.index(("failure_reply", replies[0]))):
+                result["failure_reply"] = replies[0]
     elif not action or not row["simulated_reply"].strip() or row["composed"] != (action == "composed"):
         result["output"] = "incomplete"
     elif action == "recorded" and ("product_scope", "redirect") in stages and not fallback and not accepted:
@@ -453,6 +460,10 @@ def outcome(row):
             result.update(output="composed", accepted_by=accepted[0])
     else:
         result["output"] = "fallback" if fallback else action
+    # Only the deployment checklist can retain a manual link on failure.
+    if (result.get("published_link") == "attached" and (row["execution_failed"] or action != "composed")
+            and result.get("failure_reply") != "deployment_check"):
+        raise ValueError("资料入口缺少成文记录或摘要")
     handoff = [v for k, v in stages if k == "simulated_handoff"]
     if "notified" in handoff and (handoff.count("notified") != 1 or handoff[-1] != "notified"
             or "registered" not in handoff or result["output"] != "escalation" or receipt != "sent"):

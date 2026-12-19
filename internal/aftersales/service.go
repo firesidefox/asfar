@@ -272,6 +272,7 @@ type output struct {
 	proofs         map[string]fact
 	handoffSummary string
 	verifiedCheck  string // worker-only, independently checked originals after runtime failure
+	verifiedStage  string // host validator which produced verifiedCheck
 	Events         []duty.Event
 	Decisions      []json.RawMessage `json:"-"`
 	Joint          bool

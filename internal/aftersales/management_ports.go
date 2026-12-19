@@ -84,7 +84,8 @@ func (tools *turnTools) managementComparison(ctx context.Context, p modelInput, 
 		return approvedNSAGDocument(q.ProductID, h) && h.ApplicableTo == q.Version && h.DocumentID != "" &&
 			managementOwner(h.Excerpt, q.Version) != ""
 	}
-	id := tools.preloadPage(ctx, &p, q, "diagnostic_lookup", match, func(page []retrieval.Evidence) []retrieval.Evidence {
+	id := tools.preloadPage(ctx, &p, q, "diagnostic_lookup", match, func(doc retrieval.DocumentPage) []retrieval.Evidence {
+		page := doc.Passages
 		if follow {
 			return page[:1]
 		}

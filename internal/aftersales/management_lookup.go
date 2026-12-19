@@ -16,6 +16,8 @@ import (
 var remoteMaintenance = regexp.MustCompile(`(?:^|[，,。；;！？?\s]|换成|改为)(?:假如是|如果是|用于|需要|打算|想|从|在)?(?:远程|外地|异地)(?:实施(?:人员?)?|同事)?(?:临时)?(?:维护|运维|访问)`)
 var accessHeading = regexp.MustCompile(`(?m)^ {0,3}#{1,6}[ \t]+`)
 
+const managementRouteTerms = "远程运维 管理页面 L3VPN OneConnect 原管理地址"
+
 // A long description of the site can miss the access recommendation
 // entirely. Keep the current product, release, object and publication.
 func (tools *turnTools) includeManagementRoute(ctx context.Context, q retrieval.Query, r *retrieval.Result) []retrieval.Evidence {
@@ -33,7 +35,7 @@ func (tools *turnTools) includeManagementRoute(ctx context.Context, q retrieval.
 	}
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
 	preferRemote := q.Version != "" && q.ObjectRef != "" && len(tools.site) == 1 && remoteMaintenance.MatchString(inputs)
-	selected := tools.includeRankedPassage(ctx, q, r, "远程运维 管理页面 L3VPN OneConnect 原管理地址", "management_lookup", func(hits []retrieval.Evidence) (*retrieval.Evidence, *retrieval.Evidence) {
+	selected := tools.includeRankedPassage(ctx, q, r, managementRouteTerms, "management_lookup", func(hits []retrieval.Evidence) (*retrieval.Evidence, *retrieval.Evidence) {
 		var general, navigation *retrieval.Evidence
 		for i := range hits {
 			h := &hits[i]

@@ -183,7 +183,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		default:
 			failure = "execution_failed"
 		}
-		next, verifiedCheck := out.Next, out.verifiedCheck
+		next, verifiedCheck, resultStage := out.Next, out.verifiedCheck, out.verifiedStage
 		caseID := out.TicketCaseID
 		if next != nil {
 			caseID = next.CaseID
@@ -208,7 +208,8 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			}
 		} else if (providerFailure(runErr) || failure == "invalid_model_result") && verifiedCheck != "" && next != nil &&
 			next.LastGuidance == verifiedCheck && next.Snapshot != "" && s.accepts(run, next.Snapshot) {
-			out = output{Body: verifiedCheck, Composed: true, Next: next, Snapshot: next.Snapshot}
+			out = output{Body: verifiedCheck, Composed: true, Next: next, Snapshot: next.Snapshot,
+				LinkIndex: next.LastLinkIndex, verifiedStage: resultStage}
 		} else if failure == "timeout" && next != nil && next.ProbeRequest != "" && next.ProbeRequest == next.packetFollowup() &&
 			ctx.Err() == nil && s.accepts(ctx, next.Snapshot) {
 			// The execution deadline has expired. Revalidate the snapshot
@@ -367,7 +368,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		if handoffFailed {
 			kind = "handoff"
 		} else if out.Composed && providerFailure(runErr) {
-			kind = "probe_check"
+			kind = out.verifiedStage
 		} else if out.Composed && failure == "invalid_model_result" {
 			kind = "diagnostic_check"
 		} else if out.Next != nil && out.Next.ProbeRequest != "" && out.Body == out.Next.ProbeRequest {

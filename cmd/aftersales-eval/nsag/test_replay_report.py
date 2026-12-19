@@ -1153,6 +1153,73 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(result["failure_reply"], "probe_check")
         self.assertNotIn("accepted_by", result)
 
+    def test_checked_plan_during_provider_failure_is_not_a_success(self):
+        for action in ("provider_usage_limit", "provider_unavailable"):
+            for check in ("deployment_check", "access_intake"):
+                with self.subTest(action=action, check=check):
+                    row = self.row(0, action)
+                    row.update(composed=True, execution_failed=True)
+                    row["trace"][:0] = [
+                        dict(stage=check, outcome="accepted", sources=["a" * 16]),
+                        dict(stage="failure_reply", outcome=check),
+                    ]
+                    result = audit.outcome(row)
+                    self.assertEqual(result["output"], "failed")
+                    self.assertEqual(result["provider_failure"], action)
+                    self.assertEqual(result.get("failure_reply"), check)
+                    self.assertNotIn("accepted_by", result)
+                    self.assertNotIn("accepted", result.get("citations", {}))
+
+    def test_checked_failure_reply_requires_one_matching_check_and_delivery(self):
+        row = self.row(0, "provider_unavailable")
+        row.update(composed=True, execution_failed=True)
+        accepted = dict(stage="deployment_check", outcome="accepted")
+        reply = dict(stage="failure_reply", outcome="deployment_check")
+        row["trace"][:0] = [accepted, reply]
+        for changes in (dict(composed=False), dict(execution_failed=False), dict(simulated_reply=" ")):
+            self.assertNotIn("failure_reply", audit.outcome(dict(row, **changes)))
+        execute, delivery = row["trace"][-2:]
+        for trace in (
+            [reply, execute, delivery],
+            [accepted, dict(reply, outcome="access_intake"), execute, delivery],
+            [accepted, dict(accepted, stage="access_intake"), reply, execute, delivery],
+            [accepted, accepted, reply, execute, delivery],
+            [accepted, reply, reply, execute, delivery],
+            [reply, accepted, execute, delivery],
+            [accepted, reply, dict(execute, outcome="timeout"), delivery],
+            [accepted, reply, execute, dict(delivery, outcome="unknown")],
+            [accepted, reply, execute],
+            [accepted, dict(stage="guidance", outcome="fallback"), reply, execute, delivery],
+        ):
+            result = audit.outcome(dict(row, trace=trace))
+            self.assertEqual(result["output"], "failed")
+            self.assertNotIn("accepted_by", result)
+            self.assertNotIn("failure_reply", result, trace)
+
+    def test_verified_deployment_reply_can_retain_its_link_after_provider_failure(self):
+        row = self.row(0, "provider_usage_limit")
+        row.update(composed=True, execution_failed=True)
+        execute, delivery = row["trace"]
+        link = dict(stage="published_link", outcome="attached", sources=["a" * 16])
+        accepted = dict(stage="deployment_check", outcome="accepted")
+        reply = dict(stage="failure_reply", outcome="deployment_check")
+        row["trace"] = [accepted, reply, execute, link, delivery]
+        result = audit.outcome(row)
+        self.assertEqual(result["published_link"], "attached")
+        self.assertEqual(result["output"], "failed")
+        self.assertEqual(result["failure_reply"], "deployment_check")
+        self.assertNotIn("accepted_by", result)
+        self.assertNotIn("a" * 16, json.dumps(result))
+        row["trace"][-2] = dict(stage="published_link", outcome="absent")
+        self.assertEqual(audit.outcome(row)["published_link"], "absent")
+        for trace in ([reply, execute, link, delivery],
+                      [accepted, reply, execute, link, dict(delivery, outcome="failed")],
+                      [accepted, reply, execute, link, dict(delivery, outcome="unknown")],
+                      [accepted, reply, execute, dict(link, sources=[]), delivery],
+                      [dict(accepted, stage="access_intake"), dict(reply, outcome="access_intake"), execute, link, delivery]):
+            with self.assertRaises(ValueError):
+                audit.outcome(dict(row, trace=trace))
+
     def test_diagnostic_check_after_repair_timeout_is_still_failed(self):
         row = self.row(0, "invalid_model_result")
         row.update(composed=True, execution_failed=True)

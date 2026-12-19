@@ -612,19 +612,26 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		tools.activity("model_result", reason)
 	}
 	// The provider failed before making any tool call. Preserve the error
-	// and discard the SDK state. Only a current, independently opened
-	// network row or the user's own packet observations can be used.
-	if providerFailure(err) && ctx.Err() == nil && tools.preloadQuery != "" && !m.Quoted &&
+	// and discard the SDK state. Independent checks still require current
+	// evidence, an unchanged scope and a valid delivery context.
+	if providerFailure(err) && ctx.Err() == nil && request.ComposeGuidance && !request.Handbook && !m.Quoted &&
 		res.ThreadID == "" && len(res.AnswerItems)+len(res.Escalations)+len(res.Images) == 0 &&
 		(p.Previous == nil || prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m)) {
-		if check := tools.providerProbeCheck(ctx, p, observations, next); check != "" {
-			next.AcceptedSeq = t.Seq
-			if p.Previous == nil {
-				next.LastGuidance, next.LastComposed = check, true
-				return output{Next: &next, Snapshot: s.cfg.Snapshot, verifiedCheck: check}, err
+		if tools.preloadQuery != "" {
+			if check := tools.providerProbeCheck(ctx, p, observations, next); check != "" {
+				next.AcceptedSeq = t.Seq
+				if p.Previous == nil {
+					next.LastGuidance, next.LastComposed = check, true
+					return output{Next: &next, Snapshot: s.cfg.Snapshot, verifiedCheck: check, verifiedStage: "probe_check"}, err
+				}
+				next.ProbeRequest = check
+				return output{Next: &next, Snapshot: s.cfg.Snapshot}, err
 			}
-			next.ProbeRequest = check
-			return output{Next: &next, Snapshot: s.cfg.Snapshot}, err
+		} else if request.ThreadID == "" && len(next.Pictures)+len(m.Images)+len(m.QuotedImages) == 0 {
+			if check, stage, link := tools.providerPlanningCheck(ctx, p, observations); check != "" {
+				next.LastGuidance, next.LastComposed, next.AcceptedSeq, next.LastLinkIndex = check, true, t.Seq, link
+				return output{Next: &next, Snapshot: s.cfg.Snapshot, verifiedCheck: check, verifiedStage: stage}, err
+			}
 		}
 	}
 	if errors.Is(err, codex.ErrTurn) && ctx.Err() == nil && request.ComposeGuidance && !request.Handbook &&
