@@ -141,6 +141,39 @@ func TestMenuDenialAfterAnEnabledSwitchNeedsTheCurrentRoute(t *testing.T) {
 	}
 }
 
+func TestMenuDisplayRetainsMethodWhenDraftOmitsIt(t *testing.T) {
+	const method = "右上角展示值可修改，不是版本证据。请核对升级历史，回传成功记录的升级后的版本。"
+	granted := func(text string) citation {
+		return citation{product: "nsag", role: "current", object: "nsag-1", item: retrieval.Evidence{
+			Title: "版本核对.md", SourceType: "document", ReviewStatus: "approved", Readable: true,
+			ApplicableTo: "all", Excerpt: text}}
+	}
+	tools := turnTools{service: &Service{}, question: lookupQuestion, message: "右上角显示的是 7.0。", displayProduct: "nsag",
+		evidence: map[string]citation{"other": granted(lookupRow), "method": granted(method)}}
+	item := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"other"}, Text: "**请进入「维护 → 未核实入口」。**"}
+	check := func() string {
+		body, _, _ := tools.composePublished(t.Context(), modelInput{Previous: &previousCase{Original: lookupQuestion}}, codex.Input{Repair: true}, []codex.AnswerItem{item})
+		return body
+	}
+	require.Contains(t, check(), menuBaseCheck)
+	tools.evidence["second"] = granted(method)
+	require.NotContains(t, check(), menuBaseCheck, "ambiguous method")
+	delete(tools.evidence, "second")
+	for _, mutate := range []func(*citation){
+		func(x *citation) { x.item.ApplicableTo = "7.0.29.2" }, func(x *citation) { x.object = "nsag-2" },
+		func(x *citation) { x.item.Readable = false }, func(x *citation) { x.item.ReviewStatus = "pending" },
+		func(x *citation) { x.product = "other" }, func(x *citation) { x.role = "previous" },
+	} {
+		source := granted(method)
+		mutate(&source)
+		tools.evidence["method"] = source
+		require.NotContains(t, check(), menuBaseCheck)
+	}
+	tools.evidence["method"] = granted(method)
+	tools.message = "另一台的右上角显示的是 7.0。"
+	require.NotContains(t, check(), menuBaseCheck)
+}
+
 func TestMenuDirectRouteDoesNotIdentifyTheCause(t *testing.T) {
 	tools := turnTools{question: lookupQuestion, message: "开关已开启，还是看不到链路检测。", evidence: map[string]citation{
 		"x": {product: "nsag", role: "current", item: retrieval.Evidence{Excerpt: lookupRow, SourceType: "document", Readable: true, ReviewStatus: "approved", ApplicableTo: "all"}},

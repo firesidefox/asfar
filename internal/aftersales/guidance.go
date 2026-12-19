@@ -418,6 +418,29 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 }
 
 func (tools *turnTools) checkedAfterRepair(p modelInput, item codex.AnswerItem, reason string) string {
+	// A failed revision can omit the display-label procedure even when
+	// this turn returned it. Use only one unambiguous, same-object grant
+	// for the host's version question. Never extend a model's citations.
+	if tools.simpleMenuDisplay() && p.Previous != nil && !tools.skipRecovery(p) && len(item.EvidenceIDs) != 0 {
+		first := tools.evidence[item.EvidenceIDs[0]]
+		method := ""
+		for id, c := range tools.evidence {
+			if c.role != "current" || c.object != first.object || !approvedNSAGDocument(c.product, &c.item) ||
+				c.item.ApplicableTo != "all" || !displayVersionMethod(inlineText(c.item.Excerpt)) {
+				continue
+			}
+			if method != "" {
+				method = ""
+				break
+			}
+			method = id
+		}
+		if method != "" {
+			if body := tools.versionCheck([]string{method}); body != "" {
+				return body
+			}
+		}
+	}
 	if body := tools.menuDenialCheck(p, item.EvidenceIDs); body != "" {
 		return body
 	}
@@ -440,8 +463,13 @@ func (tools *turnTools) simpleMenuDisplay() bool {
 	return tools.displayProduct == "nsag" && missingMenu.MatchString(strings.ReplaceAll(tools.question, " ", ""))
 }
 
-// A screen label is not an installed release. Only use the procedure
-// already cited in this turn. Menu location does not require patch history.
+func displayVersionMethod(passage string) bool {
+	return strings.Contains(passage, "右上角") && strings.Contains(passage, "展示值可修改，不是版本证据") &&
+		strings.Contains(passage, "升级历史") && strings.Contains(passage, "成功记录") && strings.Contains(passage, "升级后的版本")
+}
+
+// A screen label is not an installed release. Menu location does not
+// require patch history.
 func (tools *turnTools) versionCheck(ids []string) string {
 	if tools.displayProduct == "" || tools.menuProduct() != tools.displayProduct || !displayReply.MatchString(strings.TrimSpace(tools.message)) {
 		return ""
@@ -452,9 +480,7 @@ func (tools *turnTools) versionCheck(ids []string) string {
 			continue
 		}
 		passage := inlineText(e.Excerpt)
-		if !strings.Contains(passage, "右上角") || !strings.Contains(passage, "展示值可修改，不是版本证据") ||
-			!strings.Contains(passage, "升级历史") || !strings.Contains(passage, "成功记录") ||
-			!strings.Contains(passage, "升级后的版本") {
+		if !displayVersionMethod(passage) {
 			continue
 		}
 		request := menuBaseCheck

@@ -19,14 +19,15 @@ import (
 // Use only the affirmative rows for the requested mode. Other rows in
 // these same passages describe incompatible load balancing topologies.
 var (
-	standbyRole     = regexp.MustCompile(`^\| *热备 HOTSPARE *\| *(一台承载业务，另一台待命) *\| *VRRP \+ VIP 漂移 *\|$`)
-	standbyVIP      = regexp.MustCompile(`^\| *热备 *\| *(心跳 Redis VIP 和业务 VIP 由 VRRP 接管)(?:，不建立自负载 LVS)? *\|$`)
-	standbyRow      = regexp.MustCompile(`^\| *热备(?: HOTSPARE)? *\|`)
-	standbyManual   = regexp.MustCompile(`(?:^|，)指向(第[一二三四五六七八九十]+部分)“部署介绍”中的“([0-9]+\.热备模式)”，包含拓扑和首次组建流程`)
-	standbyMenu     = regexp.MustCompile(`^NSAG 高可用创建入口按 Console 版本分界：([0-9.]+)–([0-9.]+) 为「([\p{Han}]+ → 高可用集群)」`)
-	heartbeatBuilds = regexp.MustCompile(`^心跳链路版本分界：([0-9.]+)\+ 起（已核 gw-cloud-rms ([0-9./]+) 源码，存在 nicType 独立心跳线网口配置）支持并建议配置(独立心跳网卡/独立链路)用于主从同步与心跳通信[；。]`)
-	planTopics      = regexp.MustCompile(`(?:连线|接线|接口)[^。！？?\n]{0,32}(?:地址|步骤|流程)|(?:地址|步骤|流程)[^。！？?\n]{0,32}(?:接线|接口|连线)`)
-	siteConstraints = regexp.MustCompile(`(?i)主机|备机|主节点|备节点|已在|在用|跑业务|承载业务|配置为准|只有|必须|能否|是否|吗|失败|不通|连不上|上次|特殊|补丁|patch|build|定制|升级|迁移`)
+	standbyRole      = regexp.MustCompile(`^\| *热备 HOTSPARE *\| *(一台承载业务，另一台待命) *\| *VRRP \+ VIP 漂移 *\|$`)
+	standbyVIP       = regexp.MustCompile(`^\| *热备 *\| *(心跳 Redis VIP 和业务 VIP 由 VRRP 接管)(?:，不建立自负载 LVS)? *\|$`)
+	standbyRow       = regexp.MustCompile(`^\| *热备(?: HOTSPARE)? *\|`)
+	standbyManual    = regexp.MustCompile(`(?:^|，)指向(第[一二三四五六七八九十]+部分)“部署介绍”中的“([0-9]+\.热备模式)”，包含拓扑和首次组建流程`)
+	standbyMenu      = regexp.MustCompile(`^NSAG 高可用创建入口按 Console 版本分界：([0-9.]+)–([0-9.]+) 为「([\p{Han}]+ → 高可用集群)」`)
+	heartbeatBuilds  = regexp.MustCompile(`^心跳链路版本分界：([0-9.]+)\+ 起（已核 gw-cloud-rms ([0-9./]+) 源码，存在 nicType 独立心跳线网口配置）支持并建议配置(独立心跳网卡/独立链路)用于主从同步与心跳通信[；。]`)
+	planTopics       = regexp.MustCompile(`(?:连线|接线|接口)[^。！？?\n]{0,32}(?:地址|步骤|流程)|(?:地址|步骤|流程)[^。！？?\n]{0,32}(?:接线|接口|连线)`)
+	reserveAddresses = regexp.MustCompile(`(?:进场前|接线前|预留)[^。！？?\n]{0,32}地址`)
+	siteConstraints  = regexp.MustCompile(`(?i)主机|备机|主节点|备节点|已在|在用|跑业务|承载业务|配置为准|只有|必须|能否|是否|吗|失败|不通|连不上|上次|特殊|补丁|patch|build|定制|升级|迁移`)
 )
 
 var (
@@ -354,13 +355,25 @@ func (tools *turnTools) checkedStandbyPlan(ids []string, reason string) (string,
 	slices.SortFunc(refs, func(a, b string) int {
 		return strings.Compare(tools.evidence[a].item.SourceRef, tools.evidence[b].item.SourceRef)
 	})
-	check := codex.AnswerItem{Kind: "guidance", EvidenceIDs: refs, Text: "**按 " + o.Version + " 规划双机热备，" + role + "。先保留现网管理和业务通路。**\n\n" +
-		"1. **进场准备**　确认两台设备版本一致，逐台核对补丁、授权和对端系统管理员权限。备份两端配置，明确以哪台为准、同步方向、维护窗口和回退条件。未确认前暂不改线。\n" +
-		"2. **接线**　逐台登记管理口、业务口和心跳口的接口、实地址与掩码。" + mgmt + "。确认两端业务网卡处于同网段，建议用" + heartbeat + "连接两端做同步和心跳通信。\n" +
-		"3. **浮动地址**　" + vip + "。分别预留未占用的地址，核对与两端实地址无冲突。\n" +
-		"4. **组建**　在维护窗口进入「" + entry + "」，按部署手册" + section + "核对拓扑，选择热备，核对主备角色和同步方向后再加入对端节点。\n" +
-		"5. **业务验收**　先核对主备状态、同步结果和 VIP 归属，实际访问业务。再按预案实测接管，确认 VIP 漂移后业务仍能访问。接管或业务验证失败时停止变更，按预案回退。\n\n" +
-		loadCheck}
+	check := codex.AnswerItem{Kind: "guidance", EvidenceIDs: refs}
+	if reserveAddresses.MatchString(tools.message) && !strings.Contains(tools.message, "步骤") && !strings.Contains(tools.message, "流程") {
+		// Planning addresses should not send an installer into the join wizard.
+		check.Text = "**按 " + o.Version + " 热备规划，" + role + "。保留现网通路，暂不改线。**\n\n" +
+			"逐台登记管理口、业务口和心跳口的接口、实地址与掩码。\n\n" +
+			"1. **管理口**　" + mgmt + "。\n" +
+			"2. **业务口**　两端业务网卡处于同网段，另留业务 VIP。\n" +
+			"3. **心跳口**　建议用" + heartbeat + "连接两端做同步和心跳通信，另留心跳 Redis VIP。\n\n" +
+			vip + "。核对两个 VIP 均未占用，且与两端实地址无冲突。\n\n" +
+			"**保护现网**　先确认业务承载端、配置基准和同步方向，备份两端配置。按部署手册" + section + "核对拓扑和「" + entry + "」入口。约定维护窗口、实际业务接管测试和回退条件，未确认前不组建。\n\n" + loadCheck
+	} else {
+		check.Text = "**按 " + o.Version + " 规划双机热备，" + role + "。先保留现网管理和业务通路。**\n\n" +
+			"1. **进场准备**　确认两台设备版本一致，逐台核对补丁、授权和对端系统管理员权限。备份两端配置，明确以哪台为准、同步方向、维护窗口和回退条件。未确认前暂不改线。\n" +
+			"2. **接线**　逐台登记管理口、业务口和心跳口的接口、实地址与掩码。" + mgmt + "。确认两端业务网卡处于同网段，建议用" + heartbeat + "连接两端做同步和心跳通信。\n" +
+			"3. **浮动地址**　" + vip + "。分别预留未占用的地址，核对与两端实地址无冲突。\n" +
+			"4. **组建**　在维护窗口进入「" + entry + "」，按部署手册" + section + "核对拓扑，选择热备，核对主备角色和同步方向后再加入对端节点。\n" +
+			"5. **业务验收**　先核对主备状态、同步结果和 VIP 归属，实际访问业务。再按预案实测接管，确认 VIP 漂移后业务仍能访问。接管或业务验证失败时停止变更，按预案回退。\n\n" +
+			loadCheck
+	}
 	body, _ := tools.publishedGuidance(check)
 	if body == "" {
 		return reject("guidance_check")

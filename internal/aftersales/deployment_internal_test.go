@@ -93,6 +93,21 @@ func TestDeploymentCheckRequiresOriginalsInOneScope(t *testing.T) {
 		return tools
 	}
 	tools := build()
+	t.Run("reserve addresses before scheduling the build", func(t *testing.T) {
+		x := build()
+		x.question = "两台 NSAG 7.0.28.9 首次组热备，进场前要预留哪些接口和地址？如何保护原有业务？"
+		x.message = x.question
+		body, _ := x.deploymentCheck(codex.AnswerItem{EvidenceIDs: []string{"a"}}, "unverified_claim")
+		for _, want := range []string{"管理口", "业务口", "心跳口", "同网段", "业务 VIP", "心跳 Redis VIP",
+			"同步方向", "备份", "维护窗口", "回退", "接管", loadCheck} {
+			require.Contains(t, body, want)
+		}
+		require.NotContains(t, body, "加入对端节点")
+		require.True(t, siteFeedback(x.question, body, "主机还在跑业务，备机未接线。"))
+		delete(x.evidence, "i")
+		body, _ = x.deploymentCheck(codex.AnswerItem{EvidenceIDs: []string{"a"}}, "unverified_claim")
+		require.Empty(t, body)
+	})
 	t.Run("failed plan asks only for the missing site fact", func(t *testing.T) {
 		x := build()
 		require.Equal(t, loadCheck, x.failedSiteQuestion(modelInput{}))

@@ -124,6 +124,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 	const general = "网络诊断入口位于网络配置中。右上角的展示值不足以确认安装版本。"
 	const method = "右上角展示值可修改。请核对升级历史的成功记录，查看升级后的版本。"
 	const checkedMethod = "右上角展示值可修改，不是版本证据。请核对升级历史，回传成功记录，保留“升级后的版本”、升级包完整名称。"
+	const route = "| `/403` / `/404` | 无权限 / 未找到页面 | 守卫拒绝时跳转 `name: 'no-permission'`（`/403`） |"
 	const specific = "网络诊断入口没显示时，核对诊断工具开关。"
 	const row = "| 2 | `networkDiagnosis` | 启用网络诊断工具 | `true` | `sys`「网络配置 → 网络诊断」（`/network/debug`）及资源发布诊断入口 | 共有 |"
 	const skill = ".agents/skills/nsag-menu/SKILL.md"
@@ -137,6 +138,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 	items := []retrieval.Item{
 		{ID: "location", DocumentID: "where", Title: "菜单位置.md", Content: general, GitPath: "where.md", Original: general, Approved: true, Scope: all, Revision: "a"},
 		{ID: "visibility", DocumentID: "visibility", Title: "菜单权限矩阵.md", Content: row, GitPath: "visibility.md", GitPart: 1, Original: row, Approved: true, Scope: all, Revision: "a"},
+		{ID: "denial", DocumentID: "routes", Title: "控制台路由.md", Content: route, GitPath: "routes.md", GitPart: 1, Original: route, Approved: true, Scope: all, Revision: "a"},
 		{ID: "method", DocumentID: "history", Title: "版本取证.md", Content: method, GitPath: "history.md", Original: method, Approved: true, Scope: all, Revision: "a"},
 		{ID: "checked", DocumentID: "checked", Title: "现场版本核实.md", Content: checkedMethod, GitPath: "checked.md", Original: checkedMethod, Approved: true, Scope: all, Revision: "a"},
 		{ID: "switch", DocumentID: "switch", Title: "版本专用.md", Content: specific, GitPath: "switch.md", Original: specific, Approved: true, Scope: catalog.Scope{Include: []string{"7.0.29.2"}}, Revision: "a"},
@@ -187,13 +189,16 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 			t.Fatal("recheck the one reported switch against the current publication before asking for a new draft")
 		}
 		if turn == 5 {
+			if !strings.Contains(in.Prompt, "XHR") {
+				t.Fatal("a visible 403 alone needs the current route and a read-only check, not a new draft")
+			}
 			require.NotNil(t, p.Previous)
 			require.Equal(t, original, p.Previous.Original)
 			require.Contains(t, p.Previous.Answers, report)
 			require.Contains(t, p.LastReply, "已开启")
 			require.Len(t, p.Site, 1)
 			require.Equal(t, "7.0.29.2", p.Site[0].Version)
-			return ask("affected_object", "请确认是页面跳转还是具体请求返回 403。"), nil
+			return ask("affected_object", "请确认该 XHR 请求的脱敏路径。"), nil
 		}
 		var hits retrieval.Result
 		// No version argument comes from the model.
@@ -456,11 +461,20 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 					turn = 5
 					denial := "刚才在同一登录会话里打开网络诊断，看到了 403。能确定是权限问题吗？我需要回传什么？"
 					if tc.name == "readonly-menu-field" {
-						denial = "刚才打开网络诊断，看到了 403。能确定是权限问题吗？"
+						denial = "刚才打开网络诊断，看到了 403。网络面板里 XHR 请求也返回了 403。能确定是权限问题吗？"
 					}
 					receive(t, s, message(tc.name+"e", tc.name, denial, 1400))
 					process(t, s)
-					require.Contains(t, deliver(t, s, "sent").Text, "具体请求")
+					denied := deliver(t, s, "sent")
+					if tc.name == "readonly-menu-field" {
+						require.Contains(t, denied.Text, "XHR")
+					} else {
+						require.True(t, denied.Composed)
+						for _, want := range []string{"页面跳转", "具体请求", "时间", "脱敏", "状态码", "控制台路由.md"} {
+							require.Contains(t, denied.Text, want)
+						}
+						require.NotContains(t, denied.Text, "菜单已出现")
+					}
 				}
 			}
 		})
