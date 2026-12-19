@@ -108,6 +108,36 @@ func TestRouteAndNeighborChecksDoNotProveTransmission(t *testing.T) {
 	}
 }
 
+func TestPairedPingDistinguishesRoutesFromPackets(t *testing.T) {
+	const q = "两台NSAG网关由7.0.29.1升级至7.0.29.2版本后，对后端同一个资源进行网络检测时发现，主机无法ping通，但是备机可ping通"
+	target := diagnosticTarget(q)
+	require.Equal(t, applicationEndpoint, target)
+	const original = "在后端侧核对这次请求的实际来源地址，与两台的选路结果对照，判断是否只有主机的源地址或路由被后端丢弃。"
+	for _, advice := range []string{
+		original,
+		"核实后端是否丢弃了主机的路由。",
+		"检查备机的路由是否被后端服务器丢弃。",
+		"判断服务器是否将备机路由丢弃，先不要改配置。",
+		"不能断定主机的路由被后端丢弃，但请核实后端是否丢弃备机的路由。",
+		"无需登录控制台即可判断后端是否丢弃了主机的路由。",
+	} {
+		require.Equal(t, "probe_capture", target.rejection(advice, q), advice)
+	}
+	for _, advice := range []string{
+		"请核对后端是否丢弃了来自主机源地址的 ICMP 请求。",
+		"后端收到请求后，核对响应是否已发出，再核对回程路由。",
+		"核对后端是否丢弃路由异常的报文。",
+		"并非路由被后端丢弃。",
+		"后端未见请求不代表路由被后端丢弃。",
+		"不能据此认定后端丢弃了主机的路由。",
+		"不要把这个现象解释为主机的路由被后端丢弃。",
+	} {
+		require.Empty(t, target.rejection(advice, q), advice)
+	}
+	require.Empty(t, target.rejection(original, "两台设备到同一后端的 TCP 连接超时。"))
+	require.Empty(t, target.rejection(original, "网关 ping 后端不通。"))
+}
+
 func TestProbeCaptureObservationLimits(t *testing.T) {
 	const question = "两台网关 ping 同一后端，主机不通，备机能通。\n后端收到了主机的请求。\n之前看到的响应是备机的。"
 	for _, advice := range []string{

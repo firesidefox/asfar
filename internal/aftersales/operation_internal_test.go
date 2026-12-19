@@ -21,6 +21,17 @@ func TestPublishedDisruptiveOperations(t *testing.T) {
 		{"missing-window", "仅在维护窗口内，确认业务已迁移后停服。", "确认业务已迁移后停服。", false},
 		{"wrapped-condition", "仅在维护窗口内：\n重启服务。", "请重启服务。", false},
 		{"wrapped-preserved", "仅在维护窗口内：\n重启服务。", "仅在维护窗口内：重启服务。", true},
+		{"window-list", "以下操作仅限已确认的维护窗口。\n1. 重启服务。", "请重启服务。", false},
+		{"warning-list", "以下操作请勿执行。\n1. 重启服务。", "请重启服务。", false},
+		{"single-plain-step", "禁止执行以下操作。\n\n重启服务。", "请重启服务。", false},
+		{"list-keep-window", "以下操作仅限已确认的维护窗口。\n1. 重启服务。", "以下操作仅限已确认的维护窗口：\n- 请重启服务。", true},
+		{"list-relaxed-window", "以下操作仅限已确认的维护窗口。\n1. 重启服务。", "以下操作仅限空闲时段。\n1. 重启服务。", false},
+		{"list-never-turn-prohibition-into-window", "请勿执行以下操作。\n- 重启服务。", "以下操作仅限维护窗口。\n- 重启服务。", false},
+		{"list-warning-preserved", "请勿执行以下操作。\n- 重启服务。", "请勿重启服务。", true},
+		{"second-restricted-step", "严禁执行下列操作：\n1. 停机。\n2. 清空配置。", "请清空配置。", false},
+		{"second-window-step", "仅在维护窗口内执行下列步骤。\n1. 查看日志。\n2. 重启服务。", "请重启服务。", false},
+		{"different-section", "以下操作请勿执行。\n- 停机。\n## 维护\n- 重启服务。", "请重启服务。", true},
+		{"unrelated-prose", "以下操作步骤供参考。\n1. 重启客户端。", "请重启客户端。", true},
 		{"missing-prerequisite", "原值为空时，清空这个字段。", "清空这个字段。", false},
 		{"question-as-instruction", "重启服务？", "重启服务。", false},
 		{"notice-and-action", "请勿删除配置。", "无需停服，建议删除配置。", false},
@@ -52,4 +63,16 @@ func TestPublishedDisruptiveOperations(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPublishedDisruptiveOperationsKeepPassageBoundaries(t *testing.T) {
+	tools := turnTools{question: "登录失败，如何排查？", evidence: map[string]citation{
+		"x": {product: "nsag", item: retrieval.Evidence{DocumentID: "doc-a", Excerpt: "核对诊断日志。以下操作请勿执行。\n- 删除配置。"}},
+		"y": {product: "nsag", item: retrieval.Evidence{DocumentID: "doc-b", Excerpt: "- 重启服务。"}},
+	}}
+	body, reason := tools.publishedGuidance(codex.AnswerItem{
+		Kind: "guidance", Text: "**核对诊断日志。**\n\n请重启服务。", EvidenceIDs: []string{"x", "y"},
+	})
+	require.Empty(t, reason)
+	require.NotEmpty(t, body)
 }

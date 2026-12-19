@@ -65,8 +65,8 @@ func referencePathFailure(path string, err error) string {
 	}
 }
 
-// Reference text supplies terminology and search directions. It never
-// mints a citation, grants a document handle or executes repository files.
+// Reference text supplies terminology and navigation. Only a verified link
+// into the same Git publication can grant a read, never a citation.
 func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	begin := time.Now()
 	search := req.Params.Name == "search_product_references"
@@ -84,19 +84,21 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 	if !tools.service.cfg.ComposeGuidance || engine == nil || err != nil {
 		return mcp.NewToolResultError("请确认产品、设备和版本范围"), nil
 	}
-	lib, err := engine.GitReferences(tools.knowledgeQuery(o, "answer", ""))
-	if err != nil {
-		return mcp.NewToolResultError("该产品或版本没有可用的查证参考"), nil
-	}
+	q := tools.knowledgeQuery(o, "answer", "")
 	type result struct {
 		ReferenceOnly bool                          `json:"reference_only"`
 		Locations     []retrieval.ReferenceLocation `json:"locations,omitempty"`
 		NextStart     int                           `json:"next_start,omitempty"`
 		Related       []string                      `json:"related_references,omitempty"`
+		Documents     []retrieval.RelatedDocument   `json:"related_documents,omitempty"`
 		Text          string                        `json:"text"`
 	}
 	out := result{ReferenceOnly: true}
 	if search {
+		lib, lookupErr := engine.GitReferences(q)
+		if lookupErr != nil {
+			return mcp.NewToolResultError("该产品或版本没有可用的查证参考"), nil
+		}
 		out.Text, out.Locations, err = lib.SearchReferences(path, privacy.PublishedText(strings.TrimSpace(req.GetString("query", ""))), 20)
 	} else {
 		start := 1
@@ -108,22 +110,29 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 			}
 			start = int(n)
 		}
-		page, readErr := lib.ReadReference(path, start, 120)
-		err = readErr
-		out.Text, out.NextStart, out.Related = page.Text, page.NextStart, page.Related
+		page, readErr := engine.ReadGitReference(q, path, start, 120)
+		if errors.Is(readErr, retrieval.ErrGitReferences) {
+			return mcp.NewToolResultError("该产品或版本没有可用的查证参考"), nil
+		}
+		out.Text, out.NextStart, out.Related, out.Documents = page.Text, page.NextStart, page.Related, page.Documents
 		if page.SkillPath != "" {
 			d.Stage = "skill_read"
 			hash := sha256.Sum256([]byte(page.SkillPath))
 			d.Sources = []string{fmt.Sprintf("%x", hash[:8])}
-		} else if err != nil {
+		} else if readErr != nil {
 			d.Outcome = "invalid_path"
-			tools.activity("reference_path", referencePathFailure(path, err))
-			if errors.Is(err, retrieval.ErrLibraryLineTooLong) {
+			tools.activity("reference_path", referencePathFailure(path, readErr))
+			if errors.Is(readErr, retrieval.ErrLibraryLineTooLong) {
 				return mcp.NewToolResultError("起始行过长，未返回截断内容。请从搜索结果的 locations 选择其他可读位置。"), nil
 			}
 			return mcp.NewToolResultError("请保持原产品和设备范围，用 locations 的 path 和 start 分别传参。技能用 product_skills 的 path，配套手册用 related_references 返回的完整路径，勿附加行号、预览正文或锚点。"), nil
 		} else if out.Text != "" {
 			d.Stage = "reference_read"
+		}
+		if len(out.Documents) > 0 {
+			tools.mu.Lock()
+			tools.allowRelatedDocuments(q, out.Documents)
+			tools.mu.Unlock()
 		}
 	}
 	if err != nil {

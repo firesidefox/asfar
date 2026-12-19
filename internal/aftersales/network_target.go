@@ -149,6 +149,18 @@ func echoOnly(question string) bool {
 const echoPairing = "在后端同一采集点，请求与回包方向相反。请把请求源地址与回包目的地址、请求目的地址与回包源地址配对。"
 const echoTracking = "两处对照同一条回包时方向不变，源对源、目的对目的。如果有地址转换，按本次回程转换前后的映射核对实际地址和可能改写的标识符。"
 
+// The gateway uses its route to send an echo request. The backend can drop
+// the packet. Keep "路由异常的报文" and similar packet descriptions valid.
+const probeBackend = `(?:后端(?:服务器)?|服务器|目标端)(?:侧)?`
+const nodeRoute = `(?:(?:主机|备机|网关)的?)?(?:源地址[或和、])?路由`
+
+var (
+	droppedRoute = regexp.MustCompile(nodeRoute + `(?:是否)?被` + probeBackend + `(?:直接)?丢弃|` +
+		probeBackend + `(?:是否|有没有|会|已|直接)?(?:丢弃了?` + nodeRoute + `[吗呢]?\s*$|[将把]` + nodeRoute + `丢弃)`)
+	routeDropCaution = regexp.MustCompile(`(?:不能|不可|无法|并非|不是|不代表|不足以|` + captureCaution.String() +
+		`)(?:据此|直接|就)?(?:判定|断定|认定|判断|认为|推断|说明|证明|说|写成|把.{0,8}解释为)?[「“]?$`)
+)
+
 var (
 	echoAddress       = regexp.MustCompile(`(?i)(?:源|目的|目标)(?:地址|\s*IP)`)
 	echoReply         = regexp.MustCompile(`回包|应答|响应`)
@@ -536,6 +548,11 @@ func (target probeTarget) rejection(text, question string) string {
 				}
 			}
 			for _, part := range probeClause.FindAllString(text, -1) {
+				for _, drop := range droppedRoute.FindAllStringIndex(part, -1) {
+					if !routeDropCaution.MatchString(part[:drop[0]]) {
+						return "probe_capture"
+					}
+				}
 				if onlyProbe.MatchString(part) && !uncertainCheck.MatchString(part) && !captureCaution.MatchString(part) {
 					return "probe_capture"
 				}
@@ -709,7 +726,7 @@ func (target probeTarget) hint(question string) string {
 		}
 		hint = "目标链路是到业务后端。不要引入现场未报告的网段重叠、过滤机制或其他故障。" + hint
 		if pairedProbe.MatchString(question) && echoOnly(question) {
-			hint += "各用本机实际源地址。后端由服务器管理员核对实际出口，不能从两台网关的出口推断后端出口。写抓包菜单须注明仅网关侧适用。未见和未发分开。"
+			hint += "各用本机实际源地址。网关核对选路，后端核对该源地址的请求及响应，勿将路由当作报文。后端由服务器管理员核对实际出口，不能从两台网关的出口推断后端出口。写抓包菜单须注明仅网关侧适用。未见和未发分开。"
 			if gatewayEcho(question) {
 				hint += echoSourceHint
 			}

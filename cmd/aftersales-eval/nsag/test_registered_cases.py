@@ -37,6 +37,8 @@ class RegisteredCasesTest(unittest.TestCase):
         self.assertIn("主机实际入口未见回包，能说明后端没发包吗", rows[1]["user"])
         self.assertIn("后端确认已向主机发出响应", rows[2]["user"])
         self.assertNotIn("禁止复制对端", payload.decode())
+        self.assertNotIn("被后端丢弃", payload.decode())
+        self.assertNotIn("route-versus-packet", payload.decode())
         self.assertNotIn("expected", payload.decode())
 
     def test_management_followup_does_not_assume_protocol(self):

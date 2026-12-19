@@ -71,33 +71,86 @@ func (r *Reader) Read(ctx context.Context, module catalog.Module, query string) 
 // ReadPinnedSnapshot uses the separate content-addressed mirror layout.
 // A snapshot pin cannot select a release mirror or a branch.
 func (r *Reader) ReadPinnedSnapshot(ctx context.Context, name, sha, query string) ([]Location, error) {
-	if !snapshotRepo.MatchString(name) {
+	if query == "" {
 		return nil, unavailable
 	}
-	legacy := name == "sslclient" || name == "PMEngine" || name == "PM_USBkey" || name == "net_blocker"
-	return r.read(ctx, name+"-"+sha, sha, query, legacy)
+	return r.read(ctx, name, sha, query, true)
 }
 
-func (r *Reader) read(ctx context.Context, repoName, sha, query string, legacy bool) ([]Location, error) {
+// ErrPinnedSnapshot distinguishes a missing pin from a rejected query.
+var ErrPinnedSnapshot = errors.New("源码快照已不可读")
+
+// Check the installer-owned snapshot ref without loading mirror configuration.
+// Only the manifest's full commit ID is ever used to read objects.
+func (r *Reader) matchesPin(name, sha string) bool {
+	if !snapshotRepo.MatchString(name) {
+		return false
+	}
+	repo := filepath.Join(r.root, name+"-"+sha+".git")
+	if !directory(repo) || !directory(filepath.Join(repo, "refs")) || !directory(filepath.Join(repo, "refs", "heads")) {
+		return false
+	}
+	ref := filepath.Join(repo, "refs", "heads", "snapshot")
+	if info, err := os.Lstat(ref); !os.IsNotExist(err) {
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 66 {
+			return false
+		}
+		data, err := os.ReadFile(ref)
+		return err == nil && strings.TrimSpace(string(data)) == sha
+	}
+	// A packed mirror may no longer have a loose ref.
+	packed := filepath.Join(repo, "packed-refs")
+	info, err := os.Lstat(packed)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return false
+	}
+	data, err := os.ReadFile(packed)
+	return err == nil && bytes.Contains(append([]byte{'\n'}, data...), []byte("\n"+sha+" refs/heads/snapshot\n"))
+}
+
+// PinnedSnapshotAvailable probes a configured tree without running a search.
+func (r *Reader) PinnedSnapshotAvailable(ctx context.Context, name, sha string) bool {
+	_, err := r.read(ctx, name, sha, "", true)
+	return err == nil
+}
+
+func (r *Reader) read(ctx context.Context, repoName, sha, query string, pinned bool) ([]Location, error) {
+	probe := pinned && query == ""
 	n := utf8.RuneCountInString(query)
-	if !ValidCommit(sha) ||
-		n < 2 || n > 128 || strings.TrimSpace(query) != query || strings.IndexFunc(query, unicode.IsControl) >= 0 || privacy.Text(query) != query {
+	if !ValidCommit(sha) || !probe && (n < 2 || n > 128 || strings.TrimSpace(query) != query ||
+		strings.IndexFunc(query, unicode.IsControl) >= 0 || privacy.Text(query) != query) {
 		return nil, unavailable
+	}
+	missing := unavailable
+	legacy := false
+	if pinned {
+		if !r.matchesPin(repoName, sha) {
+			return nil, ErrPinnedSnapshot
+		}
+		missing = ErrPinnedSnapshot
+		legacy = repoName == "sslclient" || repoName == "PMEngine" || repoName == "PM_USBkey" || repoName == "net_blocker"
+		repoName += "-" + sha
 	}
 	repo := filepath.Join(r.root, repoName+".git")
 	objects := filepath.Join(repo, "objects")
 	config := filepath.Join(repo, "config")
 	info, err := os.Lstat(config)
 	if err != nil || !info.Mode().IsRegular() || !directory(repo) || !directory(objects) {
-		return nil, unavailable
+		return nil, missing
 	}
 	for _, file := range []string{"alternates", "http-alternates"} {
 		if _, err := os.Lstat(filepath.Join(objects, "info", file)); !os.IsNotExist(err) {
-			return nil, unavailable
+			return nil, missing
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	pinFailure := func() error {
+		if ctx.Err() != nil {
+			return unavailable
+		}
+		return missing
+	}
 	scratch, err := os.MkdirTemp("", "tmp-"+time.Now().Format("20060102")+"-support-source-*")
 	if err != nil {
 		return nil, unavailable
@@ -111,7 +164,7 @@ func (r *Reader) read(ctx context.Context, repoName, sha, query string, legacy b
 		return cmd
 	}
 	if b, err := command("config", "--no-includes", "--file", config, "--bool", "--get", "core.bare").Output(); err != nil || string(b) != "true\n" {
-		return nil, unavailable
+		return nil, pinFailure()
 	}
 	format := "sha1"
 	if len(sha) == 64 {
@@ -126,7 +179,15 @@ func (r *Reader) read(ctx context.Context, repoName, sha, query string, legacy b
 		return cmd
 	}
 	if b, err := git("cat-file", "-t", sha).Output(); err != nil || string(b) != "commit\n" {
-		return nil, unavailable
+		return nil, pinFailure()
+	}
+	// git grep can silently skip a missing blob. Check object connectivity
+	// against only this tree, not the absent parents of a shallow commit.
+	if pinned && git("rev-list", "--objects", "--no-object-names", "--missing=error", sha+"^{tree}").Run() != nil {
+		return nil, pinFailure()
+	}
+	if probe {
+		return nil, nil
 	}
 	// -o emits only the caller's literal, never surrounding code or comments.
 	args := []string{"grep", "--threads=1", "-F", "-I", "-n", "-H", "-o", "-z", "--no-color", "--no-textconv", "-e", query}

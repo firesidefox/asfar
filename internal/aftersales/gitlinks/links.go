@@ -36,6 +36,24 @@ func Key(value string) string {
 // Walk visits relative Markdown links, ignoring images and code samples.
 // Resolve after URL decoding so encoded separators cannot escape the tree.
 func Walk(source string, body []byte, visit func(dest, fragment string)) {
+	walk(source, body, 0, len(body), visit)
+}
+
+// PageLinks parses the complete Markdown so a page starting inside a code
+// fence cannot turn a sample into navigation. Only expose links whose label
+// and destination were visible on the requested page.
+func PageLinks(source string, body []byte, begin, end int) []Link {
+	var links []Link
+	if begin < 0 || end > len(body) || begin >= end {
+		return nil
+	}
+	walk(source, body, begin, end, func(dest, fragment string) {
+		links = append(links, keyLink(dest, fragment))
+	})
+	return links
+}
+
+func walk(source string, body []byte, begin, end int, visit func(dest, fragment string)) {
 	root := goldmark.DefaultParser().Parse(text.NewReader(body))
 	type destination struct{ path, heading string }
 	seen := map[destination]bool{}
@@ -43,6 +61,17 @@ func Walk(source string, body []byte, visit func(dest, fragment string)) {
 		link, ok := n.(*ast.Link)
 		if !ok || !entering {
 			return ast.WalkContinue, nil
+		}
+		if begin > 0 || end < len(body) {
+			child := link.FirstChild()
+			for child != nil && child.HasChildren() {
+				child = child.FirstChild()
+			}
+			label, ok := child.(*ast.Text)
+			if !ok || label.Segment.Start < begin || label.Segment.Stop > end ||
+				!bytes.Contains(body[label.Segment.Stop:end], link.Destination) {
+				return ast.WalkContinue, nil
+			}
 		}
 		u, err := url.Parse(string(link.Destination))
 		if err != nil || u.IsAbs() || u.Host != "" || u.User != nil || u.Path == "" || path.IsAbs(u.Path) ||
@@ -59,6 +88,14 @@ func Walk(source string, body []byte, visit func(dest, fragment string)) {
 	})
 }
 
+func keyLink(dest, fragment string) Link {
+	edge := Link{Target: Key(dest)}
+	if fragment != "" {
+		edge.Heading = Key(strings.ToLower(fragment))
+	}
+	return edge
+}
+
 // Encode is used before text redaction. Only a subsequent approved publication
 // can match a target, using documents visible in the caller's own binding.
 func Encode(source string, raw []byte, allowed func(string) bool) []byte {
@@ -67,11 +104,7 @@ func Encode(source string, raw []byte, allowed func(string) bool) []byte {
 		if !allowed(dest) {
 			return
 		}
-		edge := Link{Target: Key(dest)}
-		if fragment != "" {
-			edge.Heading = Key(strings.ToLower(fragment))
-		}
-		meta.Links = append(meta.Links, edge)
+		meta.Links = append(meta.Links, keyLink(dest, fragment))
 	})
 	if len(meta.Links) == 0 {
 		return nil

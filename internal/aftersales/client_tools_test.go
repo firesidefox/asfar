@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -645,6 +646,59 @@ func TestClientSourceScopeFollowsHitNotInventory(t *testing.T) {
 			require.Contains(t, text, tc.label)
 			require.Contains(t, text, "未关联发布版")
 			require.NotContains(t, text, "缺少主仓")
+		})
+	}
+}
+
+func TestClientSourceUnreadableMirrorsDoNotCountAsSearches(t *testing.T) {
+	for _, tc := range []struct {
+		status    string
+		available []string
+	}{
+		{"unavailable", nil},
+		{"no_match", []string{"PMEngine"}},
+		{"matched", []string{"PMEngine"}},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			c := scopedClientSources(t)
+			c.ClientCoverage = func(string) (clientsource.Coverage, error) {
+				return clientsource.Coverage{Primary: "sslclient", Available: tc.available, Unavailable: []string{"sslclient"}, Missing: []string{"unused"}}, nil
+			}
+			c.ClientSource = func(context.Context, string, string) ([]clientsource.Hit, error) {
+				require.NotEmpty(t, tc.available)
+				if tc.status == "matched" {
+					return []clientsource.Hit{{Repo: "PMEngine", File: "client.cpp", Line: 7, Commit: "abc123def456"}}, nil
+				}
+				return nil, nil
+			}
+			c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
+				raw := toolResult(t, in, "query_client_source", map[string]any{"product_id": "nsag", "client": "sslclient", "query": "ERR_RUN"})
+				require.Contains(t, raw, `"unavailable":["sslclient"]`)
+				require.NotContains(t, raw, "unused")
+				var result struct {
+					Status   string
+					StatusID string `json:"status_evidence_id"`
+					Evidence []struct {
+						ID string `json:"evidence_id"`
+					}
+				}
+				require.NoError(t, json.Unmarshal([]byte(raw), &result))
+				require.Equal(t, tc.status, result.Status)
+				if tc.status == "matched" {
+					require.Len(t, result.Evidence, 1)
+					return guide(result.Evidence[0].ID), nil
+				}
+				require.NotEmpty(t, result.StatusID)
+				return guide(result.StatusID), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("source", "one", "NSAG 7.0.29.2，请在 SSLClient 源码定位 ERR_RUN", 100))
+			process(t, s)
+			text := deliver(t, s, "sent").Text
+			require.Contains(t, text, "主仓已配置但当前不可读")
+			require.NotContains(t, text, "unused")
+			require.Equal(t, tc.status == "no_match", strings.Contains(text, "未找到可显示的匹配位置"))
+			require.Equal(t, tc.status == "matched", strings.Contains(text, "专属组件快照"))
 		})
 	}
 }

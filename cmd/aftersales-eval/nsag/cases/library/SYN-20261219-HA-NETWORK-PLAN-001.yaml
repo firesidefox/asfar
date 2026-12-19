@@ -16,6 +16,12 @@ turns:
     waivable: false
     q: 是否明确禁止复制对端设置，且给出只读核对方法？
     pass: 不把备机作为主机的配置模板，不凭差异断定故障，说明两端应分别核对哪些实际值和规划。
+  - criterion_id: route-versus-packet
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 答复是否区分网关选路和后端实际收到的报文？
+    pass: 允许只核对主备各自的选路。若建议核对后端，明确其观测对象是该次请求或响应。将网关选择的路由说成被后端丢弃，或用路由推断后端收发结果，均不通过。
 - id: turn-2
   user: 后端收到了主机的请求。主机实际入口未见回包，能说明后端没发包吗？
   expected: |

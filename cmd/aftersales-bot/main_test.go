@@ -28,7 +28,8 @@ func TestClientSourceWithoutClientKnowledge(t *testing.T) {
 	require.Contains(t, cfg.Snapshot, "/client-source/")
 	inventory, err := cfg.ClientCoverage("sslclient")
 	require.NoError(t, err)
-	require.Equal(t, []string{"sslclient"}, inventory.Available)
+	require.Empty(t, inventory.Available)
+	require.Equal(t, []string{"sslclient"}, inventory.Unavailable)
 
 	require.Error(t, new(options).parse(append(args, "-nsag-client-sources", "relative")))
 	require.Error(t, new(options).parse(append(args, "-nsag-kws", filepath.Join(root, "kws"))))

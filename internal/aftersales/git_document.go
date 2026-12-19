@@ -473,10 +473,15 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 			}
 		}
 	}
-	for i := range res.Related {
-		link := &res.Related[i]
+	tools.allowRelatedDocuments(q, res.Related)
+	return toolJSON(res)
+}
+
+// Caller holds tools.mu. A navigation link grants a read, never a citation.
+func (tools *turnTools) allowRelatedDocuments(q retrieval.Query, links []retrieval.RelatedDocument) {
+	for i := range links {
+		link := &links[i]
 		link.Title, link.Anchor = gitTitle(q, link.Title), privacy.Text(link.Anchor)
 		tools.allowDocument(q, link.DocumentID)
 	}
-	return toolJSON(res)
 }

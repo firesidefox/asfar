@@ -105,11 +105,16 @@ func (r *Reader) Lookup(ctx context.Context, product, term string) ([]Hit, error
 			if sha == "" {
 				continue
 			}
-			matchedFamily = true
 			rows, err := r.git.ReadPinnedSnapshot(ctx, name, sha, term)
 			if err != nil {
+				// Keep healthy product mirrors usable after a partial loss.
+				// Never turn a rejected query or timeout into an empty match.
+				if errors.Is(err, source.ErrPinnedSnapshot) && ctx.Err() == nil {
+					continue
+				}
 				return nil, unavailable
 			}
+			matchedFamily = true
 			for _, row := range rows {
 				hits = append(hits, Hit{Repo: name, Commit: sha[:12], File: row.File, Line: row.Line})
 				if len(hits) == 5 {

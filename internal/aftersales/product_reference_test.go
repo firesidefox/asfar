@@ -15,6 +15,53 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSkillDocumentNeedsExplicitReadBeforeCitation(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance, c.Products = true, pair(t)
+	const skill = ".agents/skills/nsag-check/SKILL.md"
+	const original = "核对该节点实际使用的出接口。"
+	scope := catalog.Scope{Include: []string{"7.0.29.2"}}
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: scope}}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{{
+		KBID: "kb", Scope: scope, GitReferences: map[string]string{skill: "[登录](../../../00_产品事实/认证与登录.md#核对)"},
+		Items: []retrieval.Item{{ID: "p1", DocumentID: "auth", GitPath: "00_产品事实/认证与登录.md", GitPart: 1,
+			Title: "认证与登录", Approved: true, Scope: scope, Revision: "a", Content: original, Original: "## 核对\n" + original}},
+	}}}})
+	require.NoError(t, err)
+	checked := false
+	c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
+		args := map[string]any{"product_id": "nsag", "document_id": "auth"}
+		read := func() string { return toolResult(t, in, "read_document", args) }
+		require.Equal(t, "error", read())
+		search := toolResult(t, in, "search_product_references", map[string]any{"product_id": "nsag", "query": "登录"})
+		require.NotContains(t, search, "related_documents")
+		require.Equal(t, "error", read())
+		res := toolResult(t, in, "read_product_reference", map[string]any{"product_id": "nsag", "path": skill})
+		require.Contains(t, res, `"reference_only":true`)
+		require.NotContains(t, res, "evidence_id")
+		require.NotContains(t, res, original)
+		var nav struct {
+			Links []retrieval.RelatedDocument `json:"related_documents"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(res), &nav))
+		require.Equal(t, []retrieval.RelatedDocument{{DocumentID: "auth", Title: "认证与登录", Start: 1, Anchor: "核对"}}, nav.Links)
+		args["start"] = nav.Links[0].Start
+		args["product_id"] = "ca"
+		require.Equal(t, "error", read())
+		args["product_id"] = "nsag"
+		body := read()
+		require.Contains(t, body, original)
+		require.Contains(t, body, `"evidence_id":"ev_`)
+		checked = true
+		return ask("purpose", "请提供实际检测结果。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("nav", "one", "NSAG 7.0.29.2 登录失败，应该从哪里核实？", 100))
+	process(t, s)
+	require.True(t, checked)
+}
+
 func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance = true

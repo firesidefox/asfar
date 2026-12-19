@@ -1,17 +1,20 @@
 package clientsource
 
 import (
+	"context"
 	"slices"
 	"strings"
+	"time"
 )
 
-// Coverage describes the installed inventory, independently of any search
+// Coverage describes the readable inventory, independently of any search
 // hits. It conveys neither a release claim nor the contents of a repository.
 type Coverage struct {
 	Primary        string   `json:"primary,omitempty"`
 	PrimaryMissing bool     `json:"primary_missing"`
 	Available      []string `json:"available"`
 	Missing        []string `json:"missing"`
+	Unavailable    []string `json:"unavailable,omitempty"` // configured but unreadable
 	Shared         []string `json:"shared"`
 	SharedOnly     bool     `json:"shared_only"`
 }
@@ -50,19 +53,33 @@ func (r *Reader) Coverage(product string) (Coverage, error) {
 		return Coverage{}, unavailable
 	}
 	c := Coverage{Primary: primarySources[product], Available: []string{}, Missing: []string{}, Shared: []string{}}
-	c.PrimaryMissing = c.Primary != "" && r.pins[c.Primary] == ""
+	// Check only this product's configured pins and its shared components.
+	// A reader's pinned manifest stays fixed, but files can disappear.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	readable := func(name string) bool {
+		if r.git.PinnedSnapshotAvailable(ctx, name, r.pins[name]) {
+			return true
+		}
+		c.Unavailable = append(c.Unavailable, name)
+		return false
+	}
 	for _, name := range repos {
 		if r.pins[name] == "" {
 			c.Missing = append(c.Missing, name)
-		} else {
+		} else if readable(name) {
 			c.Available = append(c.Available, name)
 		}
 	}
 	for _, name := range r.shared {
-		if r.pins[name] != "" {
+		if r.pins[name] != "" && readable(name) {
 			c.Shared = append(c.Shared, name)
 		}
 	}
+	if ctx.Err() != nil {
+		return Coverage{}, unavailable
+	}
+	c.PrimaryMissing = c.Primary != "" && !slices.Contains(c.Available, c.Primary)
 	c.SharedOnly = len(c.Available) == 0 && len(c.Shared) > 0
 	return c, nil
 }

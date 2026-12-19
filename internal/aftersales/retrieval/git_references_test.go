@@ -133,6 +133,72 @@ func gitReferenceBinding(kb string) r.Binding {
 	}
 }
 
+func TestGitReferenceLinksOpenOnlyVisibleOriginals(t *testing.T) {
+	const skill = ".agents/skills/nsag-check/SKILL.md"
+	const guide = ".agents/skills/nsag-check/references/guide.md"
+	const doc = "00_产品事实/认证与登录.md"
+	const dest = "../../../../" + doc
+	b := gitReferenceBinding("git")
+	b.GitReferences[skill] = "[登录](../../../" + doc + ")"
+	b.GitReferences[guide] = "准备\n~~~\n[示例](" + dest + ")\n~~~\n[入口](" + dest + "#用户登录) [重复](" + dest + "#用户登录)\n[全文](" + dest + ")"
+	b.GitReferences["AGENTS.md"] = "[登录](" + doc + ")"
+	a := gitPart("a", "auth", doc, "第一段。\n")
+	z := gitPart("z", "auth", doc, "## 用户登录\n第二段。")
+	a.GitPart, z.GitPart = 1, 2
+	a.Scope = r.Scope{Include: []string{"7.0.29.2"}}
+	z.Scope = a.Scope
+	b.Items = append(b.Items, a, z)
+	build := func(bindings ...r.Binding) *r.Engine {
+		e, err := r.New([]r.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: bindings}})
+		require.NoError(t, err)
+		return e
+	}
+	e := build(b)
+	q := r.Query{ProductID: "nsag", Version: "7.0.29.2", Purpose: "answer"}
+	read := func(e *r.Engine, file string, start, limit int) []r.RelatedDocument {
+		page, err := e.ReadGitReference(q, file, start, limit)
+		require.NoError(t, err)
+		return page.Documents
+	}
+	full := r.RelatedDocument{DocumentID: "auth", Title: "auth.md"}
+	section := r.RelatedDocument{DocumentID: "auth", Title: "auth.md", Anchor: "用户登录", Start: 2}
+	require.Equal(t, []r.RelatedDocument{full}, read(e, "./"+skill, 1, 1))
+	require.Empty(t, read(e, "AGENTS.md", 1, 1))
+	require.Empty(t, read(e, guide, 3, 1), "start inside a code block")
+	require.Empty(t, read(e, guide, 1, 4))
+	require.Equal(t, []r.RelatedDocument{section}, read(e, guide, 5, 1))
+	require.Equal(t, []r.RelatedDocument{section, full}, read(e, guide, 1, 120))
+	page, err := e.ReadGitDocument(t.Context(), q, "auth", 2)
+	require.NoError(t, err)
+	require.Equal(t, z.Original, page.Passages[0].Excerpt)
+	for _, v := range []string{"", "7.0.28.9", "7.0.x"} {
+		q.Version = v
+		require.Empty(t, read(e, guide, 1, 120))
+	}
+	q.Version = "7.0.29.2"
+	q.AllowedKBs = []string{}
+	_, err = e.ReadGitReference(q, skill, 1, 1)
+	require.Error(t, err)
+	q.AllowedKBs = nil
+	other := r.Binding{KBID: "other", Scope: all, Items: []r.Item{gitPart("other", "auth", "other.md", "同 ID 异库")}}
+	require.Empty(t, read(build(other, b), skill, 1, 1), "ambiguous read_document ID")
+	q.AllowedKBs = []string{"git"}
+	require.Equal(t, []r.RelatedDocument{full}, read(build(other, b), skill, 1, 1))
+	q.AllowedKBs = nil
+	other.Items = []r.Item{gitPart("id", "neighbor", doc, "另一库同名")}
+	base := b
+	base.Items = b.Items[:1]
+	require.Empty(t, read(build(base, other), skill, 1, 1))
+	copy := b
+	copy.Items = append(append([]r.Item(nil), b.Items...), other.Items...)
+	require.Empty(t, read(build(copy), skill, 1, 1), "ambiguous path")
+	b.Items[2].Approved = false
+	require.Empty(t, read(build(b), skill, 1, 1), "partial approval")
+	b.Items[2].Approved = true
+	b.Items[2].Original = ""
+	require.Empty(t, read(build(b), skill, 1, 1), "no original")
+}
+
 func TestGitReferencesStayOutsidePublishedEvidence(t *testing.T) {
 	b := gitReferenceBinding("git")
 	e, err := r.New([]r.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []r.Binding{b}}})

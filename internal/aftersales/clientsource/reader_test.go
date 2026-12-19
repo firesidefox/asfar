@@ -31,6 +31,7 @@ func snapshot(t *testing.T, root, project, content string) string {
 	blob := git(content, "hash-object", "-w", "--stdin")
 	tree := git("100644 blob "+blob+"\tclient.cpp\n100644 blob "+blob+"\tprivate_key.hpp\n", "mktree")
 	commit := git("", "commit-tree", tree, "-m", "snapshot")
+	git("", "update-ref", "refs/heads/snapshot", commit)
 	require.NoError(t, os.Rename(dir, filepath.Join(root, project+"-"+commit+".git")))
 	return commit
 }

@@ -8,34 +8,41 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"gopkg.in/yaml.v3"
 )
 
-// GitReferences resolves a single accessible full Git publication. Results
-// are navigation and verification material only, never answer evidence.
-func (e *Engine) GitReferences(q Query) (*Library, error) {
-	unavailable := errors.New("Git references unavailable")
+var ErrGitReferences = errors.New("Git references unavailable")
+
+func (e *Engine) referenceBinding(q Query) (*Binding, error) {
 	if q.ProductID != "nsag" || q.Purpose != "answer" {
-		return nil, unavailable
+		return nil, ErrGitReferences
 	}
-	var found *Library
-	for b, lib := range e.gitRefs {
+	var found *Binding
+	for b := range e.gitRefs {
 		for _, item := range b.allowedItems(q) {
 			if item.Kind != "document" || item.GitPath == "" {
 				continue
 			}
 			if found != nil {
-				return nil, unavailable
+				return nil, ErrGitReferences
 			}
-			found = lib
+			found = b
 			break
 		}
 	}
 	if found == nil {
-		return nil, unavailable
+		return nil, ErrGitReferences
 	}
 	return found, nil
+}
+
+// GitReferences resolves a single accessible full Git publication. Results
+// are navigation and verification material only, never answer evidence.
+func (e *Engine) GitReferences(q Query) (*Library, error) {
+	b, err := e.referenceBinding(q)
+	return e.gitRefs[b], err
 }
 
 // GitGuide returns plain text from the same snapshot, without line numbers.
@@ -103,7 +110,9 @@ type ReferencePage struct {
 	Text      string
 	NextStart int
 	Related   []string
+	Documents []RelatedDocument
 	SkillPath string // canonical catalog entry for diagnostics only
+	targets   []gitlinks.Link
 }
 
 // Only a skill entry can link to sibling skills. Guides can reference
@@ -121,7 +130,9 @@ func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, e
 	file := path.Clean(name)
 	page := ReferencePage{Text: text}
 	// Count only complete lines actually returned, including blank lines.
-	if next := start + strings.Count(text, "\n") + 1; next <= len(l.files[file].lines) {
+	f := l.files[file]
+	next := start + strings.Count(text, "\n") + 1
+	if next <= len(f.lines) {
 		page.NextStart = next
 	}
 	dir := path.Dir(file)
@@ -130,11 +141,18 @@ func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, e
 	case gitSkill(file) != "":
 		page.SkillPath = file
 	case path.Base(dir) == "references" && path.Ext(file) == ".md" &&
-		gitSkill(path.Join(path.Dir(dir), "SKILL.md")) != "":
+		gitSkill(path.Join(path.Dir(dir), "SKILL.md")) != "" && l.files[path.Join(path.Dir(dir), "SKILL.md")].text != "":
 		links = guideLink
 	default:
 		return page, nil
 	}
+	// The returned text contains line numbers, which change Markdown syntax.
+	begin := 0
+	for _, line := range f.lines[:start-1] {
+		begin += len(line) + 1
+	}
+	end := begin + len(strings.Join(f.lines[start-1:next-1], "\n"))
+	page.targets = gitlinks.PageLinks(file, []byte(f.text), begin, end)
 	for _, link := range links.FindAllStringSubmatch(text, -1) {
 		target := path.Join(dir, link[1])
 		owner := path.Join(path.Dir(path.Dir(target)), "SKILL.md")
@@ -142,5 +160,58 @@ func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, e
 			page.Related = append(page.Related, target)
 		}
 	}
+	return page, nil
+}
+
+// ReadGitReference adds navigation only to full originals in the skill's
+// binding. A reference never becomes a citation or an alternate document ID.
+func (e *Engine) ReadGitReference(q Query, name string, start, limit int) (ReferencePage, error) {
+	b, err := e.referenceBinding(q)
+	if err != nil {
+		return ReferencePage{}, err
+	}
+	page, err := e.gitRefs[b].ReadReference(name, start, limit)
+	if err != nil || len(page.targets) == 0 {
+		return page, err
+	}
+	byPath := make(map[string][]*Item)
+	paths := make(map[string]string)
+	invalid := make(map[string]bool)
+	allowed := b.allowedItems(q)
+	for i := range b.Items {
+		item := &b.Items[i]
+		id, file := item.DocumentID, item.GitPath
+		if id == "" || file == "" || item.Kind != "document" {
+			continue
+		}
+		parts := byPath[file]
+		if allowed[item.ID] == nil || item.Original == "" || (len(parts) > 0 && parts[0].DocumentID != id) ||
+			(item.GitPart != 0 && item.GitPart != len(parts)+1) {
+			invalid[file] = true
+		}
+		if previous := paths[id]; previous != "" && previous != file {
+			invalid[file], invalid[previous] = true, true
+		}
+		paths[id] = file
+		byPath[file] = append(parts, item)
+	}
+	// read_document takes a document ID, not a binding. Never grant an
+	// ambiguous ID that could open a different visible knowledge base.
+	p, _ := e.product(q.ProductID)
+	for i := range p.Bindings {
+		other := &p.Bindings[i]
+		if other == b {
+			continue
+		}
+		for _, item := range other.allowedItems(q) {
+			if file := paths[item.DocumentID]; file != "" && item.Kind == "document" && item.GitPath != "" {
+				invalid[file] = true
+			}
+		}
+	}
+	for file := range invalid {
+		delete(byPath, file)
+	}
+	page.Documents = linkedDocuments(&Item{GitLinks: page.targets}, nil, byPath)
 	return page, nil
 }

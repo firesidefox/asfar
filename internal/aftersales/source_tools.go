@@ -16,13 +16,14 @@ import (
 )
 
 type sourceEvidence struct {
-	ID         string `json:"evidence_id"`
-	Product    string `json:"product_id"`
-	Version    string `json:"version"`
-	Module     string `json:"module_id"`
-	Commit     string `json:"commit"`
-	Scope      string `json:"scope"`
-	statusText string
+	ID           string `json:"evidence_id"`
+	Product      string `json:"product_id"`
+	Version      string `json:"version"`
+	Module       string `json:"module_id"`
+	Commit       string `json:"commit"`
+	Scope        string `json:"scope"`
+	statusText   string
+	coverageNote string
 	source.Location
 }
 
@@ -30,7 +31,7 @@ func (e sourceEvidence) label() string {
 	if e.statusText != "" {
 		return e.statusText
 	}
-	return fmt.Sprintf("%s %s · %s · 提交 %s · %s 第 %d 行", strings.ToUpper(e.Product), e.Version, e.Module, e.Commit, e.File, e.Line)
+	return fmt.Sprintf("%s %s · %s · 提交 %s · %s 第 %d 行", strings.ToUpper(e.Product), e.Version, e.Module, e.Commit, e.File, e.Line) + e.coverageNote
 }
 
 const (
@@ -247,6 +248,13 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 }
 
 func (tools *turnTools) sourceLocations(hits []sourceEvidence, coverage *clientsource.Coverage, subject string) (*mcp.CallToolResult, error) {
+	var warning string
+	if coverage != nil && len(coverage.Unavailable) > 0 {
+		warning = "部分源码仓库已配置但当前不可读。"
+		if slices.Contains(coverage.Unavailable, coverage.Primary) {
+			warning = "主仓已配置但当前不可读。"
+		}
+	}
 	tools.mu.Lock()
 	if tools.sources == nil {
 		tools.sources = make(map[string]sourceEvidence)
@@ -257,6 +265,9 @@ func (tools *turnTools) sourceLocations(hits []sourceEvidence, coverage *clients
 			continue
 		}
 		e.ID = uuid.NewString()
+		if warning != "" {
+			e.coverageNote = "。" + warning
+		}
 		tools.sources[e.ID] = e
 		evidence = append(evidence, e)
 	}
@@ -265,7 +276,11 @@ func (tools *turnTools) sourceLocations(hits []sourceEvidence, coverage *clients
 	if coverage != nil {
 		// Preset family lists describe possible repositories, not mandatory
 		// product configuration. Publish only the configured inventory.
-		result["coverage"] = map[string]any{"available": coverage.Available, "shared": coverage.Shared}
+		details := map[string]any{"available": coverage.Available, "shared": coverage.Shared}
+		if warning != "" {
+			details["unavailable"] = coverage.Unavailable
+		}
+		result["coverage"] = details
 	}
 	if len(evidence) == 0 {
 		status = "no_match"
@@ -273,9 +288,15 @@ func (tools *turnTools) sourceLocations(hits []sourceEvidence, coverage *clients
 		if coverage != nil && len(coverage.Available) == 0 {
 			status = "missing_snapshot"
 			note = subject + " 当前配置没有可查的专属源码快照。"
+			if warning != "" {
+				status = "unavailable"
+				note = subject + " " + warning
+			}
 			if coverage.SharedOnly {
 				note += "仅有共用组件，无法据此定位该产品的实现。"
 			}
+		} else if warning != "" {
+			note += warning
 		}
 		id := uuid.NewString()
 		tools.sources[id] = sourceEvidence{statusText: note}

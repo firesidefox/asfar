@@ -423,7 +423,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	return body, tools.replyLink(item.EvidenceIDs, item.Text), item.EvidenceIDs
 }
 
-const peerPlanHint = "主备网卡、路由独立配置，分别对照各自的网络规划。地址、网段或下一跳不同本身不说明故障，不以对端为配置模板。只写只读核查与判断依据，不列调整动作。"
+const peerPlanHint = "主备网卡、路由独立配置，分别对照各自的网络规划。地址、网段或下一跳不同本身不说明故障，不以对端为配置模板。网关核对选路，后端核对是否收到该源地址的请求及是否发出响应。不能把路由说成被丢弃的报文。只写只读核查与判断依据，不列调整动作。"
 
 func (tools *turnTools) selectedProbeOriginal(ids []string) bool {
 	if tools.probeNetwork == "" {
@@ -975,7 +975,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		}
 		return "", "unsafe_operation"
 	}
-	if op := unsupportedOperation(actions, reviewed); op != "" {
+	if op := unsupportedOperation(actions, passages...); op != "" {
 		if tools.service != nil {
 			tools.activity("operation_check", operationCategory(op))
 		}
