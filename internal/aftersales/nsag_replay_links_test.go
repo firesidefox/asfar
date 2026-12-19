@@ -65,7 +65,7 @@ func TestNSAGReplayRecordsOnlyDeliveredLinkDigest(t *testing.T) {
 				Trace    []a.Diagnostic
 			}
 			require.NoError(t, json.Unmarshal(out.Bytes(), &row))
-			base := c.Snapshot + "/" + a.GuidanceRevision
+			base := c.Snapshot + "/replay-deadline-v2/" + a.GuidanceRevision
 			if tc.outcome == "" {
 				require.Equal(t, base, row.Snapshot)
 				require.NotContains(t, out.String(), "published_link")

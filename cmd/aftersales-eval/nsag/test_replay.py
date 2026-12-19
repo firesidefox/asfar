@@ -12,6 +12,48 @@ import replay
 
 class ReplayTest(unittest.TestCase):
     @patch("replay.subprocess.run")
+    def test_minimax_only_runs_explicit_text_selections(self, run):
+        with tempfile.TemporaryDirectory(prefix="tmp-20261219-nsag-minimax-") as tmp:
+            live = ["--live-minimax", tmp]
+            out = ["--out", str(Path(tmp) / "tmp-20261219-minimax.jsonl")]
+            text = ["--selector", "SYN-20261218-HOST-LIVE-001"]
+            for bad in (text, text + out + ["--live-deepseek", tmp], text + out + ["--live-ollama", tmp],
+                        text + out + ["--ollama-port", "11435"],
+                        ["--suite", "baseline", "--selector", "VISION-20261209-03", *out]):
+                with self.subTest(bad=bad), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    replay.main([*live, *bad])
+            run.assert_not_called()
+            replay.main([*live, *text, *out])
+            run.assert_called_once()
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[cmd.index("-nsag-live-minimax") + 1], str(Path(tmp).resolve()))
+            self.assertNotIn("-nsag-live-deepseek", cmd)
+            self.assertNotIn("-nsag-live-ollama", cmd)
+            self.assertNotIn("-nsag-ollama-port", cmd)
+
+    @patch("replay.subprocess.run")
+    def test_local_ollama_requires_explicit_selection_and_excludes_remote(self, run):
+        args = ["--selector", "SYN-20261218-HOST-LIVE-001"]
+        with tempfile.TemporaryDirectory(prefix="tmp-20261219-nsag-ollama-") as tmp:
+            out = Path(tmp) / "tmp-20261219-ollama.jsonl"
+            local = ["--live-ollama", tmp]
+            remote = ["--live-deepseek", tmp]
+            for invalid in (local + remote, ["--ollama-port", "11435"], remote + ["--ollama-port", "11435"],
+                            *(local + ["--ollama-port", v] for v in ("0", "65536", "http://example.org"))):
+                with self.subTest(invalid=invalid), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    replay.main([*args, *invalid, "--out", str(out)])
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                replay.main([*args, *local])
+            run.assert_not_called()
+            for options, port in (([], "11434"), (["--ollama-port", "11435"], "11435")):
+                replay.main([*args, *local, *options, "--out", str(out)])
+                cmd = run.call_args.args[0]
+                self.assertNotIn("-nsag-live-deepseek", cmd)
+                self.assertEqual(cmd[cmd.index("-nsag-live-ollama") + 1], str(Path(tmp).resolve()))
+                self.assertEqual(cmd[cmd.index("-nsag-ollama-port") + 1], port)
+                self.assertEqual(cmd[cmd.index("-nsag-out") + 1], str(out.absolute()))
+
+    @patch("replay.subprocess.run")
     def test_link_manifest_is_explicit_and_separate_from_turns(self, run):
         args = ["--suite", "baseline", "--selector", "LINK-CASE-038"]
         with tempfile.TemporaryDirectory(prefix="tmp-20261218-nsag-links-") as tmp:
@@ -83,7 +125,7 @@ class ReplayTest(unittest.TestCase):
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             replay.main(["--suite", "field-regression", "--suite", "synthetic-regression"])
-        self.assertIn("22 题，60 轮", stdout.getvalue())
+        self.assertIn("23 题，63 轮", stdout.getvalue())
         for args in ([], ["--suite", "baseline"], ["--selector", "unknown"],
                      ["--suite", "field-regression", "--out", "unused"],
                      ["--suite", "field-regression", "--live-deepseek", "unused"]):

@@ -1,13 +1,13 @@
 # NSAG 评测集维护
 
-本目录管理评测输入和隔离回放。默认离线，只有在 `replay.py` 或 `visual_cases.py` 显式启用 `--live-deepseek` 才会调用外部答题模型。所有命令都不发群消息，也不写入知识库。
+本目录管理评测输入和隔离回放。默认离线。纯文本回放可明确选用 `--live-minimax`、`--live-deepseek` 或本机 `--live-ollama`。视觉回放仍由 `visual_cases.py` 单独管理。所有命令都不发群消息，也不写入知识库。
 
 | 统计范围 | 选择参数 | 题数 | 轮数 | 图片数 |
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 20 | 58 | 0 |
-| 清点全部 | 不传筛选参数 | 275 | 388 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 21 | 61 | 0 |
+| 清点全部 | 不传筛选参数 | 276 | 391 | 28 |
 
 原有基线包含视觉、客户端、高难和独立留出集，排除聚合入口和 200 道已归档冷冻题。现场题和合成题分别报告，维持 253 题验收分母。合成题均标为“合成回归”，待独立校准。前三题覆盖对端心跳异常、四轮 Host 配置验证和[六轮主备探测追问](cases/library/SYN-20261218-HA-PATH-001.yaml)。主备题前三轮区分后端收到请求、发出响应和主机收到回包。第四轮更正响应所属节点，此时还不知道标识和序号。第五轮才报告两台的标识和序号都不同，须结合地址、方向和时间核实对应的响应。第六轮在后端出口和主机入口比对同一响应，检查能否保持源对源、目的对目的，并按回程映射核对经过转换的地址。
 
@@ -100,7 +100,25 @@ python3 -B -m unittest discover -s "$DIR" -p 'test_replay.py'
 go test -tags sqlite_fts5 -mod=readonly -count=1 -run '^TestNSAGReplay' ./internal/aftersales
 ```
 
-以下可选命令会使用已安装的 Codex SDK 和本机频道所绑定的 DeepSeek Flash，消耗模型额度。需先确认可向该模型发送问题及售后工具允许的查证内容。每次使用新的私有输出文件。
+本机实答可单独使用已安装的 Codex SDK 和 Ollama 的 `qwen3:4b-instruct`。预先在本机启动已装有该模型的 Ollama，端口默认 11434。以下示例使用 11435。只接受纯文本输入，固定连接 `127.0.0.1`，无需频道模型密钥，不能与 `--live-deepseek` 混用。本机成绩单列。
+
+```sh
+DATA="$PWD/../.weknora-service"
+python3 -B "$DIR/replay.py" --selector FIELD-20261218-HA-PING-001 \
+  --live-ollama "$DATA" --ollama-port 11435 --out "$DATA/evaluation/tmp-20261219-local-nsag.jsonl"
+```
+
+外部模型实答使用已安装的 Codex SDK 和本机频道所绑定的模型，消耗对应模型额度。需先确认可向该模型发送问题及售后工具允许的查证内容。每次使用新的私有输出文件。只选当前频道对应的命令。实答会检查模型名、租户、启用状态和服务地址，绑定不匹配时中止。
+
+使用 MiniMax-M3.1-Flash 时，服务地址为 `https://api.minimax.cn/v1`，以下两题共四轮。
+
+```sh
+DATA="$PWD/../.weknora-service"
+python3 -B "$DIR/replay.py" --selector FIELD-20261218-HA-PING-001 --selector SYN-20261219-HANDOFF-001 \
+  --live-minimax "$DATA" --out "$DATA/evaluation/tmp-20261219-minimax-pilot.jsonl"
+```
+
+使用 DeepSeek Flash 时，可选补充套件或单独挑选基线题。
 
 ```sh
 DATA="$PWD/../.weknora-service"
@@ -112,7 +130,11 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 
 基线沿用原套件名、题号、轮次和输入指纹。答题前按 SHA-256 核对整批输入，文件变化即停止。仅选择一题时只传一个 `--selector`。
 
-要核对资料入口，在上述实答命令中追加 `--published-links /绝对路径/links.json`，指定已有的[核准清单](../../aftersales-bot/README.md#可选资料入口)。仅与 `--live-deepseek` 和 `--out` 一起使用。非空清单的摘要计入回放快照，入口网址不传给模型，群机器人配置保持不变。
+要核对资料入口，在上述实答命令中追加 `--published-links /绝对路径/links.json`，指定已有的[核准清单](../../aftersales-bot/README.md#可选资料入口)。仅与实答选项及 `--out` 一起使用。非空清单的摘要计入回放快照，入口网址不传给模型，群机器人配置保持不变。
+
+回放使用与服务相同的单轮默认超时 120 秒，快照包含模型名、`replay-deadline-v2`、答复规则版本和模拟排班标记。模拟日期从测试值班日中午开始推进。每题使用独立提问人，同题连续各轮共用会话。测试阅读当前发布的知识，模拟日期仅用于测试运行和排班。
+
+[转研与进度查询](cases/library/SYN-20261219-HANDOFF-001.yaml)核对登记、查进度和新消息重复原请求。使用临时库及 NSAG 单人模拟排班。报告中 `simulated_handoff/registered` 表示已确认登记，`notified` 还要求模拟通知交给指定当班人并收到成功回执。普通进度回复仅统计实际展示编号的旧事项。取消、受理未解决和已解决分别记录。核对三轮是否沿用同一编号、通知总数及交接内容后再判分。模拟投递不证明真实研发已收到。
 
 答题端仅接收所选纯文本问题和本地关联标识，逐轮将用户原文交给售后服务。服务加载只读 D 组发布、客户端与离线工单投影，使用临时数据库和模拟发送端。与本机服务共用源码读取逻辑，按实际发布租户挂载本机已有的 `git/gateway-sources`、`git/client-sources` 和 `git/sources`。缺少目录时相应来源不可用，已存在但无法加载时终止。回放不在线拉取源码、不接入实时 KWS、不实际转研。换题时切换独立提问人。未找到匹配的售后频道、模型或快照时终止。
 

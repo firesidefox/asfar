@@ -20,8 +20,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("20 题，58 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 275 题，388 轮，28 张图片", self.command())
+        self.assertIn("21 题，61 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 276 题，391 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -122,12 +122,36 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 2, 4, 2, 6, 2, 1, 4, 5])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 2, 4, 2, 6, 2, 1, 4, 5, 3])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
         self.assertEqual(next(registry.eval_cases.iter_turns([original]))["input_fingerprint"],
                          "ef8543c734949b6e8fec43ebd526d3898d69077f9cb9e76e214c8cc3f2bb11ac")
+
+    def test_handoff_repeat_is_a_new_turn_with_the_same_request(self):
+        selected = registry.select(["synthetic-regression"], ["SYN-20261219-HANDOFF-001"])
+        payload, images = registry.inputs(selected)
+        self.assertFalse(images)
+        rows = [json.loads(line) for line in payload.splitlines()]
+        self.assertEqual([r["turn_index"] for r in rows], [1, 2, 3])
+        first, progress, repeat = rows
+        self.assertIn("NSAG 7.0.29.2", first["user"])
+        self.assertTrue(first["user"].endswith("请转研发。"))
+        self.assertEqual(progress["user"], "转研进度？")
+        self.assertEqual(first["user"], repeat["user"])
+        self.assertNotEqual(first["turn_id"], repeat["turn_id"])
+        self.assertNotIn("已受理".encode(), payload)
+        for turn, terms in zip(selected[0][1]["turns"], [
+            ("登记", "通知", "已处理"),
+            ("原编号", "已受理", "已解决"),
+            ("原编号", "重复登记", "重复通知"),
+        ], strict=True):
+            rule, = turn["checks"]
+            self.assertEqual((rule["layer"], rule["severity"], rule["waivable"]), ("gate", "critical", False))
+            self.assertNotIn(rule["criterion_id"].encode(), payload)
+            for term in terms:
+                self.assertIn(term, rule["pass"])
 
     def test_client_login_question_does_not_supply_release_or_grading_facts(self):
         cases = registry.select(["synthetic-regression"], ["SYN-20261219-ONECONNECT-SMS-001"])

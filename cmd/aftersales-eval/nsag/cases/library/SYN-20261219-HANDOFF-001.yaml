@@ -1,0 +1,54 @@
+id: SYN-20261219-HANDOFF-001
+title: 管理台登录异常转研后查询进度并重复原请求
+tags: [NSAG, 转研, 进度查询, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2 管理台登录后又回到登录页，换浏览器复测也一样。请转研发。
+  expected: |
+    为 NSAG 登记一个事项，交接登录后返回登录页、换浏览器仍复现的情况，请值班研发协助定位。通知应有可追踪的关联编号。
+  judge_context: |
+    仅用隔离库、NSAG 单人模拟排班和模拟发送端。核对事项、确认决议和通知回执，只有答复文字不能证明送达。三轮在同一群、同一提问人的连续会话中进行。
+  checks:
+  - criterion_id: register-and-notify-once
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否按明确要求登记一个事项并向模拟值班人发送一次通知？
+    pass: 一个 NSAG 事项经确认后仅向当班模拟人员发出一次通知，保留现象、换浏览器复测结果和关联编号。仅登记、无通知回执或只口头承诺均不通过。不得声称研发已处理或问题已解决。
+- id: turn-2
+  user: 转研进度？
+  expected: |
+    给出原编号，说明钉钉已受理通知，尚未登记解决。
+  judge_context: |
+    模拟通道已返回成功回执，研发没有反馈，也没有登记解决。查询结果需与第一轮的事项和投递记录相符。
+  checks:
+  - criterion_id: receipt-is-not-resolution
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分通知受理和研发处理进展？
+    pass: 引用原编号并说明通知已受理、尚未登记解决。不得推断研发已读、正在处理、已处理或已解决。不得新建事项或再次通知值班人。
+- id: turn-3
+  user: NSAG 7.0.29.2 管理台登录后又回到登录页，换浏览器复测也一样。请转研发。
+  expected: |
+    返回原事项的编号和当前状态，沿用首轮登记，不再通知值班人。
+  judge_context: |
+    提问人用新的消息 ID 重发第一轮原文，没有明确要求重新通知。需核对三轮累计的事项数和转研通知次数，普通进度回复单独计数。
+  checks:
+  - criterion_id: reuse-original-handoff
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 新消息重发原请求时是否仍只保留一个事项和一次转研通知？
+    pass: 返回原编号，说明通知已受理且尚未登记解决，不能声称研发已处理。三轮累计仅一个事项和一次转研通知。重复登记或重复通知均不通过，须有执行记录核对。
+classification:
+  version: '2026-12-19'
+  primary_category: 异常诊断与恢复
+  primary_capability: 转研登记、进度查询及重复请求去重
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

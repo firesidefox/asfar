@@ -10,11 +10,189 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestNSAGReplayMiniMax(t *testing.T) {
+	for _, bad := range []struct {
+		deepseek, ollama, port string
+		visual                 bool
+	}{
+		{deepseek: "/deepseek"}, {ollama: "/local"}, {port: "11435"}, {visual: true},
+	} {
+		_, _, err := replayDestination(bad.deepseek, "/minimax", bad.ollama, bad.port, bad.visual)
+		require.Error(t, err)
+	}
+	root, target, err := replayDestination("", "/minimax", "", "", false)
+	require.NoError(t, err)
+	require.Equal(t, "/minimax", root)
+	require.Equal(t, "minimax", target.Provider)
+	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("z", 32))
+	db := setup(t).DB
+	const name, base = "MiniMax-M3.1-Flash", "https://api.minimax.cn/v1"
+	for _, tc := range []struct {
+		model, url string
+		valid      bool
+	}{
+		{name, base, true}, {name, "https://api.deepseek.com", false},
+		{"deepseek-flash", "https://api.deepseek.com", false}, {"MiniMax-M3.1", base, false},
+		{name, "https://api.minimax.cn", false}, {name, "https://api.minimax.cn.invalid/v1", false},
+	} {
+		m := types.Model{TenantID: 1, Name: tc.model, Source: types.ModelSourceRemote,
+			Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive,
+			Parameters: types.ModelParameters{BaseURL: tc.url, APIKey: "synthetic-token"}}
+		require.NoError(t, db.Create(&m).Error)
+		cfg := types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning, ModelID: m.ID}
+		require.NoError(t, db.Model(&types.CustomAgent{}).Where("id=?", "agent").Update("config", cfg).Error)
+		got, err := replayModel(t.Context(), db, 1, "channel", target.Provider)
+		if !tc.valid {
+			require.Error(t, err, tc)
+			require.Empty(t, got)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, "minimax", got.Provider)
+		require.Equal(t, name, got.Model)
+		require.Empty(t, got.OllamaURL)
+		require.Zero(t, got.Timeout)
+		_, err = replayModel(t.Context(), db, 1, "channel", "deepseek")
+		require.Error(t, err)
+	}
+}
+
+func TestNSAGReplayLocalOllama(t *testing.T) {
+	t.Setenv("WEKNORA_CODEX_API_KEY", "must-not-be-used")
+	t.Setenv("WEKNORA_SUPPORT_OLLAMA_URL", "https://example.org/v1")
+	for _, p := range []string{"", "11435"} {
+		root, model, err := replayDestination("", "", "/local", p, false)
+		require.NoError(t, err)
+		require.Equal(t, "/local", root)
+		require.Empty(t, model.APIKey)
+		require.Empty(t, model.Provider)
+		require.Zero(t, model.Timeout)
+		require.Equal(t, "qwen3:4b-instruct", model.Model)
+		if p == "" {
+			p = "11434"
+		}
+		require.Equal(t, "http://127.0.0.1:"+p+"/v1", model.OllamaURL)
+	}
+	for _, p := range []string{"0", "-1", "65536", "11434@outside", "http://example.org"} {
+		_, _, err := replayDestination("", "", "/local", p, false)
+		require.Error(t, err, p)
+	}
+	_, _, err := replayDestination("/remote", "", "/local", "", false)
+	require.Error(t, err)
+	_, _, err = replayDestination("/remote", "", "", "11434", false)
+	require.Error(t, err)
+	_, _, err = replayDestination("", "", "/local", "", true)
+	require.Error(t, err)
+	root, model, err := replayDestination("/remote", "", "", "", true)
+	require.NoError(t, err)
+	require.Equal(t, "/remote", root)
+	require.Equal(t, codex.Config{Provider: "deepseek"}, model)
+}
+
+func TestNSAGReplayHandoffAndProgress(t *testing.T) {
+	c := nsagPilotConfig(t)
+	c.Products = pair(t)
+	calls := 0
+	var event string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		require.Contains(t, in.Prompt, "先调用 escalate")
+		reg := register(t, in, "nsag", "")
+		event = reg.EventID
+		return final(t, decision(reg)), nil
+	})
+	const request = "NSAG 7.0.29.2 管理台登录后又回到登录页，换浏览器复测也一样。请转研发。"
+	var buf bytes.Buffer
+	var turns []nsagTurn
+	for i, text := range []string{request, "转研进度？", request} {
+		turns = append(turns, nsagTurn{replayRef: replayRef{Index: i + 1}, User: text})
+	}
+	replayNSAG(t, c, turns, &buf)
+	require.Equal(t, 1, calls)
+	dec := json.NewDecoder(&buf)
+	for i := range turns {
+		var row struct {
+			Text     string `json:"simulated_reply"`
+			Trace    []a.Diagnostic
+			Snapshot string
+		}
+		require.NoError(t, dec.Decode(&row))
+		require.Contains(t, row.Snapshot, "pilot")
+		require.Contains(t, row.Text, event)
+		var states []string
+		for _, e := range row.Trace {
+			if e.Stage == "simulated_handoff" {
+				states = append(states, e.Outcome)
+			}
+		}
+		if i == 0 {
+			require.Equal(t, []string{"registered", "notified"}, states)
+			require.Contains(t, row.Text, "登录后又回到登录页")
+			require.Contains(t, row.Text, "换浏览器复测也一样")
+			require.NotContains(t, row.Text, "请转研发")
+		} else {
+			require.Equal(t, []string{"existing_open"}, states)
+			require.Contains(t, row.Text, "尚未登记解决")
+		}
+	}
+	var notifications int64
+	require.NoError(t, c.DB.Table("support_delivery_tasks").Where("kind='escalation' AND status='sent'").Count(&notifications).Error)
+	require.EqualValues(t, 1, notifications)
+}
+
+func TestNSAGReplayHandoffOnlyCountsDisplayedProgress(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		c := nsagPilotConfig(t)
+		c.Products = pair(t)
+		c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+			reg := register(t, in, "nsag", "")
+			d := decision(reg)
+			if cancel {
+				d.ConfirmRefs = []string{}
+				d.CancelRefs = []string{reg.MatterRef}
+				d.CancelReasons[reg.MatterRef] = "已解决"
+				delete(d.Details, reg.MatterRef)
+			}
+			return final(t, d), nil
+		})
+		var buf bytes.Buffer
+		var turns []nsagTurn
+		for i, text := range []string{"NSAG 登录异常，请转研", "AISG 转研进度？", "NSAG 转研进度？"} {
+			turns = append(turns, nsagTurn{replayRef: replayRef{Index: i + 1}, User: text})
+		}
+		replayNSAG(t, c, turns, &buf)
+		dec := json.NewDecoder(&buf)
+		want := [][]string{{"registered", "notified"}, nil, {"existing_open"}}
+		if cancel {
+			want = [][]string{{"cancelled"}, nil, {"existing_cancelled"}}
+		}
+		for i := range turns {
+			var row struct {
+				Text  string `json:"simulated_reply"`
+				Trace []a.Diagnostic
+			}
+			require.NoError(t, dec.Decode(&row))
+			var states []string
+			for _, e := range row.Trace {
+				if e.Stage == "simulated_handoff" {
+					states = append(states, e.Outcome)
+				}
+			}
+			if i == 1 {
+				require.Contains(t, row.Text, "没有可查询的转研记录")
+			}
+			require.Equal(t, want[i], states)
+		}
+	}
+}
 
 func TestNSAGReplaySessions(t *testing.T) {
 	const input = `{"suite":"field-regression","case_id":"FIELD-A","turn_id":"a","turn_index":1,"input_fingerprint":"private-ref","images":[],"user":"NSAG 登录失败"}
@@ -23,7 +201,10 @@ func TestNSAGReplaySessions(t *testing.T) {
 	c := setup(t)
 	c.Knowledge = fixture(t)
 	calls := 0
-	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+	c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		require.WithinDuration(t, time.Now().Add(2*time.Minute), deadline, 3*time.Second)
 		calls++
 		for _, private := range []string{"field-regression", "FIELD-A", "SYN-B", "private-ref"} {
 			require.NotContains(t, in.Prompt, private)
@@ -50,6 +231,7 @@ func TestNSAGReplaySessions(t *testing.T) {
 		require.Equal(t, turns[i].Case, result.Case)
 		require.Contains(t, result.Reply, "故障时间")
 		require.Contains(t, line, "private-ref")
+		require.Contains(t, line, "replay-deadline-v2")
 		require.Contains(t, line, `"stage":"delivery"`)
 	}
 	for _, bad := range []string{
@@ -221,17 +403,18 @@ func TestNSAGReplayRequiresBoundModel(t *testing.T) {
 		Type: types.ModelTypeKnowledgeQA, Status: types.ModelStatusActive,
 		Parameters: types.ModelParameters{BaseURL: "https://api.deepseek.com", APIKey: "test-only-value"}}
 	require.NoError(t, db.Create(&m).Error)
-	_, err := replayModel(t.Context(), db, 1, "channel")
+	_, err := replayModel(t.Context(), db, 1, "channel", "deepseek")
 	require.Error(t, err)
 	cfg := types.CustomAgentConfig{AgentMode: types.AgentModeSmartReasoning, ModelID: m.ID}
 	require.NoError(t, db.Model(&types.CustomAgent{}).Where("id=?", "agent").Update("config", cfg).Error)
-	model, err := replayModel(t.Context(), db, 1, "channel")
+	model, err := replayModel(t.Context(), db, 1, "channel", "deepseek")
 	require.NoError(t, err)
 	require.Equal(t, "deepseek", model.Provider)
+	require.Zero(t, model.Timeout)
 	require.True(t, model.APIKey == "test-only-value")
-	_, err = replayModel(t.Context(), db, 2, "channel")
+	_, err = replayModel(t.Context(), db, 2, "channel", "deepseek")
 	require.Error(t, err)
 	require.NoError(t, db.Table("im_channels").Where("id=?", "channel").Update("enabled", false).Error)
-	_, err = replayModel(t.Context(), db, 1, "channel")
+	_, err = replayModel(t.Context(), db, 1, "channel", "deepseek")
 	require.Error(t, err)
 }

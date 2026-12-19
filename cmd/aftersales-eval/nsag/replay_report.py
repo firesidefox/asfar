@@ -15,7 +15,7 @@ KEYS = ("suite", "case_id", "turn_id", "turn_index", "input_fingerprint")
 FIELDS = {*KEYS, "snapshot", "simulated_reply", "composed", "execution_failed", "trace"}
 MISSING = {"delivery": "missing", "output": "missing"}
 # Never copy an unrecognized event or free-form model error into the report.
-PROBE_REJECTIONS = {"target_mismatch", "probe_change", "probe_neighbor", "probe_protocol", "probe_inference", "probe_capture", "probe_basis"}
+PROBE_REJECTIONS = {"target_mismatch", "probe_change", "probe_neighbor", "probe_protocol", "probe_inference", "probe_capture", "probe_basis", "probe_origin"}
 REJECTIONS = frozenset("""
     format private_or_invalid restricted_markup reserved unverified_claim unsupported_value
     management_access mode_mismatch build_inference passage_not_used missing_argument unsupported_block incomplete_plan
@@ -221,6 +221,8 @@ def fallback_evidence(events):
 
 READ_STATES = {"not_read", "read", "unverified", "forbidden", "unavailable"}
 CHECKS = {
+    "simulated_handoff": {"registered", "notified", "existing_open", "existing_resolved", "existing_cancelled",
+                          "blocked", "cancelled", "unconfirmed"},
     "source_tool": {"none", "release", "repository", "client", "module"},
     "source": {"matched", "no_match", "missing_snapshot", "unavailable"},
     "source_reply": {"locations", "status"},
@@ -265,7 +267,7 @@ def outcome(row):
     if receipt not in ("sent", "unknown", "missing"):
         receipt = "failed"
     result = {"delivery": receipt}
-    for stage in ("deployment_lookup", "interface_lookup"):
+    for stage in ("deployment_lookup", "interface_lookup", "probe_network_lookup", "probe_capture_lookup"):
         lookups = [v for k, v in stages if k == stage]
         if len(lookups) == 1 and lookups[0] in ("matched", "unavailable", "ambiguous", "no_exact_row"):
             result[stage] = lookups[0]
@@ -277,7 +279,7 @@ def outcome(row):
     if row["execution_failed"] or (action and action not in ("composed", "recorded", "clarify", "escalation")):
         result["output"] = "failed"
         replies = [v for k, v in stages if k == "failure_reply"]
-        if len(replies) == 1 and replies[0] in ("active_node", "menu_version", "access", "packet", "retry"):
+        if len(replies) == 1 and replies[0] in ("active_node", "menu_version", "access", "packet", "retry", "handoff"):
             result["failure_reply"] = replies[0]
     elif not action or not row["simulated_reply"].strip() or row["composed"] != (action == "composed"):
         result["output"] = "incomplete"
@@ -294,6 +296,10 @@ def outcome(row):
             result.update(output="composed", accepted_by=accepted[0])
     else:
         result["output"] = "fallback" if fallback else action
+    handoff = [v for k, v in stages if k == "simulated_handoff"]
+    if "notified" in handoff and (handoff.count("notified") != 1 or handoff[-1] != "notified"
+            or "registered" not in handoff or result["output"] != "escalation" or receipt != "sent"):
+        raise ValueError("模拟转研通知与登记、执行结果或回执不一致")
     if result["output"] == "fallback":
         result["fallback_evidence"] = fallback_evidence(events)
     checks = [f"{k}/{v}" for k, v in stages if v in VALIDATION.get(k, ())]

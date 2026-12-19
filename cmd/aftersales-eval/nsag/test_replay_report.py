@@ -41,6 +41,19 @@ class ReplayReportTest(unittest.TestCase):
                            for reason in ("probe_progress", "unrelated_page", "internal-details")]
         self.assertEqual(audit.outcome(row)["validation"], ["clarification/probe_progress", "clarification/unrelated_page"])
 
+    def test_simulated_notification_requires_decision_and_receipt(self):
+        row = self.row(0, "escalation")
+        row["trace"][:0] = [dict(stage="simulated_handoff", outcome=s) for s in ("registered", "notified")]
+        self.assertEqual(audit.outcome(row)["checks"]["simulated_handoff"], {"registered": 1, "notified": 1})
+        for changes in ({"execution_failed": True}, {"trace": row["trace"][1:]},
+                        {"trace": row["trace"][:-1]}, {"trace": row["trace"][:2] + self.row(0, "recorded")["trace"]}):
+            with self.assertRaises(ValueError):
+                audit.outcome({**row, **changes})
+        for state in ("cancelled", "existing_cancelled", "existing_open", "existing_resolved", "blocked"):
+            row = self.row(0, "recorded")
+            row["trace"].insert(0, dict(stage="simulated_handoff", outcome=state))
+            self.assertEqual(audit.outcome(row)["checks"]["simulated_handoff"], {state: 1})
+
     def test_source_and_ticket_operations_are_not_delivery_or_verification(self):
         row = self.row(0, "recorded")
         row["trace"][:0] = [
@@ -210,7 +223,7 @@ class ReplayReportTest(unittest.TestCase):
         ])
 
     def test_probe_rejections_survive_repair_audit(self):
-        for reason in ("probe_capture", "probe_basis"):
+        for reason in ("probe_capture", "probe_basis", "probe_origin"):
             row = self.row(0, "fallback")
             row["trace"][:0] = [dict(stage=stage, outcome=reason) for stage in ("guidance", "repair")]
             self.assertEqual(audit.outcome(row)["validation"], ["guidance/" + reason, "repair/" + reason])
@@ -714,7 +727,7 @@ class ReplayReportTest(unittest.TestCase):
         self.assertNotIn("private-invalid", str(caught.exception))
 
     def test_failed_turn_with_a_fixed_question_is_still_failed(self):
-        for reason in ("active_node", "menu_version", "access", "packet", "retry"):
+        for reason in ("active_node", "menu_version", "access", "packet", "retry", "handoff"):
             row = self.row(0, "timeout")
             row["trace"].insert(0, dict(stage="failure_reply", outcome=reason))
             result = audit.outcome(row)
@@ -723,6 +736,15 @@ class ReplayReportTest(unittest.TestCase):
             row["trace"][0]["outcome"] = "private-text"
             self.assertNotIn("failure_reply", audit.outcome(row))
         self.assertNotIn("failure_reply", audit.outcome(self.row(0, "timeout")))
+
+    def test_probe_lookup_does_not_imply_final_citation(self):
+        for lookup in ("probe_network_lookup", "probe_capture_lookup"):
+            row = self.row(0, "fallback")
+            row["trace"].insert(0, dict(stage=lookup, outcome="matched"))
+            result = audit.outcome(row)
+            self.assertEqual(result[lookup], "matched")
+            self.assertEqual(result["output"], "fallback")
+            self.assertNotIn("accepted_by", result)
 
     def test_no_accepted_citations_for_fallback_or_failed_execution(self):
         for kind in ("fallback", "timeout", "reused"):

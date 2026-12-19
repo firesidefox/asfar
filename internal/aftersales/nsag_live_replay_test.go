@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,9 @@ import (
 // environment variable can turn an ordinary go test into a model request.
 var (
 	nsagLive     = flag.String("nsag-live-deepseek", "", "explicitly replay via the selected channel's DeepSeek Flash model")
+	nsagMiniMax  = flag.String("nsag-live-minimax", "", "explicitly replay text via the selected channel's MiniMax-M3.1-Flash model")
+	nsagLocal    = flag.String("nsag-live-ollama", "", "explicitly replay text with local qwen3:4b-instruct")
+	nsagPort     = flag.String("nsag-ollama-port", "", "loopback Ollama port, default 11434")
 	nsagInput    = flag.String("nsag-input", "", "selected turns, without evaluation fields")
 	nsagBaseline = flag.String("nsag-baseline-sha256", "", "digest of the selected baseline text turns from replay.py")
 	nsagVisual   = flag.String("nsag-visual-sha256", "", "verified visual_cases.py input digest including ordered image IDs")
@@ -257,6 +261,46 @@ func readNSAGSelection(path, digest, baseline string) ([]nsagTurn, nsagImages, e
 	return turns, images, nil
 }
 
+// Only the disposable test DB contains the synthetic enterprise and shift.
+// Use the pilot's business date away from midnight. Products and sources
+// are loaded separately from the read-only publication.
+func nsagPilotConfig(t *testing.T) a.Config {
+	t.Helper()
+	p := newPilot(t)
+	p.now = p.now.Add(-12 * time.Hour)
+	p.roster(t, map[string][]string{"nsag": {"a"}})
+	start := time.Now()
+	p.c.Clock = func() time.Time { return p.now.Add(time.Since(start)) }
+	p.c.ProductDB = nil
+	p.c.ConfiguredGroupsOnly = true
+	return p.c
+}
+
+type nsagHandoff struct {
+	EventID string
+	State   string
+	Current bool
+}
+
+// Read the decision before the simulated receipt changes pending to sent.
+func nsagHandoffs(t *testing.T, db *gorm.DB, turnID string) []nsagHandoff {
+	t.Helper()
+	var states []nsagHandoff
+	require.NoError(t, db.Raw(`SELECT d.id AS event_id, d.turn_id=t.id AS current, CASE
+ WHEN d.turn_id=t.id AND m.status='pending' AND d.status='pending' THEN 'registered'
+ WHEN d.turn_id=t.id AND m.status IN ('cancelled','blocked') THEN m.status
+ WHEN d.turn_id<>t.id AND m.status='cancelled' THEN 'existing_cancelled'
+ WHEN d.turn_id<>t.id AND m.status='sent' AND d.status='sent' THEN
+   CASE WHEN d.resolved_ms>0 THEN 'existing_resolved' ELSE 'existing_open' END
+ ELSE 'unconfirmed' END AS state
+ FROM support_turns t JOIN support_matters m ON m.case_id=t.ticket_id
+ JOIN support_delivery_tasks d ON d.id=m.event_id AND d.decision_revision=m.execution_epoch
+ JOIN support_turns origin ON origin.id=d.turn_id AND origin.state_id=t.state_id AND origin.session_epoch=t.session_epoch
+ WHERE t.id=? AND origin.binding_revision=t.binding_revision AND d.kind='escalation'
+ AND d.status<>'reopened' AND m.status<>'superseded' ORDER BY d.id,m.id`, turnID).Scan(&states).Error)
+	return states
+}
+
 func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 	t.Helper()
 	var trace []a.Diagnostic
@@ -269,7 +313,10 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 	c.ComposeGuidance = true
 	c.Groups = map[string][]string{"room": {"nsag"}}
 	s := open(t, c)
-	snapshot := c.Snapshot + "/" + a.GuidanceRevision
+	snapshot := c.Snapshot + "/replay-deadline-v2/" + a.GuidanceRevision
+	if c.CorpID != "" {
+		snapshot += "/pilot-nsag"
+	}
 	if len(c.ReplyLinks) > 0 {
 		// Match the service's canonical manifest digest without exporting URLs.
 		raw, err := json.Marshal(c.ReplyLinks)
@@ -284,20 +331,72 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 		if row.Index == 1 {
 			sender = fmt.Sprintf("sender-%d", i)
 		}
-		m := message(fmt.Sprintf("q-%d", i), sender, row.User, time.Now().UnixMilli()+1)
+		now := time.Now()
+		if c.Clock != nil {
+			now = c.Clock()
+		}
+		m := message(fmt.Sprintf("q-%d", i), sender, row.User, now.UnixMilli()+1)
 		for j, digest := range row.Images {
 			m.Images = append(m.Images, ingress.Image{Number: j + 1, Code: digest})
 		}
-		require.Equal(t, "queued", receive(t, s, m).Status)
+		receipt := receive(t, s, m)
+		require.Equal(t, "queued", receipt.Status)
 		worked, err := s.Process(t.Context())
 		require.True(t, worked)
-		d := deliver(t, s, "sent")
-		require.Equal(t, m.ID, d.MessageID)
+		var matters []nsagHandoff
+		if c.CorpID != "" {
+			matters = nsagHandoffs(t, c.DB, receipt.TurnID)
+		}
+		var d a.Delivery
+		delivered, sendErr := s.Deliver(t.Context(), func(_ context.Context, msg a.Delivery) a.Confirmation {
+			require.Equal(t, receipt.TurnID, msg.TurnID)
+			require.Equal(t, m.ID, msg.MessageID)
+			require.Equal(t, "room", msg.ChatID)
+			if msg.ProductID != "" {
+				require.Equal(t, "nsag", msg.ProductID)
+				require.Equal(t, []string{"a"}, msg.AtUserIDs)
+				require.True(t, slices.ContainsFunc(matters, func(m nsagHandoff) bool {
+					return m.State == "registered" && strings.Contains(msg.Text, m.EventID)
+				}))
+			} else {
+				require.Empty(t, msg.AtUserIDs)
+			}
+			d = msg
+			return a.Confirmation{Status: "sent", MessageID: "out-" + msg.MessageID}
+		})
+		require.NoError(t, sendErr)
+		if err == nil {
+			require.True(t, delivered && d.TurnID != "")
+		}
+		// One NSAG notification or one ordinary reply. An invalid final
+		// decision can block the entire turn without any delivery.
+		none(t, s)
 		mu.Lock()
 		events := trace
 		trace = nil
 		mu.Unlock()
-		if len(c.ReplyLinks) > 0 {
+		// A product-filtered progress query can omit existing events on
+		// the same ticket. Only count the ones the operator actually sees.
+		var states []string
+		for _, m := range matters {
+			if m.Current || strings.Contains(d.Text, "〔"+m.EventID+"〕") {
+				states = append(states, m.State)
+			}
+		}
+		if d.ProductID != "" {
+			require.Equal(t, "delivery", events[len(events)-1].Stage)
+			require.Equal(t, "sent", events[len(events)-1].Outcome)
+			states = append(states, "notified")
+		}
+		if len(states) > 0 {
+			pos := slices.IndexFunc(events, func(e a.Diagnostic) bool { return e.Stage == "execute" })
+			require.NotEqual(t, -1, pos)
+			for _, state := range states {
+				events = slices.Insert(events, pos, a.Diagnostic{Turn: events[pos].Turn, Stage: "simulated_handoff", Outcome: state})
+				pos++
+			}
+		}
+		if len(c.ReplyLinks) > 0 && d.TurnID != "" {
 			// Observe the actual handoff. A valid citation may lose its link
 			// when the channel requests a shorter message.
 			require.NotEmpty(t, events)
@@ -327,7 +426,16 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 	}
 }
 
-func replayModel(ctx context.Context, db *gorm.DB, tenant uint64, channel string) (codex.Config, error) {
+func replayModel(ctx context.Context, db *gorm.DB, tenant uint64, channel, provider string) (codex.Config, error) {
+	var name string
+	switch provider {
+	case "deepseek":
+		name = "deepseek-flash"
+	case "minimax":
+		name = "MiniMax-M3.1-Flash"
+	default:
+		return codex.Config{}, a.ErrRuntime
+	}
 	var agent types.CustomAgent
 	var model types.Model
 	id := db.WithContext(ctx).Table("im_channels").Select("agent_id").
@@ -337,11 +445,34 @@ func replayModel(ctx context.Context, db *gorm.DB, tenant uint64, channel string
 		return codex.Config{}, a.ErrAgent
 	}
 	err = db.WithContext(ctx).Where("id=? AND tenant_id=? AND is_builtin=? AND name=? AND type=? AND status=? AND source=?",
-		agent.Config.ModelID, tenant, false, "deepseek-flash", types.ModelTypeKnowledgeQA, types.ModelStatusActive, types.ModelSourceRemote).Take(&model).Error
-	if err != nil || codex.ResponsesProviderID(strings.TrimSuffix(model.Parameters.BaseURL, "/")) != "deepseek" || types.IsRedactedOrEmpty(model.Parameters.APIKey) {
+		agent.Config.ModelID, tenant, false, name, types.ModelTypeKnowledgeQA, types.ModelStatusActive, types.ModelSourceRemote).Take(&model).Error
+	base := strings.TrimSuffix(model.Parameters.BaseURL, "/")
+	if err != nil || model.Name != name || provider == "minimax" && base != "https://api.minimax.cn/v1" ||
+		codex.ResponsesProviderID(base) != provider || types.IsRedactedOrEmpty(model.Parameters.APIKey) {
 		return codex.Config{}, a.ErrRuntime
 	}
-	return codex.Config{Model: model.Name, Provider: "deepseek", APIKey: model.Parameters.APIKey, Timeout: 110 * time.Second}, nil
+	return codex.Config{Model: model.Name, Provider: provider, APIKey: model.Parameters.APIKey}, nil
+}
+
+// Resolve local runs without consulting the service's agent or credentials.
+// Remote runs still need replayModel to validate the exact channel binding.
+func replayDestination(deepseek, minimax, ollama, port string, visual bool) (string, codex.Config, error) {
+	switch {
+	case deepseek != "" && minimax == "" && ollama == "" && port == "":
+		return deepseek, codex.Config{Provider: "deepseek"}, nil
+	case minimax != "" && deepseek == "" && ollama == "" && port == "" && !visual:
+		return minimax, codex.Config{Provider: "minimax"}, nil
+	case ollama == "" || deepseek != "" || minimax != "" || visual:
+		return "", codex.Config{}, errors.New("invalid replay provider selection")
+	}
+	if port == "" {
+		port = "11434"
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		return "", codex.Config{}, errors.New("invalid Ollama port")
+	}
+	return ollama, codex.Config{Model: "qwen3:4b-instruct", OllamaURL: "http://127.0.0.1:" + port + "/v1"}, nil
 }
 
 func bindReplaySources(c *a.Config, root string, tenant uint64) error {
@@ -361,10 +492,11 @@ func bindReplaySources(c *a.Config, root string, tenant uint64) error {
 }
 
 func TestLiveNSAGReplay(t *testing.T) {
-	if *nsagLive == "" {
-		t.Skip("select cases with replay.py or visual_cases.py --live-deepseek")
+	if *nsagLive == "" && *nsagMiniMax == "" && *nsagLocal == "" {
+		t.Skip("select a live provider with replay.py or visual_cases.py")
 	}
-	root := *nsagLive
+	root, model, err := replayDestination(*nsagLive, *nsagMiniMax, *nsagLocal, *nsagPort, *nsagVisual != "" || *nsagDirect)
+	require.NoError(t, err)
 	require.True(t, filepath.IsAbs(root) && filepath.IsAbs(*nsagInput) && filepath.IsAbs(*nsagOut))
 	turns, images, err := readNSAGSelection(*nsagInput, *nsagVisual, *nsagBaseline)
 	require.NoError(t, err)
@@ -385,17 +517,8 @@ func TestLiveNSAGReplay(t *testing.T) {
 		}
 	}
 	var settings struct{ Tenant uint64 }
-	var channel struct {
-		ID string `json:"channel_id"`
-	}
-	var keys struct {
-		System string `json:"SYSTEM_AES_KEY"`
-	}
 	read("config/settings.json", &settings)
-	read("config/channel.json", &channel)
-	read("private/keys.json", &keys)
-	require.True(t, settings.Tenant > 0 && channel.ID != "" && keys.System != "")
-	t.Setenv("SYSTEM_AES_KEY", keys.System)
+	require.Positive(t, settings.Tenant)
 
 	// Read a single publication. Only setup(t)'s disposable DB sees any writes.
 	u := url.URL{Scheme: "file", Path: filepath.Join(root, "state/weknora.sqlite"), RawQuery: "mode=ro&_query_only=1&_busy_timeout=5000"}
@@ -404,8 +527,20 @@ func TestLiveNSAGReplay(t *testing.T) {
 	conn, err := db.DB()
 	require.NoError(t, err)
 	defer conn.Close()
-	model, err := replayModel(t.Context(), db, settings.Tenant, channel.ID)
-	require.NoError(t, err)
+	if model.Provider != "" {
+		var channel struct {
+			ID string `json:"channel_id"`
+		}
+		var keys struct {
+			System string `json:"SYSTEM_AES_KEY"`
+		}
+		read("config/channel.json", &channel)
+		read("private/keys.json", &keys)
+		require.True(t, channel.ID != "" && keys.System != "")
+		t.Setenv("SYSTEM_AES_KEY", keys.System)
+		model, err = replayModel(t.Context(), db, settings.Tenant, channel.ID, model.Provider)
+		require.NoError(t, err)
+	}
 	bundle, err := publication.Load(t.Context(), db, settings.Tenant, "D")
 	require.NoError(t, err)
 	require.NotEmpty(t, bundle.Engine.GitPublication().Skills)
@@ -421,10 +556,9 @@ func TestLiveNSAGReplay(t *testing.T) {
 	model.SDKPath, err = filepath.Abs("../../cmd/aftersales/node_modules/@openai/codex-sdk/dist/index.js")
 	require.NoError(t, err)
 	model.HomeDir = t.TempDir()
-	c := setup(t)
+	c := nsagPilotConfig(t)
 	c.Runtime, err = codex.New(model)
 	require.NoError(t, err)
-	c.Timeout = 115 * time.Second
 	c.ReplyLinks = links
 	c.Knowledge, c.Products = bundle.Engine, bundle.Products
 	c.ClientKnowledge, c.ReadIssues = kb, idx.Read
