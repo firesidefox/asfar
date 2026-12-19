@@ -3,6 +3,7 @@ package dingtalk
 import (
 	"context"
 	"errors"
+	"log"
 
 	"github.com/open-dingtalk/dingtalk-stream-sdk-go/chatbot"
 	dtsdk "github.com/open-dingtalk/dingtalk-stream-sdk-go/client"
@@ -56,14 +57,24 @@ func NewSupportLongConnClient(clientID, clientSecret, corpID string,
 	c := newStreamClient(clientID, clientSecret)
 	c.streamClient.RegisterCallbackRouter(payload.BotMessageCallbackTopic,
 		func(ctx context.Context, frame *payload.DataFrame) (*payload.DataFrameResponse, error) {
+			// Keep pre-inbox decisions visible without logging frame data,
+			// credentials, message identifiers or SDK error text.
+			log.Print("support_ingress outcome=received")
 			msg, err := ParseSupportMessage([]byte(frame.Data), corpID)
 			if err != nil {
+				if errors.Is(err, ErrSupportIdentity) {
+					log.Print("support_ingress outcome=invalid_identity")
+				} else {
+					log.Print("support_ingress outcome=invalid_message")
+				}
 				return nil, err
 			}
 			if clientID == "" || (msg.RobotCode != "" && msg.RobotCode != clientID) {
+				log.Print("support_ingress outcome=wrong_bot")
 				return nil, ErrSupportMessage
 			}
 			if !msg.Mentioned && !msg.ReplyToBot {
+				log.Print("support_ingress outcome=no_trigger")
 				return payload.NewSuccessDataFrameResponse(), nil
 			}
 			msg.RobotCode = clientID

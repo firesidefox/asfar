@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
@@ -243,6 +245,10 @@ func TestLimitDoesNotSwallowControlAndRotatedReceiverCannotCommit(t *testing.T) 
 			m.ID, m.Command, m.Text = "control", "/clear", "/clear"
 			m.CreatedAt++
 			require.NoError(t, receive(ctx, m))
+			require.NoError(t, receive(ctx, m))
+			m.ChatID = "other-room"
+			require.NoError(t, receive(ctx, m))
+			m.ChatID = "room"
 			t.Setenv("WEKNORA_DINGTALK_SECRET", "secret-next")
 			cli(t, path, "rotate", ch.ChannelID, true)
 			m.ID = "stale"
@@ -252,7 +258,18 @@ func TestLimitDoesNotSwallowControlAndRotatedReceiverCannotCommit(t *testing.T) 
 		}
 		return fake
 	}
+	var trace bytes.Buffer
+	out := log.Writer()
+	log.SetOutput(&trace)
+	defer log.SetOutput(out)
 	require.ErrorContains(t, o.serve(t.Context(), db, b, connect, nil, nil), "Stream")
+	require.Equal(t, 11, strings.Count(trace.String(), "support_ingress outcome=stored"))
+	for _, result := range []string{"duplicate", "ignored_input", "rate_limited", "commit_failed"} {
+		require.Contains(t, trace.String(), "support_ingress outcome="+result)
+	}
+	for _, private := range []string{"登录问题", "over-limit", "other-room", "/clear", "secret-next"} {
+		require.NotContains(t, trace.String(), private)
+	}
 	require.True(t, fake.closed)
 	var ids []string
 	require.NoError(t, db.Table("support_turns").Pluck("source_message_id", &ids).Error)

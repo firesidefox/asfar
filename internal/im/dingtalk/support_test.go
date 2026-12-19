@@ -1,9 +1,11 @@
 package dingtalk
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"testing"
 
@@ -20,6 +22,10 @@ func supportRaw(fields string) []byte {
 }
 
 func TestSupportStreamAckRequiresDurableReceipt(t *testing.T) {
+	var trace bytes.Buffer
+	out := log.Writer()
+	log.SetOutput(&trace)
+	defer log.SetOutput(out)
 	var calls []ingress.Message
 	fail := true
 	client := NewSupportLongConnClient("app", "secret", "org", func(_ context.Context, msg ingress.Message) error {
@@ -64,6 +70,21 @@ func TestSupportStreamAckRequiresDurableReceipt(t *testing.T) {
 	_, err = handle(t.Context(), frame)
 	require.NoError(t, err)
 	require.Len(t, calls, 2)
+
+	frame.Data = strings.Replace(frame.Data, `"senderCorpId":"org"`, `"senderCorpId":"other-corp"`, 1)
+	_, err = handle(t.Context(), frame)
+	require.ErrorIs(t, err, ErrSupportIdentity)
+	frame.Data = "{"
+	_, err = handle(t.Context(), frame)
+	require.ErrorIs(t, err, ErrSupportMessage)
+	for _, result := range []string{"invalid_identity", "invalid_message", "wrong_bot", "no_trigger"} {
+		require.Contains(t, trace.String(), "support_ingress outcome="+result)
+	}
+	require.Equal(t, 7, strings.Count(trace.String(), "support_ingress outcome=received"))
+	require.Equal(t, 2, strings.Count(trace.String(), "support_ingress outcome=no_trigger"))
+	for _, private := range []string{"other-corp", "第二台", "哪一台", "sensitive", "/clear", "/new"} {
+		require.NotContains(t, trace.String(), private)
+	}
 }
 
 func TestParseSupportMessageEnterpriseIdentity(t *testing.T) {

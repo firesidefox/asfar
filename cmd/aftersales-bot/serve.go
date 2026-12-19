@@ -119,17 +119,27 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 		receiving.RLock()
 		defer receiving.RUnlock()
 		if err := run.Err(); err != nil {
+			log.Print("support_ingress outcome=stopping")
 			return err
 		}
 		if m.Command == "" && !limiter.Allow(run, m.ChatID+"\x00"+m.UserID, 10) {
+			log.Print("support_ingress outcome=rate_limited")
 			return errors.New("support intake busy")
 		}
 		write, stop := context.WithTimeout(run, 10*time.Second)
 		defer stop()
-		_, err := svc.Receive(write, m)
-		// Ignore messages outside the configured service groups or triggers.
-		if errors.Is(err, aftersales.ErrInput) {
+		receipt, err := svc.Receive(write, m)
+		switch {
+		case errors.Is(err, aftersales.ErrInput):
+			// Ignore messages outside the configured service groups or triggers.
+			log.Print("support_ingress outcome=ignored_input")
 			return nil
+		case err != nil:
+			log.Print("support_ingress outcome=commit_failed")
+		case receipt.Duplicate:
+			log.Print("support_ingress outcome=duplicate")
+		default:
+			log.Print("support_ingress outcome=stored")
 		}
 		return err
 	})
