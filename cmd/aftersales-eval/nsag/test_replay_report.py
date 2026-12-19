@@ -731,6 +731,20 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(result["citations"]["in_read"], 1)
         self.assertEqual(result["citations"]["dropped"], 1)
 
+    def test_diagnostic_check_uses_two_originals_and_records_an_incomplete_draft(self):
+        a, b = "a" * 16, "b" * 16
+        row = self.row(0)
+        row["trace"][:1] = [
+            dict(stage="read_document", origin="host", outcome="ok", sources=[a, b]),
+            dict(stage="guidance", outcome="diagnostic_incomplete", sources=[a]),
+            dict(stage="diagnostic_check", outcome="accepted", sources=[a, b]),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["accepted_by"], "diagnostic_check")
+        self.assertEqual(result["validation"], ["guidance/diagnostic_incomplete"])
+        self.assertEqual(result["citations"]["in_read"], 2)
+        self.assertEqual(result["citations"]["draft"], 1)
+
     def test_deployment_check_counts_independent_sources_after_rejected_repair(self):
         a, b, other = "1" * 16, "2" * 16, "a" * 16
         row = self.row(0)

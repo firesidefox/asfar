@@ -292,6 +292,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				p.Previous = &previousCase{Original: prior.Original, Facts: prior.Facts}
 				// The optional product prefix is not another device.
 				p.Site = nil
+			} else if s.cfg.ComposeGuidance && p.Previous == nil && p.continuesDiagnostic(m, prior) {
+				p.Previous = &previousCase{Original: prior.Original, Facts: prior.Facts}
+				// Keep only this message's independently observed scope.
+				prior.Site = nil
 			}
 			if s.cfg.ComposeGuidance && prior.Question == nil && (prior.LastComposed || prior.ProbeRequest != "") {
 				if p.Previous == nil && (prior.ProbeRequest != menuReleaseCheck || prior.AcceptedSeq == t.Seq-1) {
@@ -981,6 +985,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				out.Body = "现有依据还不足以给出可靠结论，请先保留当前配置。"
 				if tools.beforeStandbyJoin() {
 					out.Body = "暂未核实同步范围，先暂停组建，保留现网通路。分别备份两端配置，逐项对照在用业务资源、绑定和策略，标明哪一端缺少哪些依赖。确认同步方向和回退办法前，不要覆盖配置或切换。"
+				} else if p.DiagnosticFocus != "" && next.Question == nil && (p.Previous == nil || prior.UnresolvedDiagnostic) &&
+					len(res.Escalations)+len(res.Images)+len(next.Pictures) == 0 && !requestsHandoff(m) {
+					next.UnresolvedDiagnostic, next.AcceptedSeq = true, t.Seq
 				}
 				if s.cfg.CorpID != "" && next.handoffTarget() && len(res.Escalations)+len(res.Images)+len(next.Pictures) == 0 && !requestsHandoff(m) {
 					out.Body += "\n\n如需研发核对，请回复“刚才这个问题请转研发”。"

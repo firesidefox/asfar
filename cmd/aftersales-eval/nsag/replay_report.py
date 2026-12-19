@@ -21,7 +21,7 @@ REJECTIONS = frozenset("""
     format private_or_invalid restricted_markup reserved unverified_claim unsupported_value
     management_access mode_mismatch build_inference passage_not_used missing_argument unsupported_block incomplete_plan
     command_inference command_scope listener_inference port_inference menu_order menu_route menu_inference menu_change unsafe_operation
-    response_body_inference handshake_inference login_scope client_scope absent_client reachability_inference deployment_stage
+    response_body_inference handshake_inference login_scope client_scope absent_client reachability_inference deployment_stage diagnostic_incomplete
 """.split()) | PROBE_REJECTIONS
 MODEL_RESULTS = frozenset("""
     envelope answer_json answer_schema trailing_data thread_id missing_lists empty_answer answer_item
@@ -114,7 +114,7 @@ def unique(pairs):
     return row
 
 
-ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check", "probe_check",
+ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check", "probe_check", "diagnostic_check",
                      "access_verification", "access_intake", "client_login", "client_identity", "client_checklist")
 ORIGINAL_READS = {"read_document": "ok", "client_read": "ok", "deployment_rows": "matched",
                   "management_procedure": "matched", "management_direction": "matched", "management_authentication": "matched",

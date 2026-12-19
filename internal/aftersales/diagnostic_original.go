@@ -21,34 +21,44 @@ var loadStatusVerdict = regexp.MustCompile(`(?:^|[，,。；;！？\n])\s*(?:页
 // Long field reports can bury the technical terms below the acceptance
 // threshold. Narrow only the lookup, never the user's actual question.
 type diagnosticTopic struct {
-	query   string
-	anchors []string
-	focus   string
+	query    string
+	anchors  []string
+	boundary string
+	focus    string
 }
+
+const (
+	spaAccess     = "SPA telnet TCP 真实业务访问 放行"
+	siteHandshake = "SM2 站点证书 RSA 国密 浏览器"
+	loadStatus    = "集群自负载 负载状态 转发地址 连接数 包数"
+)
 
 func diagnosticLookup(message string) diagnosticTopic {
 	text := strings.ToUpper(message)
 	var topics []diagnosticTopic
 	if strings.Contains(text, "SPA") && absentClientProbe(message) {
 		topics = append(topics, diagnosticTopic{
-			"SPA telnet TCP 真实业务访问 放行",
+			spaAccess,
 			[]string{"telnet", "TCP", "真实业务访问", "放行名单", "在线终端"},
+			"| 网关实际看到的源地址及 NAT 前后对照 |",
 			"先说明连通测试能证明什么。按同一终端和目标举一个经授权的只读业务请求。用户问具体请求时，先用条件式的 Web 场景说明请求哪个页面、对照什么内容、如何区分登录页和业务结果。意外成功时再核对网关所见源和同次授权记录。不要要求查未安装的客户端。",
 		})
 	}
 	if strings.Contains(text, "站点证书") && strings.Contains(text, "SM2") && strings.Contains(text, "RSA") &&
 		(strings.Contains(text, "浏览器") || strings.Contains(text, "握手")) {
 		topics = append(topics, diagnosticTopic{
-			"SM2 站点证书 RSA 国密 浏览器",
+			siteHandshake,
 			[]string{"SM2", "RSA", "国密模式", "前端 SSL", "签名/加密"},
+			"共同上限：浏览器看到某张证书只说明这次客户端握手收到该证书",
 			"先交代普通浏览器默认的协议前提。按国际 TLS 与国密模式分别核对，不用‘支持’或‘不支持’作能力判断。仅凭一次收到的证书不能断言客户端发过什么或配置是否正确。保留默认证书，对照同一域名和端口的实际握手和返回证书，再只读核对资源前端。不要把原文中的假设当作实测。",
 		})
 	}
 	if strings.Contains(text, "自负载") && strings.Contains(text, "转发地址") &&
 		(strings.Contains(text, "连接数") || strings.Contains(text, "包数") || strings.Contains(text, "计数")) {
 		topics = append(topics, diagnosticTopic{
-			"集群自负载 负载状态 转发地址 连接数 包数",
+			loadStatus,
 			[]string{"集群自负载", "负载状态", "转发地址", "计数", "同一请求"},
+			"先锁定业务 VIP、业务 PORT、主机真实业务网卡和从机真实业务网卡",
 			"只读说明状态区域和指标，历史示例不代表现场。按时间、业务地址和端口关联备节点业务口的同次访问。区分开关、累计统计、收到请求、发出响应和用户成功，说明还缺哪一项实证。不要给改配建议。",
 		})
 	}
@@ -56,6 +66,32 @@ func diagnosticLookup(message string) diagnosticTopic {
 		return diagnosticTopic{}
 	}
 	return topics[0]
+}
+
+// Only a unique qualifier actually returned by this page may be added.
+// An index overlap or text beyond the page is not a second citation.
+func diagnosticBoundary(product string, page []retrieval.Evidence, boundary string) *retrieval.Evidence {
+	if boundary == "" || len(page) < 2 || page[0].OriginalSpan == nil ||
+		page[0].OriginalSpan.Source == "" || page[0].OriginalSpan.Text == "" || page[0].DocumentID == "" || !approvedNSAGDocument(product, &page[0]) {
+		return nil
+	}
+	first := &page[0]
+	var found *retrieval.Evidence
+	for i := 1; i < len(page); i++ {
+		e := &page[i]
+		if !strings.Contains(inlineText(e.Excerpt), boundary) {
+			continue
+		}
+		if found != nil || !approvedNSAGDocument(product, e) || e.DocumentID != first.DocumentID ||
+			e.ID == first.ID ||
+			e.ApplicableTo != first.ApplicableTo || e.OriginalSpan == nil ||
+			e.OriginalSpan.Text != first.OriginalSpan.Text || e.OriginalSpan.Part <= first.OriginalSpan.Part ||
+			e.OriginalSpan.Source != first.OriginalSpan.Source || e.OriginalSpan.Start < first.OriginalSpan.End {
+			return nil
+		}
+		found = e
+	}
+	return found
 }
 
 func (topic diagnosticTopic) matches(q retrieval.Query, h *retrieval.Evidence) bool {
@@ -70,14 +106,17 @@ func (topic diagnosticTopic) matches(q retrieval.Query, h *retrieval.Evidence) b
 	return true
 }
 
+func (tools *turnTools) diagnosticScope(p modelInput) bool {
+	return tools.singleCurrentNSAG() || len(tools.site) == 0 && len(p.Defaults) == 1 && p.Defaults[0] == "nsag"
+}
+
 func (tools *turnTools) preloadDiagnostic(ctx context.Context, p *modelInput) {
 	if tools.service.cfg.Knowledge == nil || tools.probe != unspecified || len(p.Manual) != 0 ||
 		tools.skipRecovery(*p) || strings.Contains(tools.message, "工单") || strings.Contains(tools.message, "源码") ||
 		ticketMention.MatchString(tools.message) || len(tools.clientContext()) != 0 {
 		return
 	}
-	defaultNSAG := len(tools.site) == 0 && len(p.Defaults) == 1 && p.Defaults[0] == "nsag"
-	if !tools.singleCurrentNSAG() && !defaultNSAG {
+	if !tools.diagnosticScope(*p) {
 		return
 	}
 	topic := diagnosticLookup(tools.message)
@@ -90,10 +129,10 @@ func (tools *turnTools) preloadDiagnostic(ctx context.Context, p *modelInput) {
 		return
 	}
 	q := tools.knowledgeQuery(o, "answer", topic.query)
-	if tools.preloadOriginal(ctx, p, q, "diagnostic_lookup", topic.matches) != "" {
+	if tools.preloadOriginal(ctx, p, q, "diagnostic_lookup", topic.matches, topic.boundary) != "" {
 		p.DiagnosticFocus = topic.focus
-		if p.Previous != nil && p.LastReply != "" {
-			p.DiagnosticFocus += "上轮已答内容仅作背景。先回答本轮新增的具体问题，给出下一步和判据，勿复述上一条回复。"
+		if p.Previous != nil {
+			p.DiagnosticFocus += "以本轮新增问题为主，重新按原文查证，给出下一步和判断依据，勿复述上轮。"
 		}
 	}
 }

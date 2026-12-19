@@ -306,6 +306,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		}
 	}
 	body, reason := tools.draftGuidance(item)
+	if len(items) == 1 && p.DiagnosticFocus != "" {
+		if checked, handled := tools.diagnosticCheck(p, item, reason, "guidance"); handled {
+			return checked, 0, nil
+		}
+	}
 	// A model can cite the interface table yet leave out the mode-specific
 	// roles or the chapter. Independently verify a complete plan from the
 	// current original before asking for a rewrite with the same omissions.
@@ -458,6 +463,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return checked, 0, nil
 	}
 	body, reason = tools.draftGuidance(item)
+	if len(items) == 1 && p.DiagnosticFocus != "" {
+		if checked, handled := tools.diagnosticCheck(p, item, reason, "repair"); handled {
+			return checked, 0, nil
+		}
+	}
 	if body != "" {
 		reason = "accepted"
 	}
@@ -632,7 +642,7 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	}
 	// Only this isolated correction sees positional labels. Never accept
 	// them on the MCP path, or infer a passage from a misspelled ID.
-	if p.DiagnosticFocus != "" && (len(p.Manual) != 1 || !slices.Contains(ids, p.Manual[0].ID)) {
+	if p.DiagnosticFocus != "" && (len(p.Manual) == 0 || !slices.Contains(ids, p.Manual[0].ID)) {
 		p.DiagnosticFocus = ""
 	}
 	p.Manual = nil

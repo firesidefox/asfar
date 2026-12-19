@@ -1,0 +1,142 @@
+package aftersales
+
+import (
+	"cmp"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+)
+
+var (
+	portConnected = regexp.MustCompile(`(?i)telnet[^，。；？\n否不没未非]{0,24}(?:能通|仍然通|连通|成功)`)
+	loadReceipt   = regexp.MustCompile(`(?:备节点|备机).{0,8}(?:收到|接到|实收)`)
+)
+
+// A read-only comparison needs the observation and its limits. Both must
+// be in the current read. Never borrow a second grant from search or a
+// previous turn, or replace a model answer based on other material.
+func (tools *turnTools) diagnosticCheck(p modelInput, draft codex.AnswerItem, reason, stage string) (string, bool) {
+	if p.DiagnosticFocus == "" || len(p.Manual) != 2 || draft.Kind != "guidance" || len(draft.EvidenceIDs) == 0 ||
+		tools.skipRecovery(p) || tools.otherCall || tools.clientLookup ||
+		!tools.diagnosticScope(p) || newTopic.MatchString(tools.message) ||
+		len(tools.imageText)+len(tools.history)+len(tools.sources)+len(tools.facts) != 0 ||
+		len(deploymentRelease.FindAllString(tools.message, 2)) > 1 {
+		return "", false
+	}
+	switch reason {
+	case "", "unverified_claim", "absent_client", "handshake_inference", "reachability_inference", "passage_not_used":
+	case "private_or_invalid":
+		if privacyCategory(draft.Text) != "address" {
+			return "", false
+		}
+	default:
+		return "", false
+	}
+	if reason != "" {
+		draft.Text = ""
+	}
+	ids := []string{p.Manual[0].ID, p.Manual[1].ID}
+	for _, id := range draft.EvidenceIDs {
+		if id != ids[0] && id != ids[1] {
+			return "", false
+		}
+	}
+	o, err := tools.site.Resolve(catalog.Selection{ProductID: "nsag"})
+	if err != nil || o.Role != "current" {
+		return "", false
+	}
+	var page [2]retrieval.Evidence
+	for i, id := range ids {
+		c := tools.evidence[id]
+		if !c.original || c.product != o.ProductID || c.role != o.Role || c.object != o.ObjectRef ||
+			c.item.DocumentID != p.Manual[i].DocumentID || c.item.ID != id {
+			return "", false
+		}
+		page[i] = c.item
+	}
+	topic := diagnosticLookup(tools.message)
+	if !topic.matches(tools.knowledgeQuery(o, "answer", topic.query), &page[0]) ||
+		diagnosticBoundary(o.ProductID, page[:], topic.boundary) == nil {
+		return "", false
+	}
+	text := topic.comparison(tools.message, inlineText(page[0].Excerpt), inlineText(page[1].Excerpt), inlineText(draft.Text), reason != "")
+	if text == "" {
+		return "", false
+	}
+	tools.citations(stage, cmp.Or(reason, "diagnostic_incomplete"), time.Time{}, draft.EvidenceIDs)
+	body, rejected := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: text, EvidenceIDs: ids})
+	if rejected != "" {
+		tools.activity("diagnostic_check", rejected)
+		return "", true // Never fall back to a known incomplete draft.
+	}
+	tools.citations("diagnostic_check", "accepted", time.Time{}, ids)
+	return body, true
+}
+
+func hasDiagnosticTerms(text string, terms ...string) bool {
+	for _, s := range terms {
+		if !strings.Contains(text, s) {
+			return false
+		}
+	}
+	return true
+}
+
+// Recheck the positive instructions as well as the limiting statements.
+// A new edition that changes either must go through ordinary review.
+func (topic diagnosticTopic) comparison(question, first, limit, draft string, rejected bool) string {
+	switch topic.query {
+	case spaAccess:
+		example := strings.Contains(question, "请求") || strings.Contains(question, "对照")
+		if !portConnected.MatchString(question) ||
+			!hasDiagnosticTerms(first, "到目标端口成功只证明客户端到某个 TCP 监听或转发入口能建连", "同一客户端、同一时间点的真实业务访问结果", "缺省同网段放行名单") ||
+			!strings.Contains(limit, "| 对齐放行名单、在线终端和日志时间窗 |") {
+			return ""
+		}
+		if !rejected && !strings.Contains(draft, "管理台登录") && strings.Contains(draft, "TCP") &&
+			strings.Contains(draft, "业务") && (!example || hasDiagnosticTerms(draft, "受保护", "源地址") && (strings.Contains(draft, "在线终端") || strings.Contains(draft, "认证记录"))) {
+			return ""
+		}
+		if !example {
+			return "**telnet 通只证明 TCP 能建连，不能据此判定 SPA 已放行或失效。**\n\n请用同一台测试机，沿原路径向原地址和端口发起获准的真实业务访问。若是 Web 资源，对比实际返回与预期的受保护内容。仅见登录页、拒绝或超时，都不能单独确定原因。\n\n若意外读到内容，再按访问时间核对网关实际看到的源地址、放行名单（含缺省同网段条件）和在线终端记录。"
+		}
+		opening := "**用原资源的一次只读请求对照预期业务内容。TCP 连通和状态码都不足以证明 SPA 放行。**"
+		return opening + "\n\n1. 保持同一台测试机、原目标、端口和访问路径不变。若是 Web 资源，在获准范围内打开一个受保护的只读页面，核对实际返回的业务内容。仅出现登录页、被拒绝或超时，都不能单独确定原因。\n2. 若意外取得受保护内容，记录这次真实业务访问的时间，核对网关实际看到的源地址和 NAT 前后的差异，再对照放行名单、缺省同网段放行条件、在线终端和同一时段的认证记录。"
+	case siteHandshake:
+		if !hasDiagnosticTerms(first, "普通 Chrome / Edge 浏览器默认不支持国密协议", "不代表 SM2 配置失效，也无需为此取消 RSA 默认证书", "核对资源前端 SSL 已启用国密协议且签名/加密双证书配套", "TLCP") ||
+			!strings.Contains(limit, "共同上限：浏览器看到某张证书只说明这次客户端握手收到该证书") ||
+			strings.Contains(question, "已确认") || strings.Contains(question, "私钥") {
+			return ""
+		}
+		compare := strings.Contains(question, "对照") || strings.Contains(question, "配对")
+		if !rejected && hasDiagnosticTerms(draft, "国密模式", "握手", "RSA") &&
+			(!compare && strings.Contains(draft, "TLS") || compare && hasDiagnosticTerms(draft, "签名", "加密", "前端")) {
+			return ""
+		}
+		if !compare {
+			return "**保留默认 RSA 证书。普通浏览器通常默认走国际 TLS，单次握手收到 RSA 不足以判定 SM2 配置失效。**\n\n先用有国密模式的浏览器开启该模式，访问同一域名和端口。核实实际握手是否协商了 TLCP，并对比两次返回的站点证书。若仍有疑问，再核对资源前端 SSL 的国密协议和 SM2 签名/加密双证书。"
+		}
+		opening := "**先对照访问端的实际握手和反代资源的前端 SSL，保留默认 RSA 证书。**"
+		return opening + "\n\n1. 在同一域名和端口，分别用普通模式和国密模式访问，记录实际握手协议（国际 TLS 或国密 TLCP）和返回的站点证书。\n2. 只读核对对应资源前端 SSL 是否启用了国密协议、SM2 签名/加密双证书是否配套。若国密模式下仍收到 RSA，请提供同次握手和前端设置的脱敏结果，单凭返回证书不能判定配置有误。"
+	case loadStatus:
+		if !loadReceipt.MatchString(question) || !hasDiagnosticTerms(first, "集群自负载状态页历史读图参考", "开关启用或计数变化不单独证明备节点在真实业务接口收到同一请求、完成响应或业务恢复", "零计数也不单独定位故障") ||
+			!strings.Contains(limit, "首轮只完成主从同一时间窗抓包") || strings.Contains(question, "不返回") {
+			return ""
+		}
+		acceptance := strings.Contains(question, "验收") || strings.Contains(question, "怎样确认")
+		if !rejected && hasDiagnosticTerms(draft, "负载状态", "转发地址", "连接数", "包数", "备") &&
+			(!acceptance || hasDiagnosticTerms(draft, "时间", "端口", "响应")) {
+			return ""
+		}
+		if !acceptance {
+			return "**开关已打开或计数有变化，都不能证明备节点收到了这次请求。**\n\n在集群自负载的“负载状态”区域，按节点查看转发地址、连接数和包数。零计数也不能单独判定故障。\n\n要确认实收，按访问时间、业务 VIP 和端口核对备节点真实业务网卡的入向流量。收到请求后，还要分别确认是否发出响应、用户访问是否成功。"
+		}
+		opening := "**验收时要在备节点找到同一次访问的入向流量或访问记录。**"
+		return opening + "\n\n1. 在集群自负载的“负载状态”区域只读查看各节点的转发地址、连接数和包数。开关和累计值无法定位单次请求，零计数也不能单独判定故障。\n2. 选一次业务访问，记下时间、业务 VIP 和端口。对照备节点真实业务网卡同一时间窗的入向流量或对应的访问记录，来源已知时一起核对。\n3. 收到请求、发出响应和用户访问成功要分别确认。"
+	}
+	return ""
+}

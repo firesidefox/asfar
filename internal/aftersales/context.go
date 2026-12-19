@@ -32,6 +32,9 @@ type conversation struct {
 	// A request for observations or site conditions can anchor a reply, but cannot be
 	// repeated as reviewed guidance or resumed with the rejected draft.
 	ProbeRequest string `json:",omitempty"`
+	// A delivered diagnostic fallback may link the user's own reports.
+	// It is not guidance, a pending question, or permission to escalate.
+	UnresolvedDiagnostic bool `json:",omitempty"`
 	// An unresolved reply can be referred to explicitly for escalation,
 	// but is never an approved procedure or an SDK thread to resume.
 	HandoffOnly  bool   `json:",omitempty"`
@@ -321,6 +324,45 @@ func (p *modelInput) onlyProduct(id, text string) bool {
 func (prev conversation) recentReply(m ingress.Message) bool {
 	return m.CreatedAt > prev.AskedAt && m.CreatedAt-prev.AskedAt <= (10*time.Minute).Milliseconds() &&
 		(!m.Quoted || m.ReplyToBot && prev.ReplyID != "" && m.QuotedID == prev.ReplyID)
+}
+
+// Both turns must independently identify the same diagnostic. A fallback
+// cannot supply a missing product, device, version, or answer to a short reply.
+func (p *modelInput) continuesDiagnostic(m ingress.Message, prev conversation) bool {
+	text := strings.TrimSpace(m.Text)
+	if !prev.UnresolvedDiagnostic || !prev.recentReply(m) || len(prev.Facts) >= 8 ||
+		m.Quoted || len(m.Images)+len(m.QuotedImages) != 0 || requestsHandoff(m) ||
+		newTopic.MatchString(text) || text == strings.TrimSpace(prev.Original) ||
+		!observedState.MatchString(text) && !observedStep.MatchString(text) {
+		return false
+	}
+	topic := diagnosticLookup(text)
+	if topic.query == "" || topic.query != diagnosticLookup(prev.Original).query {
+		return false
+	}
+	scope := prev.Original + "\n" + text
+	if !p.onlyProduct("nsag", scope) || otherDiagnosticGateway.MatchString(text) || certificateIssuer.MatchString(text) ||
+		ticketMention.MatchString(text) || strings.Contains(text, "工单") || strings.Contains(text, "源码") ||
+		strings.Contains(text, "转研") || strings.Contains(text, "研发") || len(clientsIn(text)) != 0 ||
+		deploymentChange.MatchString(scope) || releaseUpdate.MatchString(text) || len(p.Site) != len(prev.Site) ||
+		!slices.Equal(deviceLabel.FindAllString(text, -1), deviceLabel.FindAllString(prev.Original, -1)) {
+		return false
+	}
+	if len(p.Site) == 0 {
+		return len(p.Defaults) == 1 && p.Defaults[0] == "nsag" && !deploymentRelease.MatchString(scope)
+	}
+	if len(p.Site) != 1 {
+		return false
+	}
+	old, now := prev.Site[0], p.Site[0]
+	if now.ProductID != "nsag" || catalog.Role(now.Role) != "current" || now.ObjectRef != old.ObjectRef || now.Version != old.Version {
+		return false
+	}
+	if now.Version == "" {
+		return !deploymentRelease.MatchString(scope)
+	}
+	// A second, unbound release may be omitted by the product parser.
+	return len(deploymentRelease.FindAllString(prev.Original, 2)) == 1 && len(deploymentRelease.FindAllString(text, 2)) == 1
 }
 
 var (

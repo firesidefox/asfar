@@ -68,16 +68,20 @@ func TestPublishedNSAGProbeProviderFailure(t *testing.T) {
 
 func TestPublishedNSAGDiagnosticOriginals(t *testing.T) {
 	pilot := publishedPilot(t)
-	for _, tc := range []struct{ topic, title, passage, answer string }{
-		{"SM2-HANDSHAKE", "站点证书与发布异常", "签名/加密双证书", "请核对资源前端 SSL 是否启用国密协议。"},
-		{"SPA-ACCEPTANCE", "SPA单包认证故障分诊", "真实业务访问结果", "请核对同一终端的真实业务访问结果。"},
-		{"SELFLOAD-STATUS", "双机与高可用", "备节点在真实业务接口收到同一请求", "请在负载状态查看节点的转发地址和计数。"},
+	for _, tc := range []struct{ topic, title, passage, answer, explanation string }{
+		{"SM2-HANDSHAKE", "站点证书与发布异常", "签名/加密双证书", "请核对资源前端 SSL 是否启用国密协议。",
+			"保留 RSA，对比同一域名和端口在普通模式（一般为国际 TLS）和国密模式下的实际握手协议和站点证书，再核实签名/加密双证书。"},
+		{"SPA-ACCEPTANCE", "SPA单包认证故障分诊", "真实业务访问结果", "请核对同一终端的真实业务访问结果。",
+			"TCP 连通不足以判断放行。若是 Web，按原路径只读访问原受保护页面，区分登录页与业务内容。意外成功再按时间核对网关所见源地址、放行名单和在线终端。"},
+		{"SELFLOAD-STATUS", "双机与高可用", "备节点在真实业务接口收到同一请求", "请在负载状态查看节点的转发地址和计数。",
+			"连接数和包数不能定位单次请求。请按时间、业务 VIP 和端口核对备节点的入向流量、响应和用户结果。"},
 	} {
 		t.Run(tc.topic, func(t *testing.T) {
 			c := pilot(t)
 			var last string
 			var opened []string
 			c.Observe = func(d a.Diagnostic) {
+				require.NotEqual(t, "diagnostic_check", d.Stage)
 				if d.Stage == "retrieval" || d.Stage == "read_document" || d.Stage == "diagnostic_lookup" {
 					opened = append(opened, d.Origin+"/"+d.Stage+"/"+d.Outcome)
 				}
@@ -96,7 +100,7 @@ func TestPublishedNSAGDiagnosticOriginals(t *testing.T) {
 				require.NotEqual(t, last, p.Manual[0].ID)
 				last = p.Manual[0].ID
 				r := guide(last)
-				r.AnswerItems[0].Text = "**" + tc.answer + "**"
+				r.AnswerItems[0].Text = "**" + tc.answer + "** " + tc.explanation
 				return r, nil
 			})
 			s := open(t, c)
@@ -109,7 +113,91 @@ func TestPublishedNSAGDiagnosticOriginals(t *testing.T) {
 				opened = nil
 				require.Empty(t, d.AtUserIDs)
 				require.Contains(t, d.Text, tc.answer)
+				require.Contains(t, d.Text, tc.explanation)
 				require.Contains(t, strings.ReplaceAll(d.Text, " ", ""), tc.title)
+			}
+		})
+	}
+}
+
+func TestPublishedNSAGDiagnosticChecks(t *testing.T) {
+	pilot := publishedPilot(t)
+	for _, tc := range []struct {
+		topic, boundary, draft string
+		want                   []string
+	}{
+		{"SM2-HANDSHAKE", "这次客户端握手收到该证书",
+			"**只看到 RSA，说明 SM2 配置失效。** 请核对资源前端 SSL。",
+			[]string{"国际 TLS", "同一域名", "端口", "国密模式", "握手", "站点证书", "前端 SSL", "签名", "加密", "保留"}},
+		{"SPA-ACCEPTANCE", "网关实际看到的源地址",
+			"**先核对真实业务访问结果。** 请访问管理台登录页面。",
+			[]string{"TCP", "同一", "原", "端口", "Web", "受保护", "登录页", "网关", "源地址", "同网段", "在线终端"}},
+		{"SELFLOAD-STATUS", "主机真实业务网卡",
+			"**开关打开不能证明备节点已收到请求。** 请核对节点的转发地址和连接数。",
+			[]string{"负载状态", "转发地址", "连接数", "包数", "备节点", "时间", "VIP", "端口", "业务网卡", "响应", "用户"}},
+	} {
+		t.Run(tc.topic, func(t *testing.T) {
+			c := pilot(t)
+			var deliveries, checks, continued int
+			var reasons []string
+			c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "guidance" {
+					reasons = append(reasons, d.Outcome)
+				}
+				if d.Stage == "reply_context" && d.Outcome == "continued" {
+					continued++
+				}
+				if d.Stage == "diagnostic_check" && d.Outcome == "accepted" {
+					checks++
+					require.Len(t, d.Sources, 2)
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				require.False(t, in.Repair)
+				var p struct {
+					Manual []struct {
+						ID   string `json:"evidence_id"`
+						Doc  string `json:"document_id"`
+						Text string `json:"passage"`
+					}
+				}
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				require.Equal(t, 2, len(p.Manual))
+				require.Equal(t, p.Manual[0].Doc, p.Manual[1].Doc)
+				require.NotEqual(t, p.Manual[0].ID, p.Manual[1].ID)
+				require.Contains(t, p.Manual[1].Text, tc.boundary)
+				r := guide(p.Manual[0].ID)
+				r.AnswerItems[0].Text = tc.draft
+				if tc.topic == "SELFLOAD-STATUS" && deliveries == 1 {
+					r.AnswerItems[0].Text = "**请查负载状态。** 备节点的转发地址是 192.168.66.45。"
+				}
+				return r, nil
+			})
+			s := open(t, c)
+			var previous string
+			for i, text := range fixtureQuestions(t, "SYN-20261218-"+tc.topic+"-001") {
+				receive(t, s, message(strconv.Itoa(i), "me", text, c.Clock().UnixMilli()+int64(i)))
+				process(t, s)
+				d := deliver(t, s, "sent")
+				t.Logf("turn %d %s", i+1, d.Text)
+				require.True(t, d.Composed)
+				require.Empty(t, d.AtUserIDs)
+				require.NotEqual(t, previous, d.Text)
+				previous = d.Text
+				require.Equal(t, 1, strings.Count(d.Text, "〔nsag · "))
+				require.NotContains(t, d.Text, "管理台登录")
+				require.NotContains(t, d.Text, "192.168.66.45")
+				require.NotContains(t, d.Text, "说明 SM2 配置失效")
+				for _, term := range tc.want {
+					require.Contains(t, d.Text, term)
+				}
+				deliveries++
+			}
+			require.Equal(t, 2, deliveries)
+			require.Equal(t, deliveries, checks)
+			require.Equal(t, 1, continued)
+			if tc.topic == "SELFLOAD-STATUS" {
+				require.Equal(t, []string{"diagnostic_incomplete", "private_or_invalid"}, reasons)
 			}
 		})
 	}

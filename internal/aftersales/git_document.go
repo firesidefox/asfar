@@ -112,7 +112,7 @@ func (tools *turnTools) preloadProbe(ctx context.Context, p *modelInput, capture
 		keywords, stage, matches = captureKeywords, "probe_capture_lookup", captureSettings
 	}
 	q := tools.knowledgeQuery(o, "answer", keywords)
-	if id := tools.preloadOriginal(ctx, p, q, stage, matches); id != "" {
+	if id := tools.preloadOriginal(ctx, p, q, stage, matches, ""); id != "" {
 		if !capture {
 			tools.probeNetwork = id
 		}
@@ -123,7 +123,7 @@ func (tools *turnTools) preloadProbe(ctx context.Context, p *modelInput, capture
 // A hit may include text from an adjacent chunk. Grant only the matching
 // original at the server-issued position, in the same publication and turn.
 func (tools *turnTools) preloadOriginal(ctx context.Context, p *modelInput, q retrieval.Query, stage string,
-	matches func(retrieval.Query, *retrieval.Evidence) bool) string {
+	matches func(retrieval.Query, *retrieval.Evidence) bool, boundary string) string {
 	s := tools.service
 	if len(q.AllowedKBs) == 0 || !s.publicationCurrent(ctx) {
 		return ""
@@ -151,10 +151,17 @@ func (tools *turnTools) preloadOriginal(ctx context.Context, p *modelInput, q re
 			if original.ID != hit.ID || !matches(q, &original) || tools.probe.unrelatedPassage(original.Title+"\n"+original.Excerpt) {
 				continue
 			}
-			tools.documentsRead("read_document", "ok", start, []retrieval.Evidence{original}, 0, 0)
-			tools.retainOriginal(q, &original)
-			id = original.ID
-			p.Manual = []manualSection{{ID: original.ID, DocumentID: original.DocumentID, Title: original.Title, Text: original.Excerpt}}
+			parts := []retrieval.Evidence{original}
+			if other := diagnosticBoundary(q.ProductID, page.Passages, boundary); other != nil {
+				parts = append(parts, *other)
+			}
+			tools.documentsRead("read_document", "ok", start, parts, 0, 0)
+			p.Manual = nil
+			for _, e := range parts {
+				tools.retainOriginal(q, &e)
+				p.Manual = append(p.Manual, manualSection{ID: e.ID, DocumentID: e.DocumentID, Title: e.Title, Text: e.Excerpt})
+			}
+			id = p.Manual[0].ID
 			tools.activity(stage, "matched")
 			return
 		}
