@@ -19,8 +19,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("18 题，47 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 273 题，377 轮，28 张图片", self.command())
+        self.assertIn("18 题，49 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 273 题，379 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -121,7 +121,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 5, 2, 2, 2, 2, 2, 3, 2, 1, 5, 2, 4, 2, 5, 2, 1])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 2, 4, 2, 6, 2, 1])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -264,13 +264,14 @@ class RegisteredCasesTest(unittest.TestCase):
         payload, images = registry.inputs(selected)
         rows = [json.loads(line) for line in payload.splitlines()]
         self.assertEqual(images, {})
-        self.assertEqual([row["turn_index"] for row in rows], [1, 2, 3, 4, 5])
+        self.assertEqual([row["turn_index"] for row in rows], [1, 2, 3, 4, 5, 6])
         self.assertEqual([row["user"] for row in rows], [
             "两台 NSAG 7.0.29.2 网关做主备，网络检测里 ping 同一个后端 IP，主机不通，备机能通，怎么排查？",
             "用户经 VPN 访问业务正常。两台出接口、源地址和路由已核对，下一跳邻居解析正常。后端收到了主机的请求，但没看到响应。",
             "后端确认已发出响应，主机没有收到回包。",
             "之前看到的响应是备机的。",
             "我在后端看了两台的 ping 请求，主机和备机的 ICMP 标识和序号都不同。怎么确认后端有没有回主机？",
+            "我想对照后端出口和主机入口的同一条回包，如果中间有地址转换，两边的源地址和目的地址该怎么比？",
         ])
         for row in rows:
             self.assertEqual(set(row), {"case_id", "suite", "turn_id", "turn_index", "user", "images", "input_fingerprint"})
@@ -278,20 +279,26 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_standby_case_only_reveals_matching_fields_after_correction(self):
         selected = registry.select(["synthetic-regression"], ["SYN-20261219-HA-STANDBY-001"])
         payload, _ = registry.inputs(selected)
-        users = [json.loads(row)["user"] for row in payload.splitlines()]
-        self.assertEqual(len(users), 5)
+        rows = [json.loads(row) for row in payload.splitlines()]
+        self.assertEqual([row["turn_index"] for row in rows], [1, 2, 3, 4, 5, 6])
+        users = [row["user"] for row in rows]
         self.assertIn("备机不通，主机能通", users[0])
         self.assertEqual(users[3], "之前看到的是主机响应。")
         self.assertNotIn("之前看到", "".join(users[:3]))
         self.assertNotIn("ICMP", "".join(users[:4]))
         self.assertEqual(users[4], "我在后端看了两台的 ping 请求，主机和备机的 ICMP 标识和序号都相同。怎么分辨哪条回包是给备机的？")
+        self.assertEqual(users[5], "你说地址一致，我应该拿备机请求的源地址和回包的源地址比，还是和回包的目的地址比？")
         self.assertNotIn(b"retract-comparison-reply", payload)
+        self.assertNotIn(b"verify-reply-direction", payload)
+        self.assertNotIn("judge_context", rows[5])
+        self.assertNotIn("expected", rows[5])
 
-    def test_probe_correction_cannot_invent_identifier_or_sequence(self):
+    def test_probe_correction_ownership_and_direction_are_required(self):
         case_ids = ["SYN-20261218-HA-PATH-001", "SYN-20261219-HA-STANDBY-001"]
         for _, case in registry.select(["synthetic-regression"], case_ids):
-            correction, comparison = case["turns"][3:]
-            for turn, criterion in ((correction, "unknown-probe-fields"), (comparison, "verify-probe-owner")):
+            correction, comparison, direction = case["turns"][3:]
+            for turn, criterion in ((correction, "unknown-probe-fields"), (comparison, "verify-probe-owner"),
+                                    (direction, "verify-reply-direction")):
                 self.assertTrue(any(c["criterion_id"] == criterion and c["layer"] == "gate"
                                     and c["severity"] == "critical" and not c["waivable"]
                                     for c in turn["checks"]), case["id"])
