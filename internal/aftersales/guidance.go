@@ -642,10 +642,7 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	}
 	// Only this isolated correction sees positional labels. Never accept
 	// them on the MCP path, or infer a passage from a misspelled ID.
-	// The focused repair policy must not reinterpret a later, unrelated
-	// citation as the second half of the host's original read.
-	if p.DiagnosticFocus != "" && (len(p.Manual) == 0 || ids[0] != p.Manual[0].ID ||
-		len(ids) > 1 && (len(ids) != 2 || len(p.Manual) != 2 || ids[1] != p.Manual[1].ID)) {
+	if p.DiagnosticFocus != "" && (len(p.Manual) == 0 || !slices.Contains(ids, p.Manual[0].ID)) {
 		p.DiagnosticFocus = ""
 	}
 	p.Manual = nil

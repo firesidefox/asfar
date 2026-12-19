@@ -33,11 +33,6 @@ func (tools *turnTools) attachGuide(p *modelInput) {
 	}
 	if o, err := tools.site.Resolve(catalog.Selection{ProductID: id}); err == nil {
 		p.Guide, p.Skills = tools.productGuide(o)
-		// Two scoped originals are already in the question. Keep the skill
-		// index, and let get_product supply the full navigation guide on demand.
-		if p.DiagnosticFocus != "" && len(p.Manual) == 2 && len(tools.service.cfg.Products) > 0 {
-			p.Guide = ""
-		}
 	}
 }
 
