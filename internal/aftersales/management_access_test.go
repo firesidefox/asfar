@@ -118,8 +118,12 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 			switch mode {
 			case "invalid", "unknown":
 				return codex.Result{}, codex.ErrResult
-			case "forged":
+			case "forged", "repair-forged-open":
 				return guide("outside"), nil
+			case "repair-error-open", "repair-error-search":
+				return codex.Result{}, codex.ErrTurn
+			case "repair-timeout-open", "repair-timeout-unknown":
+				return codex.Result{}, context.DeadlineExceeded
 			}
 			r := guide("ev_1")
 			r.AnswerItems[0].Text = checked
@@ -136,6 +140,10 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 		var hits retrieval.Result
 		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
 		require.Len(t, hits.Evidence, 1)
+		if strings.HasPrefix(mode, "repair-") && mode != "repair-error-search" {
+			doc := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": "d"})
+			require.Contains(t, doc, passage)
+		}
 		switch mode {
 		case "bad-handle-open", "bad-handle-scope", "bad-handle-search", "bad-handle-handoff":
 			if mode != "bad-handle-search" {
@@ -176,6 +184,11 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 		{"invalid", "sent", 2, false, true, true},
 		{"unknown", "unknown", 2, false, true, false},
 		{"forged", "sent", 2, false, false, false},
+		{"repair-forged-open", "sent", 2, false, true, true},
+		{"repair-error-open", "sent", 2, false, true, true},
+		{"repair-error-search", "sent", 2, false, false, false},
+		{"repair-timeout-open", "sent", 2, false, true, true},
+		{"repair-timeout-unknown", "unknown", 2, false, true, false},
 		{"handoff", "sent", 1, false, false, false},
 		{"sdk-opened", "sent", 1, false, true, true},
 		{"sdk-unknown", "unknown", 1, false, true, false},

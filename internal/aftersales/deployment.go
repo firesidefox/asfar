@@ -260,6 +260,15 @@ func (tools *turnTools) deploymentCheck(draft codex.AnswerItem, reason string) (
 	if !tools.standbyPlanning() || reason == "" && completeDeployment(draft.Text) {
 		return "", 0
 	}
+	if reason == "" {
+		reason = "incomplete_plan"
+	}
+	return tools.checkedStandbyPlan(draft.EvidenceIDs, reason)
+}
+
+// A page question has no rejected guidance text. Its candidate passages
+// must come from the same scoped read, never an inferred citation.
+func (tools *turnTools) checkedStandbyPlan(ids []string, reason string) (string, int) {
 	o := tools.site[0]
 	reject := func(category string) (string, int) {
 		tools.activity("deployment_scope", category)
@@ -339,7 +348,7 @@ func (tools *turnTools) deploymentCheck(draft codex.AnswerItem, reason string) (
 	if role == "" || vip == "" || section == "" || entry == "" || heartbeat == "" {
 		return reject("missing_rows")
 	}
-	if !slices.ContainsFunc(draft.EvidenceIDs, func(id string) bool { return slices.Contains(refs, id) }) {
+	if !slices.ContainsFunc(ids, func(id string) bool { return slices.Contains(refs, id) }) {
 		return reject("uncited")
 	}
 	slices.SortFunc(refs, func(a, b string) int {
@@ -356,10 +365,9 @@ func (tools *turnTools) deploymentCheck(draft codex.AnswerItem, reason string) (
 	if body == "" {
 		return reject("guidance_check")
 	}
-	if reason == "" {
-		reason = "incomplete_plan"
+	if reason != "" {
+		tools.citations("guidance", reason, time.Time{}, ids)
 	}
-	tools.citations("guidance", reason, time.Time{}, draft.EvidenceIDs)
 	tools.citations("deployment_check", "accepted", time.Time{}, refs)
 	return body, tools.replyLink(refs, check.Text)
 }

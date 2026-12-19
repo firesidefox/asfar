@@ -43,7 +43,7 @@ VALIDATION = {
         duplicate_clarification clarification_options clarification_restricted clarification_citation
         unsupported_notice unapproved_image snapshot_not_current invalid_decision
     """.split()),
-    "clarification": {"already_given", "instruction", "probe_progress"},
+    "clarification": {"already_given", "instruction", "probe_progress", "unrelated_page"},
     "guidance": REJECTIONS | {"repair_failed"},
     "repair": REJECTIONS | REPAIR_ERRORS,
     "access_verification": REJECTIONS,
@@ -185,6 +185,8 @@ def citation_counts(events, accepted_by):
         shown = groups[stage]
         if shown:
             counts[key] = {"shown": len(shown), candidate: len(shown & draft)}
+            if selected and stage in ("management_direction", "management_authentication"):
+                counts[key]["selected"] = len(shown & selected)
             if final:
                 counts[key]["accepted"] = len(shown & final)
     if final:
@@ -222,6 +224,7 @@ CHECKS = {
     "source_tool": {"none", "release", "repository", "client", "module"},
     "source": {"matched", "no_match", "missing_snapshot", "unavailable"},
     "source_reply": {"locations", "status"},
+    "issue_lookup": {"no_match"},
     "issue_status": {"index_only", "read", "forbidden", "unavailable"},
     "issue_body": READ_STATES,
     "issue_attachment": READ_STATES,
@@ -273,6 +276,9 @@ def outcome(row):
     action = execute[0] if execute else ""
     if row["execution_failed"] or (action and action not in ("composed", "recorded", "clarify", "escalation")):
         result["output"] = "failed"
+        replies = [v for k, v in stages if k == "failure_reply"]
+        if len(replies) == 1 and replies[0] in ("active_node", "menu_version", "access", "packet", "retry"):
+            result["failure_reply"] = replies[0]
     elif not action or not row["simulated_reply"].strip() or row["composed"] != (action == "composed"):
         result["output"] = "incomplete"
     elif action == "recorded" and ("product_scope", "redirect") in stages and not fallback and not accepted:

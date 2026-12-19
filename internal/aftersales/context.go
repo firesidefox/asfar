@@ -240,13 +240,19 @@ func (p *modelInput) observeMenuVersion(m ingress.Message, prev conversation, fi
 
 func (p *modelInput) bindMenuVersion(m ingress.Message, prev conversation, version string) bool {
 	id := prev.MenuProduct
-	if id == "" || !prev.LastComposed || strings.Count(version, ".") != 3 ||
+	if id == "" || !prev.LastComposed && prev.ProbeRequest != menuReleaseCheck || strings.Count(version, ".") != 3 ||
 		len(p.Site) != 0 || len(m.Images)+len(m.QuotedImages) != 0 || p.MessageRef == "" ||
-		deviceLabel.MatchString(prev.Original) || ambiguousMenu.MatchString(prev.Original) {
+		deviceLabel.MatchString(prev.Original) || ambiguousMenu.MatchString(prev.Original) || !p.onlyProduct(id, prev.Original) {
 		return false
 	}
-	// Some bare product names do not create an observation. A second
-	// product still rules out carrying this menu's identity forward.
+	p.Site = catalog.Observations{{ProductID: id, ObjectRef: id + "-1", Role: "current", Version: version, Source: p.MessageRef, At: m.CreatedAt}}
+	return true
+}
+
+// Some bare product names do not create an observation. A second product
+// still rules out carrying the previous identity forward.
+func (p *modelInput) onlyProduct(id, text string) bool {
+	text = strings.ToLower(text)
 	active := false
 	for _, other := range p.Products {
 		if other.ID == id {
@@ -254,16 +260,12 @@ func (p *modelInput) bindMenuVersion(m ingress.Message, prev conversation, versi
 			continue
 		}
 		for _, name := range append([]string{other.ID, other.Name}, other.Aliases...) {
-			if name != "" && strings.Contains(strings.ToLower(prev.Original), strings.ToLower(name)) {
+			if name != "" && strings.Contains(text, strings.ToLower(name)) {
 				return false
 			}
 		}
 	}
-	if !active {
-		return false
-	}
-	p.Site = catalog.Observations{{ProductID: id, ObjectRef: id + "-1", Role: "current", Version: version, Source: p.MessageRef, At: m.CreatedAt}}
-	return true
+	return active
 }
 
 func (prev conversation) recentReply(m ingress.Message) bool {
@@ -301,6 +303,7 @@ const (
 		"3. 确认配置备份、同步方向、变更窗口和回退条件。条件未确认前先不操作。\n\n" +
 		loadCheck
 	loadCheck        = "目前哪台设备在承载业务？如果两台都未上线，也请说明。"
+	menuReleaseCheck = "本轮未能核实菜单入口。请补充这台 NSAG 的完整安装版本号，以便核对菜单位置和显示条件。"
 	wiringBasisCheck = "请继续保留现有管理和业务通路。为核对同步方向，组建时以哪台设备的配置为准？"
 	wiringReview     = "接线方案仍需核实。请保留原有管理和业务通路，核对两端备份、同步方向和回退条件。条件未确认前先不操作。"
 	loadField        = "当前承载业务的设备"
@@ -335,6 +338,7 @@ var (
 var siteChecks = map[string]func(string) bool{
 	commandCheck:     commandImpact.MatchString,
 	wiringCheck:      siteLoad.MatchString,
+	loadCheck:        siteLoad.MatchString,
 	wiringBasisCheck: siteBasis.MatchString,
 	accessCheck: func(s string) bool {
 		return accessMethod.MatchString(s) || accessScopeAnswer(s)
@@ -382,10 +386,18 @@ func reportedActiveNode(text string) string {
 }
 
 func (prev *previousCase) activeNode() string {
-	if len(prev.Facts) != 1 || deploymentMode(prev.Original) != "热备" {
+	facts := prev.Facts
+	// A follow-up asking for the wiring checklist does not answer the
+	// load question. Keep it in history and defer any site-specific or
+	// potentially conflicting update to the normal review.
+	if len(facts) == 2 && deploymentMode(facts[0]) == "热备" && planTopics.MatchString(facts[0]) &&
+		!siteConstraints.MatchString(facts[0]) && strings.ContainsAny(facts[0], "?？") {
+		facts = facts[1:]
+	}
+	if len(facts) != 1 || deploymentMode(prev.Original) != "热备" {
 		return ""
 	}
-	active, labelled := strings.CutPrefix(prev.Facts[0], loadField+"：")
+	active, labelled := strings.CutPrefix(facts[0], loadField+"：")
 	if !labelled {
 		return reportedActiveNode(active)
 	}
@@ -497,6 +509,25 @@ func siteFeedback(original, reply, answer string) bool {
 		accessFeedback(original, reply, answer)
 }
 
+var deploymentChange = regexp.MustCompile(`(?i)patch|补丁|build|构建号|定制|[升降]级|迁移|(?:另|换)(?:一|外)?(?:组|对|套|批|现场)`)
+var deploymentRelease = regexp.MustCompile(`\d+(?:\.\d+){2,}`)
+
+// Repeating a release is normally a fresh question. A verified reply or
+// explicit follow-up may narrow the same plan without borrowing its version.
+func (p *modelInput) sameDeployment(m ingress.Message, prev conversation, mode string) bool {
+	if !prev.LastComposed || !m.Quoted && !strings.HasPrefix(strings.TrimSpace(m.Text), "接着问") ||
+		len(prev.Site) != 1 || len(p.Site) != 1 || len(prev.Pictures)+len(m.Images)+len(m.QuotedImages) != 0 ||
+		deploymentMode(m.Text) != mode || deploymentChange.MatchString(prev.Original) {
+		return false
+	}
+	old, now := prev.Site[0], p.Site[0]
+	return old.ProductID == "nsag" && now.ProductID == old.ProductID && p.onlyProduct(old.ProductID, prev.Original+"\n"+m.Text) &&
+		old.VersionStatus == "confirmed" && old.VersionGranularity == "version" && now.Version == old.Version &&
+		old.ObjectRef != "" && now.ObjectRef == old.ObjectRef && catalog.Role(old.Role) == "current" && catalog.Role(now.Role) == "current" &&
+		old.Build == "" && old.Branch == "" && now.Build == "" && now.Branch == "" &&
+		now.Source != "" && now.Source == p.MessageRef && now.At == m.CreatedAt && len(deploymentRelease.FindAllString(m.Text, 2)) == 1
+}
+
 // Reuse only the authenticated, delivered reply in this user's session.
 // Never use quoted callback content or infer a version from a screenshot.
 func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *previousCase {
@@ -506,10 +537,30 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		return nil
 	}
 	if prev.MenuProduct == "nsag" && missingMenu.MatchString(strings.ReplaceAll(prev.Original, " ", "")) {
+		if prev.ProbeRequest == menuReleaseCheck {
+			version := strings.TrimSpace(m.Text)
+			if catalog.NSAGIndexRef(version) != "" && p.bindMenuVersion(m, prev, version) {
+				return &previousCase{Original: prev.Original, Facts: prev.Facts}
+			}
+			return nil
+		}
 		body, _, _ := strings.Cut(prev.LastGuidance, "〔")
 		if answer := menuHistoryAnswer.FindStringSubmatch(strings.TrimSpace(m.Text)); answer != nil &&
 			strings.HasSuffix(strings.TrimSpace(body), menuBaseCheck) && catalog.NSAGIndexRef(answer[1]) != "" &&
 			p.bindMenuVersion(m, prev, answer[1]) {
+			return &previousCase{Original: prev.Original, Facts: prev.Facts}
+		}
+	}
+	if mode := deploymentMode(prev.Original); mode != "" {
+		// A release with an attached patch can parse as a product mention
+		// only. Don't let the ordinary quoted-reply path restore the base.
+		if deploymentChange.MatchString(m.Text) {
+			return nil
+		}
+		if len(p.Site) == 1 && p.Site[0].Version != "" {
+			if !p.sameDeployment(m, prev, mode) {
+				return nil
+			}
 			return &previousCase{Original: prev.Original, Facts: prev.Facts}
 		}
 	}

@@ -35,11 +35,11 @@ class ReplayReportTest(unittest.TestCase):
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
         return path
 
-    def test_packet_progress_retains_only_the_known_clarification_reason(self):
+    def test_clarification_retains_only_known_reasons(self):
         row = self.row(0, "recorded")
         row["trace"][:0] = [dict(stage="clarification", outcome=reason)
-                           for reason in ("probe_progress", "internal-details")]
-        self.assertEqual(audit.outcome(row)["validation"], ["clarification/probe_progress"])
+                           for reason in ("probe_progress", "unrelated_page", "internal-details")]
+        self.assertEqual(audit.outcome(row)["validation"], ["clarification/probe_progress", "clarification/unrelated_page"])
 
     def test_source_and_ticket_operations_are_not_delivery_or_verification(self):
         row = self.row(0, "recorded")
@@ -50,6 +50,8 @@ class ReplayReportTest(unittest.TestCase):
             dict(stage="source", outcome="unavailable"),
             dict(stage="source", outcome="matched", sources=["a"*16]),
             dict(stage="source_reply", outcome="locations"),
+            dict(stage="issue_lookup", outcome="no_match"),
+            dict(stage="issue_lookup", outcome="private-project"),
             dict(stage="issue_status", outcome="index_only"),
             dict(stage="issue_status", outcome="forbidden"),
             dict(stage="issue_status", outcome="forbidden"),
@@ -62,6 +64,7 @@ class ReplayReportTest(unittest.TestCase):
             "source_tool": {"release": 1, "client": 1},
             "source": {"matched": 1, "no_match": 1, "unavailable": 1},
             "source_reply": {"locations": 1},
+            "issue_lookup": {"no_match": 1},
             "issue_status": {"index_only": 1, "forbidden": 2},
             "issue_body": {"unverified": 1}, "issue_attachment": {"not_read": 1},
             "issue_reply": {"notice": 1},
@@ -288,6 +291,20 @@ class ReplayReportTest(unittest.TestCase):
         result = audit.outcome(row)
         self.assertEqual(result["citations"]["in_read"], 1)
         self.assertEqual(result["validation"], ["management_authentication/no_exact_row"])
+
+    def test_access_repair_selection_records_only_observed_overlap_on_failure(self):
+        route, cert = "1"*16, "2"*16
+        row = self.row(0, "timeout")
+        row["trace"][:0] = [
+            dict(stage="management_direction", outcome="matched", sources=[route]),
+            dict(stage="management_authentication", outcome="matched", sources=[cert]),
+        ]
+        self.assertNotIn("selected", audit.outcome(row)["citations"]["management_direction"])
+        row["trace"].insert(2, dict(stage="repair_passages", outcome="selected", sources=[route]))
+        state = audit.outcome(row)
+        self.assertEqual(state["output"], "failed")
+        self.assertEqual(state["citations"]["management_direction"], {"shown": 1, "selected": 1, "draft": 0})
+        self.assertEqual(state["citations"]["management_authentication"], {"shown": 1, "selected": 0, "draft": 0})
 
     def test_listener_row_is_an_original_not_automatically_a_citation(self):
         row = self.row(0)
@@ -695,6 +712,17 @@ class ReplayReportTest(unittest.TestCase):
         with self.assertRaises(ValueError) as caught:
             audit.report(self.refs, [self.write([row])])
         self.assertNotIn("private-invalid", str(caught.exception))
+
+    def test_failed_turn_with_a_fixed_question_is_still_failed(self):
+        for reason in ("active_node", "menu_version", "access", "packet", "retry"):
+            row = self.row(0, "timeout")
+            row["trace"].insert(0, dict(stage="failure_reply", outcome=reason))
+            result = audit.outcome(row)
+            self.assertEqual(result["output"], "failed")
+            self.assertEqual(result["failure_reply"], reason)
+            row["trace"][0]["outcome"] = "private-text"
+            self.assertNotIn("failure_reply", audit.outcome(row))
+        self.assertNotIn("failure_reply", audit.outcome(self.row(0, "timeout")))
 
     def test_no_accepted_citations_for_fallback_or_failed_execution(self):
         for kind in ("fallback", "timeout", "reused"):

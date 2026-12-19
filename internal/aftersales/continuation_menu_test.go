@@ -14,6 +14,109 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMenuLookupDoesNotAskForAnIrrelevantPage(t *testing.T) {
+	const question = "我用系统管理员登录后没看到“网络诊断”，它在什么位置？"
+	const page = "请说明当前所在页面或卡住的步骤？"
+	const row = "| 2 | `networkDiagnosis` | 启用网络诊断工具 | `true` | `sys`「网络配置 → 网络诊断」（`/network/debug`）及资源发布诊断入口 | 共有 |"
+	c := setup(t)
+	c.ComposeGuidance, c.Products = true, pair(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	c.Timeout = time.Minute
+	c.Groups = map[string][]string{"room": {"nsag"}}
+	all := retrieval.Scope{All: true}
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: all}}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "kb", Scope: all, Items: []retrieval.Item{{
+			ID: "a", DocumentID: "d", Title: "网络诊断", Content: row, Original: row,
+			GitPath: "menu.md", Revision: "r", Approved: true, Scope: all,
+		}}}}}})
+	require.NoError(t, err)
+	var variant, resumed string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if variant == "replied" {
+			require.Empty(t, in.ThreadID)
+			resumed = in.Prompt
+			return ask("purpose", "请提供当前所见的菜单名称。"), nil
+		}
+		if variant == "malformed" && in.Repair {
+			require.Nil(t, in.MCP)
+			return codex.Result{}, codex.ErrResult
+		}
+		require.False(t, in.Repair)
+		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "网络诊断"})
+		require.Contains(t, raw, "networkDiagnosis")
+		if variant == "search-only" {
+			return ask("affected_object", page), nil
+		}
+		raw = toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": "d"})
+		var doc struct {
+			Passages []struct {
+				ID string `json:"evidence_id"`
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &doc))
+		require.Len(t, doc.Passages, 1)
+		switch variant {
+		case "malformed":
+			return codex.Result{}, codex.ErrResult
+		case "mixed":
+			r := guide(doc.Passages[0].ID)
+			r.AnswerItems = append(r.AnswerItems, ask("purpose", page).AnswerItems...)
+			return r, nil
+		case "version":
+			return ask("version", "请确认本机安装版本。"), nil
+		case "legitimate":
+			return ask("purpose", "当前页面是否有权限提示？"), nil
+		}
+		return ask("affected_object", "还无法核实操作步骤。"+page), nil
+	})
+	s := open(t, c)
+	for i, name := range []string{"pure", "mixed", "version", "legitimate", "search-only"} {
+		variant = name
+		receive(t, s, message(name, name, question, int64(100+i)))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		if name == "pure" || name == "mixed" {
+			require.True(t, d.Composed, name)
+			require.Contains(t, d.Text, "网络配置 → 网络诊断")
+			require.NotContains(t, d.Text, "卡住")
+			require.NotContains(t, d.Text, "任意生成")
+		} else {
+			require.False(t, d.Composed, name)
+			require.Contains(t, d.Text, map[string]string{"legitimate": "权限提示", "version": "版本", "search-only": "卡住"}[name])
+		}
+	}
+	for _, tc := range []struct {
+		status, reply string
+		keep          bool
+	}{
+		{"sent", "7.0.29.2", true}, {"unknown", "7.0.29.2", false}, {"sent", "7.0", false},
+	} {
+		id := tc.status + tc.reply
+		variant = "malformed"
+		receive(t, s, message(id, id, question, 900))
+		taken, err := s.Process(t.Context())
+		require.True(t, taken)
+		require.ErrorIs(t, err, codex.ErrResult)
+		d := deliver(t, s, tc.status)
+		require.False(t, d.Composed)
+		require.Contains(t, d.Text, "完整安装版本号")
+		require.NotContains(t, d.Text, "〔")
+		variant, resumed = "replied", ""
+		receive(t, s, message(id+"-v", id, tc.reply, 1100))
+		process(t, s)
+		deliver(t, s, "sent")
+		require.NotEmpty(t, resumed)
+		require.Equal(t, tc.keep, strings.Contains(resumed, "previous_case"))
+		if tc.keep {
+			require.Contains(t, resumed, question)
+			require.Contains(t, resumed, `"observed_version":"7.0.29.2"`)
+			require.NotContains(t, resumed, "networkDiagnosis")
+		}
+	}
+}
+
 func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 	const original = "我用系统管理员登录后没看到“网络诊断”，它在什么位置？"
 	const display = "右上角显示的是 7.0。"

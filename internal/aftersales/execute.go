@@ -227,7 +227,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				p.Site = nil
 			}
 			if s.cfg.ComposeGuidance && prior.Question == nil && (prior.LastComposed || prior.ProbeRequest != "") {
-				if p.Previous == nil {
+				if p.Previous == nil && (prior.ProbeRequest != menuReleaseCheck || prior.AcceptedSeq == t.Seq-1) {
 					p.Previous = p.continueGuidance(m, prior)
 				}
 				if p.Previous != nil {
@@ -495,10 +495,24 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				tools.activity("guidance", "fallback")
 				return output{Next: &next, Snapshot: s.cfg.Snapshot}, err
 			}
-		} else if failure == "invalid_result" && len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
-			// A second malformed answer is still a failed turn. Only a fixed
-			// request for site details may survive, never a model decision.
-			if check := p.accessRequest(observations); check != "" {
+		} else if ctx.Err() == nil && len(next.Pictures)+len(m.Images)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
+			// A repair timeout or invalid citation is still a failure. Never
+			// reuse the reply. Ask only for missing site facts when the
+			// current turn independently opened the access recommendation.
+			var check string
+			switch failure {
+			case "invalid_result":
+				check = p.accessRequest(observations)
+				if check == "" {
+					check = tools.failedSiteQuestion(p)
+					if check == menuReleaseCheck {
+						next.MenuProduct = "nsag"
+					}
+				}
+			case "invalid_citations", "runtime_error", "timeout":
+				check = tools.failedAccessPrompt(p, observations)
+			}
+			if check != "" {
 				next.ProbeRequest, next.AcceptedSeq = check, t.Seq
 				return output{Next: &next, Snapshot: s.cfg.Snapshot}, err
 			}
@@ -777,10 +791,19 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	out := output{Body: strings.Join(lines, "\n\n"), Next: &next, Snapshot: s.cfg.Snapshot, Decisions: res.Escalations, proofs: maps.Clone(tools.facts), Joint: len(reported) > 0}
 	out.handoffSummary = tools.handoffSummary
+	if next.Question != nil && request.ComposeGuidance && !request.Handbook && !request.Repair &&
+		!compatibility && !suppressed && !located && !ticketStatus && !requestsHandoff(m) &&
+		len(res.Escalations)+len(res.Images)+len(next.Pictures)+len(m.Images)+len(m.QuotedImages)+len(p.Images) == 0 {
+		if body, index := tools.answerBeforePagePrompt(p, *next.Question, res.AnswerItems); body != "" {
+			tools.activity("clarification", "unrelated_page")
+			out.Body, out.Composed, out.LinkIndex = body, true, index
+			next.Question, next.ThreadID = nil, ""
+		}
+	}
 	// Consider a draft only after every ID has passed the normal publication
 	// checks. Keep only individually reviewed excerpts as a fallback.
 	var imageRefs []string
-	if request.ComposeGuidance && len(res.AnswerItems) > 0 && len(res.Escalations) == 0 && (len(res.Images) == 0 || withheld) &&
+	if !out.Composed && request.ComposeGuidance && len(res.AnswerItems) > 0 && len(res.Escalations) == 0 && (len(res.Images) == 0 || withheld) &&
 		len(p.Missing) == 0 && !compatibility && !suppressed && !located && len(used) > 0 {
 		if body, index, refs := tools.composePublished(ctx, p, request, res.AnswerItems); body != "" {
 			out.Body, out.Composed, out.LinkIndex, imageRefs = body, true, index, refs
@@ -849,7 +872,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if out.Composed && len(out.Images)+len(p.Images)+len(m.QuotedImages) == 0 {
 		out.Body = withoutImageHint(out.Body)
 	}
-	if next.Question == nil && len(p.Missing) == 0 && len(used) > 0 && !located && !ticketStatus && !suppressed && len(tools.facts) == 0 && (!withheld || out.Composed) {
+	if next.Question == nil && len(p.Missing) == 0 && (len(used) > 0 || out.Composed) && !located && !ticketStatus && !suppressed && len(tools.facts) == 0 && (!withheld || out.Composed) {
 		next.LastGuidance = out.Body
 		next.LastLinkIndex = out.LinkIndex
 		next.LastComposed = out.Composed

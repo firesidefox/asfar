@@ -132,28 +132,31 @@ func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string)
 		// or an opened management hit.
 		limit = 20
 	}
-	local, entry := tools.listenerPair[0], tools.listenerPair[1]
-	paired := port != "" && tools.evidence[local].original && tools.evidence[entry].original &&
-		hasPortRow(tools.evidence[local].item, port)
+	a, b := tools.listenerPair[0], tools.listenerPair[1]
+	paired := port != "" && tools.evidence[a].original && tools.evidence[b].original &&
+		hasPortRow(tools.evidence[a].item, port)
 	if paired {
 		queries = append(queries, "本机端口 "+port)
+	} else if port == "" && tools.accessPair[0] != "" {
+		a, b = tools.accessPair[0], tools.accessPair[1]
+		paired = tools.evidence[a].original && tools.evidence[b].original
 	}
 	ranked := retrieval.NewPassageIndex(passages).Search(queries, limit)
 	var ids []string
 	retained := false
 	if paired {
-		// Either hit identifies the same verified table. Keep its two
-		// original grants together, without extending the repair budget.
+		// Keep the verified pair together if either passage ranks, without
+		// expanding the repair budget or selecting a new scope.
 		for _, hit := range ranked {
-			if id := byRank[hit.ID]; id == local || id == entry {
-				ids, retained = []string{local, entry}, true
+			if id := byRank[hit.ID]; id == a || id == b {
+				ids, retained = []string{a, b}, true
 				break
 			}
 		}
 	}
 	for _, hit := range ranked {
 		id := byRank[hit.ID]
-		if paired && (id == local || id == entry) {
+		if paired && (id == a || id == b) {
 			continue
 		}
 		preferred := tools.evidence[id].openedHit

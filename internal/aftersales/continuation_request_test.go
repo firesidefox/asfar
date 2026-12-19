@@ -133,6 +133,97 @@ func TestContinuationAfterDeploymentQuestion(t *testing.T) {
 	}
 }
 
+func TestDeploymentFollowupRepeatingTheSameRelease(t *testing.T) {
+	const original = "两台NSAG都是7.0.29.2，准备第一次做双机热备，现在还没开始配置，组建时要怎么连线、怎么安排步骤？"
+	const planning = "两台 NSAG 7.0.29.2 还没接线，目标是首次组热备。进场前要留哪些接口和地址？怎样避免组建时影响原有业务？"
+	const delivered = "目前哪台设备在承载业务？"
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+	c.Knowledge = diagnosticDocument(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	var prior, last, current string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.Empty(t, in.ThreadID)
+		var p struct {
+			Message  string
+			Previous struct{ Original string } `json:"previous_case"`
+			Last     string                    `json:"last_delivered_reply"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		if p.Message == original {
+			r := guide(lookup(t, in).ID)
+			r.AnswerItems[0].Text = "**核对诊断日志。** " + delivered
+			return r, nil
+		}
+		prior, last, current = p.Previous.Original, p.Last, p.Message
+		return ask("purpose", "请说明用途。"), nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		name, text   string
+		quoted, keep bool
+	}{
+		{"standalone", planning, false, false},
+		{"quoted", planning, true, true},
+		{"explicit", "接着问刚才的热备，" + planning, false, true},
+		{"quoted-version-label", strings.Replace(planning, "NSAG ", "NSAG 当前版本是 ", 1), true, true},
+		{"different-version", strings.Replace(planning, "7.0.29.2", "7.0.29.1", 1), true, false},
+		{"extra-version", planning + "另一台是 7.0.29.1。", true, false},
+		{"different-node", strings.Replace(planning, "两台 NSAG", "NSAG 备机", 1), true, false},
+		{"target", strings.Replace(planning, "NSAG ", "NSAG 目标版本 ", 1), true, false},
+		{"previous", strings.Replace(planning, "NSAG ", "NSAG 升级前 ", 1), true, false},
+		{"patch", strings.Replace(planning, "7.0.29.2", "7.0.29.2 patch005", 1), true, false},
+		{"patch-suffix", strings.Replace(planning, "7.0.29.2", "7.0.29.2-patch005", 1), true, false},
+		{"short-patch", "NSAG 7.0.29.2-patch005 的配置基准怎么确认？", true, false},
+		{"different-pair", "换一对设备，" + planning, true, false},
+		{"build", strings.Replace(planning, "7.0.29.2", "7.0.29.2 build 18", 1), true, false},
+		{"other-product", planning + "CA 证书还需要准备吗？", true, false},
+		{"other-mode", strings.Replace(planning, "热备", "自负载", 1), true, false},
+		{"other-task", "NSAG 7.0.29.2 管理台登录报错，怎么查？", true, false},
+		{"new-topic", "另一个问题，" + planning, true, false},
+		{"wrong-quote", planning, true, false},
+		{"other-user", planning, true, false},
+		{"expired", planning, true, false},
+		{"unknown", planning, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prior, last, current = "", "", ""
+			receive(t, s, message("q-"+tc.name, tc.name, original, 900))
+			process(t, s)
+			status := "sent"
+			if tc.name == "unknown" {
+				status = "unknown"
+			}
+			require.True(t, deliver(t, s, status).Composed)
+			m := message("a-"+tc.name, tc.name, tc.text, 1100)
+			if tc.quoted {
+				m.Quoted, m.ReplyToBot, m.QuotedID, m.QuotedText = true, true, "out-q-"+tc.name, "不可信引文"
+			}
+			switch tc.name {
+			case "wrong-quote":
+				m.QuotedID = "other"
+			case "other-user":
+				m.UserID = "other"
+			case "expired":
+				m.CreatedAt = 602000
+			}
+			receive(t, s, m)
+			process(t, s)
+			deliver(t, s, "sent")
+			require.Equal(t, tc.text, current)
+			if tc.keep {
+				require.Equal(t, original, prior)
+				require.Contains(t, last, delivered)
+				require.NotContains(t, last, "不可信引文")
+			} else {
+				require.Empty(t, prior)
+				require.Empty(t, last)
+			}
+		})
+	}
+}
+
 func TestDeploymentApprovedPlanCollectsFactsBeforeReview(t *testing.T) {
 	const plan = "NSAG 7.0.29.2 两台还没接线，首次组建热备，进场前应预留哪些接口和地址？"
 	const full = "目前哪台设备在承载业务？如果两台都未上线，也请说明。"
@@ -164,6 +255,8 @@ func TestDeploymentApprovedPlanCollectsFactsBeforeReview(t *testing.T) {
 	}{
 		{"mismatch", "主机", "备机", missing, "sent", true},
 		{"short", "主机", "备机", missing, "sent", true},
+		{"restated", "主机", "备机", missing, "sent", true},
+		{"conflicting", "主机", "备机", missing, "sent", true},
 		{"premature", "主机", "备机", missing, "sent", true},
 		{"capability", "主机", "备机", missing, "sent", true},
 		{"reverse", "备机", "主机", "主机没有备机上的业务资源，覆盖范围怎么确认？", "sent", true},
@@ -183,7 +276,23 @@ func TestDeploymentApprovedPlanCollectsFactsBeforeReview(t *testing.T) {
 				return deliver(t, s, status).Text
 			}
 			require.Contains(t, send("plan", plan, "sent", 900), question)
+			if tc.name == "restated" || tc.name == "conflicting" {
+				supplement := "接着问刚才的热备，两台 NSAG 7.0.29.2 还没接线，进场前要预留哪些接口和地址？"
+				if tc.name == "conflicting" {
+					supplement += "备机正在跑业务。"
+				}
+				require.Contains(t, send("supplement", supplement, "sent", 1050), question)
+				require.Len(t, prompts, 2)
+				require.Contains(t, prompts[1], plan)
+				prompts = prompts[1:]
+			}
 			load := send("load", tc.load+"。", "sent", 1100)
+			if tc.name == "conflicting" {
+				require.Len(t, prompts, 2)
+				require.Contains(t, prompts[1], "备机正在跑业务")
+				require.NotContains(t, load, "当前由主机承载业务")
+				return
+			}
 			require.Contains(t, load, tc.load+"承载业务")
 			require.Contains(t, load, "以哪台设备的配置为准")
 			basis := "以" + tc.basis + "配置为准。"

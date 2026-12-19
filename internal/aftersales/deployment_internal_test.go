@@ -93,6 +93,15 @@ func TestDeploymentCheckRequiresOriginalsInOneScope(t *testing.T) {
 		return tools
 	}
 	tools := build()
+	t.Run("failed plan asks only for the missing site fact", func(t *testing.T) {
+		x := build()
+		require.Equal(t, loadCheck, x.failedSiteQuestion(modelInput{}))
+		c := x.evidence["r"]
+		c.original = false
+		x.evidence["r"] = c
+		require.Empty(t, x.failedSiteQuestion(modelInput{}))
+		require.Empty(t, tools.failedSiteQuestion(modelInput{Previous: &previousCase{Original: q}}))
+	})
 	t.Run("planning refusal records only the category", func(t *testing.T) {
 		for _, tc := range []struct {
 			set    func(*turnTools)

@@ -52,6 +52,30 @@ func TestManagementAccessComparisonIntakeRequiresBothSelectedOriginals(t *testin
 		require.Empty(t, tools.accessIntake(p, ids))
 	}
 	tools.evidence["auth"] = auth
+	t.Run("retain the two opened originals while ranking other passages", func(t *testing.T) {
+		tools.accessPair = [2]string{"route", "auth"}
+		defer func() { tools.accessPair = [2]string{} }()
+		for _, id := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+			noise := other
+			noise.item.Title = id
+			noise.item.Excerpt = original + follow
+			tools.evidence[id] = noise
+			defer delete(tools.evidence, id)
+		}
+		for _, originals := range []bool{false, true} {
+			ids := tools.rankRecoveryCitations(originals)
+			require.Len(t, ids, maxRepairPassages)
+			require.Equal(t, []string{"route", "auth"}, ids[:2])
+		}
+		changed := auth
+		changed.original = false
+		tools.evidence["auth"] = changed
+		require.NotContains(t, tools.rankRecoveryCitations(true), "auth")
+		changed.object = "nsag-2"
+		tools.evidence["auth"] = changed
+		require.Empty(t, tools.recoveryCitations())
+		tools.evidence["auth"] = auth
+	})
 	for _, extra := range []string{"如何开通？", "开通后如何验收？", "请给出具体配置步骤。"} {
 		tools.message = follow + extra
 		tools.answers = []string{tools.message}

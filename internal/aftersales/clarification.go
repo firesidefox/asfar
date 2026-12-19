@@ -9,6 +9,9 @@ import (
 )
 
 var (
+	// A request for an error, a specific control or the login stage may be
+	// relevant. Match only a generic question about progress through a UI.
+	pagePrompt = regexp.MustCompile(`(?:^|[。！？!?\n])\s*(?:请问|请)?(?:说明|提供|补充|告知)?(?:一下)?(?:你|您)?(?:当前|现在|目前)?(?:所在的?页面(?:名称)?(?:或卡住的步骤)?|在哪个页面|卡在(?:哪一步|哪个步骤))(?:呢|吗)?[。！？!?]?$`)
 	// A clarification has no citations. Leave requests for existing observations
 	// and progress ("是否已保存") alone, but never publish a procedure here.
 	clarificationProgress = regexp.MustCompile(`(?:已经?|是否)(?:完成|点击)?(?:保存(?:并发布)?|发布)|^(?:点击)?(?:保存|发布|重启)(?:之)?后(?:有|是否|提示|出现|报错|的)`)
@@ -109,6 +112,83 @@ func (p *modelInput) knownCurrentVersion(question, observations string) bool {
 		return true
 	}
 	return explicitVersion.MatchString(observations)
+}
+
+// The caller has validated every item, including its citation handles.
+// Keep the question unless the service can answer from opened originals.
+func (tools *turnTools) answerBeforePagePrompt(p modelInput, question codex.AnswerItem, items []codex.AnswerItem) (string, int) {
+	if len(question.Options) != 0 || question.Field != "purpose" && question.Field != "affected_object" ||
+		!pagePrompt.MatchString(strings.TrimSpace(question.Question)) || tools.probe != unspecified ||
+		pageFailure.MatchString(tools.message) || tools.skipRecovery(p) || tools.clientLookup {
+		return "", 0
+	}
+	ids, _ := tools.recoverySelection(true, p.Defaults)
+	if len(ids) == 0 {
+		return "", 0
+	}
+	if len(items) > 1 {
+		// Do not expand the selection supplied with a mixed answer.
+		ids = nil
+		for _, part := range items {
+			if part.Kind == "clarify" {
+				continue
+			}
+			if part.Kind != "guidance" || len(part.EvidenceIDs) == 0 {
+				return "", 0
+			}
+			for _, id := range part.EvidenceIDs {
+				if !tools.evidence[id].original {
+					return "", 0
+				}
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 || len(ids) > maxRepairPassages {
+			return "", 0
+		}
+	}
+	switch {
+	case tools.standbyPlanning():
+		return tools.checkedStandbyPlan(ids, "")
+	case tools.menuLocationOnly() && tools.message == tools.question:
+		return tools.menuCheck(ids), 0
+	case tools.singleCurrentNSAG() && tools.planningAccess(p):
+		return tools.accessIntake(p, ids), 0
+	}
+	return "", 0
+}
+
+// After a failed correction, discard the draft and its choices. The only
+// useful context here is a missing fact for the specific question we read.
+func (tools *turnTools) failedSiteQuestion(p modelInput) string {
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	if p.Previous != nil || tools.skipRecovery(p) || tools.clientLookup || tools.probe != unspecified {
+		return ""
+	}
+	if ids, _ := tools.recoverySelection(true, p.Defaults); len(ids) == 0 {
+		return ""
+	}
+	plan := tools.standbyPlanning()
+	menu := tools.missingMenuName()
+	// A manual may have more than two opened rows. The ranking cap on
+	// excerpts sent for repair must not decide which site fact is missing.
+	for _, c := range tools.evidence {
+		if !c.original || !approvedNSAGDocument(c.product, &c.item) || c.role != "current" {
+			continue
+		}
+		for _, row := range strings.Split(inlineText(c.item.Excerpt), "\n") {
+			if plan && c.item.ApplicableTo == tools.site[0].Version && standbyRole.MatchString(strings.TrimSpace(row)) {
+				return loadCheck
+			}
+			if menu != "" && matchingMenuRow(row, menu) != nil && !menuQualifier.MatchString(row) &&
+				tools.menuLocationOnly() && tools.menuProduct() == "nsag" && p.onlyProduct("nsag", tools.question) &&
+				(len(tools.site) == 1 || len(p.Defaults) == 1 && p.Defaults[0] == "nsag") {
+				return menuReleaseCheck
+			}
+		}
+	}
+	return ""
 }
 
 func (p *modelInput) checkedClarification(item codex.AnswerItem, observations string) (codex.AnswerItem, string) {

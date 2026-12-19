@@ -186,7 +186,8 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
 		} else if (failure == "invalid_model_result" || failure == "sdk_turn_failed" || failure == "unverified_output") &&
 			next != nil && next.ProbeRequest != "" && s.accepts(run, next.Snapshot) {
-			if accessPrompt(next.ProbeRequest) || failure == "invalid_model_result" && next.ProbeRequest == next.packetFollowup() {
+			if accessPrompt(next.ProbeRequest) || failure == "invalid_model_result" &&
+				(next.ProbeRequest == next.packetFollowup() || next.ProbeRequest == loadCheck || next.ProbeRequest == menuReleaseCheck) {
 				out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
 			}
 		}
@@ -308,6 +309,22 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		default:
 			failure = "recorded"
 		}
+	}
+	if runErr != nil && out.Body != "" {
+		kind := "retry"
+		if out.Next != nil && out.Next.ProbeRequest != "" && out.Body == out.Next.ProbeRequest {
+			switch {
+			case out.Body == loadCheck:
+				kind = "active_node"
+			case out.Body == menuReleaseCheck:
+				kind = "menu_version"
+			case accessPrompt(out.Body):
+				kind = "access"
+			default:
+				kind = "packet"
+			}
+		}
+		s.observe(t, time.Time{}, Diagnostic{Stage: "failure_reply", Outcome: kind})
 	}
 	s.observe(t, started, Diagnostic{Stage: "execute", Outcome: failure})
 	return true, runErr

@@ -52,6 +52,7 @@ type turnTools struct {
 	evidence       map[string]citation
 	evidenceRefs   map[string]string
 	accessSteps    [2]string         // route and verification from a single scoped chapter
+	accessPair     [2]string         // opened management direction and certificate boundary
 	accessText     map[string]string // opened management passages by scoped retrieval ID
 	listenerPair   [2]string         // scoped handles for the matched local and adjacent HTTPS rows
 	manualRefs     map[string]manualSection
@@ -308,6 +309,9 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		switch len(steps) {
 		case 1:
 			direction, steps = &steps[0], nil
+			if auth != nil {
+				tools.accessPair = [2]string{direction.ID, auth.ID}
+			}
 		case 2:
 			tools.accessSteps = [2]string{steps[0].ID, steps[1].ID}
 		}
