@@ -413,18 +413,25 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 			return &previousCase{Original: prev.Original, Facts: prev.Facts}
 		}
 	}
-	if releaseUpdate.MatchString(m.Text) {
+	installed := installedAccessRelease.FindStringSubmatch(strings.TrimSpace(m.Text))
+	versionReply := prev.accessVersionReply(m.Text)
+	if releaseUpdate.MatchString(m.Text) && (installed == nil || !versionReply) {
 		return nil
 	}
-	if prev.accessVersionReply(m.Text) {
+	if versionReply {
 		text := strings.TrimSpace(m.Text)
 		if len(m.Images)+len(m.QuotedImages) != 0 || !needsAccessVersion(prev.Site) || !managementAccess.MatchString(prev.Original) {
 			return nil
 		}
 		if len(p.Site) == 1 {
 			o, parts := p.Site[0], namedVersionAnswer.FindStringSubmatch(text)
+			// Accept the precise field we requested even when the general
+			// product recognizer only found the name in the longer sentence.
+			if installed != nil && (o.Version == "" || o.Version == installed[2]) {
+				parts, o.Version = installed, installed[2]
+			}
 			if parts == nil || p.exactProduct(parts[1]) != "nsag" || parts[2] != o.Version || o.Source != p.MessageRef ||
-				o.At != m.CreatedAt || o.ObjectRef != prev.Site[0].ObjectRef || o.ProductID != "nsag" || catalog.Role(o.Role) != "current" {
+				o.At != m.CreatedAt || o.ObjectRef != prev.Site[0].ObjectRef || o.ProductID != "nsag" || catalog.Role(o.Role) != "current" || o.VersionStatus == "conflict" {
 				return nil
 			}
 			text = o.Version
@@ -433,6 +440,9 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		}
 		if !accessRelease.MatchString(text) || prev.ProbeRequest == "" && catalog.NSAGIndexRef(strings.TrimLeft(text, "vV")) == "" {
 			return nil
+		}
+		if installed != nil && len(p.Site) == 1 {
+			p.Site[0].Version = text
 		}
 		return &previousCase{Original: prev.Original, Facts: prev.Facts}
 	}

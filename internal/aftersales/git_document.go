@@ -48,7 +48,8 @@ func (tools *turnTools) includePassage(ctx context.Context, q retrieval.Query, r
 // The second result is an eligible fallback. It must not prevent the one
 // scoped lookup for a more specific passage, or disappear if that lookup fails.
 func (tools *turnTools) includeRankedPassage(ctx context.Context, q retrieval.Query, r *retrieval.Result,
-	keywords, stage string, find func([]retrieval.Evidence) (preferred, fallback *retrieval.Evidence)) {
+	keywords, stage string, find func([]retrieval.Evidence) (preferred, fallback *retrieval.Evidence)) *retrieval.Evidence {
+	var selected *retrieval.Evidence
 	tools.extraLookup.Do(func() {
 		row, fallback := find(r.Evidence)
 		var extraFallback *retrieval.Evidence
@@ -70,8 +71,10 @@ func (tools *turnTools) includeRankedPassage(ctx context.Context, q retrieval.Qu
 		// compactGitHits keeps the first readable passage per document.
 		r.Evidence = append([]retrieval.Evidence{*row}, r.Evidence...)
 		r.Status = "ok"
+		selected = row
 		tools.activity(stage, "matched")
 	})
+	return selected
 }
 
 // Keep the best hit for each readable document. Titles beyond the excerpt

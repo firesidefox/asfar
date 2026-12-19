@@ -106,7 +106,7 @@ func managementRejection(inputs, plain string) string {
 		return "authentication_inference"
 	case accessPublish.MatchString(plain) && !(accessOrigin.MatchString(inputs) && accessDestination.MatchString(inputs)):
 		return "scope_missing"
-	case proxyCert && changesCertificateLogin(plain):
+	case changesCertificateLogin(plain):
 		return "certificate_change"
 	}
 	return ""

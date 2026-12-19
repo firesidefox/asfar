@@ -748,5 +748,8 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		}
 	}
 	text = tools.probe.afterChange(inputs, text)
+	if first.product == "nsag" && first.role == "current" && first.item.ApplicableTo == "all" {
+		text = tools.requestAccessVersion(text, inputs, reviewed)
+	}
 	return text + "〔" + first.product + " · " + strings.Join(titles, "、") + "〕", ""
 }

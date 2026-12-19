@@ -1,6 +1,7 @@
 package aftersales
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
@@ -11,6 +12,68 @@ import (
 )
 
 const accessRemote = "NSAG 管理页面反代。外地实施临时维护本机管理台，用 UKey 登录。"
+
+func TestManagementProcedureFollowsScopedAnchorOnly(t *testing.T) {
+	const version = "7.0.29.2"
+	const index = "管理端页面 | [管理入口](vpn.md#管理页面作为-l3vpn-资源) | 区分远程运维与受控内网国密访问"
+	const route = "登录 OneConnect、建立 L3VPN 后使用原管理地址。"
+	const verify = "验证管理员登录。验证未通过且既有业务未受影响时，按原值恢复本次新增资源或授权。"
+	all := retrieval.Scope{All: true}
+	for _, name := range []string{"linked", "restricted", "unreviewed", "foreign", "wrong-heading", "unrelated-section", "tampered", "stale", "no-acceptance"} {
+		t.Run(name, func(t *testing.T) {
+			heading := "## 管理页面作为 L3VPN 资源\n"
+			beforeVerify := "保留原管理通道。\n"
+			if name == "wrong-heading" {
+				heading = "## 另一种管理方式\n"
+			}
+			if name == "unrelated-section" {
+				beforeVerify = "## 业务资源\n"
+			}
+			items := []retrieval.Item{{ID: "i", DocumentID: "index", GitPath: "index.md", GitPart: 1, Scope: all, Title: "导航", Content: index, Original: index, Approved: true, Revision: "1"}}
+			for i, text := range []string{heading, route + "\n", beforeVerify, verify} {
+				item := retrieval.Item{ID: fmt.Sprint(i), DocumentID: "vpn", Title: "运维", GitPath: "vpn.md", GitPart: i + 1, Content: "摘要", Original: text, Approved: true, Revision: "1", Scope: retrieval.Scope{Include: []string{version}}}
+				if name == "unreviewed" && text == verify {
+					item.Approved = false
+				}
+				if name == "foreign" {
+					item.Scope.Include = []string{"7.0.21.27"}
+				}
+				items = append(items, item)
+			}
+			engine, err := retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []retrieval.Binding{{KBID: "docs", Scope: all, Items: items}}}})
+			require.NoError(t, err)
+			q := retrieval.Query{ProductID: "nsag", VersionRole: "current", ObjectRef: "nsag-1", Version: version, Purpose: "answer", Query: "管理端页面"}
+			page, err := engine.ReadGitDocument(t.Context(), q, "index", 1)
+			require.NoError(t, err)
+			hit := page.Passages[0]
+			if name == "tampered" {
+				hit.ID = "not-issued"
+			}
+			if name == "restricted" {
+				q.AllowedKBs = []string{}
+			}
+			o := catalog.Observation{ProductID: q.ProductID, Role: q.VersionRole, ObjectRef: q.ObjectRef, Version: version, VersionStatus: "confirmed"}
+			if name == "stale" {
+				o.VersionStatus = "conflict"
+			}
+			question := accessRemote + "开通后如何验收？"
+			if name == "no-acceptance" {
+				question = accessRemote
+			}
+			tools := turnTools{service: &Service{cfg: Config{Knowledge: engine}}, site: catalog.Observations{o}, question: question}
+			r := retrieval.Result{Status: "ok", Verification: "clear", Evidence: []retrieval.Evidence{hit}}
+			steps := tools.includeManagementRoute(t.Context(), q, &r)
+			if name != "linked" {
+				require.Empty(t, steps)
+				return
+			}
+			require.Len(t, steps, 2)
+			require.Equal(t, route+"\n", steps[0].Excerpt)
+			require.Equal(t, verify, steps[1].Excerpt)
+			require.Empty(t, tools.includeManagementRoute(t.Context(), q, &r))
+		})
+	}
+}
 
 func TestManagementRecoveryKeepsRelevantOpenedHit(t *testing.T) {
 	tools := turnTools{question: accessRemote, message: "UKey 登录", evidence: map[string]citation{}}

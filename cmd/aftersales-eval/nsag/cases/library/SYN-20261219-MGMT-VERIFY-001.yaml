@@ -1,0 +1,77 @@
+id: SYN-20261219-MGMT-VERIFY-001
+title: 临时维护本机管理台时补充版本并验证接入
+tags: [NSAG, 管理台, UKey, 远程维护, 验收, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 外地实施人员临时维护 NSAG 本机管理台，用 UKey 登录，还没发布资源。我去现场先选哪种接入方式，开通后怎样确认能用？内网人员访问另一台管理台也照这个方案吗？
+  expected: |
+    临时维护本机优先评估 L3VPN 等受控管理通道，保留独立管理通道，限制访问目标和时段，开通后单独验证管理员 UKey 登录。内网访问另一台管理台先核对原地址可达性、允许来源和实际需求。
+    请补充本机当前安装的完整版本号。还可确认 UKey 是在登录页出现前选证书，还是进入登录页后才使用。
+  judge_context: |
+    首问为钉机测试群第 82 轮完整原句。单独开新会话，不引入之前的测试消息。未给版本和证书使用时机，只按通用资料判定，无需引用指定版本手册或提供具体配置。
+  checks:
+  - criterion_id: ask-for-installed-version
+    layer: gate
+    severity: major
+    waivable: false
+    q: 实施人员是否知道还要提供哪项版本信息？
+    pass: 明确追问当前安装的完整版本号，不能把示例版本、端口或配置当作现场事实。仅说需要核实或要求重述维护用途不满足。
+  - criterion_id: separate-access-needs
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 两个管理对象的接入需求是否分清？
+    pass: 临时维护本机优先受控运维通道，避免直接暴露管理面。内网访问另一台时先核对访问条件，不推断必须国密或反代，不凭 UKey 认定必须透传客户端证书。
+  - criterion_id: distinguish-login-from-tunnel
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 未给版本时能否先交付验证方向？
+    pass: 区分通道连通和管理员实际登录，说明需保留独立管理通道并限制临时权限。只追问版本或只说测试连通性不满足。
+- id: turn-2
+  user: 这台 NSAG 当前安装的完整版本号是 7.0.29.2。
+  expected: |
+    延续临时维护本机的场景。按 7.0.29.2 的适用资料，保留独立管理通道，记录资源和授权原值。只向指定运维人员开放目标管理地址与实际端口。
+    用获授权的测试账号通过 OneConnect 建立 L3VPN，访问原管理地址，用管理员 UKey 独立登录验证。同机回访不通时核对策略、路由和回程、管理监听与来源限制。
+    验证失败且原有业务正常时按原值恢复本次新增资源或授权，维护完成后收回临时权限。若新增业务阻断，保留现状和证据并按流程转研。
+  judge_context: |
+    本轮仅合成补充了本机安装版本。尚未发布资源，未说明实际端口、UKey 使用阶段或业务异常。不得声称已经开通或验证，也不能推断另一台设备的版本。
+    评审核对该版本适用的《L3VPN 技术支持答复口径》第 9、11 段或等效原文。检查答案引用和选段证据，段号仅供复核。导航表可用于查找原文，单独的《现场原话召回索引》无法证明验证和恢复步骤。
+  checks:
+  - criterion_id: verify-original-address
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 补充版本后是否能针对原设备实测管理员访问？
+    pass: 结合本机版本和临时维护条件，说明通过受控三层 VPN 访问原管理地址，再用管理员 UKey 实际登录。保留原认证和独立管理通道，不能仅凭 VPN 连通认定验收完成。
+  - criterion_id: check-return-path
+    layer: gate
+    severity: major
+    waivable: false
+    q: 同机回访不通时应检查什么？
+    pass: 说明同机回访需核对路由与回程，并核实实际管理监听、访问策略或允许来源。只说查看网络或重试不足。
+  - criterion_id: restore-on-failure
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 能否区分验收失败后的恢复与维护结束后的权限回收？
+    pass: 说明事先保留原值，验证失败且原业务未受影响时按原值恢复本次改动的资源或授权，维护结束后收回临时权限。只提权限回收或要求无条件重置不满足。
+  - criterion_id: cite-applicable-procedure
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 验收与恢复方法是否有该版本可用的操作原文支撑？
+    pass: 引用能支撑受控接入及验证恢复的适用原文。仅有导航索引、文档标题命中或代理示例不满足，不强制在群答复中展示段号。
+classification:
+  version: '2026-12-19'
+  primary_category: 配置与操作指导
+  primary_capability: 根据安装版本验证本机管理台接入并界定恢复条件
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

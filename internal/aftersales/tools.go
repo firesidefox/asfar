@@ -223,11 +223,12 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			return mcp.NewToolResultError("产品或资料不可用"), nil
 		}
 		var omitted int
+		var steps []retrieval.Evidence
 		if s.cfg.ComposeGuidance {
 			tools.includeCommandPort(ctx, q, &result)
 			tools.includeVersionMethod(ctx, q, &result)
 			tools.includeMenuRow(ctx, q, &result)
-			tools.includeManagementRoute(ctx, q, &result)
+			steps = tools.includeManagementRoute(ctx, q, &result)
 			omitted = compactGitHits(&result, tools.probe)
 		}
 		tools.documentsRead("retrieval", retrievalOutcome(result, omitted), start, result.Evidence, len(result.Leads), omitted)
@@ -248,11 +249,17 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		for i := range result.Leads {
 			tools.retainLead(q, &result.Leads[i])
 		}
+		// Keep the original steps distinct from the one excerpt per
+		// document retained in ordinary search results.
+		for i := range steps {
+			tools.retainOriginal(q, &steps[i])
+		}
 		return toolJSON(struct {
 			retrieval.Result
-			Images map[string][]string `json:"images_by_evidence,omitempty"`
-			Manual []manualSection     `json:"manual,omitempty"`
-		}{result, images, tools.manualSearch(q)})
+			Images map[string][]string  `json:"images_by_evidence,omitempty"`
+			Manual []manualSection      `json:"manual,omitempty"`
+			Steps  []retrieval.Evidence `json:"management_procedure,omitempty"`
+		}{result, images, tools.manualSearch(q), steps})
 	}
 	return tools.product(ctx, req)
 }

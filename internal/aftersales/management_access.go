@@ -31,12 +31,19 @@ var (
 	accessRelease  = regexp.MustCompile(`^[vV]?\d+(?:\.\d+){3}$`)
 )
 
+var (
+	installedAccessRelease = regexp.MustCompile(`(?i)^(?:这台\s*)?(NSAG)\s*当前(?:安装|运行)的(?:完整)?版本号?\s*(?:是|为|[：:])?\s*v?(\d+(?:\.\d+){3})。?$`)
+	accessAcceptance       = regexp.MustCompile(`开通后|接入后|如何验|怎么验|怎样验|验收|回程|回退`)
+	accessVersionUnknown   = regexp.MustCompile(`(?:尚?未(?:确认|提供|核实)版本|版本尚?未(?:确认|提供|核实))`)
+)
+
 var accessVersionPrompt = regexp.MustCompile(`(?i)(?:^|[。；！\n])\s*请(?:补充|提供|告知|回传|确认)\s*(?:这台|本机|现场)?\s*(?:NSAG|网关|设备)?\s*的?(?:当前|实际|现场)(?:安装|运行)?的?(?:完整)?版本号?(?:[？?。；！\n]|$)`)
 
 const (
 	accessScopeCheck   = "请保留原有管理通道。需要从哪里访问，目标是本机还是另一台管理台？"
 	accessLoginCheck   = "请保留原有管理通道。管理员用 UKey 还是用口令？"
-	accessVersionCheck = "请保留原有管理通道。为核对接入方式，请补充这台 NSAG 当前安装的完整版本号。"
+	accessVersionAsk   = "请补充这台 NSAG 当前安装的完整版本号。"
+	accessVersionCheck = "请保留原有管理通道。为核对接入方式，" + accessVersionAsk
 )
 
 func accessScopeAnswer(s string) bool {
@@ -65,7 +72,7 @@ func accessRepairHint(question string, sections []manualSection) string {
 	handshake := proxy && proxyHandshakeReport.MatchString(question)
 	var hint string
 	if management && (remote || !handshake) {
-		var route, tunnel, example string
+		var route, tunnel, example, verification string
 		for _, part := range sections {
 			text := inlineText(part.Text)
 			if route == "" && strings.Contains(text, "远程运维优先受控管理通道") {
@@ -74,8 +81,11 @@ func accessRepairHint(question string, sections []manualSection) string {
 					route += "明确建议优先评估 L3VPN。"
 				}
 			}
-			if tunnel == "" && strings.Contains(text, "建立 L3VPN 后使用原管理地址") && strings.Contains(text, "OneConnect") {
+			if tunnel == "" && accessTunnel(text) {
 				tunnel = "按 " + part.ID + " 说明通过 OneConnect 建立 L3VPN 后访问原管理地址。"
+			}
+			if verification == "" && accessVerification(text) {
+				verification = "按 " + part.ID + " 说明接入验收和有条件的恢复预案，保留原文中的前提。"
 			}
 			if example == "" && strings.Contains(text, "国密反向代理入口") && strings.Contains(text, "原 HTTPS 60443") {
 				example = part.ID
@@ -90,6 +100,9 @@ func accessRepairHint(question string, sections []manualSection) string {
 				hint = "先答远程维护场景。临时运维限定目标和时段，实测登录后按期收回权限。不要引用无关的临时开放端口或漏洞处置资料。"
 			}
 			hint += route + "避免公网暴露，另行验证管理员登录。内网访问另一台设备时先核对实际需求与来源限制，不预设国密需求，不限定必须反代。"
+			if remote && accessAcceptance.MatchString(question) {
+				hint += verification
+			}
 			hint += "资料中的场景只是示例，不得把国密写成反代的唯一前提。"
 			if example != "" && !noGMRequirement.MatchString(question) && (!accessOrigin.MatchString(question) || strings.Contains(question, "国密") || strings.Contains(question, "证书不信任")) {
 				hint += "仅在解释限定来源的内网国密访问时，按 " + example + " 保留反代后端示例 HTTPS 60443，不写成现场已核实的端口。"
@@ -155,7 +168,20 @@ func (prev conversation) accessVersionReply(answer string) bool {
 		return false
 	}
 	body, _, _ := strings.Cut(prev.LastGuidance, "〔")
-	return strings.Count(body, "版本") == 1 && accessVersionPrompt.MatchString(inlineText(body))
+	return strings.Count(accessVersionUnknown.ReplaceAllString(body, ""), "版本") == 1 && accessVersionPrompt.MatchString(inlineText(body))
+}
+
+// An acceptance procedure can be version-specific even when the access
+// recommendation is general. Ask for the missing field after giving that
+// recommendation. Do not infer a version from the guide or another device.
+func (tools *turnTools) requestAccessVersion(text, inputs, reviewed string) string {
+	if !needsAccessVersion(tools.site) || tools.probe != unspecified || !managementAccess.MatchString(tools.question) ||
+		!remoteMaintenance.MatchString(inputs) || !accessAcceptance.MatchString(inputs) ||
+		!strings.Contains(reviewed, "远程运维优先受控管理通道") ||
+		strings.Contains(accessVersionUnknown.ReplaceAllString(text, ""), "版本") {
+		return text
+	}
+	return text + "\n\n" + accessVersionAsk
 }
 
 func accessPrompt(s string) bool {

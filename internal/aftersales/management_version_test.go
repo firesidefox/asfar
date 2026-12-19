@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -11,6 +12,78 @@ import (
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
+	const first = "外地实施人员临时维护 NSAG 本机管理台，用 UKey 登录，还没发布资源。我去现场先选哪种接入方式，开通后怎样确认能用？内网人员访问另一台管理台也照这个方案吗？"
+	const version = "这台 NSAG 当前安装的完整版本号是 7.0.29.2。"
+	const route = "远程运维优先受控管理通道，见[管理页面作为 L3VPN 资源](vpn.md#管理页面作为-l3vpn-资源)。"
+	const tunnel = "登录 OneConnect、建立 L3VPN 后使用原管理地址，按最小范围授权。"
+	const verify = "同机回访需核对策略、路由、回包、管理监听和来源访问限制。记录本次资源和授权原值。用授权测试账号连接 VPN，打开实际管理地址并验证管理员登录。验证未通过且既有业务未受影响时，按原值恢复本次新增资源或授权。"
+	c := setup(t)
+	c.ComposeGuidance, c.Timeout = true, time.Minute
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	c.Products = []catalog.Product{{Code: "NSAG", Name: "网关", Enabled: true, Resources: []catalog.Resource{{Kind: "document", Ref: "docs", Purpose: "answer", Scope: catalog.Scope{All: true}}}}}
+	c.Groups = map[string][]string{"room": {"nsag"}}
+	all := retrieval.Scope{All: true}
+	items := []retrieval.Item{{ID: "ref", Title: "运维", DocumentID: "index", GitPath: "index.md", GitPart: 1, Scope: all, Content: route, Original: route, Revision: "1", Approved: true}}
+	for i, text := range []string{"## 管理页面作为 L3VPN 资源\n", tunnel, "保留独立管理通道。", verify, "## 无关章节\n"} {
+		items = append(items, retrieval.Item{ID: fmt.Sprint(i), Title: "接入手册", DocumentID: "vpn", GitPath: "vpn.md", GitPart: i + 1,
+			Original: text, Content: text, Revision: "1", Approved: true, Scope: retrieval.Scope{Include: []string{"7.0.29.2"}}})
+	}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []retrieval.Binding{{KBID: "docs", Scope: all, Items: items}}}})
+	require.NoError(t, err)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.False(t, in.Repair)
+		var p struct {
+			Message  string
+			Previous *struct{ Original string } `json:"previous_case"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		var got struct {
+			retrieval.Result
+			Steps []retrieval.Evidence `json:"management_procedure"`
+		}
+		data := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "远程运维 管理页面"})
+		require.NoError(t, json.Unmarshal([]byte(data), &got))
+		if p.Message == first {
+			require.NotContains(t, data, "接入手册")
+			require.Empty(t, got.Steps)
+			require.NotEmpty(t, got.Evidence)
+			r := guide(got.Evidence[0].ID)
+			r.AnswerItems[0].Text = "**远程运维优先受控管理通道。**\n\n版本未确认，请勿照搬配置。UKey 在打开页面前就要选证书，还是进入登录页后才使用？"
+			return r, nil
+		}
+		require.NotNil(t, p.Previous)
+		require.Equal(t, first, p.Previous.Original)
+		require.Equal(t, "7.0.29.2", got.Version)
+		require.Len(t, got.Steps, 2)
+		for i, want := range []string{tunnel, verify} {
+			section := got.Steps[i]
+			require.Equal(t, want, section.Excerpt)
+			require.Equal(t, "7.0.29.2", section.ApplicableTo)
+			require.Equal(t, "vpn", section.DocumentID)
+			require.Regexp(t, "^ev_[0-9]{15}$", section.ID)
+		}
+		r := guide(got.Steps[0].ID)
+		r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, got.Steps[1].ID)
+		r.AnswerItems[0].Text = "**通过 OneConnect 建立 L3VPN 后访问原管理地址。**\n\n核对策略、路由和回程，验证管理员登录。验证未通过且既有业务未受影响时，按原值恢复本次新增资源或授权。"
+		return r, nil
+	})
+	s := open(t, c)
+	for i, text := range []string{first, version} {
+		receive(t, s, message(fmt.Sprint(i), "user", text, 1001+int64(i)))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		if i == 0 {
+			require.Contains(t, d.Text, "请补充这台 NSAG 当前安装的完整版本号。")
+		} else {
+			require.Contains(t, d.Text, "按原值恢复本次新增资源或授权")
+			require.Contains(t, d.Text, "接入手册")
+			require.NotContains(t, d.Text, "请补充")
+		}
+	}
+}
 
 func TestManagementVersionAfterDeliveredGuidance(t *testing.T) {
 	const original = "NSAG 管理台反代，异地临时维护本机管理台，用 UKey 登录。"
@@ -103,6 +176,10 @@ func TestManagementVersionAfterDeliveredGuidance(t *testing.T) {
 	}{
 		{"bare", request, "7.0.29.2", "sent", true},
 		{"named", request, "NSAG 7.0.29.2", "sent", true},
+		{"installed", request, "这台 NSAG 当前安装的完整版本号是 7.0.29.2。", "sent", true},
+		{"installedOther", request, "另一台 NSAG 当前安装的完整版本号是 7.0.29.2。", "sent", false},
+		{"installedTarget", request, "这台 NSAG 计划安装的完整版本号是 7.0.29.2。", "sent", false},
+		{"installedQuestion", request, "这台 NSAG 当前安装的完整版本号是 7.0.29.2 吗？", "sent", false},
 		{"unconfirmed", request, "7.0.29.2", "unknown", false},
 		{"citation", "请确认登录时间。", "7.0.29.2", "sent", false},
 		{"statement", "运维人员已确认当前安装的完整版本号。", "7.0.29.2", "sent", false},

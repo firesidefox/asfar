@@ -19,8 +19,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("14 题，33 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 269 题，363 轮，28 张图片", self.command())
+        self.assertIn("15 题，35 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 270 题，365 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -34,6 +34,24 @@ class RegisteredCasesTest(unittest.TestCase):
         self.assertIn("内网访问另一台", rows[1]["user"])
         self.assertNotIn("国密", rows[1]["user"])
         self.assertNotIn(b"separate-target-from-protocol", payload)
+
+    def test_management_verification_starts_from_the_group_question(self):
+        selected = registry.select(["synthetic-regression"], ["SYN-20261219-MGMT-VERIFY-001"])
+        payload, images = registry.inputs(selected)
+        rows = [json.loads(line) for line in payload.splitlines()]
+        self.assertFalse(images)
+        self.assertEqual([r["turn_index"] for r in rows], [1, 2])
+        self.assertEqual(rows[0]["user"],
+                         "外地实施人员临时维护 NSAG 本机管理台，用 UKey 登录，还没发布资源。"
+                         "我去现场先选哪种接入方式，开通后怎样确认能用？内网人员访问另一台管理台也照这个方案吗？")
+        self.assertEqual(rows[1]["user"], "这台 NSAG 当前安装的完整版本号是 7.0.29.2。")
+        for private in ("L3VPN", "回程", "恢复原值", "召回索引", "国密"):
+            self.assertNotIn(private, payload.decode())
+        first, second = selected[0][1]["turns"]
+        for turn, required in ((first, {"ask-for-installed-version", "separate-access-needs"}),
+                               (second, {"verify-original-address", "check-return-path", "restore-on-failure"})):
+            gates = {c["criterion_id"] for c in turn["checks"] if c["layer"] == "gate" and not c["waivable"]}
+            self.assertTrue(required <= gates)
 
     def test_standby_short_reply_does_not_reveal_configuration_source(self):
         selected = registry.select(["synthetic-regression"], ["SYN-20261219-HA-BASIS-001"])
@@ -83,7 +101,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3, 2, 2, 2, 2, 2, 3, 2, 1, 4, 2, 3])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3, 2, 2, 2, 2, 2, 3, 2, 1, 4, 2, 3, 2])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
