@@ -114,12 +114,17 @@ func TestProbeCaptureObservationLimits(t *testing.T) {
 		"到后端出口抓包：用系统管理员 sys 登录管理台，进入「网络配置 → 网络诊断 → 数据包捕获」。",
 		"在后端服务器上打开「网络配置 → 网络诊断 → 数据包捕获」。",
 		"到后端出口抓包：用 NSAG 系统管理员登录，进入「网络配置 → 网络诊断 → 数据包捕获」。",
+		"如需复测，请后端与网关先分别在「网络配置 → 网络诊断 → 数据包捕获」开始采集。",
+		"网关和后端均在「网络配置 → 网络诊断」抓包。",
 		"先从备机发起一次 ping，再启动抓包。",
 		"只见请求、不见同标识符序号的应答：后端未对主机探测发出回包。",
 		"只有主机请求、没有配对回包：说明后端未向这次请求回包；未见不等于未发出，需先确认采集范围。",
 		"仅有备机的请求，说明后端没有发出响应。",
 		"没有配对的响应，说明后端未发出应答。",
 		"后端出口没抓到回包，说明后端没有发出响应。",
+		"采集窗口内没有匹配只说明这次没覆盖到，不等于设备没收到。",
+		"采集窗口内未见包只能说明该范围未覆盖，不能判定后端未发出。",
+		"未匹配只说明这次没覆盖到，不能据此判定后端未发出。",
 		"入口没有抓到该 Echo Reply：断点在后端出口与主机入口之间。",
 		"入口未见则断点在后端出口与备机入口之间。",
 	} {
@@ -127,11 +132,14 @@ func TestProbeCaptureObservationLimits(t *testing.T) {
 	}
 	for _, advice := range []string{
 		"后端出口由服务器管理员核对。在网关上进入「网络配置 → 网络诊断 → 数据包捕获」。",
+		"后端与网关同时采集，网关在「网络配置 → 网络诊断 → 数据包捕获」操作。",
 		"到后端出口核对，另在主用 NSAG 进入「网络配置 → 网络诊断 → 数据包捕获」。",
 		"在后端出口核对，另在备机上进入「网络配置 → 网络诊断 → 数据包捕获」。",
 		"先在备机上开始抓包，再发起一次 ping，最后停止抓包。",
 		"不要先从备机发起一次 ping，再启动抓包。",
 		"后端出口没抓到回包，不能证明后端没有发出响应。",
+		"未匹配只说明当前记录里未见对应回包，需要核实采集范围是否覆盖该接口。",
+		"未见回包可能是没有覆盖回程接口，需要核实。",
 		"只有主机请求、没有配对回包时，未见不等于未发出，先确认采集范围覆盖后端出口。",
 		"仅有备机的请求，不能说明后端未发出响应。",
 		"入口未见，不能判定断点在后端出口与主机入口之间。",
@@ -145,6 +153,24 @@ func TestProbeCaptureObservationLimits(t *testing.T) {
 	require.Contains(t, body, "过滤")
 	require.Contains(t, body, "不能据此")
 	require.Empty(t, applicationEndpoint.rejection(body, question))
+}
+
+func TestProbeMustNotBorrowAnotherNodesSource(t *testing.T) {
+	const q = "两台 NSAG 网关 ping 同一后端，备机不通，主机能通。"
+	for _, unsafe := range []string{
+		"若两台选到不同出接口或源地址，请让备机指定与主机相同的源地址再测一次。",
+		"请在主机上使用备机的源 IP 再测。",
+	} {
+		require.Equal(t, "probe_change", applicationEndpoint.rejection(unsafe, q), unsafe)
+	}
+	for _, safe := range []string{
+		"不要让备机指定与主机相同的源地址再测一次。",
+		"请对比主机和备机的源 IP 是否相同。",
+		"请让主机和备机用各自的源地址探测同一个后端 IP。",
+		"两台分别核对本次实际源地址与主机的源地址是否相同。",
+	} {
+		require.Empty(t, applicationEndpoint.rejection(safe, q), safe)
+	}
 }
 
 func TestPairedProbeCaptureStaysWithinSiteRequest(t *testing.T) {

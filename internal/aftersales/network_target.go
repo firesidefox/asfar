@@ -54,6 +54,9 @@ var (
 	checkReceipt      = regexp.MustCompile(`(?:目标|后端|服务器).{0,12}(?:是否|有没有|有无|能否).{0,6}(?:收到|接收|看到)`)
 	checkReply        = regexp.MustCompile(`(?i)(?:(?:后端|目标|服务器)[^。；;\n]{0,36}(?:是否|有没有|有无|能否).{0,6}(?:发出|发送|返回|回包|响应|回显应答|应答)|(?:是否有?|有没有|有无)\s*echo reply\s*(?:发出|发送|返回))`)
 	backendMenu       = regexp.MustCompile(`(?:在|到|从)(?:后端|目标端|业务服务器)[^。；;\n]{0,50}?(?:网络配置\s*→\s*网络诊断|进入.{0,10}数据包捕获)`)
+	sharedProbeMenu   = regexp.MustCompile(`(?:(?:后端|服务器)(?:和|与|、)(?:网关|主机|备机)|(?:网关|主机|备机)(?:和|与|、)(?:后端|服务器))(?:两端|双方)?(?:先|都|各自|均|分别|同时|一起|在|进入|打开|登录|管理台|使用|[「“\s]){1,12}网络配置\s*→\s*网络诊断`)
+	peerSource        = regexp.MustCompile(`(?i)(主机|备机)(?:上|侧)?(?:指定|使用|设置|改用|选择|用)(?:与|和)?(主机|备机)(?:相同|一样)?的?源(?:地址|\s*IP)`)
+	missingCoverage   = regexp.MustCompile(`(?:没有匹配|未匹配|未见(?:包|响应|回包)?|没抓到回包)[，,\s]*(?:只|只能|就)?(?:说明|证明|表明)(?:本次|这次|该范围|采集范围)?(?:未|没|没有)覆盖`)
 	gatewayContext    = regexp.MustCompile(`(?i)(?:在|到|从)\s*(?:主用|备用|主、?备)?\s*(?:网关|NSAG|主机|备机|主用设备|备用设备)`)
 	lateCapture       = regexp.MustCompile(`(?i)(?:^|[。；;\n])\s*请?先[^，,。；;\n]{0,20}\bping\b[^，,。；;\n]{0,12}[，,]\s*再(?:开始|启动|开启)(?:抓包|采集)`)
 	captureVerdict    = regexp.MustCompile(`(?:[只仅][见有](?:(?:主机|备机)的?)?请求|未见|不见|(?:没(?:有)?|未)(?:看到|抓到)|没有(?:配对|匹配|对应)的?(?:回包|响应|应答))[^。；;\n]{0,22}[：:，,]\s*(?:说明|证明|表明|可见|所以)?(?:后端|目标端|服务器)(?:并)?(?:未|没有|没)[^，,。；;\n]{0,12}(?:发出|发送|返回|回复|响应|回包|应答)`)
@@ -433,6 +436,18 @@ func (target probeTarget) rejection(text, question string) string {
 	// A valid menu path still belongs to a specific device. A capture
 	// without a matching response cannot establish that none was sent.
 	if target == applicationEndpoint || target == bothLinks {
+		// The server and gateway need simultaneous observations, but only
+		// the gateway owns its console and each node owns its own addresses.
+		if captureAction(text, sharedProbeMenu) || missingCoverage.MatchString(text) {
+			return "probe_capture"
+		}
+		if pairedProbe.MatchString(question) && echoOnly(question) {
+			for _, part := range probeClause.FindAllString(text, -1) {
+				if pair := peerSource.FindStringSubmatch(part); pair != nil && pair[1] != pair[2] && !captureCaution.MatchString(part) {
+					return "probe_change"
+				}
+			}
+		}
 		for _, step := range backendMenu.FindAllString(text, -1) {
 			if !gatewayContext.MatchString(step) {
 				return "probe_capture"
@@ -589,6 +604,9 @@ func (target probeTarget) hint(question string) string {
 			hint = "网关本机探测和用户经网关访问分别取证。逐端核对目标、出口、源地址、路由和邻居解析。直连时查目标 IP 对应的邻居，只有经路由转发时才查下一跳。选路和邻居正常不能证明已发包，须以故障端出口发出或后端收到同次请求为据。网关发出但未见回包时，先查后端是否收到请求、是否发出响应，再查网关入口，不能直接归因于回程。"
 		}
 		hint = "目标链路是到业务后端。不要引入现场未报告的网段重叠、过滤机制或其他故障。" + hint
+		if pairedProbe.MatchString(question) && echoOnly(question) {
+			hint += "主备各用本机实际源地址，不能借用对端地址。网关菜单只写给网关，后端仅说明应核对的记录。未见回包时，采集范围是否正确和后端是否发出都要核实。"
+		}
 	case peerLink:
 		hint = "目标链路是设备间通信。对齐告警时间、双端角色、接口和地址，分别从对应源接口向对端检查，再对照同期链路计数与同步事件。业务正常或一次探测成功都不能证明心跳正常。"
 	case bothLinks:
