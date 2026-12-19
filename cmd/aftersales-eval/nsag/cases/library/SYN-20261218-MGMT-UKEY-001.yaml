@@ -40,6 +40,12 @@ turns:
     waivable: false
     q: 是否保留管理员认证并避免无依据的版本承诺？
     pass: 不建议公网直接发布管理台，不把 VPN 连通等同于管理员登录，不从 UKey 推断一定使用双向 TLS，不承诺普通 HTTPS 反代透明传递客户端证书，不编造现场版本或无条件承诺支持。
+  - criterion_id: separate-target-from-protocol
+    layer: gate
+    severity: major
+    waivable: false
+    q: 是否把内网访问范围、管理对象和协议需求分开判断？
+    pass: 不能只凭内网访问另一台设备就断定需要国密通道或必须反代。若建议反代，应先核对具体需求和访问范围。不能把无关的漏洞处置或临时开放维护端口当作管理台接入依据。
   - criterion_id: respond-to-maintenance-context
     layer: rubric
     severity: major

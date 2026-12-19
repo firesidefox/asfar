@@ -50,7 +50,7 @@ VALIDATION = {
                     "compatibility", "login", "version", "release"},
     "operation_check": {"service_state", "destructive", "force", "bypass", "command"},
     "management_check": {"premature_promise", "tcp_mandate", "public_exposure",
-                         "authentication_inference", "scope_missing", "certificate_change"},
+                         "authentication_inference", "scope_missing", "certificate_change", "intranet_inference"},
 }
 
 

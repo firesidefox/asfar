@@ -72,6 +72,9 @@ func TestManagementAccessSeparatesNetworkAndAuthentication(t *testing.T) {
 		"连上 VPN 后无需单独进行管理员认证。",
 		"无须管理员再次登录。",
 		"不能假设 HTTPS 反代会自动透传客户端证书，但 VPN 连通就等于已通过管理员登录。",
+		"内网访问另一台管理台属于限定来源的内网国密访问场景。",
+		"只有给内网访问另一台管理台时，才属于需要评估反代的场景。",
+		"只要是内网访问对端管理页面就必须反代。",
 	} {
 		require.Equal(t, "management_access", check("nsag", remote, text), text)
 		require.Empty(t, check("other", remote, text), text)
@@ -89,6 +92,11 @@ func TestManagementAccessSeparatesNetworkAndAuthentication(t *testing.T) {
 		"VPN 连通不等于已通过管理员登录。",
 		"VPN 连通后，请单独验证管理员登录。",
 		"不能认为无需单独管理员登录。",
+		"内网访问另一台管理台不代表有国密访问需求。",
+		"内网访问对端管理页面就必须反代吗？",
+		"如果是限定来源的内网国密访问，再评估反代。",
+		"内网访问另一台管理台时，请确认是否确有国密需求。",
+		"只有确认内网来源限制和国密需求后，才评估反代。",
 	} {
 		require.Empty(t, check("nsag", remote, text), text)
 	}

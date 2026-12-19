@@ -63,6 +63,50 @@ func TestManagementRepairUsesOnlyTheAttachedAccessInstructions(t *testing.T) {
 	require.NotContains(t, accessRepairHint(proxy, []manualSection{retest}), "ev_2")
 }
 
+func TestManagementRepairSeparatesRemoteAccessFromCertificateProxy(t *testing.T) {
+	const remote = "接着问 NSAG 管理页面反代。假如是外地实施人员临时维护本机管理台，用 UKey 登录，还没发布资源。应该优先用什么接入方式？与给内网访问另一台管理台有何区别？"
+	const followup = "NSAG 管理台能否反代？\n异地维护本机管理台，用 UKey 登录。"
+	route := manualSection{ID: "ev_1", Text: "远程运维优先受控管理通道，限定来源的内网国密访问再评估反代，见管理页面作为 L3VPN 资源。新增国密反向代理入口代理到原 HTTPS 60443。"}
+	tunnel := manualSection{ID: "ev_2", Text: "登录 OneConnect、建立 L3VPN 后使用原管理地址。"}
+	handshake := manualSection{ID: "ev_3", Text: "后端要求浏览器提交硬件 UKey 证书，普通 TCP 反向代理透传整段 TLS。"}
+	incident := manualSection{ID: "ev_4", Text: "漏洞处置时临时开放端口。"}
+	for _, question := range []string{remote, followup, followup + "\n登录页才用 UKey。"} {
+		hint := accessRepairHint(question, []manualSection{handshake, incident, route})
+		for _, term := range []string{route.ID, "L3VPN", "独立管理通道", "登录页签名", "握手", "内网", "不预设国密", "不限定必须反代"} {
+			require.Contains(t, hint, term)
+		}
+		for _, term := range []string{handshake.ID, incident.ID, "60443", "OneConnect", "TCP"} {
+			require.NotContains(t, hint, term)
+		}
+	}
+	hint := accessRepairHint(followup, []manualSection{tunnel, incident})
+	require.Contains(t, hint, tunnel.ID)
+	require.Contains(t, hint, "原管理地址")
+	require.NotContains(t, hint, incident.ID)
+	hint = accessRepairHint("管理端反代怎么接入？", []manualSection{tunnel})
+	require.Contains(t, hint, tunnel.ID)
+	hint = accessRepairHint("内网访问另一台管理台，需要国密通道，反代如何评估？", []manualSection{route})
+	require.Contains(t, hint, "60443")
+	hint = accessRepairHint(remote, []manualSection{{ID: "ev_5", Text: "远程运维优先受控管理通道。"}})
+	require.Contains(t, hint, "ev_5")
+	require.NotContains(t, hint, "L3VPN")
+	hint = accessRepairHint(remote, []manualSection{incident, {Title: route.Text}})
+	require.NotContains(t, hint, incident.ID)
+	require.NotContains(t, hint, "L3VPN")
+
+	// A reported client certificate requirement is a different decision.
+	proxy := "另一台管理台反代，后端开启管理员强制证书认证，直连会弹出 UKey 证书选择，走代理失败。"
+	hint = accessRepairHint(proxy, []manualSection{route, handshake, incident})
+	require.Contains(t, hint, handshake.ID)
+	require.NotContains(t, hint, route.ID)
+	require.NotContains(t, hint, incident.ID)
+	for _, statement := range []string{"后端无强制证书认证。", "直连要求选择 UKey 证书吗？", "证书不信任。"} {
+		hint = accessRepairHint("管理台反代，使用 UKey 登录。"+statement, []manualSection{route, handshake})
+		require.Contains(t, hint, route.ID)
+		require.NotContains(t, hint, handshake.ID)
+	}
+}
+
 func TestManagementTLSKeepsAuthentication(t *testing.T) {
 	const question = "HTTP 反向代理访问另一台网关的 HTTPS 管理端口，浏览器要选 UKey 证书，私钥不能导出。"
 	const passage = "普通 TCP 反向代理透传整段 TLS，保留后端 HTTPS 与客户端证书认证。"

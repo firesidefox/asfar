@@ -106,7 +106,7 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 
 `references` 区分技能目录可用、技能读取和普通参考资料读取。有监测标记时，`skills_read` 列出工具成功读取的已知技能，`unknown_skills` 只统计其他技能数量。`skill_failures` 仅按工具返回的失败类别计数。若同时观察到技能读取成功与正式检索或客户端检索，`first_skill` 标出首次成功读取在首次检索之前或之后。事件按完成顺序记录，无法反推工具发起顺序。`pages_read`、`searches` 分别统计普通参考非空页和有结果的参考检索。旧回放缺少监测事件时省略整项，不能推断没有使用技能。读取记录既不能证明模型采纳了内容，也不计正式引用。
 
-`management_check` 只记录首个被拦的管理接入建议类别，区分提前承诺发布、限定 TCP 为唯一方案、公网暴露、登录推断、发布范围不明及改变认证或导出私钥。日志不保存模型草稿。此前只有 `management_access` 的记录无法追溯到具体类别。
+`management_check` 只记录首个被拦的管理接入建议类别，区分提前承诺发布、限定 TCP 为唯一方案、公网暴露、登录推断、从内网访问目标臆断协议或反代需求、发布范围不明及改变认证或导出私钥。日志不保存模型草稿。此前只有 `management_access` 的记录无法追溯到具体类别。
 
 `client` 将有结果的客户端检索、只作参考的资料和可答正文分开统计。`citations.in_client_read` 是已读客户端正文与最终引用的交集。发生隔离修订时，`selected` 统计交给修订的正式段落，`in_selection` 统计其中最终引用的段落。初答和修订的结构问题分别在 `model_result`、`repair_result` 下记录固定类别，`unknown` 表示没有更细的错误信息。
 

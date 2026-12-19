@@ -119,7 +119,7 @@ class ReplayReportTest(unittest.TestCase):
     def test_management_diagnostics_keep_categories_only(self):
         row = self.row(0, "fallback")
         categories = ["premature_promise", "tcp_mandate", "public_exposure",
-                      "authentication_inference", "scope_missing", "certificate_change"]
+                      "authentication_inference", "scope_missing", "certificate_change", "intranet_inference"]
         row["trace"][:0] = [dict(stage="management_check", outcome=v) for v in categories + ["draft-private"]]
         self.assertEqual(audit.outcome(row)["validation"], ["management_check/" + v for v in categories])
 

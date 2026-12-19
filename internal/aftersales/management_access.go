@@ -44,11 +44,62 @@ func accessScopeAnswer(s string) bool {
 	return scopeAnswer.MatchString(s) || ok && scopeAnswer.MatchString(scope) && accessMethod.MatchString(strings.TrimSpace(method))
 }
 
+// A UKey can sign on the login page. Route a proxy repair to the TLS
+// passages only on a report about client authentication or direct access.
+var proxyHandshakeReport = regexp.MustCompile(`(?i)(?:^|[，,。；;\n])\s*(?:` +
+	`后端(?:已)?(?:开启|启用)?(?:管理员)?强制(?:客户端)?证书认证|` +
+	`(?:直连|后端)(?:时)?(?:会)?(?:要求(?:浏览器)?(?:选择|提交)\s*(?:硬件)?(?:UKey\s*)?(?:客户端)?证书|` +
+	`弹出\s*(?:UKey\s*)?证书选择(?:框)?))\s*(?:[，,。；;\n]|$)`)
+
 // Point the isolated correction at the relevant sections of its own
 // selection. A title, another turn or a search outside it cannot add a label.
 func accessRepairHint(question string, sections []manualSection) string {
-	if proxyCertificateQuestion(question) {
-		hint := "先区分握手选证书与登录页签名，已明确的阶段不重复问。保留原认证和独立管理通道。"
+	management := managementAccess.MatchString(question)
+	proxy := proxyCertificateQuestion(question)
+	if !management && !proxy {
+		return ""
+	}
+	remote := remoteMaintenance.MatchString(question)
+	handshake := proxy && proxyHandshakeReport.MatchString(question)
+	var hint string
+	if management && (remote || !handshake) {
+		var route, tunnel, example string
+		for _, part := range sections {
+			text := inlineText(part.Text)
+			if route == "" && strings.Contains(text, "远程运维优先受控管理通道") {
+				route = "按 " + part.ID + " 说明远程运维优先走受控管理通道。"
+				if strings.Contains(text, "L3VPN") {
+					route += "明确建议优先评估 L3VPN。"
+				}
+			}
+			if tunnel == "" && strings.Contains(text, "建立 L3VPN 后使用原管理地址") && strings.Contains(text, "OneConnect") {
+				tunnel = "按 " + part.ID + " 说明通过 OneConnect 建立 L3VPN 后访问原管理地址。"
+			}
+			if example == "" && strings.Contains(text, "国密反向代理入口") && strings.Contains(text, "原 HTTPS 60443") {
+				example = part.ID
+			}
+		}
+		if route == "" || remote && tunnel != "" {
+			route = tunnel
+		}
+		if route != "" {
+			hint = "沿用已知用途、来源、目标和认证方式，只问缺项。范围未定时不给发布指令。"
+			if remote {
+				hint = "先答远程维护场景。临时运维限定目标和时段，实测登录后按期收回权限。不要引用无关的临时开放端口或漏洞处置资料。"
+			}
+			hint += route + "避免公网暴露，另行验证管理员登录。内网访问另一台设备时先核对实际需求与来源限制，不预设国密需求，不限定必须反代。"
+			if example != "" && (!accessOrigin.MatchString(question) || strings.Contains(question, "国密") || strings.Contains(question, "证书不信任")) {
+				hint += "仅在解释限定来源的内网国密访问时，按 " + example + " 保留反代后端示例 HTTPS 60443，不写成现场已核实的端口。"
+			}
+		}
+	}
+	if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(question, "")), "ukey") {
+		hint += "仅凭 UKey 登录不能判断握手要求。区分握手选证书与登录页签名，已明确的阶段不重复问。"
+	}
+	if hint != "" {
+		hint += "保留原认证和独立管理通道。"
+	}
+	if handshake {
 		for _, part := range sections {
 			switch {
 			case strings.Contains(part.Text, "要求浏览器提交") && strings.Contains(part.Text, "透传整段 TLS"):
@@ -57,28 +108,9 @@ func accessRepairHint(question string, sections []manualSection) string {
 				hint += part.ID + " 说明七层处理取舍、名称匹配、复验和失败恢复。"
 			}
 		}
-		return hint + "只引必要段落，不作版本能力判断。"
+		hint += "只引必要段落，不作版本能力判断。"
 	}
-	if managementAccess.MatchString(question) {
-		var route, example string
-		for _, part := range sections {
-			text := inlineText(part.Text)
-			if route == "" && strings.Contains(text, "远程运维优先受控管理通道") && strings.Contains(text, "L3VPN") {
-				route = part.ID
-			}
-			if example == "" && strings.Contains(text, "国密反向代理入口") && strings.Contains(text, "原 HTTPS 60443") {
-				example = part.ID
-			}
-		}
-		if route != "" {
-			hint := "只问未知条件，包括用途、来源、目标是本机还是另一台管理台，管理员用 UKey 还是用口令。范围未定时不给发布指令。按 " + route + " 向实施人员明确建议远程运维优先评估 L3VPN，避免公网暴露，保留独立管理通道和管理员登录验证。"
-			if example != "" {
-				hint += "仅在解释限定来源的内网国密访问时，按 " + example + " 保留反代后端示例 HTTPS 60443，不写成现场已核实的端口。"
-			}
-			return hint
-		}
-	}
-	return ""
+	return hint
 }
 
 // Never infer the login stage from a question about alternatives.

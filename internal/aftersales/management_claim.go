@@ -43,6 +43,12 @@ func (tools *turnTools) citedPrivacyText(s string, ids []string) string {
 // Using a token does not establish a TLS handshake. Network reachability
 // and proxy transport also do not establish administrator authentication.
 var (
+	// The destination and the access network alone cannot establish a
+	// protocol requirement or make a reverse proxy the only access path.
+	intranetTarget    = `内网访问(?:另(?:一)?台|对端)(?:设备的?)?` + managementPage
+	intranetInference = regexp.MustCompile(intranetTarget + `(?:就)?(?:属于|等于|意味着|是)(?:限定来源的)?(?:内网)?国密(?:访问|通道)|` +
+		intranetTarget + `(?:就)?(?:必须|只能)(?:用|通过|使用)?(?:反代|反向代理)|` +
+		`只有(?:给)?` + intranetTarget + `时?[，,]?才(?:属于)?(?:需要|能)(?:评估)?(?:反代|反向代理)`)
 	managementInference = regexp.MustCompile(`(?i)UKey(?:证书)?(?:登录|认证)?[，,]?(?:就|即)?(?:一定|必然|肯定)?` +
 		`(?:是|等于|等同于|说明|代表|意味着)(?:已(?:经)?)?(?:启用|使用|采用)?(?:双向TLS|mTLS)|` +
 		`HTTPS(?:反代|反向代理)(?:默认|自动|就|会|直接|一定|可以|能|可){1,3}(?:透传|透明传递|转发)客户端证书|` +
@@ -94,7 +100,9 @@ func managementRejection(inputs, plain string) string {
 		return "tcp_mandate"
 	}
 	switch {
-	case unverifiedManagementClaim(plain):
+	case unverifiedManagementClaim(plain, intranetInference):
+		return "intranet_inference"
+	case unverifiedManagementClaim(plain, managementInference):
 		return "authentication_inference"
 	case accessPublish.MatchString(plain) && !(accessOrigin.MatchString(inputs) && accessDestination.MatchString(inputs)):
 		return "scope_missing"
@@ -104,9 +112,9 @@ func managementRejection(inputs, plain string) string {
 	return ""
 }
 
-func unverifiedManagementClaim(text string) bool {
+func unverifiedManagementClaim(text string, rule *regexp.Regexp) bool {
 	plain := strings.ReplaceAll(text, " ", "")
-	for _, loc := range managementInference.FindAllStringIndex(plain, -1) {
+	for _, loc := range rule.FindAllStringIndex(plain, -1) {
 		// Limit a qualification to the claim it introduces. A warning
 		// earlier in the answer must not excuse a later assertion.
 		if managementCaution.MatchString(plain[:loc[0]]) || managementRebuttal.MatchString(plain[loc[1]:]) {

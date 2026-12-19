@@ -26,6 +26,15 @@ class RegisteredCasesTest(unittest.TestCase):
         self.assertNotIn("参考", prompt)
         self.assertNotIn("patch005", prompt)
 
+    def test_management_followup_does_not_assume_protocol(self):
+        selected = registry.select(["synthetic-regression"], ["SYN-20261218-MGMT-UKEY-001"])
+        payload, _ = registry.inputs(selected)
+        rows = [json.loads(line) for line in payload.splitlines()]
+        self.assertEqual(len(rows), 2)
+        self.assertIn("内网访问另一台", rows[1]["user"])
+        self.assertNotIn("国密", rows[1]["user"])
+        self.assertNotIn(b"separate-target-from-protocol", payload)
+
     def test_standby_short_reply_does_not_reveal_configuration_source(self):
         selected = registry.select(["synthetic-regression"], ["SYN-20261219-HA-BASIS-001"])
         payload, images = registry.inputs(selected)
