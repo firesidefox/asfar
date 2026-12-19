@@ -39,6 +39,7 @@ type turnTools struct {
 	message        string
 	mu             sync.Mutex
 	extraLookup    sync.Once
+	preloadQuery   string // keywords of the original opened before the first model call
 	displayProduct string
 	called         bool
 	otherCall      bool

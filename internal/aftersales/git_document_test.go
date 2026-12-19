@@ -39,8 +39,48 @@ func TestGitProbePassageFollowsReportedStage(t *testing.T) {
 	const probe = "两台 NSAG 7.0.29.2 到同一后端，主机 ping 不通，备机正常。"
 	var want string
 	var calls int
+	var lastCapture string
+	var opened int
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "read_document" && d.Outcome == "ok" {
+			opened++
+		}
+	}
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		calls++
+		var prompt struct {
+			Manual []struct {
+				ID       string `json:"evidence_id"`
+				Document string `json:"document_id"`
+				Passage  string `json:"passage"`
+			} `json:"manual"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+		if want == "follow" || want == "repair" {
+			require.Len(t, prompt.Manual, 1)
+			section := prompt.Manual[0]
+			require.Equal(t, capture, section.Passage)
+			if !in.Repair {
+				require.Equal(t, "capture", section.Document)
+				require.Regexp(t, "^ev_[0-9]{15}$", section.ID)
+				require.NotEqual(t, lastCapture, section.ID)
+				lastCapture = section.ID
+				if want == "repair" {
+					return codex.Result{}, codex.ErrResult
+				}
+			} else {
+				require.Equal(t, "repair", want)
+				require.Nil(t, in.MCP)
+				require.Equal(t, "ev_1", section.ID)
+				require.NotContains(t, in.Prompt, lastCapture)
+			}
+			// No model tool call. The service must have opened the approved
+			// original for this turn before either answer can be accepted.
+			r := guide(section.ID)
+			r.AnswerItems[0].Text = "**请先核对数据包捕获的网络接口。** 抓取时间应覆盖一次复现。"
+			return r, nil
+		}
+		require.Empty(t, prompt.Manual)
 		require.False(t, in.Repair)
 		var hit retrieval.Evidence
 		for _, expected := range []string{want, "proxy"} {
@@ -68,20 +108,27 @@ func TestGitProbePassageFollowsReportedStage(t *testing.T) {
 	s := open(t, c)
 	for _, tc := range []struct{ user, message, doc string }{
 		{"pair", probe, "network"},
-		{"pair", "后端已收到主机的请求，没看到响应。", "capture"},
+		{"pair", "后端已收到主机的请求，没看到响应。", "follow"},
+		{"pair", "后端确认已发出响应，主机没有收到回包。", "repair"},
+		{"first", probe + "后端已收到主机的请求，没看到响应。", "capture"},
 		{"mixed", probe + "两台的心跳也超时。", "proxy"},
 		{"tcp", probe + "还需要检查 TCP 握手。", "proxy"},
 		{"unknown", strings.Replace(probe, "7.0.29.2", "", 1), "proxy"},
 		{"adjacent", strings.Replace(probe, "7.0.29.2", "7.0.29.3", 1), "proxy"},
 	} {
 		now += 1000
-		want, calls = tc.doc, 0
+		want, calls, opened = tc.doc, 0, 0
 		receive(t, s, message(tc.user+tc.doc, tc.user, tc.message, now-10))
 		process(t, s)
 		d := deliver(t, s, "sent")
-		require.Equal(t, 1, calls, tc.user)
-		if want == "network" {
+		if want == "repair" {
+			require.Equal(t, 2, calls)
+		} else {
+			require.Equal(t, 1, calls, tc.user)
+		}
+		if want == "network" || want == "follow" || want == "repair" {
 			require.True(t, d.Composed)
+			require.Equal(t, 1, opened)
 		}
 	}
 }

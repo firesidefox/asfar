@@ -110,6 +110,12 @@ func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string)
 		}
 	}
 	queries := []string{tools.message, tools.question, strings.Join(tools.answers, " ")}
+	if tools.preloadQuery != "" {
+		// A short observation need not repeat the manual's terminology.
+		// Rank only this turn's eligible passages, with the same query
+		// that located the opened original.
+		queries = []string{tools.message, tools.preloadQuery, tools.question}
+	}
 	limit := maxRepairPassages
 	port := tools.recoveryPort(first)
 	if port != "" || first.product == "nsag" && first.role == "current" && managementAccess.MatchString(tools.question) {

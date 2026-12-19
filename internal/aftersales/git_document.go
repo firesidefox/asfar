@@ -37,6 +37,63 @@ func (tools *turnTools) includeVersionMethod(ctx context.Context, q retrieval.Qu
 	})
 }
 
+const captureKeywords = "抓包 网络接口 抓取时间 过滤表达式 复现"
+
+func captureSettings(q retrieval.Query, h *retrieval.Evidence) bool {
+	return approvedNSAGDocument(q.ProductID, h) && h.ApplicableTo == q.Version &&
+		strings.Contains(h.Excerpt, "数据包捕获") && strings.Contains(h.Excerpt, "网络接口") &&
+		strings.Contains(h.Excerpt, "抓取时间") && strings.Contains(h.Excerpt, "过滤表达式")
+}
+
+// For a continued probe the operator can report just one observation. Spend
+// the usual supplemental lookup before the SDK turn, so that even a direct
+// answer has a current citation. Never reuse an ID or text from a prior turn.
+func (tools *turnTools) preloadCapture(ctx context.Context, p *modelInput) {
+	s := tools.service
+	if s.cfg.Knowledge == nil || len(tools.site) != 1 || tools.skipRecovery(*p) {
+		return
+	}
+	o, err := tools.site.Resolve(catalog.Selection{ProductID: "nsag"})
+	if err != nil || o.ObjectRef == "" || o.VersionStatus != "confirmed" || o.Version == "" || strings.HasSuffix(o.Version, ".x") {
+		return
+	}
+	q := tools.knowledgeQuery(o, "answer", captureKeywords)
+	if len(q.AllowedKBs) == 0 || !s.publicationCurrent(ctx) {
+		return
+	}
+	tools.extraLookup.Do(func() {
+		start := time.Now()
+		r, err := s.cfg.Knowledge.Search(ctx, q)
+		if err != nil || r.Status != "ok" || r.Verification != "clear" || r.NoEligibleSources {
+			tools.activity("probe_capture_lookup", "unavailable")
+			return
+		}
+		for _, hit := range r.Evidence {
+			if !captureSettings(q, &hit) || hit.MatchStart < 1 || tools.probe.unrelatedPassage(hit.Title+"\n"+hit.Excerpt) {
+				continue
+			}
+			tools.documentsRead("retrieval", "ok", start, []retrieval.Evidence{hit}, 0, 0)
+			start = time.Now()
+			page, err := s.cfg.Knowledge.ReadGitDocument(ctx, q, hit.DocumentID, hit.MatchStart)
+			if err != nil || len(page.Passages) == 0 || s.current(ctx, tools.turn) != nil || !s.publicationCurrent(ctx) {
+				tools.activity("read_document", "unavailable")
+				return
+			}
+			original := page.Passages[0]
+			if original.ID != hit.ID || !captureSettings(q, &original) || tools.probe.unrelatedPassage(original.Title+"\n"+original.Excerpt) {
+				continue
+			}
+			tools.documentsRead("read_document", "ok", start, []retrieval.Evidence{original}, 0, 0)
+			tools.retainOriginal(q, &original)
+			tools.preloadQuery = q.Query
+			p.Manual = []manualSection{{ID: original.ID, DocumentID: original.DocumentID, Title: original.Title, Text: original.Excerpt}}
+			tools.activity("probe_capture_lookup", "matched")
+			return
+		}
+		tools.activity("probe_capture_lookup", "no_exact_row")
+	})
+}
+
 // Pairing a gateway's own ping with its peer's is distinct from forwarding
 // client traffic. Once packets have been observed, prefer capture settings
 // over configuration tables. Neither passage establishes who sent a reply.
@@ -59,7 +116,7 @@ func (tools *turnTools) includeProbePassage(ctx context.Context, q retrieval.Que
 	check, _ := nextPacketCheck(inputs)
 	keywords, stage := "主备机 独立配置 网络诊断 网卡 路由", "probe_network_lookup"
 	if check != "" {
-		keywords, stage = "抓包 网络接口 抓取时间 过滤表达式 复现", "probe_capture_lookup"
+		keywords, stage = captureKeywords, "probe_capture_lookup"
 	}
 	tools.includePassage(ctx, q, r, keywords, stage, func(hits []retrieval.Evidence) *retrieval.Evidence {
 		for i := range hits {
@@ -68,8 +125,7 @@ func (tools *turnTools) includeProbePassage(ctx context.Context, q retrieval.Que
 				continue
 			}
 			if check != "" {
-				if strings.Contains(h.Excerpt, "数据包捕获") && strings.Contains(h.Excerpt, "网络接口") &&
-					strings.Contains(h.Excerpt, "抓取时间") && strings.Contains(h.Excerpt, "过滤表达式") {
+				if captureSettings(q, h) {
 					return h
 				}
 				continue

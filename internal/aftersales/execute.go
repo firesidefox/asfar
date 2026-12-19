@@ -413,6 +413,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if tools.probe == applicationEndpoint && pairedProbe.MatchString(tools.question) && echoOnly(observations) {
 			report := observeProbe(observations)
 			p.ProbeObservations = &report
+			if !request.Handbook && p.Previous != nil && prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m) &&
+				len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) && (report.RequestSeen || report.ReplySent) {
+				tools.preloadCapture(ctx, &p)
+			}
 		}
 		tools.attachGuide(&p)
 	}
