@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +65,10 @@ func TestStandaloneMenuDenialUsesPublishedRouteBeforeAssigningBlame(t *testing.T
 	process(t, s)
 	require.Contains(t, deliver(t, s, "sent").Text, "控制台路由.md")
 	require.False(t, called)
+	receive(t, s, message("denial-colon", "four", "NSAG 7.0.29.2 sys 登录，打开网络诊断页面报错：403。", 100))
+	process(t, s)
+	require.Contains(t, deliver(t, s, "sent").Text, "控制台路由.md")
+	require.False(t, called)
 	other = true
 	const report = "NSAG 7.0.29.2 sys 登录，打开链路检测页面看到 403。"
 	for _, tc := range []struct{ name, msg string }{
@@ -96,6 +101,92 @@ func TestStandaloneMenuDenialUsesPublishedRouteBeforeAssigningBlame(t *testing.T
 			reply := deliver(t, s, "sent")
 			require.NotContains(t, reply.Text, "控制台路由.md")
 			require.True(t, called, "allow the runtime to handle the actual question")
+		})
+	}
+}
+
+func TestMenuDenialNetworkReportContinuesOnlyDeliveredCheck(t *testing.T) {
+	const report = "NSAG 7.0.29.2 sys 登录，打开链路检测页面看到 403。"
+	const route = "| /403 / /404 | 无权限 / 未找到页面 | 守卫拒绝时跳转 name: 'no-permission'（/403） |"
+	c := configuredMenuPilot(t, route)
+	var resumed bool
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		resumed = strings.Contains(in.Prompt, report) && strings.Contains(in.Prompt, "last_delivered_reply")
+		return ask("fault_time", "请提供发生时间。"), nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		key, message string
+		continued    bool
+	}{
+		{"xhr", "同一会话，F12 里 XHR 请求返回了 403。", true},
+		{"route", "同一会话，地址栏跳到了 /403，网络面板没有失败请求。", true},
+		{"other", "另一台设备 F12 里 XHR 请求返回了 403。", false},
+		{"unrelated", "同一会话，业务资源的 XHR 请求返回了 403。", false},
+		{"hypothesis", "如果网络面板里请求返回了 403 怎么办？", false},
+		{"bare", "403", false},
+		{"other-user", "同一会话，F12 里 XHR 请求返回了 403。", false},
+		{"late", "同一会话，F12 里 XHR 请求返回了 403。", false},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			now := c.Clock().UnixMilli()
+			receive(t, s, message(tc.key, tc.key, report, now))
+			process(t, s)
+			require.Contains(t, deliver(t, s, "sent").Text, "页面跳转")
+			m := message(tc.key+"-reply", tc.key, tc.message, now+100)
+			if tc.key == "other-user" {
+				m = message(tc.key+"-reply", "someone-else", tc.message, now+100)
+			}
+			if tc.key == "late" {
+				m.CreatedAt += (11 * time.Minute).Milliseconds()
+			}
+			resumed = false
+			receive(t, s, m)
+			process(t, s)
+			require.Equal(t, "请提供发生时间。", deliver(t, s, "sent").Text)
+			require.Equal(t, tc.continued, resumed)
+		})
+	}
+}
+
+func TestMenuDenialRequestDetailsResumeTheSafeQuestion(t *testing.T) {
+	const report = "NSAG 7.0.29.2 管理台里，XHR 请求返回了 403。"
+	const draft = "说明是后端接口拒绝，几点出现的？"
+	c := configuredMenuPilot(t, "")
+	var prompt string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.Empty(t, in.ThreadID)
+		prompt = in.Prompt
+		if strings.Contains(prompt, `"message":"`+report+`"`) {
+			r := ask("fault_time", draft)
+			r.ThreadID = "discarded"
+			return r, nil
+		}
+		return ask("affected_object", "请补充对应时段的脱敏日志。"), nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		key, reply string
+		continued  bool
+	}{
+		{"full", "上午10点，GET /diagnosis/view", true},
+		{"short", "10:30", true},
+		{"other", "另一台设备上午10点，GET /diagnosis/view", false},
+		{"topic", "10:30，GET /diagnosis/view。另一个问题，登录失败怎么查？", false},
+		{"unrelated", "GET /diagnosis/view", false},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			now := c.Clock().UnixMilli()
+			receive(t, s, message(tc.key, tc.key, report, now))
+			process(t, s)
+			safe := deliver(t, s, "sent")
+			require.Contains(t, safe.Text, "脱敏路径")
+			receive(t, s, message(tc.key+"-reply", tc.key, tc.reply, now+100))
+			process(t, s)
+			deliver(t, s, "sent")
+			require.NotContains(t, prompt, draft)
+			require.Equal(t, tc.continued, strings.Contains(prompt, report))
+			require.Equal(t, tc.continued, strings.Contains(prompt, safe.Text))
 		})
 	}
 }

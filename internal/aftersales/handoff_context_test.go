@@ -237,6 +237,8 @@ func TestHandoffStatusAndRestatement(t *testing.T) {
 				"NSAG 转研进度如何？", "转研发的进度？", "NSAG 转研进度怎么样了？", "请问转研有进展吗？",
 				"刚才那个问题转研发了吗？", "NSAG 暂时不用转研发了。", report + "请问转研发了吗？", report + "请转研发。",
 				"已经转研发处理了吗？", "NSAG 转给研发跟进了没？", report + "请问转研发处理了吗？",
+				report + "请通知研发。", "NSAG 是否已通知研发？", report + "请问是否已通知研发？",
+				"刚才这个问题暂不转研。", "请不要再次通知研发。",
 			} {
 				d := send(text, "sent")
 				require.Empty(t, d.AtUserIDs, text)
@@ -279,6 +281,11 @@ func TestHandoffReadOnlyIntent(t *testing.T) {
 		"NSAG 登录失败，先不要转给研发跟进。",
 		"NSAG 登录失败，不用请研发介入。",
 		"NSAG 登录失败，已经转研发处理了吗？",
+		"NSAG 管理台打不开，先不要再次通知研发，我自己怎么查？",
+		"NSAG 管理台打不开，暂不转研，我自己怎么查？",
+		"NSAG 管理台打不开。请问是否已通知研发？",
+		"NSAG 管理台打不开，先不转给研发处理。",
+		"NSAG 管理台打不开，请不要重新申请转研。",
 	} {
 		id := strconv.Itoa(i)
 		receive(t, s, message(id, id, text, p.now.UnixMilli()))
@@ -442,6 +449,95 @@ func TestExplicitHandoffWithoutRegistrationNeverEchoesModelEvent(t *testing.T) {
 	require.NotContains(t, d.Text, "已登记")
 	require.NotContains(t, d.Text, "forged-event")
 	none(t, s)
+}
+
+func TestHandoffClarificationCannotInventReceipt(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}})
+	p.c.ComposeGuidance = true
+	var draft string
+	p.c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+		return ask("time", draft+"，请补充报错时间。"), nil
+	})
+	s := open(t, p.c)
+	for i, claim := range []string{"已转给研发", "转研成功", "已为您通知研发", "已登记转研", "研发已收到通知"} {
+		t.Run(claim, func(t *testing.T) {
+			draft = claim
+			id := strconv.Itoa(i)
+			receive(t, s, message(id, id, "NSAG 管理台登录失败。请转研发。", p.now.UnixMilli()))
+			_, err := s.Process(t.Context())
+			require.ErrorIs(t, err, a.ErrUnverified)
+			d := deliver(t, s, "sent")
+			require.Empty(t, d.AtUserIDs)
+			require.Contains(t, d.Text, "未完成转研")
+			require.NotContains(t, d.Text, claim)
+			none(t, s)
+		})
+	}
+}
+
+func TestHandoffProviderFailureDoesNotReportPriorIncident(t *testing.T) {
+	const first = "NSAG 7.0.29.2 业务资源超时。请转研发。"
+	const second = "NSAG 7.0.29.2 管理台登录后又回到登录页，换浏览器复测也一样。请转研发。"
+	for _, tc := range []struct {
+		name, receipt string
+		cause         error
+		registered    bool
+	}{
+		{"down", "sent", codex.ErrProviderUnavailable, false},
+		{"limit", "sent", codex.ErrProviderUsageLimit, false},
+		{"lost", "unknown", codex.ErrProviderUnavailable, false},
+		{"failed", "failed", codex.ErrProviderUnavailable, false},
+		{"after-registration", "sent", codex.ErrProviderUnavailable, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPilot(t)
+			p.roster(t, map[string][]string{"nsag": {"a"}})
+			p.c.ComposeGuidance = true
+			var original, blocked string
+			p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				if original == "" {
+					reg := register(t, in, "nsag", "")
+					original = reg.EventID
+					return final(t, decision(reg)), nil
+				}
+				require.Contains(t, in.Prompt, second)
+				if tc.registered {
+					blocked = register(t, in, "nsag", "").EventID
+					require.NotEqual(t, original, blocked)
+				}
+				return codex.Result{}, tc.cause
+			})
+			s := open(t, p.c)
+			receive(t, s, message("first", "me", first, 100))
+			process(t, s)
+			require.Contains(t, deliver(t, s, "sent").Text, original)
+			receive(t, s, message("second", "me", second, 101))
+			_, err := s.Process(t.Context())
+			require.ErrorIs(t, err, tc.cause)
+			failure := deliver(t, s, tc.receipt)
+			require.Empty(t, failure.AtUserIDs)
+			none(t, s)
+			receive(t, s, message("status", "me", "NSAG 转研进度？", 102))
+			process(t, s)
+			status := deliver(t, s, "sent")
+			require.Empty(t, status.AtUserIDs)
+			require.NotContains(t, status.Text, original)
+			require.NotContains(t, status.Text, "已受理")
+			none(t, s)
+			if tc.registered {
+				require.Contains(t, failure.Text, "已登记，尚未通知研发")
+				require.Contains(t, failure.Text, blocked)
+				require.Contains(t, status.Text, blocked)
+			} else {
+				require.Contains(t, failure.Text, "模型服务")
+				require.Equal(t, tc.cause == codex.ErrProviderUsageLimit, strings.Contains(failure.Text, "用量已达上限"))
+				require.Contains(t, failure.Text, "未登记")
+				require.Contains(t, failure.Text, "未通知研发")
+				require.Contains(t, status.Text, "没有可查询的转研记录")
+			}
+		})
+	}
 }
 
 func TestReopenedHandoffTimeoutBeforeRegistrationKeepsOriginalProgress(t *testing.T) {

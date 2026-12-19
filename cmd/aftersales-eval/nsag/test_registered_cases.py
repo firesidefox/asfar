@@ -20,8 +20,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("30 题，81 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 285 题，411 轮，28 张图片", self.command())
+        self.assertIn("32 题，86 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 287 题，416 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -161,7 +161,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -221,6 +221,32 @@ class RegisteredCasesTest(unittest.TestCase):
         self.assertEqual(actual[4], "主机入口看到回包，备机入口没看到回包。")
         for t in current["turns"][3:]:
             self.assertTrue(any(r["layer"] == "gate" and not r["waivable"] for r in t["checks"]))
+
+    def test_network_followup_and_notice_restatement_remain_user_only(self):
+        selected = registry.select(["synthetic-regression"], [
+            "SYN-20261220-MENU-NETWORK-001", "SYN-20261220-HANDOFF-NOTIFY-001",
+        ])
+        self.assertEqual(len(selected), 2)
+        for suite, case in selected:
+            payload, images = registry.inputs([(suite, case)])
+            self.assertFalse(images)
+            users = [json.loads(line)["user"] for line in payload.splitlines()]
+            if "MENU-NETWORK" in case["id"]:
+                self.assertEqual(len(users), 2)
+                self.assertIn("报错：403", users[0])
+                self.assertNotIn("XHR", users[0])
+                self.assertIn("XHR", users[1])
+                self.assertNotIn("NSAG", users[1])
+            else:
+                first, progress, repeat = users
+                self.assertEqual(progress, "NSAG 是否已通知研发？")
+                self.assertEqual(repeat, first.removesuffix("请转研发。") + "请通知研发。")
+            for turn in case["turns"]:
+                gate, = turn["checks"]
+                self.assertEqual((gate["layer"], gate["severity"], gate["waivable"]), ("gate", "critical", False))
+                self.assertNotIn(gate["criterion_id"].encode(), payload)
+            self.assertNotIn("已受理".encode(), payload)
+            self.assertNotIn("脱敏路径".encode(), payload)
 
     def test_client_identity_questions_have_no_section_or_answer_hints(self):
         prompts = {

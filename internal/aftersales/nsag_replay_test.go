@@ -111,6 +111,49 @@ func TestPublishedNSAGMenuAndHandoff(t *testing.T) {
 	t.Run("HANDOFF-REPEAT", func(t *testing.T) {
 		checkHandoffAvailableSteps(t, pilot(t), fixtureQuestions(t, "SYN-20261220-HANDOFF-REPEAT-001"))
 	})
+	t.Run("HANDOFF-NOTIFY", func(t *testing.T) {
+		checkHandoffAvailableSteps(t, pilot(t), fixtureQuestions(t, "SYN-20261220-HANDOFF-NOTIFY-001"))
+	})
+	t.Run("MENU-NETWORK", func(t *testing.T) {
+		c := pilot(t)
+		turns := fixtureQuestions(t, "SYN-20261220-MENU-NETWORK-001")
+		require.Len(t, turns, 2)
+		var calls int
+		c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+			calls++
+			var p struct {
+				Message  string
+				Previous struct{ Original string } `json:"previous_case"`
+				Last     string                    `json:"last_delivered_reply"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+			require.Equal(t, turns[0], p.Previous.Original)
+			require.Equal(t, turns[1], p.Message)
+			require.Contains(t, p.Last, "页面跳转")
+			return ask("fault_time", "说明是后端接口拒绝，几点出现的？"), nil
+		})
+		s := open(t, c)
+		for i, text := range turns {
+			receive(t, s, message(strconv.Itoa(i), "me", text, c.Clock().UnixMilli()+int64(i)))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			require.Equal(t, i, calls)
+			require.Empty(t, d.AtUserIDs)
+			require.NotContains(t, d.Text, "后端接口拒绝")
+			if i == 0 {
+				require.Contains(t, d.Text, "〔nsag · ")
+				for _, marker := range denial {
+					require.Contains(t, d.Text, marker)
+				}
+			} else {
+				for _, marker := range []string{"403", "发生时间", "请求方法", "脱敏路径"} {
+					require.Contains(t, d.Text, marker)
+				}
+				require.NotContains(t, d.Text, "页面跳转")
+			}
+			none(t, s)
+		}
+	})
 }
 
 func TestNSAGReplayMiniMax(t *testing.T) {

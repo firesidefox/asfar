@@ -9,12 +9,26 @@ var (
 	consoleContext     = regexp.MustCompile(`(?i)\bsys\b|系统管理员|管理台|控制台|菜单`)
 	otherConsoleTarget = regexp.MustCompile(`(?i)资源|业务|反代|代理|客户端|另问|工单|附件|例如|样例|其他设备|另一台|traceroute|探测|连通`)
 	consolePage        = regexp.MustCompile(`(?:打开|点击|进入|访问)[^。！？\n]{0,40}(?:页面|入口|菜单)|(?:管理台|控制台|菜单)页面`)
-	denialStatus       = regexp.MustCompile(`(?i)(?:\bHTTP|/|状态码(?:为|是)?|(?:请求|接口|XHR)\s*返回(?:了|的是|为)?)\s*[:：]?\s*403\b`)
+	requestDenied      = regexp.MustCompile(`(?i)(?:\bHTTP(?:/[123](?:\.\d)?)?|状态码(?:为|是)?|(?:请求|接口|XHR)\s*返回(?:了|的是|为)?)\s*[:：]?\s*403\b`)
+	denialRoute        = regexp.MustCompile(`/403\b`)
+	networkPanel       = regexp.MustCompile(`(?i)F12|\bNetwork\b|XHR|fetch|网络面板|开发者工具|地址栏`)
+	denialMethodPath   = regexp.MustCompile(`(?i)[，, \t]+(?:GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS)[ \t]+/[a-z0-9._~%/-]*[。]?$`)
 	denialQualifier    = regexp.MustCompile(`(?:不|可能|若|如果|假如)$`)
 	denialCause        = regexp.MustCompile(`(?i)(?:说明|表明|证明|确定|确认|就是|属于?|是|由|被)(?:为|是|被)?` +
 		`(?:前端|后端|后台|代理|网关|路由|守卫|角色|许可|License|账号|用户|权限)(?:路由|前置|守卫|接口|服务|层|权限|的){0,4}` +
-		`(?:拒绝|拦截|拦下|返回的|不足|不够|导致|问题|限制|异常)|(?:角色|许可|License|账号权限)(?:基本|均|都|都已)?(?:正常|没问题|无异常)`)
+		`(?:拒绝|拦截|拦下|返回的|不足|不够|导致|问题|限制|异常|(?:没有|无)权限)|(?:角色|许可|License|账号权限)(?:基本|均|都|都已)?(?:正常|没问题|无异常)`)
 )
+
+const denialRequestCheck = "仅凭请求返回 403 还不能确定是哪一层拒绝。请补充发生时间、请求方法和脱敏路径，便于对照同一次请求。请去掉查询参数和凭据。"
+
+// Only link a concrete observation from the same session to the delivered
+// check. The status does not establish which layer rejected the request.
+func denialNetworkReport(text string) bool {
+	before, _, _ := strings.Cut(text, "403")
+	return (strings.HasPrefix(text, "同一会话") || strings.HasPrefix(text, "同一登录会话")) &&
+		!deviceLabel.MatchString(text) && !otherConsoleTarget.MatchString(text) && !otherMenuScenario.MatchString(before) &&
+		networkPanel.MatchString(text) && (requestDenied.MatchString(text) || denialRoute.MatchString(text))
+}
 
 // A full report can identify a console page independently of a previous
 // answer. Do not turn a business resource or a network trace into a menu case.
@@ -40,7 +54,7 @@ func (tools *turnTools) standaloneMenuDenial(p modelInput) bool {
 // F12 details can change the next check, but a status alone still cannot
 // attribute a denial to a particular layer.
 func unsupportedDenialCause(message, plain string) bool {
-	if !observedForbidden.MatchString(message) && !denialStatus.MatchString(message) {
+	if !observedForbidden.MatchString(message) && !requestDenied.MatchString(message) && !denialRoute.MatchString(message) {
 		return false
 	}
 	text := strings.ReplaceAll(plain, " ", "")

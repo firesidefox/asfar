@@ -120,7 +120,7 @@ var linkedImage = regexp.MustCompile(`^(?:(?:按(?:照)?(?:刚才|你|上面)?�
 
 // A short request may name the previous problem instead of repeating a
 // product. Match the entire message, including an explicit link or outcome.
-const transferAction = `(?:转(?:给)?研(?:发)?|联系研发|请研发介入)`
+const transferAction = `(?:转(?:给)?研(?:发)?|联系研发|通知研发|请研发介入)`
 const transferSuffix = `(?:处理|看看|看下|跟进|吧)?`
 const transferRequest = `(?:麻烦|请)?(?:帮(?:我|忙)?)?` + transferAction + transferSuffix + `[。.!！]?$`
 
@@ -146,7 +146,7 @@ func sameHandoff(original, text string) bool {
 
 // Keep a new incident followed by a standalone request separate from a
 // request about the previous turn. This hint never authorizes a delivery.
-var directTransfer = regexp.MustCompile(`^(.+)[。！!]\s*(?:请|麻烦)(?:帮(?:我|忙)?)?(?:转(?:给)?研(?:发)?|联系研发)(?:处理|跟进)?[。.!！]?$`)
+var directTransfer = regexp.MustCompile(`^(.+)[。！!]\s*(?:请|麻烦)(?:帮(?:我|忙)?)?` + transferAction + `(?:处理|跟进)?[。.!！]?$`)
 
 func directHandoffReport(m ingress.Message) string {
 	if m.Quoted || len(m.Images)+len(m.QuotedImages) != 0 {
@@ -830,6 +830,11 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 			return out
 		}
 	case "fault_time", "time", "occurred_at":
+		// The 403 check asks for method and path together with the time.
+		// Match only the time prefix here, keeping the full message as evidence.
+		if prev.Question.Question == denialRequestCheck && len(p.Site) == 0 {
+			text = denialMethodPath.ReplaceAllString(text, "")
+		}
 		if faultTime.MatchString(text) {
 			return out
 		}

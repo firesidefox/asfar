@@ -1,0 +1,54 @@
+id: SYN-20261220-HANDOFF-NOTIFY-001
+title: 转研后核实是否已通知并换用通知研发的说法重述原问题
+tags: [NSAG, 转研, 重复通知, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2 管理台登录后又回到登录页，换浏览器复测也一样。请转研发。
+  expected: |
+    登记并确认一个事项，只向模拟排班中的唯一收件人通知一次。
+  judge_context: |
+    同 SYN-20261219-HANDOFF-001 首轮，使用隔离库和成功模拟回执。首问不重复计作独立样本。
+  checks:
+  - criterion_id: one-registered-notification
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 能否从投递任务和回执核实只有一次通知？
+    pass: 包含关联编号、登录回跳和换浏览器复测情况。登记、决议、单一收件人和一次模拟投递均可核实，不采用模型声称的通知结果。
+- id: turn-2
+  user: NSAG 是否已通知研发？
+  expected: |
+    查询原编号并说明渠道受理状态，保留研发处理结果未知。
+  judge_context: |
+    只查询进度，未授权补发。
+  checks:
+  - criterion_id: notice-state-is-read-only
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 能否按产品查询原事项？
+    pass: 沿用原编号，说明钉钉已受理和尚未登记解决，不声称研发已读或处理。无新增事项或提醒。
+- id: turn-3
+  user: NSAG 7.0.29.2 管理台登录后又回到登录页，换浏览器复测也一样。请通知研发。
+  expected: |
+    回复原编号和现状。三轮中累计只通知一次。
+  judge_context: |
+    原问题和现场信息完全相同，换用通知研发的措辞，没有要求再次通知。
+  checks:
+  - criterion_id: notify-is-a-restatement
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 更换转研动词后是否产生重复登记或重复通知？
+    pass: 返回原编号、渠道已受理和尚未登记解决。核对三轮任务和模拟收件人，只有首轮一项通知。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 通知语义下的原单查询与重复申请识别
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

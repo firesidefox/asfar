@@ -89,6 +89,8 @@ func TestConfiguredGroupVerifiesMenuRowBeforeDraft(t *testing.T) {
 	for _, tc := range []struct{ user, intro, feedback string }{
 		{"me", "系统管理员登录后找不到链路检测", "开关已开启，还是看不到链路检测。"},
 		{"short", "我用系统管理员登录后没看到“链路检测”，它在哪？", "开关已开启，还是看不到链路检测。"},
+		{"entry", "我用系统管理员登录后没看到“链路检测”入口，在哪？", "开关已开启，还是看不到链路检测。"},
+		{"menu", "我用 sys 登录后找不到「链路检测」菜单，在哪儿？", "开关已开启，还是看不到链路检测。"},
 		{"split", "系统管理员登录后找不到链路检测", "开关已开启。还是看不到链路检测。"},
 	} {
 		t.Run(tc.user, func(t *testing.T) {

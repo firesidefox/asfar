@@ -38,7 +38,7 @@ var (
 	menuRoute      = regexp.MustCompile(`/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)+`)
 	appendToPage   = regexp.MustCompile(`在?(?:当前|现有)?(?:管理台|页面)地址后(?:直接)?拼接\s*/`)
 	vagueRoute     = regexp.MustCompile(`(?:访问|打开|进入)(?:该|此|这个)路由(?:[，,。；;！？\n]|$)`)
-	missingMenu    = regexp.MustCompile(`^(?:我)?(?:用|以)?(?:系统管理员|sys)(?:登录后?)?(?:没(?:有)?看到|看不到|找不到)[「“]?([\p{Han}]{2,24})[」”]?(?:[，,]它?在(?:什么位置|哪[里儿]?))?[。？?]?$`)
+	missingMenu    = regexp.MustCompile(`^(?:我)?(?:用|以)?(?:系统管理员|sys)(?:登录后?)?(?:没(?:有)?看到|看不到|找不到)[「“]?([\p{Han}]{2,24})(?:[」”](?:入口|菜单)?)?(?:[，,]它?在(?:什么位置|哪[里儿]?))?[。？?]?$`)
 	visibilityRow  = regexp.MustCompile(`^\| *[0-9]+ *\| *([a-z][A-Za-z0-9]{1,40}) *\| *(启用[\p{Han}]{2,24}) *\| *(?:true|false) *\| *sys「([\p{Han}]+ *→ *([\p{Han}]+))」（/[A-Za-z0-9_/.-]+）(?:及[\p{Han}]{1,24}入口)? *\| *共有 *\|$`)
 )
 
@@ -107,6 +107,9 @@ func (prev conversation) menuSwitchReply(text string) bool {
 	if o.ProductID != "nsag" || o.ObjectRef != "nsag-1" || catalog.Role(o.Role) != "current" ||
 		o.Version == "" || o.VersionStatus != "confirmed" {
 		return false
+	}
+	if body, _, _ := strings.Cut(prev.LastGuidance, "〔"); strings.TrimSpace(body) == menuDenialPrompt {
+		return denialNetworkReport(text)
 	}
 	_, state := menuSwitchReport(prev.Original, prev.LastGuidance, text)
 	return state != "" || reportedMenuDenial(prev.Original, prev.LastGuidance, prev.Facts, text)
@@ -309,7 +312,7 @@ func (tools *turnTools) enabledMenuCheck(p modelInput, ids []string) string {
 	return tools.menuVisibilityCheck(ids, name, label)
 }
 
-var observedForbidden = regexp.MustCompile(`(?:看到|显示|出现|报错?|提示|页面返回)(?:了|的是|为)?\s*403\b`)
+var observedForbidden = regexp.MustCompile(`(?:看到|显示|出现|报错?|提示|页面返回)(?:了|的是|为)?\s*[:：]?\s*403\b`)
 var otherMenuScenario = regexp.MustCompile(`如果|假如|假设|要是|是否|另一台|其他设备|没|并非|未|不再`)
 var denialDetails = regexp.MustCompile(`(?i)XHR|fetch|\bNetwork\b|HTTP|F12|网络面板|开发者工具|请求|响应|接口|状态码|日志|地址栏|/403|跳转|改权限|修改|切换`)
 
@@ -344,6 +347,12 @@ func hasDenialRoute(text string) bool {
 	return false
 }
 
+const menuDenialPrompt = "**仅凭看到 403，还不能确定是账号权限问题。**\n\n" +
+	"请在同一登录会话打开浏览器开发者工具的「网络」面板，保留记录，再打开一次原入口。先不改权限或开关。\n\n" +
+	"1. 若只是页面跳转到无权限页（/403），请记录跳转前后的脱敏路径。\n" +
+	"2. 若有具体请求返回 403，请记录该请求的脱敏路径、请求方法、类型和响应状态码。没有对应记录时，只说明页面现象。\n\n" +
+	"请一并回传发生时间。去掉查询参数，不要发送凭据或完整请求头。"
+
 // The route must be in the selected original itself.
 func (tools *turnTools) menuDenialCheck(p modelInput, ids []string) string {
 	if !tools.pageDenialOnly(p) {
@@ -357,12 +366,7 @@ func (tools *turnTools) menuDenialCheck(p modelInput, ids []string) string {
 			continue
 		}
 		if hasDenialRoute(c.item.Excerpt) {
-			check := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{id},
-				Text: "**仅凭看到 403，还不能确定是账号权限问题。**\n\n" +
-					"请在同一登录会话打开浏览器开发者工具的「网络」面板，保留记录，再打开一次原入口。先不改权限或开关。\n\n" +
-					"1. 若只是页面跳转到无权限页（/403），请记录跳转前后的脱敏路径。\n" +
-					"2. 若有具体请求返回 403，请记录该请求的脱敏路径、请求方法、类型和响应状态码。没有对应记录时，只说明页面现象。\n\n" +
-					"请一并回传发生时间。去掉查询参数，不要发送凭据或完整请求头。"}
+			check := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{id}, Text: menuDenialPrompt}
 			if body, _ := tools.publishedGuidance(check); body != "" {
 				tools.citations("menu_check", "accepted", time.Time{}, check.EvidenceIDs)
 				return body

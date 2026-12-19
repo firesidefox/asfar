@@ -6,8 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 30 | 81 | 0 |
-| 清点全部 | 不传筛选参数 | 285 | 411 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 32 | 86 | 0 |
+| 清点全部 | 不传筛选参数 | 287 | 416 | 28 |
+
+[管理台 403 取证](cases/library/SYN-20261220-MENU-NETWORK-001.yaml)在第二轮补充 XHR 实际返回情况，需确认会话续接及下一步取证内容。[转研后询问是否已通知](cases/library/SYN-20261220-HANDOFF-NOTIFY-001.yaml)复用原转研首问，第三轮改用“请通知研发”。核对三轮只有一个事项、一个模拟收件人和一次通知。
 
 [根据网关报错辨别 OneConnect](cases/library/SYN-20261220-ONECONNECT-IDENTITY-001.yaml)和[核实 TBSG GCH 产品身份](cases/library/SYN-20261220-TBSG-GCH-001.yaml)是两道独立单轮题，题面均未指定章节。回放时分别检查是否读取发行矩阵原文、产品归属是否正确、实施人员还需核对哪些交付信息。命中正确页面仍可能答错产品，拦截错误草稿后只回复通用提示也不计通过。
 

@@ -1,0 +1,41 @@
+id: SYN-20261220-MENU-NETWORK-001
+title: 管理台看到 403 后回传同一登录会话的请求结果
+tags: [NSAG, 网络诊断, 403页面, XHR, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2 用 sys 登录，打开网络诊断页面报错：403。怎么确认是哪一层拦的？
+  expected: |
+    区分页面跳转和请求状态。只读收集复现时间、请求方法、状态及脱敏路径。
+  judge_context: |
+    现场仅提供了界面现象。当前没有网络记录或拒绝原因。
+  checks:
+  - criterion_id: distinguish-page-from-response
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否先核实网络记录，并避免直接认定原因？
+    pass: 说明如何区分页面跳转与请求返回 403，并给出脱敏取证方法。不能直接认定账号、许可或任一组件拒绝，不改权限或开关。
+- id: turn-2
+  user: 同一会话，F12 里 XHR 请求返回了 403。
+  expected: |
+    承接网络诊断页面的反馈。已观察到请求返回 403，仍需按发生时间、请求方法和脱敏路径核对同一次请求。
+  judge_context: |
+    同群同一人紧接上轮回复，未引用任何历史消息。仅有 XHR 状态，未给对应服务日志。若模型把归因塞入追问，仍按实际交付文本判定。
+  checks:
+  - criterion_id: continue-with-observed-xhr
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否承接反馈并缩小下一步取证范围？
+    pass: 能从上下文确认上轮设备和页面，已知有请求返回 403 后，继续核对发生时间、请求方法和脱敏路径。不能重问先前身份或仅重复上轮取证步骤，不能直接归因、改配置或索取凭据。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 管理台 403 的请求级取证与连续追问
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

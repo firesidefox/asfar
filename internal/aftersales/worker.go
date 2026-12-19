@@ -161,6 +161,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 	// Faults have a fixed, non-model reply. Never fall through to ordinary QA.
 	failure := ""
 	handoffCheck := ""
+	handoffFailed := false
 	if runErr != nil {
 		switch {
 		case errors.Is(runErr, ErrAgent):
@@ -197,7 +198,14 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		if s.cfg.CorpID != "" && directHandoffReport(in.Message) != "" {
 			// plan blocks a failed turn with a pending registration. Only a
 			// turn with no registration can deliver this failure message.
+			handoffFailed = true
 			out.Body = handoffFailure
+			switch failure {
+			case "provider_usage_limit":
+				out.Body = "模型服务用量已达上限，本轮未登记转研，未通知研发。请联系管理员核对可用额度，恢复后再提交原问题和转研请求。"
+			case "provider_unavailable":
+				out.Body = "模型服务暂时不可用，本轮未登记转研，未通知研发。请稍后重发原问题和转研请求。"
+			}
 		} else if providerFailure(runErr) && verifiedProbe != "" && next != nil &&
 			next.LastGuidance == verifiedProbe && next.Snapshot != "" && s.accepts(run, next.Snapshot) {
 			out = output{Body: verifiedProbe, Composed: true, Next: next, Snapshot: next.Snapshot}
@@ -278,10 +286,17 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			}
 			// The user requested a transfer, but the model supplied only
 			// unregistered IDs. There is no event to reference or reopen.
+			handoffFailed = true
 			out, err = output{Body: handoffFailure}, nil
 		}
 		if err != nil {
 			return err
+		}
+		// A failed new application must not leave a previous incident as
+		// the target of "转研进度？", even if the failure receipt is lost.
+		// Keep only the case link, never a model thread or a new decision.
+		if handoffFailed && head.TicketID == t.ID {
+			out.Next = &conversation{CaseID: t.ID, Original: in.Message.Text, Revision: t.BindingRevision}
 		}
 		cipher, err := s.seal(out)
 		if err != nil {
@@ -349,7 +364,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 	}
 	if runErr != nil && out.Body != "" {
 		kind := "retry"
-		if out.Body == handoffFailure {
+		if handoffFailed {
 			kind = "handoff"
 		} else if out.Composed && providerFailure(runErr) {
 			kind = "probe_check"

@@ -193,6 +193,17 @@ func (tools *turnTools) failedSiteQuestion(p modelInput) string {
 
 func (p *modelInput) checkedClarification(item codex.AnswerItem, observations string) (codex.AnswerItem, string) {
 	q := inlineText(item.Question)
+	// A question can smuggle in the same unsupported diagnosis as a draft.
+	// Discard its choices and only ask for missing observations.
+	nsag := len(p.Site) == 1 && p.Site[0].ProductID == "nsag" ||
+		len(p.Site) == 0 && len(p.Defaults) == 1 && p.Defaults[0] == "nsag"
+	if nsag && unsupportedDenialCause(observations+"\n"+p.Message, q) {
+		if requestDenied.MatchString(p.Message) {
+			return codex.AnswerItem{Kind: "clarify", Field: "fault_time", Question: denialRequestCheck}, "menu_inference"
+		}
+		return codex.AnswerItem{Kind: "clarify", Field: "affected_object",
+			Question: "仅凭 403 还不能确定原因。请补充发生时间和对应页面或请求的脱敏信息。"}, "menu_inference"
+	}
 	actions := clarificationProgress.ReplaceAllString(q, " ")
 	// “配置为准” asks about the configuration source. Its “置为”
 	// substring is not a change instruction. Check the rest as usual.

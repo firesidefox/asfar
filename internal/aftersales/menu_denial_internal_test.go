@@ -20,6 +20,9 @@ func TestMenuDenialDraftWithoutPublishedRoute(t *testing.T) {
 		{"若某个接口返回 HTTP 403，则属后端接口拒绝。", "menu_inference"},
 		{"其他菜单可见，角色与 License 基本正常。", "menu_inference"},
 		{"可以确定是权限不够。", "menu_inference"},
+		{"可以确定是账号没有权限。", "menu_inference"},
+		{"说明是用户无权限。", "menu_inference"},
+		{"不能确定是账号没有权限。", ""},
 		{"这是前端拦下来的。", "menu_inference"},
 		{"说明是后端返回的。", "menu_inference"},
 		{"仅凭看到 403 不能确定是账号权限问题。", ""},
@@ -37,10 +40,13 @@ func TestMenuDenialDraftWithoutPublishedRoute(t *testing.T) {
 		"NSAG 管理台 F12 里面 XHR 请求返回了 403。",
 		"NSAG 管理台打开链路检测页面报 403。",
 		"NSAG 管理台打开链路检测页面返回了 403。",
+		"NSAG 7.0.29.2 sys 登录，打开链路检测页面报错：403。",
+		"管理台 Network 里请求是 HTTP/1.1 403 Forbidden。",
+		"管理台 Network 里请求是 HTTP/2 403。",
 		"网络面板有一条请求，状态码：403。",
 		"管理台地址栏跳转到了 /403。",
 	} {
-		tools.message = observation
+		tools.question, tools.message = observation, observation
 		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"row"},
 			Text: "**请核对启用链路检测。** 说明是后端接口拒绝。"})
 		assert.Equal(t, "menu_inference", reason, observation)
