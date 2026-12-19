@@ -31,11 +31,9 @@ func (tools *turnTools) recoverySelection(originalsOnly bool) ([]string, string)
 		return nil, "mixed_context"
 	}
 	var first citation
-	var passages []retrieval.Passage
-	byRank := make(map[string]string, len(tools.evidence))
-	for id, c := range tools.evidence {
+	for _, c := range tools.evidence {
 		e := c.item
-		if !e.Readable || e.ReviewStatus != "approved" || e.SourceType != "document" || e.Excerpt == "" {
+		if e.ReviewStatus != "approved" || e.SourceType != "document" || e.Excerpt == "" {
 			return nil, "ineligible_source"
 		}
 		if first.item.Excerpt == "" {
@@ -44,9 +42,28 @@ func (tools *turnTools) recoverySelection(originalsOnly bool) ([]string, string)
 		if c.product != first.product || c.role != first.role || c.object != first.object || e.ApplicableTo != first.item.ApplicableTo {
 			return nil, "mixed_scope"
 		}
+		if !e.Readable {
+			// An ordinary published document can accompany Git hits. It
+			// never grants a readable original. Limit the entire repair to
+			// relevant originals already opened in this same scope.
+			if !tools.singleCurrentNSAG() || c.original || e.DocumentID == "" || len(e.MatchedBy) == 0 || e.PageRef != "" || e.PassageRef != "" {
+				return nil, "ineligible_source"
+			}
+			for _, route := range e.MatchedBy {
+				if route != "keyword" && route != "vector" {
+					return nil, "ineligible_source"
+				}
+			}
+			originalsOnly = true
+		}
+	}
+	var passages []retrieval.Passage
+	byRank := make(map[string]string, len(tools.evidence))
+	for id, c := range tools.evidence {
 		if originalsOnly && !c.original {
 			continue
 		}
+		e := c.item
 		// PassageIndex uses the ID to break equal scores. Prefer an opened
 		// search hit, then stable source and excerpt digests. Keep the exact
 		// local handle for identity, never grant a citation by digest.

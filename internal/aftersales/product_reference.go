@@ -66,14 +66,15 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 		return mcp.NewToolResultError("该产品或版本没有可用的查证参考"), nil
 	}
 	type result struct {
-		ReferenceOnly bool     `json:"reference_only"`
-		Text          string   `json:"text"`
-		NextStart     int      `json:"next_start,omitempty"`
-		Related       []string `json:"related_references,omitempty"`
+		ReferenceOnly bool                          `json:"reference_only"`
+		Text          string                        `json:"text"`
+		Locations     []retrieval.ReferenceLocation `json:"locations,omitempty"`
+		NextStart     int                           `json:"next_start,omitempty"`
+		Related       []string                      `json:"related_references,omitempty"`
 	}
 	out := result{ReferenceOnly: true}
 	if search {
-		out.Text, err = lib.SearchFiles(path, privacy.PublishedText(strings.TrimSpace(req.GetString("query", ""))), 20)
+		out.Text, out.Locations, err = lib.SearchReferences(path, privacy.PublishedText(strings.TrimSpace(req.GetString("query", ""))), 20)
 	} else {
 		start := 1
 		if arg, present := req.GetArguments()["start"]; present {

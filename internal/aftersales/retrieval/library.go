@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"regexp/syntax"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -168,30 +169,72 @@ func (l *Library) readFile(name string, start, limit int, completeOnly bool) (st
 // SearchFiles matches filenames and lines, ignoring case. By default "|" joins
 // up to ten literal alternatives. Only an explicit "re:" opts into Go regexp.
 func (l *Library) SearchFiles(scope, query string, limit int) (string, error) {
+	text, _, err := l.SearchReferences(scope, query, limit)
+	return text, err
+}
+
+type ReferenceLocation struct {
+	Path  string `json:"path"`
+	Start int    `json:"start"`
+}
+
+// ReadReference must be able to return at least one complete numbered line.
+func (f libraryFile) readableLine(start int) bool {
+	if !libraryNumber(start) || start > len(f.lines) {
+		return false
+	}
+	line := f.lines[start-1]
+	return len(line) <= libraryCap*utf8.UTFMax &&
+		utf8.RuneCountInString(line)+len(strconv.Itoa(start))+1 <= libraryCap
+}
+
+// SearchReferences adds at most one read position per visible file.
+// Use the snapshot path and line number, never parse the preview text.
+func (l *Library) SearchReferences(scope, query string, limit int) (string, []ReferenceLocation, error) {
 	scope, err := libraryPath(scope)
 	if l == nil || err != nil || !libraryArg(query) || !libraryNumber(limit) {
-		return "", errLibraryInput
+		return "", nil, errLibraryInput
 	}
 	match, err := libraryMatcher(strings.TrimSpace(query))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	out := libraryOutput{left: min(limit, 70)}
+	var locations []ReferenceLocation
 	for _, name := range l.paths {
 		if scope != "" && name != scope && !strings.HasPrefix(name, scope+"/") {
 			continue
 		}
-		if match(name, strings.ToLower(name)) && !out.add("", name, libraryCap) {
-			break
+		more, matchedName := true, false
+		if match(name, strings.ToLower(name)) {
+			more = out.add("", name, libraryCap)
+			matchedName = !out.clipped
 		}
 		f := l.files[name]
+		start := 0
 		for i, line := range f.lines {
-			if match(line, f.folded[i]) && !out.add(fmt.Sprintf("%s:%d: ", name, i+1), line, 350) {
-				return string(out.text), nil
+			if !more {
+				break
+			}
+			if match(line, f.folded[i]) {
+				more = out.add(fmt.Sprintf("%s:%d: ", name, i+1), line, 350)
+				// A clipped preview is fine, but a truncated path is not.
+				if start == 0 && (!out.clipped || len(out.text) < libraryCap) && f.readableLine(i+1) {
+					start = i + 1
+				}
 			}
 		}
+		if start == 0 && matchedName && f.readableLine(1) {
+			start = 1
+		}
+		if start > 0 && len(locations) < 8 {
+			locations = append(locations, ReferenceLocation{Path: name, Start: start})
+		}
+		if !more {
+			break
+		}
 	}
-	return string(out.text), nil
+	return string(out.text), locations, nil
 }
 
 func libraryMatcher(query string) (func(string, string) bool, error) {

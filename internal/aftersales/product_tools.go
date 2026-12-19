@@ -63,7 +63,7 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 			add("search_client_knowledge", "在 NSAG 关联客户端库按故障、错误码或字段检索。可省略 client 消歧，结果只是线索。", version, mcp.WithString("client", client), mcp.WithString("query", mcp.Required()))
 			add("read_client_document", "按本轮检索返回的 client（命中记录的 product）和 id 读客户端资料。start 是页号，从 1 开始，next 为后页。仅返回 evidence_id 时可用于一般操作指导。", version, mcp.WithString("client", mcp.Required(), client), mcp.WithString("id", mcp.Required()), mcp.WithNumber("start"))
 		}
-		add("search_product_references", "仅查产品技能、模块事实表和原始素材。query 支持 | 分隔的字面词，path 可选。结果只作线索，不能引用。", version, mcp.WithString("query", mcp.Required()), mcp.WithString("path"))
+		add("search_product_references", "仅查产品技能、模块事实表和原始素材。query 支持 | 分隔的字面词，path 可选。保持产品和设备范围，直接用 locations 中的 path 和 start 调用 read_product_reference。结果只作线索，不能引用。", version, mcp.WithString("query", mcp.Required()), mcp.WithString("path"))
 		add("read_product_reference", "读取查证参考。技能路径 .agents/skills/技能名/SKILL.md，配套手册用 related_references 返回的路径。start 默认 1，用 next_start 续读。正式原文另用 read_document。", version, mcp.WithString("path", mcp.Required()), mcp.WithNumber("start"))
 	}
 	add("get_version", "查询发布记录。发布版本不能证明设备已安装此版。", mcp.WithString("version", mcp.Required()))

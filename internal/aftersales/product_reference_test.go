@@ -86,6 +86,21 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 		hit := toolResult(t, in, "search_product_references", map[string]any{"product_id": "nsag", "query": "NETMAN"})
 		require.Contains(t, hit, "_MODULE_REGISTRY.toml")
 		require.NotContains(t, hit, "evidence_id")
+		hit = toolResult(t, in, "search_product_references", map[string]any{"product_id": "nsag", "query": "注意事项"})
+		var result struct {
+			Text      string
+			Locations []map[string]any
+		}
+		require.NoError(t, json.Unmarshal([]byte(hit), &result))
+		require.Equal(t, refPath+":121: 注意事项", result.Text)
+		require.Equal(t, []map[string]any{{"path": refPath, "start": float64(121)}}, result.Locations)
+		require.Contains(t, hit, `"reference_only":true`)
+		require.NotContains(t, hit, "evidence_id")
+		args := result.Locations[0]
+		args["product_id"] = "nsag"
+		require.Equal(t, last, toolResult(t, in, "read_product_reference", args))
+		args["product_id"] = "ca"
+		require.Equal(t, "error", toolResult(t, in, "read_product_reference", args))
 		require.Contains(t, read("nsag", "10_现场支持/_素材/样本.md"), "历史说法")
 		return ask("purpose", "请提供完整结果。"), nil
 	})

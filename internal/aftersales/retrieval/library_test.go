@@ -1,10 +1,52 @@
 package retrieval
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
+
+func TestReferenceLocationsOnlyForVisibleReadableMatches(t *testing.T) {
+	files := map[string]string{
+		"manual/登录.md":       "说明\n登录异常，另见 fake.md:97: 例子\n登录失败",
+		"manual/登录入口.md":     "只有文件名匹配",
+		"manual-extra/登录.md": "登录",
+		"empty.md":           "",
+		"oversize":           strings.Repeat("X", libraryCap) + "\nX",
+		"range":              strings.Repeat("ok\n", 100000) + "late",
+	}
+	for i := range 10 {
+		files["many/"+string('a'+rune(i))] = "match"
+	}
+	lib, err := NewLibrary(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(scope, query string, limit int, expected ...ReferenceLocation) {
+		t.Helper()
+		text, locations, err := lib.SearchReferences(scope, query, limit)
+		if err != nil || !slices.Equal(locations, expected) {
+			t.Fatalf("%s %q: locations %v, want %v, error %v", scope, query, locations, expected, err)
+		}
+		for _, location := range locations {
+			page, err := lib.ReadReference(location.Path, location.Start, 120)
+			if err != nil || page.Text == "" || !strings.Contains(text, location.Path) {
+				t.Fatalf("unusable location %+v: %v", location, err)
+			}
+		}
+	}
+	check("./manual", "登录", 20, ReferenceLocation{"manual/登录.md", 2}, ReferenceLocation{"manual/登录入口.md", 1})
+	check("manual", "登录", 1, ReferenceLocation{"manual/登录.md", 1})
+	check("manual", "无匹配", 20)
+	check("", "empty.md", 20)
+	check("range", "late", 20)
+	check("oversize", "X", 20, ReferenceLocation{"oversize", 2})
+	text, locations, err := lib.SearchReferences("many", "match", 20)
+	if err != nil || len(locations) != 8 || !strings.Contains(text, "many/j:1: match") {
+		t.Fatalf("unexpected caps: %q, %v, %v", text, locations, err)
+	}
+}
 
 func TestLibraryReadsSnapshotOnly(t *testing.T) {
 	files := map[string]string{

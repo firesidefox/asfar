@@ -97,3 +97,61 @@ func TestRecoveryCitationsStayWithinOneReviewedScope(t *testing.T) {
 	tools.message = "许可证过期"
 	require.Empty(t, tools.recoveryCitations())
 }
+
+func TestRecoveryWithOrdinaryDocumentUsesOnlyRelevantOriginals(t *testing.T) {
+	// In the management follow-up, a published Markdown FAQ about exporting
+	// logs accompanied both a Git search hit and a page opened this turn.
+	q := retrieval.Query{ProductID: "nsag", VersionRole: "current", ObjectRef: "nsag-1", Purpose: "answer"}
+	tools := turnTools{
+		site:     catalog.Observations{{ProductID: q.ProductID, ObjectRef: q.ObjectRef, Role: q.VersionRole}},
+		message:  "外地实施人员临时维护本机管理台，用 UKey 登录，应该优先用什么接入方式？",
+		evidence: map[string]citation{},
+	}
+	doc := retrieval.Evidence{ID: "log-export", DocumentID: "faq-md", Title: "导出用户访问日志.md",
+		SourceType: "document", ReviewStatus: "approved", ApplicableTo: "all",
+		Excerpt: "从页面导出用户访问日志。", MatchedBy: []string{"keyword", "vector"}}
+	hit := retrieval.Evidence{ID: "hit", DocumentID: "git", Readable: true,
+		SourceType: "document", ReviewStatus: "approved", ApplicableTo: "all",
+		Excerpt: tools.message, MatchedBy: []string{"keyword"}}
+	original := hit
+	original.ID, original.Excerpt, original.MatchedBy = "page", "核对本机管理台的 UKey 登录。", nil
+	tools.retainEvidence(q, &doc)
+	tools.retainEvidence(q, &hit)
+	tools.retainOriginal(q, &original)
+	for _, onlyOriginals := range []bool{false, true} {
+		ids, reason := tools.recoverySelection(onlyOriginals)
+		require.Empty(t, reason)
+		require.Equal(t, []string{original.ID}, ids)
+	}
+	require.False(t, tools.evidence[doc.ID].item.Readable)
+	require.Len(t, tools.evidence, 3)
+
+	plain := tools.evidence[doc.ID]
+	for name, change := range map[string]func(*citation){
+		"product":             func(c *citation) { c.product = "aisg" },
+		"role":                func(c *citation) { c.role = "target" },
+		"object":              func(c *citation) { c.object = "nsag-2" },
+		"release":             func(c *citation) { c.item.ApplicableTo = "7.0.29.2" },
+		"pending":             func(c *citation) { c.item.ReviewStatus = "pending" },
+		"native FAQ":          func(c *citation) { c.item.SourceType = "faq" },
+		"client":              func(c *citation) { c.item.SourceType = "client" },
+		"wiki":                func(c *citation) { c.item.PageRef = "wiki" },
+		"mixed routes":        func(c *citation) { c.item.MatchedBy = []string{"keyword", "wiki"} },
+		"not a search":        func(c *citation) { c.item.MatchedBy = nil },
+		"missing document":    func(c *citation) { c.item.DocumentID = "" },
+		"empty":               func(c *citation) { c.item.Excerpt = "" },
+		"unreadable original": func(c *citation) { c.original = true },
+	} {
+		other := plain
+		change(&other)
+		tools.evidence[doc.ID] = other
+		require.Empty(t, tools.recoveryCitations(), name)
+	}
+	tools.evidence[doc.ID] = plain
+	unrelated := tools.evidence[original.ID]
+	unrelated.item.Excerpt = "许可证到期。"
+	tools.evidence[original.ID] = unrelated
+	require.Empty(t, tools.recoveryCitations(), "a relevant search hit cannot substitute for an unrelated original")
+	delete(tools.evidence, original.ID)
+	require.Empty(t, tools.recoveryCitations(), "no opened original")
+}
