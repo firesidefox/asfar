@@ -15,8 +15,11 @@ var (
 	denialMethodPath   = regexp.MustCompile(`(?i)[，, \t]+(?:GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS)[ \t]+/[a-z0-9._~%/-]*[。]?$`)
 	denialQualifier    = regexp.MustCompile(`(?:不|可能|若|如果|假如)$`)
 	denialCause        = regexp.MustCompile(`(?i)(?:说明|表明|表示|代表|证明|确定|确认|就是|属于?|是因为|是|由|被)(?:为|是|被)?(?:当前|该|这个)?` +
-		`(?:前端|后端|后台|代理|网关|路由|守卫|角色|许可|License|账号|用户|权限)(?:路由|前置|守卫|接口|服务|层|权限|的){0,4}` +
-		`(?:拒绝|拦截|拦下|返回的|不足|不够|导致|问题|限制|异常|(?:没有|无)权限)|(?:角色|许可|License|账号权限)(?:基本|均|都|都已)?(?:正常|没问题|无异常)`)
+		`(?:前端|后端|后台|代理|网关|路由|守卫|角色|许可|License|账[号户]|帐号|用户|权限)(?:路由|前置|守卫|接口|服务|层|权限|的){0,4}` +
+		`(?:拒绝|拦截|拦下|返回的|不足|不够|导致|问题|限制|异常|(?:没有|无)权限)|(?:角色|许可|License|(?:账[号户]|帐号)权限)(?:基本|均|都|都已)?(?:正常|没问题|无异常)`)
+	// A declarative clause can assert a cause without a verb like “说明”.
+	// Require both boundaries so a check, condition or question stays intact.
+	accountDenial = regexp.MustCompile(`(?:^|[，,。；;：:！!？?\n])(?:但|但实际上|但是|所以)?(?:当前|该|这个)?(?:账[号户]|帐号|用户)的?(?:(?:没有|无)权限|权限(?:不足|不够))(?:[，,。；;！!\n]|$)`)
 )
 
 const denialRequestCheck = "仅凭请求返回 403 还不能确定是哪一层拒绝。请补充发生时间、请求方法和脱敏路径，便于对照同一次请求。请去掉查询参数和凭据。"
@@ -58,6 +61,9 @@ func unsupportedDenialCause(message, plain string) bool {
 		return false
 	}
 	text := strings.ReplaceAll(plain, " ", "")
+	if accountDenial.MatchString(text) {
+		return true
+	}
 	for _, m := range denialCause.FindAllStringIndex(text, -1) {
 		prefix := text[:m[0]]
 		if !menuCaution.MatchString(prefix) && !denialQualifier.MatchString(prefix) {

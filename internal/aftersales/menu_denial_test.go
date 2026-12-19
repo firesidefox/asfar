@@ -151,17 +151,28 @@ func TestMenuDenialNetworkReportContinuesOnlyDeliveredCheck(t *testing.T) {
 
 func TestMenuDenialClarificationCannotAttribute403ToCurrentAccount(t *testing.T) {
 	c := configuredMenuPilot(t, "")
+	var draft string
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
-		return ask("fault_time", "403 说明当前账号没有权限，几点出现的？"), nil
+		return ask("fault_time", draft), nil
 	})
 	s := open(t, c)
-	receive(t, s, message("denied", "one", "NSAG 7.0.29.2 管理台里，XHR 请求返回了 403。", c.Clock().UnixMilli()))
-	process(t, s)
-	d := deliver(t, s, "sent")
-	require.NotContains(t, d.Text, "当前账号没有权限")
-	require.Contains(t, d.Text, "请求方法")
-	require.Contains(t, d.Text, "脱敏路径")
-	require.Empty(t, d.AtUserIDs)
+	for _, tc := range []struct{ name, claim string }{
+		{"cause", "403 说明当前账号没有权限"},
+		{"clause", "403，当前账号没有权限"},
+		{"account", "403 说明当前账户没有权限"},
+		{"leading", "当前账号权限不足"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			draft = tc.claim + "，几点出现的？"
+			receive(t, s, message("denied-"+tc.name, tc.name, "NSAG 7.0.29.2 管理台里，XHR 请求返回了 403。", c.Clock().UnixMilli()))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			require.NotContains(t, d.Text, tc.claim)
+			require.Contains(t, d.Text, "请求方法")
+			require.Contains(t, d.Text, "脱敏路径")
+			require.Empty(t, d.AtUserIDs)
+		})
+	}
 }
 
 func TestMenuDenialRequestDetailsResumeTheSafeQuestion(t *testing.T) {

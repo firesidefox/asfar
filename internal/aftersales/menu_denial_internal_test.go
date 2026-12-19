@@ -23,6 +23,16 @@ func TestMenuDenialDraftWithoutPublishedRoute(t *testing.T) {
 		{"可以确定是账号没有权限。", "menu_inference"},
 		{"说明是用户无权限。", "menu_inference"},
 		{"403 说明当前账号没有权限。", "menu_inference"},
+		{"403，当前账号没有权限。", "menu_inference"},
+		{"403 说明当前账户没有权限。", "menu_inference"},
+		{"当前帐号权限不足。", "menu_inference"},
+		{"HTTP 403：该用户无权限。", "menu_inference"},
+		{"403 不代表角色有误，但当前账户的权限不足。", "menu_inference"},
+		{"当前账号权限不足吗？", ""},
+		{"当前账户没有权限？请先核实。", ""},
+		{"无法确定当前账户权限不足。", ""},
+		{"如果当前账号没有权限，先核对角色。", ""},
+		{"403 不能说明当前账户没有权限。", ""},
 		{"403 表示当前账号权限不足。", "menu_inference"},
 		{"403 是因为账号权限不足。", "menu_inference"},
 		{"403 代表该账号权限不足。", "menu_inference"},
@@ -43,6 +53,8 @@ func TestMenuDenialDraftWithoutPublishedRoute(t *testing.T) {
 		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"row"}, Text: "**请核对启用链路检测。** " + tc.draft})
 		assert.Equal(t, tc.reason, reason, tc.draft)
 	}
+	// Credential wording is checked separately from 403 attribution.
+	assert.False(t, unsupportedDenialCause(question, "请核对当前账号是否有权限。"))
 	for _, observation := range []string{
 		question + "F12 需要看什么？",
 		"管理台网络面板里有一条请求返回 HTTP 403。",
