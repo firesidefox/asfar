@@ -7,11 +7,77 @@ import (
 	"testing"
 	"time"
 
+	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCommandPortLookupOpensAdjacentManagementListener(t *testing.T) {
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: catalog.Scope{All: true}}}
+	all := retrieval.Scope{All: true}
+	part := func(id string, number int, text string) retrieval.Item {
+		return retrieval.Item{ID: id, DocumentID: "ports", Title: "端口映射表", GitPath: "ports.md",
+			GitPart: number, Content: text, Original: text, Scope: all, Approved: true, Revision: id}
+	}
+	component := retrieval.Item{ID: "gateway", DocumentID: "gateway", Title: "组件", GitPath: "gateway.md",
+		Content: "controlplane 控制组件由版本决定。", Original: "controlplane 控制组件由版本决定。", Scope: all, Approved: true, Revision: "r"}
+	local := part("internal", 1, "| 本机端口 54123 | API 网关管理端口 | old/new | admin | | |\n| 本机端口 54124 | API 网关管理端口 | old | admin | | |\n")
+	next := part("entry", 2, "| 本机端口 54125 | API 网关本机管理数据面端口 | old/new | svc | | |\n| 通配监听端口 54234 | 管理 Web/API HTTPS 入口 | old/new | svc | | |\n")
+	other := part("business", 3, "| 本机端口 54345 | 业务端口 | other | svc | | |\n")
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{
+		{KBID: "kb", Scope: all, Items: []retrieval.Item{component, local, next, other}},
+	}}})
+	require.NoError(t, err)
+	var opened, accepted []string
+	c.Observe = func(d a.Diagnostic) {
+		switch d.Stage {
+		case "management_listener":
+			opened = append(opened, d.Sources...)
+		case "guidance":
+			if d.Outcome == "accepted" {
+				accepted = d.Sources
+			}
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.False(t, in.Repair)
+		var hits struct {
+			retrieval.Result
+			Listener *retrieval.Evidence `json:"management_listener"`
+		}
+		query := map[string]any{"product_id": "nsag", "query": "controlplane"}
+		raw := toolResult(t, in, "search_product_knowledge", query)
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		require.Len(t, hits.Evidence, 2)
+		require.Equal(t, local.Content, hits.Evidence[0].Excerpt)
+		require.Equal(t, component.Content, hits.Evidence[1].Excerpt)
+		require.NotContains(t, raw, "54345")
+		require.NotNil(t, hits.Listener)
+		require.Equal(t, next.Original, hits.Listener.Excerpt)
+		require.Equal(t, hits.Evidence[0].DocumentID, hits.Listener.DocumentID)
+		require.NotEmpty(t, hits.Listener.ID)
+		require.NotEqual(t, hits.Evidence[0].ID, hits.Listener.ID)
+		require.NotContains(t, toolResult(t, in, "search_product_knowledge", query), "management_listener")
+		r := guide(hits.Evidence[0].ID)
+		r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, hits.Listener.ID)
+		r.AnswerItems[0].Text = "**本机端口 54123 是 API 网关管理端口。** 管理 Web/API HTTPS 入口为通配监听端口 54234。"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("check", "check", "NSAG 7.0.29.2 执行 docker exec demo 和 54123 端口查管理面路由，提示没有容器。", 100))
+	process(t, s)
+	reply := deliver(t, s, "sent")
+	require.True(t, reply.Composed, reply.Text)
+	require.Contains(t, reply.Text, "54234")
+	require.Len(t, opened, 1)
+	require.Len(t, accepted, 2)
+	require.Contains(t, accepted, opened[0])
+}
 
 func TestCommandPortLookupKeepsComponentAndOnlyBoundRow(t *testing.T) {
 	c := setup(t)

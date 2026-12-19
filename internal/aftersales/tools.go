@@ -226,9 +226,9 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		}
 		var omitted int
 		var steps []retrieval.Evidence
-		var auth *retrieval.Evidence
+		var auth, listener *retrieval.Evidence
 		if s.cfg.ComposeGuidance {
-			tools.includeCommandPort(ctx, q, &result)
+			listener = tools.includeCommandPort(ctx, q, &result)
 			tools.includeVersionMethod(ctx, q, &result)
 			tools.includeMenuRow(ctx, q, &result)
 			steps = tools.includeManagementRoute(ctx, q, &result)
@@ -275,6 +275,9 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			tools.retainOriginal(q, auth)
 			tools.includeImages(images, auth.ID)
 		}
+		if listener != nil {
+			tools.retainOriginal(q, listener)
+		}
 		var direction *retrieval.Evidence
 		switch len(steps) {
 		case 1:
@@ -289,7 +292,8 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			Direction      *retrieval.Evidence  `json:"management_direction,omitempty"`
 			Authentication *retrieval.Evidence  `json:"management_authentication,omitempty"`
 			Steps          []retrieval.Evidence `json:"management_procedure,omitempty"`
-		}{result, images, tools.manualSearch(q), direction, auth, steps})
+			Listener       *retrieval.Evidence  `json:"management_listener,omitempty"`
+		}{result, images, tools.manualSearch(q), direction, auth, steps, listener})
 	}
 	return tools.product(ctx, req)
 }

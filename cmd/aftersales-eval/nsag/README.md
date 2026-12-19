@@ -174,6 +174,8 @@ python3 -B -m unittest discover -s "$DIR" -p 'test_replay_report.py'
 - `status_changed` 标明同一轮的执行、合成路径或投递状态是否变化。`reply_variants` 统计不同非空回复的数量。若 `snapshot_changed` 为真，先区分模型或资料变化。所有轮次均为 `unscored`，需独立判分才能确认业务正确性。
 - `composition_changes` 逐轮比较相邻两次运行，只记录已模拟送达的成文答复与回退、执行失败或投递失败之间的双向变化。缺轮、回执未知、追问或结果无法确认时中断比较。
 - `citations.deployment` 按段落去重统计阅读工具突出展示的部署模式表格段落（`shown`）、初稿选择的段落（`draft`）和最终采信的段落（`accepted`）。服务端在本轮已读原文中独立核验时，定稿可采用初稿未选中的段落，这些引用归入 `deployment_check`，不计为模型修订成功。没有采信依据时省略末项。该计数覆盖原文分页中排在第 12 段以后的匹配行。不能据此认定答复解释了所有字段。
+- `citations.management_listener` 单列从同一已审端口表读出的相邻管理入口。对照 `shown`、`draft`、`accepted` 时，区分读到相邻行和最终正确解释端口用途。
+- `references.reference_failures` 汇总普通查证资料的读取失败，技能仍单列为 `skill_failures`。有细分诊断时，`reference_path_failures` 补充缺路径、误传预览、带锚点、格式无效、文件不可用及单行过长的次数。这是对读取失败的进一步分类，不能相加。旧记录缺少细分事件时不推断原因。
 - `published_link` 表示模拟发送端收到的最终消息是否附带资料入口。`attached` 表示已附带，`absent` 表示未附带，消息缩短时也可能去掉入口。未启用非空清单或旧记录缺少此项时省略该字段。不能据此判断知识是否已发布或群内链接能否打开。
 - `redirect` 只统计有明确产品范围分流记录的普通回复。引导至对应的产品支持渠道与已回答配置问题分别计数。宿主规则修订号、模型、知识和桥接文件均参与回放快照。
 

@@ -53,6 +53,8 @@ export class Codex {
           assert.match(policy, /本机.*首句.*L3VPN.*另一台.*白名单/)
           assert.match(policy, /management_direction.*management_authentication.*分别引用.*若后端.*客户端证书.*HTTPS.*TLS/)
           assert.match(policy, /内网.*原入口.*实际登录.*仅适用于内网.*国密需求/)
+          assert.match(policy, /同一台.*内网.*异地.*单独.*登录/)
+          assert.match(policy, /management_listener.*本机.*管理页面.*分别引用/)
           assert.match(policy, /补答只讲新增判断.*避免重发/)
           assert.match(policy, /选证书.*接入目标.*不新增.*代理/)
           assert.match(policy, /浏览器.*证书.*TLS.*七层.*复验/)
@@ -99,6 +101,7 @@ export class Codex {
           assert.match(policy, /半角尖括号.*方括号.*早于.*从该版本起/)
           assert.match(policy, /简单.*直接查正式资料/)
           assert.match(policy, /description.*read_product_reference.*path.*正式资料/)
+          assert.match(policy, /locations.*path.*start.*分别.*行号/)
           assert.doesNotMatch(policy, /先用 search_product_knowledge 定位资料|产品明确的操作问题先用|客户端问题先用它定位/)
           assert.match(policy, /源码核验.*资料.*本轮/)
           for (const field of ["readable", "read_document", "related_documents", "next_start", "passages", "product_guide", "product_skills", "read_product_reference", "search_product_references", "related_references", "reference_only"]) {

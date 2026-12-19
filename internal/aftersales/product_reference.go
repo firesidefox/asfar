@@ -2,7 +2,9 @@ package aftersales
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -42,6 +44,27 @@ func (tools *turnTools) productGuide(o catalog.Observation) (string, []retrieval
 	return guide, skills
 }
 
+var referencePreview = regexp.MustCompile(`:[0-9]+(:|$)`)
+
+// Classify only rejected reads. Never log the supplied path, reconstruct a
+// filename from a preview, or retry outside the selected publication.
+func referencePathFailure(path string, err error) string {
+	switch {
+	case errors.Is(err, retrieval.ErrLibraryLineTooLong):
+		return "line_too_long"
+	case strings.TrimSpace(path) == "":
+		return "missing"
+	case referencePreview.MatchString(path):
+		return "preview"
+	case !errors.Is(err, retrieval.ErrLibraryFileUnavailable):
+		return "invalid_format"
+	case strings.Contains(path, "#"):
+		return "fragment"
+	default:
+		return "unavailable"
+	}
+}
+
 // Reference text supplies terminology and search directions. It never
 // mints a citation, grants a document handle or executes repository files.
 func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -67,10 +90,10 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 	}
 	type result struct {
 		ReferenceOnly bool                          `json:"reference_only"`
-		Text          string                        `json:"text"`
 		Locations     []retrieval.ReferenceLocation `json:"locations,omitempty"`
 		NextStart     int                           `json:"next_start,omitempty"`
 		Related       []string                      `json:"related_references,omitempty"`
+		Text          string                        `json:"text"`
 	}
 	out := result{ReferenceOnly: true}
 	if search {
@@ -94,6 +117,11 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 			d.Sources = []string{fmt.Sprintf("%x", hash[:8])}
 		} else if err != nil {
 			d.Outcome = "invalid_path"
+			tools.activity("reference_path", referencePathFailure(path, err))
+			if errors.Is(err, retrieval.ErrLibraryLineTooLong) {
+				return mcp.NewToolResultError("起始行过长，未返回截断内容。请从搜索结果的 locations 选择其他可读位置。"), nil
+			}
+			return mcp.NewToolResultError("请保持原产品和设备范围，用 locations 的 path 和 start 分别传参。技能用 product_skills 的 path，配套手册用 related_references 返回的完整路径，勿附加行号、预览正文或锚点。"), nil
 		} else if out.Text != "" {
 			d.Stage = "reference_read"
 		}

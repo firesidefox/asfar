@@ -29,7 +29,11 @@ type libraryFile struct {
 
 const libraryCap = 12000 // Unicode characters, including paths and line numbers
 
-var errLibraryInput = errors.New("invalid library path, query or range")
+var (
+	errLibraryInput           = errors.New("invalid library path, query or range")
+	ErrLibraryFileUnavailable = errors.New("unavailable library file")
+	ErrLibraryLineTooLong     = errors.New("line exceeds library read limit")
+)
 
 func libraryArg(s string) bool {
 	return len(s) <= 512*utf8.UTFMax && utf8.ValidString(s) && utf8.RuneCountInString(s) <= 512 &&
@@ -148,7 +152,7 @@ func (l *Library) readFile(name string, start, limit int, completeOnly bool) (st
 	}
 	f, ok := l.files[name]
 	if !ok {
-		return "", errors.New("unavailable library file")
+		return "", ErrLibraryFileUnavailable
 	}
 	out := libraryOutput{left: min(limit, 200)}
 	for i := start - 1; i < len(f.lines); i++ {
@@ -156,7 +160,7 @@ func (l *Library) readFile(name string, start, limit int, completeOnly bool) (st
 		if !out.add(fmt.Sprintf("%d ", i+1), f.lines[i], libraryCap) {
 			if completeOnly && out.clipped {
 				if before == 0 {
-					return "", errors.New("line exceeds library read limit")
+					return "", ErrLibraryLineTooLong
 				}
 				out.text = out.text[:before]
 			}

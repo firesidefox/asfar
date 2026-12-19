@@ -178,6 +178,19 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(result["citations"]["in_read"], 1)
         self.assertEqual(result["validation"], ["management_authentication/no_exact_row"])
 
+    def test_listener_row_is_an_original_not_automatically_a_citation(self):
+        row = self.row(0)
+        row["trace"][:1] = [
+            dict(stage="management_listener", outcome="matched", sources=["1"*16]),
+            dict(stage="guidance", outcome="accepted", sources=["2"*16]),
+        ]
+        result = audit.outcome(row)["citations"]
+        self.assertEqual(result["management_listener"], {"shown": 1, "draft": 0, "accepted": 0})
+        row["trace"][1]["sources"].append("1"*16)
+        result = audit.outcome(row)["citations"]
+        self.assertEqual(result["in_read"], 1)
+        self.assertEqual(result["management_listener"]["accepted"], 1)
+
     def test_general_management_read_is_not_a_versioned_procedure(self):
         row = self.row(0, "fallback")
         row["trace"][:0] = [dict(stage="management_direction", outcome="matched", sources=["1"*16])]
@@ -245,6 +258,22 @@ class ReplayReportTest(unittest.TestCase):
             self.assertEqual(result["references"]["skills_read"], ["nsag-client-support"])
             self.assertNotIn("citations", result)
 
+    def test_reference_read_failures_and_path_reasons_are_separate(self):
+        row = self.row(0)
+        for stage, values in (
+            ("reference_read", ["invalid_path", "invalid_path", "unavailable", "invalid_start", "empty"]),
+            ("reference_path", ["missing", "preview", "fragment", "unavailable", "invalid_format", "line_too_long"]),
+        ):
+            row["trace"][:0] = [dict(stage=stage, outcome=v, path="private-path") for v in [*values, "private-path"]]
+        report = audit.outcome(row)
+        self.assertNotIn("private-path", json.dumps(report))
+        refs = report["references"]
+        self.assertEqual(refs["reference_failures"], {"invalid_start": 1, "invalid_path": 2, "unavailable": 1, "empty": 1})
+        self.assertEqual(refs["reference_path_failures"], dict.fromkeys(
+            ("missing", "preview", "fragment", "unavailable", "invalid_format", "line_too_long"), 1))
+        self.assertNotIn("skill_failures", refs)
+        self.assertEqual(refs["pages_read"], 0)
+
     def test_reference_reads_are_observations_not_citations(self):
         row, catalog, legacy = [self.row(i, "fallback") for i in range(3)]
         catalog["trace"].insert(0, dict(stage="skill_catalog", outcome="available"))
@@ -264,7 +293,8 @@ class ReplayReportTest(unittest.TestCase):
         report = audit.report(self.refs, [self.write([row, catalog, legacy])])
         read, listed, old = [turn["runs"][0] for turn in report["turns"][:3]]
         self.assertEqual(read["references"], {"skills_read": ["nsag-client-support"], "unknown_skills": 1,
-                                              "skill_failures": {"empty": 1}, "pages_read": 2, "searches": 1})
+                                              "skill_failures": {"empty": 1}, "reference_failures": {"empty": 1},
+                                              "pages_read": 2, "searches": 1})
         self.assertEqual(read["fallback_evidence"], "unconfirmed")
         self.assertNotIn("citations", read)
         self.assertEqual(listed["references"], {"skills_read": [], "unknown_skills": 0, "pages_read": 0, "searches": 0})

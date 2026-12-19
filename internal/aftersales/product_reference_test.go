@@ -34,7 +34,8 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []retrieval.Binding{{
 		KBID: "kb", Scope: scope, GitReferences: map[string]string{
 			"AGENTS.md": "按场景选择。", skillPath: "---\nname: nsag-diagnostic-next-action\ndescription: 依据现场反馈确定诊断方向。\n---\n区分管理面与业务路径。[取证](references/log-evidence.md)", "00_产品事实/产品模块/_MODULE_REGISTRY.toml": "查找模块 NETMAN", "10_现场支持/_素材/样本.md": "历史说法不作结论",
-			refPath: strings.Repeat("日志位置\n", 120) + "注意事项",
+			refPath:       strings.Repeat("日志位置\n", 120) + "注意事项",
+			"oversize.md": strings.Repeat("甲", 12000) + "\n可完整读取",
 		}, Items: []retrieval.Item{{ID: "chunk", DocumentID: "doc", Approved: true, Revision: "1", Title: "检测", Content: "核对实际出接口和源地址。", Scope: scope, GitPath: "00_产品事实/检测.md", Original: "核对实际出接口和源地址。"}},
 	}}}})
 	require.NoError(t, err)
@@ -101,6 +102,22 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 		require.Equal(t, last, toolResult(t, in, "read_product_reference", args))
 		args["product_id"] = "ca"
 		require.Equal(t, "error", toolResult(t, in, "read_product_reference", args))
+		for _, path := range []string{"", result.Text, refPath + "#private-note", "oversize.md"} {
+			raw, status := callTool(t, in.MCP, in.MCP.Token, "read_product_reference", map[string]any{"product_id": "nsag", "path": path})
+			require.Equal(t, 200, status)
+			require.Contains(t, raw, `"isError":true`)
+			require.Contains(t, raw, "locations")
+			require.NotContains(t, raw, "private-note")
+			require.NotContains(t, raw, refPath)
+			if path == "oversize.md" {
+				require.Contains(t, raw, "起始行过长")
+			} else {
+				require.Contains(t, raw, "start")
+			}
+		}
+		require.Contains(t, toolResult(t, in, "read_product_reference", map[string]any{
+			"product_id": "nsag", "path": "oversize.md", "start": 2,
+		}), "2 可完整读取")
 		require.Contains(t, read("nsag", "10_现场支持/_素材/样本.md"), "历史说法")
 		return ask("purpose", "请提供完整结果。"), nil
 	})
@@ -120,16 +137,22 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 	require.Equal(t, "partial", trace[3].Outcome)
 	require.Equal(t, "ok", trace[4].Outcome)
 	var failures int
+	var pathFailures []string
 	for _, d := range trace {
+		if d.Stage == "reference_path" {
+			require.Empty(t, d.Sources)
+			pathFailures = append(pathFailures, d.Outcome)
+		}
 		if d.Stage == "skill_read" && d.Outcome == "invalid_path" {
 			require.Empty(t, d.Sources)
 			failures++
 		}
 	}
 	require.Equal(t, 1, failures)
+	require.Equal(t, []string{"invalid_format", "unavailable", "unavailable", "missing", "preview", "fragment", "line_too_long"}, pathFailures)
 	raw, err := json.Marshal(trace)
 	require.NoError(t, err)
-	for _, private := range []string{"nsag-", "NETMAN", "取证", "AGENTS.md", "日志位置", "evidence"} {
+	for _, private := range []string{"nsag-", "NETMAN", "取证", "AGENTS.md", "日志位置", "evidence", "private-note", "oversize.md", "注意事项"} {
 		require.NotContains(t, string(raw), private)
 	}
 	trace = nil

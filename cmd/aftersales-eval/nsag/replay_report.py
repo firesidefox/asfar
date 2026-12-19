@@ -78,7 +78,8 @@ def unique(pairs):
 
 ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check", "access_verification", "access_intake")
 ORIGINAL_READS = {"read_document": "ok", "client_read": "ok", "deployment_rows": "matched",
-                  "management_procedure": "matched", "management_direction": "matched", "management_authentication": "matched"}
+                  "management_procedure": "matched", "management_direction": "matched", "management_authentication": "matched",
+                  "management_listener": "matched"}
 SKILLS = {
     sha256(f".agents/skills/{name}/SKILL.md".encode()).hexdigest()[:16]: name for name in (
         "nsag-client-support", "nsag-diagnostic-next-action", "nsag-management-surface-verification",
@@ -99,7 +100,7 @@ def source_digests(event, limit=12):
 def reference_counts(events):
     # Report observed reads only. A skill's path digest is never a passage ID.
     skills = set()
-    failures = Counter()
+    failures = {"skill_read": Counter(), "reference_read": Counter(), "reference_path": Counter()}
     first_skill = first_search = None
     pages = searches = 0
     monitored = False
@@ -109,12 +110,16 @@ def reference_counts(events):
             first_search = index
         if (stage, outcome) == ("skill_catalog", "available"):
             monitored = True
+        elif stage == "reference_path":
+            if outcome in ("missing", "preview", "fragment", "invalid_format", "unavailable", "line_too_long"):
+                monitored = True
+                failures[stage][outcome] += 1
         elif stage in ("skill_read", "reference_read", "reference_search"):
             monitored = True
             if stage == "reference_search":
                 searches += outcome == "ok"
-            elif stage == "skill_read" and outcome in ("invalid_start", "invalid_path", "empty", "unavailable"):
-                failures[outcome] += 1
+            elif outcome in ("invalid_start", "invalid_path", "empty", "unavailable"):
+                failures[stage][outcome] += 1
             elif outcome in ("ok", "partial"):
                 if stage == "skill_read":
                     digest, = source_digests(event, 1)
@@ -126,8 +131,9 @@ def reference_counts(events):
     if monitored:
         summary = dict(skills_read=sorted(SKILLS[d] for d in skills if d in SKILLS),
                        unknown_skills=len(skills - SKILLS.keys()), pages_read=pages, searches=searches)
-        if failures:
-            summary["skill_failures"] = dict(failures)
+        for stage, counts in failures.items():
+            if counts:
+                summary[stage.removesuffix("_read") + "_failures"] = dict(counts)
         # Events record completion order, not initiation or model intent.
         if first_skill is not None and first_search is not None:
             summary["first_skill"] = "before_search" if first_skill < first_search else "after_search"
@@ -164,7 +170,8 @@ def citation_counts(events, accepted_by):
         if final:
             counts["in_selection"] = len(selected & final)
     for stage, key in (("deployment_rows", "deployment"), ("management_procedure", "management_procedure"),
-                       ("management_direction", "management_direction"), ("management_authentication", "management_authentication")):
+                       ("management_direction", "management_direction"), ("management_authentication", "management_authentication"),
+                       ("management_listener", "management_listener")):
         shown = groups[stage]
         if shown:
             counts[key] = {"shown": len(shown), candidate: len(shown & draft)}

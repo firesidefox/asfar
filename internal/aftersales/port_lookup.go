@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 )
@@ -105,16 +106,79 @@ func (tools *turnTools) recoveryPort(first citation) string {
 // A command and its listener may have different version histories. Preserve
 // the scoped component search and surface the exact table row before Git
 // excerpts are compacted. This grants no new scope and forces no citation.
-func (tools *turnTools) includeCommandPort(ctx context.Context, q retrieval.Query, r *retrieval.Result) {
+func (tools *turnTools) includeCommandPort(ctx context.Context, q retrieval.Query, r *retrieval.Result) *retrieval.Evidence {
 	if r.Status != "ok" || r.Verification != "clear" || tools.service.cfg.Handbook != nil || tools.probe != unspecified ||
 		len(tools.site) != 1 || q.Purpose != "answer" || q.VersionRole != "current" || q.Version == "" || strings.HasSuffix(q.Version, ".x") {
-		return
+		return nil
 	}
 	port := commandPort(tools.message)
 	if port == "" {
-		return
+		return nil
 	}
-	tools.includePassage(ctx, q, r, port, "port_lookup", func(hits []retrieval.Evidence) *retrieval.Evidence {
-		return portRow(hits, port)
+	row := tools.includeRankedPassage(ctx, q, r, port, "port_lookup", func(hits []retrieval.Evidence) (*retrieval.Evidence, *retrieval.Evidence) {
+		return portRow(hits, port), nil
 	})
+	o := tools.site[0]
+	if row == nil || !tools.singleCurrentNSAG() || !managementPortQuestion.MatchString(tools.message) ||
+		o.VersionStatus != "confirmed" || q.ProductID != o.ProductID || q.ObjectRef != o.ObjectRef || q.Version != o.Version ||
+		row.MatchStart < 1 || row.DocumentID == "" || row.ApplicableTo != q.Version {
+		return nil
+	}
+	// Search excerpts may overlap. Reopen the exact hit and inspect only
+	// the adjacent original in the same allowed publication and release.
+	begin := time.Now()
+	page, err := tools.service.cfg.Knowledge.ReadGitDocument(ctx, q, row.DocumentID, row.MatchStart)
+	if err != nil || len(page.Passages) < 2 {
+		return nil
+	}
+	local, entry := page.Passages[0], page.Passages[1]
+	if local.ID != row.ID || local.MatchStart != row.MatchStart || entry.MatchStart != local.MatchStart+1 ||
+		entry.DocumentID != row.DocumentID || entry.ApplicableTo != q.Version || !approvedNSAGDocument(q.ProductID, &entry) ||
+		!pairedManagementListeners(local.Excerpt, entry.Excerpt, port) {
+		return nil
+	}
+	tools.documentsRead("management_listener", "matched", begin, page.Passages[1:2], 0, 0)
+	return &entry
+}
+
+var managementPortQuestion = regexp.MustCompile(`管理(?:面|台|路由|端口|接口|入口|页面)`)
+var listenerContainer = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)*$`)
+
+// Only the six-column listener table can link a local admin API and a
+// management HTTPS entry. A different container or a table break ends it.
+func pairedManagementListeners(local, next, port string) bool {
+	var owner, entry string
+	for i, part := range []string{local, next} {
+		for line := range strings.SplitSeq(strings.TrimSuffix(part, "\n"), "\n") {
+			fields := strings.Split(strings.TrimSpace(line), "|")
+			if len(fields) != 8 || fields[0] != "" || fields[7] != "" {
+				return false
+			}
+			kind, number, _ := strings.Cut(strings.TrimSpace(fields[1]), " ")
+			purpose, container := strings.TrimSpace(fields[2]), strings.TrimSpace(fields[3])
+			if _, err := strconv.ParseUint(number, 10, 16); err != nil || strings.HasPrefix(number, "0") || !listenerContainer.MatchString(container) {
+				return false
+			}
+			switch purpose {
+			case "API 网关管理端口", "API 网关本机管理数据面端口":
+				if kind != "本机端口" {
+					return false
+				}
+				if number == port {
+					if i != 0 || owner != "" || purpose != "API 网关管理端口" {
+						return false
+					}
+					owner = container
+				}
+			case "管理 Web/API HTTPS 入口":
+				if kind != "通配监听端口" || number == port || i != 1 || entry != "" {
+					return false
+				}
+				entry = container
+			default:
+				return false
+			}
+		}
+	}
+	return owner != "" && owner == entry
 }

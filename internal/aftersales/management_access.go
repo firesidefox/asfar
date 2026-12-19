@@ -41,7 +41,7 @@ var (
 	accessAcceptance       = regexp.MustCompile(`开通后|接入后|如何验|怎么验|怎样验|验收|回程|回退`)
 	unpublishedResource    = regexp.MustCompile(`(?:尚未|还没(?:有)?|未)(?:发布|上线)(?:任何)?(?:业务)?资源`)
 	accessProposal         = regexp.MustCompile(`(?:能否|能不能|可不可以|是否|可以).{0,20}(?:反代|反向代理|发布)`)
-	accessChoice           = regexp.MustCompile(`(?:优先|首选|如何选|怎么选|哪种).{0,16}(?:接入|访问方式|运维通道)`)
+	accessChoice           = regexp.MustCompile(`(?:优先|首选|如何选|怎么选|哪种).{0,16}(?:接入|访问方式|运维通道)|(?:接入方式|访问方式|运维通道)(?:应该|应|要)?(?:如何|怎么|怎样)选`)
 	accessVersionUnknown   = regexp.MustCompile(`(?:尚?未(?:确认|提供|核实)版本|版本尚?未(?:确认|提供|核实))`)
 )
 
@@ -108,7 +108,9 @@ func accessRepairHint(question string, sections []manualSection) string {
 		}
 		if route != "" {
 			hint = "沿用已知用途、来源、目标和认证方式，只问缺项。范围未定时不给发布指令。"
-			if remote {
+			if remote && strings.Contains(question, "同一台") && strings.Contains(question, "内网") {
+				hint = "维护目标未变，按访问来源分两段回答。先回应现有内网终端是否需要统一改走反代，沿用已报告的登录结果，不把它当作异地已获准接入。再给出异地临时方案，限定目标和时段、单独验证管理员登录、结束收回权限。"
+			} else if remote {
 				hint = "先答远程维护场景，沿用已给的用途、目标和认证方式。首句把推荐通道写在实际维护的设备下，另起一段对比其他设备。临时运维限定目标和时段，实测登录后按期收回权限。不要用白名单菜单代替接入方案，不引用无关的临时开放端口或漏洞处置资料。"
 				if !strings.Contains(question, "双机") && !strings.Contains(question, "主备") && !strings.Contains(question, "端口") {
 					hint += "省略双机端口及其引用。"
@@ -371,6 +373,14 @@ func (tools *turnTools) accessDirection(selected []string, lastReply string) (co
 			target = "远程运维本机管理台，"
 		}
 		text := "**" + target + "优先评估 L3VPN 等受控管理通道。**\n\n限定访问来源、目标和维护时段，保留独立管理通道，避免公网暴露。先核对实际管理地址和端口的连通与回程，再按原认证方式验证管理员登录，做一次只读查询。维护结束后收回临时权限。"
+		if sameManagementTarget(tools.question, lastReply, tools.message) && remoteMaintenance.MatchString(tools.message) &&
+			!strings.Contains(strings.ToLower(inputs), "ukey") && !accessAcceptance.MatchString(tools.message) {
+			local := "内网终端请先验证原管理入口的登录和只读查询，再明确反代需要解决的问题。"
+			if observedManagementLogin.MatchString(tools.message) && !accessIncident.MatchString(tools.message) {
+				local = "内网终端无须统一改走反代。若原入口符合现场的来源限制且没有其他接入要求，保留现有通道即可。"
+			}
+			return codex.AnswerItem{Kind: "guidance", Text: text + "\n\n" + local, EvidenceIDs: []string{id}}, true
+		}
 		if strings.Contains(inputs, "内网") {
 			text += "\n\n内网访问先核对原地址的连通性、允许来源和认证要求，再判断是否需要反代。"
 		}
@@ -522,6 +532,18 @@ func (p *modelInput) accessRequest(observations string) string {
 }
 
 var originalEntrance = regexp.MustCompile(`原(?:有)?(?:管理)?(?:入口|地址)`)
+var changedManagementTarget = regexp.MustCompile(`(?:不再?是|并非|换成|换到)同一台|另(?:一|外一)?(?:部|台|个)|其他(?:设备|网关)`)
+var observedManagementLogin = regexp.MustCompile(originalEntrance.String() + `(?:都|已|均)?(?:能|可以|成功)登录(?:并|后|，)(?:能|可|已)?(?:查看|查询|看到)(?:管理台)?状态[，,。；;！\n]`)
+
+// Reports about the original entry point only carry across a change of
+// access network when the operator explicitly keeps the same endpoint.
+func sameManagementTarget(original, reply, answer string) bool {
+	body, _, _ := strings.Cut(reply, "〔")
+	return strings.Contains(original, "内网") && originalEntrance.MatchString(body) &&
+		originalEntrance.MatchString(answer) && strings.Contains(answer, "登录") &&
+		strings.Contains(answer, "同一台") && !changedManagementTarget.MatchString(answer) &&
+		!deviceLabel.MatchString(strings.ReplaceAll(answer, "同一台", ""))
+}
 
 // Only the delivered body can invite this feedback. A document title or
 // a passing mention of authentication is insufficient.
@@ -529,12 +551,7 @@ func accessFeedback(original, reply, answer string) bool {
 	if !managementAccess.MatchString(original) {
 		return false
 	}
-	// A report about the same endpoint can include a question about
-	// changing the access network. Generic login outcomes are ambiguous.
-	body, _, _ := strings.Cut(reply, "〔")
-	if strings.Contains(original, "内网") && originalEntrance.MatchString(body) &&
-		originalEntrance.MatchString(answer) && strings.Contains(answer, "登录") &&
-		strings.Contains(answer, "同一台") && !deviceLabel.MatchString(strings.ReplaceAll(answer, "同一台", "")) &&
+	if sameManagementTarget(original, reply, answer) &&
 		(accessChoice.MatchString(answer) || remoteMaintenance.MatchString(answer)) {
 		return true
 	}

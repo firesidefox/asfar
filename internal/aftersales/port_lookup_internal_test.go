@@ -2,12 +2,83 @@ package aftersales
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCommandPortListenerNeedsSameScopedAdjacentOriginal(t *testing.T) {
+	const question = "检索管理面路由，在 54123 端口执行 docker exec demo 提示没有容器。"
+	const local = "| 本机端口 54123 | API 网关管理端口 | old/new | admin | | |\n"
+	const entry = "| 通配监听端口 54234 | 管理 Web/API HTTPS 入口 | old/new | web | | |\n"
+	require.True(t, pairedManagementListeners(local, entry, "54123"))
+	for _, tc := range []struct{ a, b string }{
+		{local, entry + entry},
+		{local + local, entry},
+		{strings.Replace(local, "old/new", "-", 1), strings.Replace(entry, "old/new", "-", 1)},
+		{local, "| 本机端口 abc | API 网关管理端口 | old/new | admin | | |\n" + entry},
+		{local, strings.Replace(entry, "old/new", "other", 1)},
+		{local, strings.Replace(entry, "HTTPS", "HTTP", 1)},
+		{local, strings.Replace(entry, "54234", "90000", 1)},
+		{local, strings.Replace(entry, "54234", "54123", 1)},
+		{local, strings.Replace(entry, "管理 Web/API", "业务", 1)},
+		{local, "## 其他表\n" + entry},
+		{local, "\n" + entry},
+		{local, entry + "| 本机端口 54345 | 业务端口 | other | | | |\n"},
+		{strings.Replace(local, "本机", "通配监听", 1), entry},
+		{strings.Replace(local, "网关管理", "网关业务", 1), entry},
+	} {
+		require.False(t, pairedManagementListeners(tc.a, tc.b, "54123"), tc)
+	}
+	for _, mode := range []string{"ok", "gap", "draft", "other-release", "other-doc", "overlap", "other-object", "target", "unknown", "business", "unbound"} {
+		t.Run(mode, func(t *testing.T) {
+			all := retrieval.Scope{All: true}
+			first := retrieval.Item{ID: "admin", Title: "ports", DocumentID: "d", GitPath: "ports.md", GitPart: 1,
+				Scope: all, Revision: "r1", Content: local, Original: local, Approved: true}
+			next := first
+			next.ID, next.GitPart, next.Revision, next.Content, next.Original = "web", 2, "r2", entry, entry
+			q := retrieval.Query{ProductID: "nsag", Query: "54123", Purpose: "answer", VersionRole: "current", Version: "7.0.29.2", ObjectRef: "obj"}
+			o := catalog.Observation{ProductID: q.ProductID, Version: q.Version, Role: "current", ObjectRef: "obj", VersionStatus: "confirmed"}
+			text := question
+			switch mode {
+			case "gap":
+				next.GitPart = 3
+			case "draft":
+				next.Approved = false
+			case "other-release":
+				next.Scope = retrieval.Scope{Include: []string{"7.1.0"}}
+			case "other-doc":
+				next.DocumentID = "other"
+			case "overlap":
+				first.Original = strings.Replace(local, "54123", "54124", 1)
+			case "other-object":
+				o.ObjectRef = "peer"
+			case "target":
+				o.Role = "target"
+			case "unknown":
+				o.VersionStatus = "candidate"
+			case "business":
+				text = strings.Replace(question, "管理面", "业务", 1)
+			}
+			engine, err := retrieval.New([]retrieval.Product{{ID: q.ProductID, Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{
+				{KBID: "kb", Scope: all, Items: []retrieval.Item{first, next}},
+			}}})
+			require.NoError(t, err)
+			result, err := engine.Search(t.Context(), q)
+			require.NoError(t, err)
+			if mode == "unbound" {
+				q.AllowedKBs = []string{"elsewhere"}
+			}
+			tools := turnTools{message: text, site: catalog.Observations{o}, service: &Service{cfg: Config{Knowledge: engine}}}
+			added := tools.includeCommandPort(t.Context(), q, &result)
+			require.Equal(t, mode == "ok", added != nil)
+			require.NotNil(t, portRow(result.Evidence, "54123"))
+		})
+	}
+}
 
 func TestCommandPortSurvivesStructureRecovery(t *testing.T) {
 	const question = "网关 9.2.7.3 执行 podman exec sample 查管理面路由和 54123 端口，提示没有 sample 容器。"

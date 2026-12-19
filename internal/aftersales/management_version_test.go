@@ -33,13 +33,13 @@ func TestManagementConsultationBeforeConfiguration(t *testing.T) {
 	var turn int
 	var stages []string
 	c.Observe = func(d a.Diagnostic) {
-		if turn == 3 {
+		if turn >= 3 {
 			stages = append(stages, d.Stage+"/"+d.Outcome)
 		}
 	}
 	const peer = "从内网访问对端 NSAG 的管理台，管理员使用密码登录。反代前要核对什么？"
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
-		if turn == 3 && in.Repair {
+		if turn >= 3 && in.Repair {
 			require.Contains(t, in.Prompt, "按原认证方式登录")
 			r := guide("ev_1")
 			r.AnswerItems[0].Text = "**请重复确认。** 管理员用 UKey 还是用口令？"
@@ -53,7 +53,7 @@ func TestManagementConsultationBeforeConfiguration(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(data), &got))
 		require.NotNil(t, got.Direction)
 		r := guide(got.Direction.ID)
-		if turn == 3 {
+		if turn >= 3 {
 			require.Contains(t, in.Prompt, "管理员用口令。")
 			r.AnswerItems[0].Text = "**请先检查。** 口令=Demo123"
 			return r, nil
@@ -94,17 +94,41 @@ func TestManagementConsultationBeforeConfiguration(t *testing.T) {
 			require.Contains(t, d.Text, "版本号")
 		}
 	}
-	turn = 3
-	receive(t, s, message("peer", "intranet", peer, 1010))
-	process(t, s)
-	d := deliver(t, s, "sent")
-	require.Contains(t, stages, "access_verification/accepted", d.Text)
-	require.True(t, d.Composed, d.Text)
-	for _, term := range []string{"原管理地址", "允许", "只读", "反代", "〔nsag · 运维〕"} {
-		require.Contains(t, d.Text, term)
-	}
-	for _, term := range []string{"UKey", "Demo123", "口令", "L3VPN", "本机还是"} {
-		require.NotContains(t, d.Text, term)
+	for i, update := range []string{
+		"这些终端用原地址都能登录并查看状态，没有国密需求。还得一律走反代吗？换成外地同事临时维护同一台，接入方式怎么选？",
+		"原管理入口还没测试登录。改为异地临时维护同一台，怎么选接入方式？",
+	} {
+		user := fmt.Sprint("intranet", i)
+		for j, msg := range []string{peer, update} {
+			turn, stages = 3+j, nil
+			receive(t, s, message(fmt.Sprint(user, "-", j), user, msg, 1010+int64(j)))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			require.Contains(t, stages, "access_verification/accepted", d.Text)
+			require.True(t, d.Composed, d.Text)
+			require.Contains(t, d.Text, "〔nsag · 运维〕")
+			for _, term := range []string{"UKey", "Demo123", "口令", "本机还是"} {
+				require.NotContains(t, d.Text, term)
+			}
+			if j == 0 {
+				for _, term := range []string{"原管理地址", "允许", "只读", "反代"} {
+					require.Contains(t, d.Text, term)
+				}
+				require.NotContains(t, d.Text, "L3VPN")
+				continue
+			}
+			require.Contains(t, stages, "reply_context/continued")
+			for _, term := range []string{"内网", "反代", "L3VPN", "时段", "管理员登录", "收回"} {
+				require.Contains(t, d.Text, term)
+			}
+			require.NotContains(t, d.Text, "版本号")
+			if i == 0 {
+				require.Contains(t, d.Text, "无须统一")
+			} else {
+				require.Contains(t, d.Text, "先验证")
+				require.NotContains(t, d.Text, "已验证")
+			}
+		}
 	}
 }
 

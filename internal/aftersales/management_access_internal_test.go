@@ -214,6 +214,8 @@ func TestManagementPeerComparisonUsesObservedLogin(t *testing.T) {
 		"另一台登录不了，如何配置反代？",
 		"原地址能登录，同一台和另一台的接入方式怎么选？",
 		"原地址能登录，网关 B 和同一台设备，外地同事临时维护。",
+		"原地址能登录，这次不是同一台，外地同事临时维护，接入方式怎么选？",
+		"原地址能登录，同一台和另一部网关，访问方式怎么选？",
 		"还是同一台，别的问题。",
 	} {
 		require.False(t, accessFeedback(origin, reply, bad))
@@ -228,6 +230,10 @@ func TestManagementPeerComparisonUsesObservedLogin(t *testing.T) {
 	require.Contains(t, hint, "原管理地址")
 	require.Contains(t, hint, "口令")
 	require.Contains(t, accessRepairHint(origin+"\n"+feedback, []manualSection{route}), "明确建议优先评估 L3VPN")
+	for _, q := range []string{"接入方式怎么选？", "优先选哪种接入方式？", "运维通道如何选择？", "怎么选访问方式？"} {
+		require.True(t, accessChoice.MatchString(q), q)
+	}
+	require.False(t, accessChoice.MatchString("接入方式已确定，证书怎么选？"))
 }
 
 func TestManagementAccessFollowupNeedsDeliveredRequest(t *testing.T) {
