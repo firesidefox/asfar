@@ -193,6 +193,9 @@ func (prev conversation) followupSummary(feedback string) string {
 	if strings.Contains(feedback, "解决") || strings.Contains(feedback, "不行") || strings.Contains(feedback, "未恢复") {
 		summary += "提问人反馈问题尚未解决。"
 	}
+	if prev.HandoffOnly || prev.ProbeRequest != "" {
+		return summary + "上轮未能核实处理方案，现场操作及结果待确认。"
+	}
 	return summary + "上轮建议的执行情况待核实。"
 }
 

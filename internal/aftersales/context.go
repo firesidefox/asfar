@@ -30,6 +30,9 @@ type conversation struct {
 	// A request for observations or site conditions can anchor a reply, but cannot be
 	// repeated as reviewed guidance or resumed with the rejected draft.
 	ProbeRequest string `json:",omitempty"`
+	// An unresolved reply can be referred to explicitly for escalation,
+	// but is never an approved procedure or an SDK thread to resume.
+	HandoffOnly  bool   `json:",omitempty"`
 	ScopeNotice  string `json:",omitempty"`
 	LastComposed bool
 	MenuProduct  string `json:",omitempty"`
@@ -104,10 +107,8 @@ func requestsHandoff(m ingress.Message) bool {
 	return linkedTransfer.MatchString(text) || failedTransfer.MatchString(text) || m.Quoted && quotedTransfer.MatchString(text)
 }
 
-func (prev conversation) handoffRequest(m ingress.Message) bool {
-	if prev.Question != nil || len(prev.Site) == 0 || len(m.Images) > 0 ||
-		m.CreatedAt <= prev.AskedAt || m.CreatedAt-prev.AskedAt > (10*time.Minute).Milliseconds() ||
-		m.Quoted && (!m.ReplyToBot || m.QuotedID == "" || m.QuotedID != prev.ReplyID) {
+func (prev conversation) handoffTarget() bool {
+	if prev.Question != nil || len(prev.Site) == 0 {
 		return false
 	}
 	first := prev.Site[0]
@@ -116,12 +117,20 @@ func (prev conversation) handoffRequest(m ingress.Message) bool {
 			return false
 		}
 	}
+	return true
+}
+
+func (prev conversation) handoffRequest(m ingress.Message) bool {
+	if !prev.handoffTarget() || len(m.Images) > 0 || !prev.recentReply(m) {
+		return false
+	}
 	if requestsHandoff(m) {
 		return true
 	}
 	// Accept the same product ID as a prefix only when the entire remaining
 	// message is still an explicit continuation, never a different device.
 	text := strings.TrimSpace(m.Text)
+	first := prev.Site[0]
 	n := len(first.ProductID)
 	if len(text) <= n || !strings.EqualFold(text[:n], first.ProductID) {
 		return false
@@ -273,9 +282,13 @@ const (
 	wiringReview     = "接线方案仍需核实。请保留原有管理和业务通路，核对两端备份、同步方向和回退条件。条件未确认前先不操作。"
 	accessCheck      = "目前还无法核实具体接入方案。请保留原有管理通道，暂不扩大管理入口的访问范围。请补充访问来源、目标是本机还是另一台管理台，以及管理员用 UKey 还是用口令？"
 	keyCheck         = "请先保留原有管理通道，暂不扩大管理入口的访问范围。为核对 UKey 的认证环节，请确认是打开页面前就要选证书，还是到了登录页才用 UKey 签名？"
+	commandCheck     = "仅凭命令报错还不能判断服务是否异常。请先保留运行状态，核对命令适用的版本和实际部署的组件。\n\n只有这条命令报错，还是管理台登录或业务访问也受影响？"
+	commandStatus    = `(?:(?:只有|仅有?|只是)(?:这条)?命令报错|(?:管理台(?:登录|访问)?|业务(?:访问)?)(?:也|仍然?|都)?(?:正常|异常|失败|超时|受影响|不受影响|不可用|无法登录))`
 )
 
 var (
+	commandImpact     = regexp.MustCompile(`^` + commandStatus + `(?:[，, ]+` + commandStatus + `)?[。.]?$`)
+	impactQuestion    = regexp.MustCompile(`(?:管理台登录|业务访问|业务)[^。！？?\n]{0,20}(?:正常|受影响|异常)[？?]`)
 	siteLoad          = regexp.MustCompile(`^(?:目前|现在|现场)?(?:这)?(?:两台|一台|主机|备机|主节点|备节点|两边|设备)[^。？！?！\n]{0,24}(?:在用|在线|承载业务|跑业务|有业务|新设备|没接线|未上线|没上线)[^。？！?！\n]{0,32}[。.]?$`)
 	loadQuestion      = regexp.MustCompile(`(?:哪一?[台端]|是否|有没有|有无)[^，,。；;！？?\n]{0,12}(?:在用|承载(?:现有|现网)?业务|跑业务|有业务)[^。；;！？?\n]{0,30}[？?]`)
 	siteBasis         = regexp.MustCompile(`^(?:以|沿用|保留)?(?:主机|备机|主节点|备节点)(?:的?配置)?(?:为准)?[。.]?$`)
@@ -287,6 +300,7 @@ var (
 // Only these specific host questions can accept a short site description.
 // They are never eligible for replay as approved steps or for SDK resume.
 var siteChecks = map[string]func(string) bool{
+	commandCheck:     commandImpact.MatchString,
 	wiringCheck:      siteLoad.MatchString,
 	wiringBasisCheck: siteBasis.MatchString,
 	accessCheck: func(s string) bool {
@@ -322,6 +336,9 @@ func wiringRequest(original, message, lastReply string) string {
 // A question in a citation title cannot invite a follow-up.
 func siteFeedback(original, reply, answer string) bool {
 	body, _, _ := strings.Cut(reply, "〔")
+	if commandFailure.MatchString(original) && commandImpact.MatchString(answer) {
+		return strings.Contains(answer, "命令报错") || impactQuestion.MatchString(inlineText(body))
+	}
 	return deploymentLoad(original, answer) && loadQuestion.MatchString(inlineText(body)) ||
 		accessFeedback(original, reply, answer)
 }

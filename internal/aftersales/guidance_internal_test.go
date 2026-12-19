@@ -10,6 +10,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestUnverifiedSwitchoverOutsideNetworkProbe(t *testing.T) {
+	const opening = "核对诊断日志。"
+	for _, tc := range []struct{ step, source, reason string }{
+		{"建议切换主备。", "", "unsafe_operation"},
+		{"执行主备切换。", "主备切换记录。", "unsafe_operation"},
+		{"切换主备。", "请勿切换主备。", "unsafe_operation"},
+		{"先切换主备。", "确认回退条件后按预案切换主备。", "unsafe_operation"},
+		{"请先不要切换主备、修改路由或重启设备。", "", ""},
+		{"不要切换主备，先执行主备切换。", "", "unsafe_operation"},
+		{"先核对主备切换记录。", "", ""},
+		{"确认回退条件后按预案切换主备。", "确认回退条件后按预案切换主备。", ""},
+	} {
+		tools := turnTools{question: "找不到管理容器，怎么排查", evidence: map[string]citation{
+			"x": {product: "nsag", item: retrieval.Evidence{Excerpt: opening + tc.source}},
+		}}
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Text: "**" + opening + "** " + tc.step, EvidenceIDs: []string{"x"}})
+		require.Equal(t, tc.reason, reason, tc.step)
+	}
+}
+
 func TestHandshakeEvidenceCannotProveClientOfferFromSelectedCertificate(t *testing.T) {
 	tools := turnTools{question: "站点配了 SM2，浏览器访问怎么只看到 RSA？", evidence: map[string]citation{
 		"x": {product: "nsag", item: retrieval.Evidence{Excerpt: "使用国密浏览器，保留 RSA 默认证书。"}},

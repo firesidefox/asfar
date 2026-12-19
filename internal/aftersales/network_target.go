@@ -205,10 +205,7 @@ func (target probeTarget) unrelatedPassage(text string) bool {
 
 // Only a complete warning can exclude an action from the change checks.
 // A new clause or an instruction following the list must still be checked.
-func (target probeTarget) actions(text string) string {
-	if target == unspecified {
-		return text
-	}
+func withoutChangeWarnings(text string) string {
 	return probeClause.ReplaceAllStringFunc(text, func(part string) string {
 		if probeCaution.MatchString(strings.TrimSpace(part)) {
 			return ""
@@ -218,7 +215,7 @@ func (target probeTarget) actions(text string) string {
 }
 
 func (target probeTarget) proposesChange(text string) bool {
-	return target != unspecified && operationalChange.MatchString(target.actions(text))
+	return target != unspecified && operationalChange.MatchString(withoutChangeWarnings(text))
 }
 
 // A probe outcome cannot establish the route or return path. Reject direct

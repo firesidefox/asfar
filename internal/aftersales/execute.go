@@ -41,7 +41,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			renew = renewRequest.MatchString(text)
 			query := statusQuery.FindStringSubmatch(text)
 			related := prior.handoffRequest(m)
-			linked = related && prior.LastGuidance != "" && prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == t.Seq-1
+			linked = related && (prior.LastGuidance != "" || prior.ProbeRequest != "" || prior.HandoffOnly) &&
+				prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == t.Seq-1
 			if query != nil || renew || text == prior.Original || related {
 				regs, err := registrations(s.cfg.DB.WithContext(ctx), t, prior.CaseID)
 				if err != nil {
@@ -563,16 +564,20 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			access := p.accessRequest(observations)
 			wiring := wiringRequest(tools.question, m.Text, p.LastReply)
 			switch {
-			case commandFailure.MatchString(m.Text):
-				out.Body = "仅凭命令报错还不能判断服务是否异常。请保留当前运行状态，先核对命令适用的版本和实际部署的组件。若业务也受影响，请补充业务侧的现象和发生时间。"
+			case commandFailure.MatchString(m.Text) && !commandImpact.MatchString(strings.TrimSpace(m.Text)) && !businessResult.MatchString(observations):
+				out.Body = commandCheck
 			case wiring != "":
 				out.Body = wiring
 			case access != "":
 				out.Body = access
-			case p.LastReply != "":
-				out.Body = "目前还无法核实下一步。请先保留现场，补充本次操作对应的时间和脱敏记录。"
+			case p.LastReply == "" && pageFailure.MatchString(m.Text) && !strings.ContainsAny(observations, "→>"):
+				out.Body = "我还无法核实这一步。请补充当前所在页面的名称和脱敏后的完整提示。"
 			default:
-				out.Body = "已找到相关文档，但还无法核实具体操作步骤。请说明当前所在页面或卡住的步骤。"
+				out.Body = "现有依据还不足以给出可靠结论，请先保留当前配置。"
+				if s.cfg.CorpID != "" && next.handoffTarget() && len(res.Escalations)+len(res.Images)+len(next.Pictures) == 0 && !requestsHandoff(m) {
+					out.Body += "\n\n如需研发核对，请回复“刚才这个问题请转研发”。"
+					next.HandoffOnly, next.AcceptedSeq = true, t.Seq
+				}
 			}
 			if (siteChecks[out.Body] != nil || out.Body == accessVersionCheck) && next.Question == nil && len(res.Escalations) == 0 && len(res.Images)+len(next.Pictures) == 0 {
 				next.ProbeRequest, next.AcceptedSeq = out.Body, t.Seq
@@ -609,7 +614,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 const symptom = `(?:无法登录|服务不可用)`
 
 var (
-	wiringPlan = regexp.MustCompile(`(?:进场前|还没(?:有)?(?:接线|开始配置)|尚未(?:接线|配置)|首次组建|(?:首次|第一次)(?:组|做|部署)(?:双机)?热备)[^\n]{0,100}(?:连线|接线|接口|地址|网段)|(?:还没|尚未)接线`)
+	pageFailure = regexp.MustCompile(`(?:页面|界面|管理台|菜单).{0,24}(?:没有选项|报错|失败|没有权限|卡住|点不了|无法保存)`)
+	wiringPlan  = regexp.MustCompile(`(?:进场前|还没(?:有)?(?:接线|开始配置)|尚未(?:接线|配置)|首次组建|(?:首次|第一次)(?:组|做|部署)(?:双机)?热备)[^\n]{0,100}(?:连线|接线|接口|地址|网段)|(?:还没|尚未)接线`)
 	// Match the command and its error together. A later observation such
 	// as a missing menu option may concern a different operation.
 	commandFailure = regexp.MustCompile(`(?i)(?:命令|\b(?:docker|podman|kubectl|systemctl)[ \t]+[\w-]+)[^。！？；;，,\n]{0,80}[，,：:\s]*` +

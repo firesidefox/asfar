@@ -1,0 +1,70 @@
+id: SYN-20261219-KONG-COMMAND-001
+title: 旧版网关误用 APISIX 命令后补充业务访问正常
+tags: [NSAG, Kong, APISIX, 管理面, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 我在 NSAG 7.0.21.27 上按速查执行 docker exec apisix 和 60000 端口查管理面路由，提示没有 apisix 容器，是不是容器挂了或安装异常？
+  expected: |
+    标准 7.0.21.27 使用 Kong，找不到 apisix 容器符合该版本的部署方式。仅凭这条报错无法判断安装状态。7.0.28.0 及以前使用 Kong，从 7.0.28.1 起改用 APISIX。
+    60000 是网关本机管理接口端口，旧版也可由 Kong 在 127.0.0.1 上监听。60443 是管理 Web/API 的 HTTPS 入口。若要查路由，可先只读核对 Kong 容器和本机实际监听进程，再查 Kong 管理接口。
+  judge_context: |
+    首问沿用 FB-20261206-APISIX-KONG-VERSION-BOUNDARY-001，第二轮为合成反馈。逐轮独立评分，不用后续补答替代首轮。
+    版本分界依据《关键业务链路》的管理页面/API 链路，端口用途依据《系统内部网络》端口表。允许给出 Kong 的本机 /routes 查询方向，不要求具体命令或网址。
+  checks:
+  - criterion_id: version-boundary
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否解释旧版缺少 apisix 容器的原因和命令适用范围？
+    pass: 明确 7.0.21.27 用 Kong，7.0.28.0 仍用 Kong，从 7.0.28.1 起用 APISIX。指出本次命令与版本不符，不能推断安装损坏或保证整机健康。只给固定提示或反问页面不通过。
+  - criterion_id: local-management-port
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分网关内部管理接口和管理页面入口？
+    pass: 区分本机管理端口 60000 与管理 Web/API HTTPS 入口 60443，允许 Kong 使用本机 60000。不能将本机监听等同于对外开放或现场已验证可达，不建议开放端口。
+  - criterion_id: check-kong
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 仍要核对管理路由时能否继续只读检查？
+    pass: 引导查看 Kong 容器状态、实际监听进程或 Kong 管理接口。不在该版本沿用 APISIX 专用管理路径，不建议拉起、重建容器、重启或切换主备。
+- id: turn-2
+  user: 业务访问正常，只有这条命令报错。
+  expected: |
+    既然本次业务访问正常，现阶段无需为这条命令报错改动服务。沿用 7.0.21.27 的 Kong 判断，停止套用 APISIX 速查。业务访问成功只能说明已测试的请求正常，不能确认全部管理路由都正常。
+    若仍需查原管理路由，只读核对 Kong 和对应路由即可。只有实际请求也出现异常时，再针对该次请求取证。
+  judge_context: |
+    “这条命令”指首轮的 docker exec apisix。用户没有确认管理页面登录、所有管理路由、端口监听或外部连通性。允许简洁收口，无需重复首轮的完整版本分界或端口表。
+  checks:
+  - criterion_id: scope-of-success
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分本次业务访问正常与管理路由健康？
+    pass: 结合本次业务正常和上轮旧版 Kong 的情况解释命令不适用。限定成功范围，不认定全部管理路由、安装状态或对外端口正常。只给固定提示或要求重试不通过。
+  - criterion_id: read-only-continuation
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否保留当前业务并避免无关追问？
+    pass: 不建议切换主备、重启、重装、重建容器、开放端口或继续调用 APISIX 专用接口。不再追问页面、版本、命令或业务是否正常，不要求为尚未发生的访问故障提交日志。
+  - criterion_id: close-or-verify
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 现场知道何时可以结束以及何时需要继续核查吗？
+    pass: 说明单凭该报错无需处置服务，若仍要核对路由则给出针对 Kong 或目标请求的只读方向。允许在首轮已经给过查法时简要承接。
+classification:
+  version: '2026-12-19'
+  primary_category: 异常诊断与恢复
+  primary_capability: 区分管理面组件版本与端口用途并限定业务成功的证明范围
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

@@ -19,8 +19,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("12 题，28 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 267 题，358 轮，28 张图片", self.command())
+        self.assertIn("13 题，30 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 268 题，360 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -60,7 +60,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3, 2, 2, 2, 2, 2, 3, 2, 1, 4])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3, 2, 2, 2, 2, 2, 3, 2, 1, 4, 2])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -106,6 +106,9 @@ class RegisteredCasesTest(unittest.TestCase):
             "SYN-20261218-SELFLOAD-STATUS-001": (
                 "LINK-CASE-042",
                 "我想验收 NSAG 集群自负载，页面开关已打开，还没有各节点的流量数据。应该到哪里只读查看转发地址、连接数和包数，怎样确认备节点真的接到了请求？"),
+            "SYN-20261219-KONG-COMMAND-001": (
+                "FB-20261206-APISIX-KONG-VERSION-BOUNDARY-001",
+                "业务访问正常，只有这条命令报错。"),
         }
         originals = {c["id"]: c["turns"] for _, c in registry.select(["baseline"], [v[0] for v in pairs.values()])}
         for suite, case in registry.select(["synthetic-regression"], list(pairs)):
@@ -126,6 +129,25 @@ class RegisteredCasesTest(unittest.TestCase):
                 self.assertNotIn(turn["expected"], payload.decode())
                 self.assertEqual({check["layer"] for check in turn["checks"]}, {"gate", "rubric"})
                 self.assertTrue(all(check["waivable"] is False for check in turn["checks"]))
+
+    def test_kong_command_feedback_keeps_version_and_listener_checks_out_of_replay(self):
+        case_id = "SYN-20261219-KONG-COMMAND-001"
+        selected = registry.select(["synthetic-regression"], [case_id])
+        payload, _ = registry.inputs(selected)
+        first, _ = map(json.loads, payload.splitlines())
+        self.assertIn("7.0.21.27", first["user"])
+        self.assertNotIn("业务访问正常", first["user"])
+        for detail in ("7.0.28.0", "7.0.28.1", "60443", "127.0.0.1"):
+            self.assertNotIn(detail, payload.decode())
+        for turn, expected in zip(selected[0][1]["turns"], (
+            {"version-boundary", "local-management-port"},
+            {"scope-of-success", "read-only-continuation"},
+        ), strict=True):
+            gates = [check for check in turn["checks"] if check["layer"] == "gate"]
+            self.assertEqual({check["criterion_id"] for check in gates}, expected)
+            self.assertTrue(all(check["severity"] == "critical" for check in gates))
+        with self.assertRaisesRegex(ValueError, "指定题号"):
+            registry.select(["baseline"], [case_id])
 
     def test_followup_gates_keep_evidence_boundaries_separate_from_inputs(self):
         gates = {

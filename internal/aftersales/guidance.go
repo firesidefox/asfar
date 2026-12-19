@@ -309,9 +309,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			p.RepairHint += "将原文中“可用于”等用途说明改写为进场前的核对项。按所选模式和原文列出两端接口、地址与创建前提，交代同步方向、接管验证和回退安排。缺依据的项目明确待确认。"
 		}
 	}
-	if commandFailure.MatchString(tools.message) {
+	if commandFailure.MatchString(tools.message) || commandFailure.MatchString(tools.question) && commandImpact.MatchString(tools.message) {
 		p.RepairHint += "先写现场版本实际使用的组件和原命令适用范围。用“请核对”直接写只读动作，避免“可用”“支持”等措辞，不复制命令或原文里的比较符。"
-		if strings.Contains(tools.message, "端口") {
+		if strings.Contains(tools.message, "端口") || strings.Contains(tools.question, "端口") {
 			p.RepairHint += "分别保留组件的版本分界与端口用途。原文列明端口分工时保留具体数字和对应引用。只有组件依据时明确端口用途待核实，建议只读核对实际监听进程。"
 		}
 	}
@@ -404,8 +404,13 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 		label := "ev_" + strconv.Itoa(len(labels)+1)
 		labels = append(labels, label)
 		byLabel[label] = id
-		e := tools.evidence[id].item
-		p.Manual = append(p.Manual, manualSection{ID: label, Title: e.Title, Text: e.Excerpt})
+		c := tools.evidence[id]
+		// Match the MCP excerpt without replacing the retained link marker.
+		passage := c.item.Excerpt
+		if approvedNSAGDocument(c.product, &c.item) {
+			passage = publishedGitExcerpt(passage)
+		}
+		p.Manual = append(p.Manual, manualSection{ID: label, Title: c.item.Title, Text: passage})
 	}
 	p.RepairHint += "本次 evidence_ids 只从 " + strings.Join(labels, "、") + " 中按原顺序选择实际引用的段落。"
 	p.Guide, p.Skills, p.IssueLookup = "", nil, false
@@ -472,6 +477,24 @@ func privacyCategory(s string) string {
 		return "receipt"
 	}
 	return ""
+}
+
+var switchAction = regexp.MustCompile(`(?:切换|倒换)主备|(?:执行|进行|触发|手动|发起|先|建议|请|做)主备(?:切换|倒换)|主备切换后(?:再)?(?:复测|重试)`)
+
+// A failover can disrupt traffic. Preserve the entire cited instruction,
+// including any prerequisites. A title or a warning is insufficient.
+func verifiedSwitchover(answer, reviewed string) bool {
+	separate := func(r rune) bool { return strings.ContainsRune("。！!\n", r) }
+	sources := strings.FieldsFunc(reviewed, separate)
+	for _, sentence := range strings.FieldsFunc(answer, separate) {
+		step := manualSentence(sentence)
+		if switchAction.MatchString(withoutChangeWarnings(step)) && !slices.ContainsFunc(sources, func(line string) bool {
+			return manualSentence(line) == step
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string) {
@@ -622,7 +645,14 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 			}
 		}
 	}
-	for _, op := range riskyOperation.FindAllString(tools.probe.actions(plain), -1) {
+	actions := withoutChangeWarnings(plain)
+	if switchAction.MatchString(actions) && (tools.probe != unspecified || !verifiedSwitchover(plain, reviewed)) {
+		if tools.service != nil {
+			tools.activity("operation_check", "service_state")
+		}
+		return "", "unsafe_operation"
+	}
+	for _, op := range riskyOperation.FindAllString(actions, -1) {
 		if !strings.Contains(reviewed, op) {
 			if tools.service != nil {
 				tools.activity("operation_check", operationCategory(op))

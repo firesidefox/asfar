@@ -70,6 +70,7 @@ func TestPublishedLinkScopedToCurrentVersionAndFinalSection(t *testing.T) {
 	all := retrieval.Scope{All: true}
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: all}}
 	const excerpt = "双机部署参考[《双机配置手册》](【已隐藏】，第四部分“1.热备模式”。已建集群请核对业务状态。"
+	const visible = "双机部署参考[《双机配置手册》]【已隐藏】，第四部分“1.热备模式”。已建集群请核对业务状态。"
 	var err error
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
 		Bindings: []retrieval.Binding{{KBID: "manual", Scope: all, Items: []retrieval.Item{{
@@ -85,14 +86,22 @@ func TestPublishedLinkScopedToCurrentVersionAndFinalSection(t *testing.T) {
 	var mode string
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		if in.Repair {
+			var p struct{ Manual []struct{ Passage string } }
+			require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+			require.Len(t, p.Manual, 1)
+			require.Equal(t, visible, p.Manual[0].Passage)
 			r := guide("ev_1")
 			r.AnswerItems[0].Text = fault
+			if mode == "repair_plan" {
+				r.AnswerItems[0].Text = plan
+			}
 			return r, nil
 		}
 		var hits retrieval.Result
 		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "双机部署"})
 		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
 		require.NotEmpty(t, hits.Evidence)
+		require.Equal(t, visible, hits.Evidence[0].Excerpt)
 		r := guide(hits.Evidence[0].ID)
 		r.AnswerItems[0].Text = plan
 		switch mode {
@@ -100,7 +109,7 @@ func TestPublishedLinkScopedToCurrentVersionAndFinalSection(t *testing.T) {
 			r.AnswerItems[0].Text = fault
 		case "different":
 			r.AnswerItems[0].Text = "**双机部署参考第四部分“11.热备模式”。**"
-		case "repair":
+		case "repair", "repair_plan":
 			r.AnswerItems[0].Text += " https://bad.example.org"
 		}
 		return r, nil
@@ -112,6 +121,7 @@ func TestPublishedLinkScopedToCurrentVersionAndFinalSection(t *testing.T) {
 	}{
 		{"current", "7.0.29.2", true}, {"old", "7.0.21.27", false}, {"unknown", "", false},
 		{"fault", "7.0.29.2", false}, {"repair", "7.0.29.2", false}, {"different", "7.0.29.2", false},
+		{"repair_plan", "7.0.29.2", true},
 	} {
 		mode = tc.name
 		receive(t, s, message("m"+mode, mode, "NSAG "+tc.version+" 双机部署", 100))

@@ -144,6 +144,10 @@ func publishedGitExcerpt(s string) string {
 	return maskedDestination.ReplaceAllString(s, "$1"+types.RedactedMemoryPlaceholder+"$2")
 }
 
+func approvedNSAGDocument(product string, e *retrieval.Evidence) bool {
+	return product == "nsag" && e.Readable && e.SourceType == "document" && e.ReviewStatus == "approved"
+}
+
 func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence) {
 	if tools.evidenceRefs == nil {
 		tools.evidenceRefs = make(map[string]string)
@@ -163,7 +167,7 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 	}
 	ref := sourceHash(*e)
 	e.ID = tools.evidenceRefs[key]
-	approvedGit := q.ProductID == "nsag" && e.Readable && e.SourceType == "document" && e.ReviewStatus == "approved"
+	approvedGit := approvedNSAGDocument(q.ProductID, e)
 	if approvedGit {
 		e.Excerpt = privacy.PublishedText(e.Excerpt)
 		e.Title = gitTitle(q, e.Title)
