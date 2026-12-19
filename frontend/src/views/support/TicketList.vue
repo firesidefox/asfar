@@ -90,7 +90,7 @@
           </td>
           <td class="ticket-person">
             <span class="truncate person-name" :title="sender(row)">{{ sender(row) }}</span>
-            <span v-if="row.sender_departments?.length" class="person-department" :title="senderDepartment(row)">{{ senderDepartment(row) }}</span>
+            <span v-if="row.sender_departments?.length" class="person-department" :title="senderDepartment(row)">{{ departmentSummary(row) }}</span>
           </td><td class="truncate" :title="groupName(row)">{{ groupName(row) }}</td>
           <td><div v-if="row.product_ids?.length" class="product-tags"><t-tag v-for="id in row.product_ids" :key="id" variant="light" size="small">{{ productName(id) }}</t-tag></div><span v-else class="muted">{{ labels.unknownProduct }}</span></td>
           <td class="ticket-date">{{ formatDate(row.created_ms) }}<span>{{ formatTime(row.created_ms) }}</span></td>
@@ -127,14 +127,33 @@
     <t-alert v-if="detailError" theme="error" :message="detailError" />
     <template v-if="detail">
       <div class="ticket-heading">
-        <h3><TicketHighlight :text="title(detail)" :query="detailQuery" /></h3>
+        <div class="ticket-heading-title">
+          <h3><TicketHighlight :text="title(detail)" :query="detailQuery" /></h3>
+          <button type="button" class="ticket-number" :title="`${labels.copyTicketID} · ${detail.id}`" :aria-label="labels.copyTicketID"
+            @click="copyWithToast(detail.id, 'common.copied')">
+            <code>#<TicketHighlight :text="detail.id.slice(0, 8)" :query="detailQuery" /></code><t-icon name="copy" size="14px" />
+          </button>
+        </div>
         <div class="details-meta">
           <span>{{ labels.sender }} · {{ sender(detail) }}</span>
-          <span>{{ labels.department }} · {{ senderDepartment(detail) || '—' }}</span>
+          <span class="detail-department">
+            <span>{{ labels.department }} ·</span>
+            <t-popup v-if="detail.sender_departments?.length" trigger="click" placement="bottom-left">
+              <button type="button" class="department-summary" :title="senderDepartment(detail)" :aria-label="labels.department">
+                <span>{{ departmentSummary(detail) }}</span><t-icon name="chevron-down" size="14px" />
+              </button>
+              <template #content>
+                <div class="department-paths">
+                  <strong>{{ labels.department }}</strong>
+                  <ul><li v-for="path in detail.sender_departments" :key="path">{{ path }}</li></ul>
+                </div>
+              </template>
+            </t-popup>
+            <span v-else>—</span>
+          </span>
           <span>{{ labels.group }} · {{ groupName(detail) }}</span>
           <span>{{ labels.product }} · {{ detail.product_ids?.length ? detail.product_ids.map(productName).join(' / ') : labels.unknownProduct }}</span>
           <span>{{ labels.created }} · {{ format(detail.created_ms) }}</span>
-          <code><TicketHighlight :text="detail.id" :query="detailQuery" /></code>
         </div>
         <div class="ticket-toolbar">
           <div class="status-tags">
@@ -163,9 +182,9 @@
                 <span v-else class="muted">{{ labels.historyMissing }}</span>
                 <div v-if="turn.image_count" class="screenshots">
                   <div v-for="number in turn.image_count" :key="number">
-                    <button v-if="turn.images.includes(number)" class="screenshot-button" @click="showImage(turn.id, number)">
-                      <t-icon name="image" /> {{ labels.screenshot }} {{ number }}
-                    </button>
+                    <TicketScreenshot v-if="turn.images.includes(number)" :key="`${detail.id}:${turn.id}:${number}`"
+                      :channel-id="roster.channel_id" :ticket-id="detail.id" :turn-id="turn.id" :number="number"
+                      :label="`${labels.screenshot} ${number}`" @preview="showImage" />
                     <span v-else class="muted">{{ labels.screenshot }} {{ number }} · {{ labels.unavailable }}</span>
                   </div>
                 </div>
@@ -206,22 +225,23 @@
     </template>
   </t-drawer>
 
-  <t-dialog :visible="!!preview" :header="labels.screenshot" width="min(1000px, 95vw)" :close-btn="false" :cancel-btn="false"
+  <t-dialog :visible="!!preview" :header="preview?.label || labels.screenshot" width="min(1000px, 95vw)" :close-btn="false" :cancel-btn="false"
     :confirm-btn="{ content: t('common.close'), theme: 'default' }" @confirm="closeImage" @close="closeImage">
-    <t-loading v-if="imageLoading" />
-    <t-alert v-if="imageError" theme="error" :message="imageError" />
-    <img v-if="imageURL" class="preview-image" :src="imageURL" :alt="labels.screenshot" />
+    <img v-if="preview" class="preview-image" :src="preview.url" :alt="preview.label" />
   </t-dialog>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getTicket, getTicketImage, listTickets, setTicketResolution, type DirectoryPerson, type Roster, type SupportTicket, type TicketDetail, type TicketFilters, type TicketOptions, type TicketReply, type TicketSearchHit, type TicketTurn } from '@/api/support'
+import { getTicket, listTickets, setTicketResolution, type DirectoryPerson, type Roster, type SupportTicket, type TicketDetail, type TicketFilters, type TicketOptions, type TicketReply, type TicketSearchHit, type TicketTurn } from '@/api/support'
+import { copyWithToast } from '@/utils/clipboard'
 import EmptyState from '@/components/EmptyState.vue'
 import DeliveryLog from './DeliveryLog.vue'
 import TicketHighlight from './TicketHighlight.vue'
+import TicketScreenshot from './TicketScreenshot.vue'
 import { ticketHighlight } from './ticketHighlight'
+import { departmentLeaves } from './directory'
 
 const props = defineProps<{ roster: Roster; dirty?: boolean; people?: DirectoryPerson[] }>()
 const { locale, t, te } = useI18n()
@@ -237,6 +257,7 @@ const labels = computed(() => locale.value.startsWith('zh') ? {
   filter: '筛选', matches: (n: number) => `命中 ${n} 条消息`, questionHit: '提问', replyHit: '机器人', groupHit: '群回复',
   displaySettings: '显示设置', hitNavigation: '搜索命中导航', hitPosition: (current: number, total: number) => `命中 ${current} / ${total}`,
   previousHit: '上一条命中消息', nextHit: '下一条命中消息',
+  copyTicketID: '复制工单号',
 } : {
   title: 'Support tickets', records: 'tickets', empty: 'No support tickets', question: 'Question', sender: 'Requester', department: 'Department', group: 'Source group', updated: 'Updated', created: 'Created',
   turns: 'Turns', transfer: 'Escalation', resolution: 'Resolution', resolved: 'Resolved', open: 'Open', detail: 'Ticket details', conversation: 'Conversation',
@@ -249,6 +270,7 @@ const labels = computed(() => locale.value.startsWith('zh') ? {
   filter: 'Filters', matches: (n: number) => `${n} matching messages`, questionHit: 'Question', replyHit: 'Bot', groupHit: 'Group reply',
   displaySettings: 'Display settings', hitNavigation: 'Search match navigation', hitPosition: (current: number, total: number) => `Match ${current} / ${total}`,
   previousHit: 'Previous matching message', nextHit: 'Next matching message',
+  copyTicketID: 'Copy ticket number',
 })
 const draft = reactive<TicketFilters>({ q: '', user_id: '', department: '', chat_id: '', product_id: '', transfer_status: '', resolution_status: '', delivery_status: '' })
 const dateRange = ref<string[]>([])
@@ -300,17 +322,14 @@ const conversationThread = ref<HTMLElement>()
 const detailLoading = ref(false)
 const detailError = ref('')
 const saving = ref(false)
-const preview = ref('')
-const imageURL = ref('')
-const imageLoading = ref(false)
-const imageError = ref('')
+const preview = ref<{ url: string; label: string }>()
 let listRequest = 0
 let detailRequest = 0
-let imageRequest = 0
 
 function title(row: SupportTicket) { return row.available ? row.question || labels.value.imageQuestion : labels.value.historyMissing }
 function sender(row: SupportTicket) { return row.sender_name || `${labels.value.unknownSender} · ${row.user_id.slice(0, 8)}` }
 function senderDepartment(row: SupportTicket) { return row.sender_departments?.join('、') ?? '' }
+function departmentSummary(row: SupportTicket) { return departmentLeaves(row.sender_departments ?? []).join('、') }
 function groupName(row: SupportTicket) { return row.group_name || props.roster.groups.find(group => group.chat_id === row.chat_id)?.name || row.chat_id }
 function staffName(id: string) { return props.people?.find(person => person.staff_id === id)?.name || props.roster.staff.find(staff => staff.staff_id === id)?.name || id }
 function productName(id: string) { return options.value.products.find(product => product.id === id)?.name || id.toUpperCase() }
@@ -479,26 +498,10 @@ async function refreshTicket() {
   if (request === detailRequest) await load(page.value)
 }
 function closeImage() {
-  ++imageRequest
-  preview.value = ''
-  imageLoading.value = false
-  imageError.value = ''
-  if (imageURL.value) URL.revokeObjectURL(imageURL.value)
-  imageURL.value = ''
+  preview.value = undefined
 }
-async function showImage(turn: string, number: number) {
-  closeImage()
-  const request = ++imageRequest
-  preview.value = `${turn}-${number}`
-  imageLoading.value = true
-  try {
-    const blob = await getTicketImage(props.roster.channel_id, selected.value, turn, number)
-    if (request === imageRequest) imageURL.value = URL.createObjectURL(blob)
-  } catch (e) {
-    if (request === imageRequest) imageError.value = (e as Error).message || t('common.operationFailed')
-  } finally {
-    if (request === imageRequest) imageLoading.value = false
-  }
+function showImage(url: string, label: string) {
+  preview.value = { url, label }
 }
 onBeforeUnmount(() => { ++listRequest; close() })
 load(1)
@@ -544,11 +547,9 @@ load(1)
 .ticket-id { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; color: var(--td-text-color-secondary); overflow-wrap: anywhere; }
 .match-count { font-size: 11px; font-weight: 500; color: var(--td-text-color-secondary); }
 .product-tags { display: flex; flex-wrap: wrap; gap: 4px; }
-.ticket-link, .screenshot-button { border: 0; padding: 0; background: transparent; font: inherit; cursor: pointer; }
+.ticket-link { border: 0; padding: 0; background: transparent; font: inherit; cursor: pointer; }
 .ticket-link { text-align: left; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; color: var(--td-text-color-primary); line-height: 1.45; font-weight: 500; }
 .ticket-link:hover { color: var(--td-brand-color); text-decoration: underline; }
-.screenshot-button { color: var(--td-brand-color); }
-.screenshot-button:hover { text-decoration: underline; }
 .search-hits { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
 .search-hit { display: flex; align-items: flex-start; text-align: left; gap: 6px; width: 100%; padding: 6px 8px; border: 1px solid var(--td-component-stroke); border-radius: 5px; background: var(--td-bg-color-secondarycontainer); color: var(--td-text-color-secondary); font: inherit; font-size: 12px; cursor: pointer; transition: border-color 150ms, background-color 150ms; }
 .search-hit:hover { border-color: var(--td-brand-color); background: var(--td-bg-color-container); }
@@ -558,8 +559,19 @@ load(1)
 .ticket-link:focus-visible, .search-hit:focus-visible, .mode-card:focus-visible { outline: 2px solid var(--td-brand-color); outline-offset: 2px; }
 .muted, time, .details-meta { color: var(--td-text-color-secondary); font-size: 13px; }
 .pagination { display: flex; justify-content: flex-end; margin-top: 20px; }
-.ticket-heading h3 { margin: 0 0 12px; font-size: 19px; overflow-wrap: anywhere; }
+.ticket-heading-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.ticket-heading h3 { margin: 0; min-width: 0; font-size: 19px; overflow-wrap: anywhere; }
+.ticket-number { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; padding: 4px 7px; border: 1px solid var(--td-component-stroke); border-radius: 5px; background: var(--td-bg-color-secondarycontainer); color: var(--td-text-color-secondary); cursor: pointer; font-size: 12px; }
+.ticket-number:hover, .department-summary:hover { color: var(--td-brand-color); }
+.ticket-number:focus-visible, .department-summary:focus-visible { outline: 2px solid var(--td-brand-color); outline-offset: 2px; }
 .details-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 18px; }
+.detail-department { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.detail-department > span:first-child { flex-shrink: 0; }
+.department-summary { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; padding: 0; border: 0; background: transparent; font: inherit; color: var(--td-text-color-secondary); cursor: pointer; }
+.department-summary > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.department-summary :deep(.t-icon) { flex-shrink: 0; }
+.department-paths { max-width: min(420px, 80vw); padding: 4px; }
+.department-paths ul { margin: 8px 0 0; padding-left: 18px; line-height: 1.6; overflow-wrap: anywhere; }
 .ticket-content { border-top: 1px solid var(--td-component-stroke); padding-top: 16px; margin-top: 18px; }
 .ticket-content h4 { margin: 0 0 14px; }
 .ticket-drawer-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding-right: 32px; box-sizing: border-box; }
@@ -588,8 +600,8 @@ load(1)
 .message-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
 .search-target .message { outline: 2px solid #dca940; outline-offset: 2px; }
 .reply { margin: 14px 0 0; }
-.screenshots { margin-top: 12px; }
-.screenshot-button { border: 1px solid var(--td-component-stroke); border-radius: 4px; padding: 7px 10px; }
+.screenshots { margin-top: 12px; align-items: flex-start; }
+.screenshots > div { min-width: 0; max-width: 100%; }
 .transfer-row { padding: 12px 0; border-bottom: 1px solid var(--td-component-stroke); }
 .preview-image { display: block; max-width: 100%; max-height: 72vh; object-fit: contain; margin: auto; }
 @container ticket-filters (max-width: 1100px) {
@@ -622,4 +634,5 @@ load(1)
   .filter-heading { height: 22px; }
   .filter-fields { width: 100%; }
 }
+@media (max-width: 480px) { .ticket-heading-title { flex-wrap: wrap; } }
 </style>

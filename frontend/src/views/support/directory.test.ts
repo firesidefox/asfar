@@ -4,13 +4,24 @@ import { readFileSync } from 'node:fs'
 import { ref } from 'vue'
 import { fixture, flush } from '../../test-utils/vueFixture.ts'
 import type { DirectoryPerson, Roster } from '@/api/support'
-import { directoryMembers, filterMember, shortDepartment, shortID } from './directory.ts'
+import { departmentLeaves, directoryMembers, filterMember, shortDepartment, shortID } from './directory.ts'
 
 const people: DirectoryPerson[] = [
   { staff_id: '123456789001', name: '陈威', departments: ['研发中心 / 西安', '研发中心 / 西安 / 网关产品部', '研发中心 / 网关产品部'] },
   { staff_id: '123456789002', name: '陈威', departments: ['研发中心 / 信息部'], title: '工程师' },
   { staff_id: 'missing', name: '', departments: [] },
 ]
+
+test('department summaries hide redundant ancestors while retaining distinct leaf memberships', () => {
+  assert.deepEqual(departmentLeaves([
+    '研发中心 / 产品技术部门 / 西安研发中心',
+    '研发中心 / 产品技术部门 / 西安研发中心 / 网关产品部（西安）',
+    '研发中心 / 网关产品部',
+    '研发中心 / 网关产品部',
+    '实施部',
+  ]), ['网关产品部（西安）', '网关产品部', '实施部'])
+  assert.deepEqual(departmentLeaves([]), [])
+})
 
 test('directory choices disambiguate names, filter full details and retain old names only for existing selections', () => {
   const members = directoryMembers(people, [{ staff_id: 'old', name: '旧姓名', enabled: true }])

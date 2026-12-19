@@ -11,6 +11,13 @@ export function shortDepartment(person: DirectoryPerson) {
   return paths.reduce((best, next) => next.length > best.length ? next : best, [] as string[]).at(-1) || ''
 }
 
+export function departmentLeaves(departments: readonly string[]) {
+  const paths = [...new Set(departments.map(path => path.trim()).filter(Boolean))]
+  // Parent memberships are already represented by the more specific path.
+  const specific = paths.filter(path => !paths.some(other => other.startsWith(path + ' / ')))
+  return [...new Set(specific.map(path => path.split(' / ').at(-1) || path))]
+}
+
 export function filterMember(query: string, option: SelectOption) {
   return 'title' in option && String(option.title).toLowerCase().includes(query.trim().toLowerCase())
 }

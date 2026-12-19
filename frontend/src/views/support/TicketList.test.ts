@@ -19,6 +19,7 @@ test('ticket selection ignores a stale detail response and resolves the selected
   const resolve = t.mock.fn(async (_channel: string, _id: string, _value: boolean) => {})
   const { vm } = fixture(t).component(new URL('./TicketList.vue', import.meta.url), {
     'vue-i18n': { useI18n: () => ({ locale: ref('zh-CN'), t: (key: string) => key, te: () => true }) },
+    '@/utils/clipboard': { copyWithToast: async () => true },
     '@/api/support': { listTickets: list, getTicket: get, setTicketResolution: resolve },
   }, { roster })
   await flush()
@@ -46,6 +47,7 @@ test('filter changes reset pagination, preserve the applied query and persist co
   const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key,value) }, removeItem: (key: string) => { values.delete(key) } }
   const { vm } = fixture(t,storage).component(new URL('./TicketList.vue', import.meta.url), {
     'vue-i18n': { useI18n: () => ({ locale: ref('zh-CN'), t: (key: string) => key, te: () => true }) },
+    '@/utils/clipboard': { copyWithToast: async () => true },
     '@/api/support': { listTickets: list },
   }, { roster })
   await flush()
@@ -98,6 +100,7 @@ test('hit navigation includes every matching message in conversation order and p
     ] }
   const { vm } = fixture(t).component(new URL('./TicketList.vue', import.meta.url), {
     'vue-i18n': { useI18n: () => ({ locale: ref('zh-CN'), t: (key: string) => key, te: () => true }) },
+    '@/utils/clipboard': { copyWithToast: async () => true },
     '@/api/support': {
       listTickets: async () => ({ items: [row], total: 1, page_size: 20 }),
       getTicket: async () => row,
@@ -147,6 +150,7 @@ test('delivery attention combines with search and only outstanding or escalation
   const list = t.mock.fn(async (_channel: string, _page: number, _filters: TicketFilters) => ({ items: [row], total: 1, page_size: 20 }))
   const { vm } = fixture(t).component(new URL('./TicketList.vue', import.meta.url), {
     'vue-i18n': { useI18n: () => ({ locale: ref('zh-CN'), t: (key: string) => key, te: () => true }) },
+    '@/utils/clipboard': { copyWithToast: async () => true },
     '@/api/support': { listTickets: list, getTicket: async () => row },
   }, { roster })
   await flush()
