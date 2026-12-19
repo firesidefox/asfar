@@ -38,6 +38,54 @@ func TestClientLoginCheck(t *testing.T) {
 	require.Equal(t, "client_login", last.Stage)
 	require.Equal(t, "accepted", last.Outcome)
 	require.Equal(t, []string{"hash1"}, last.Sources)
+	t.Run("adjacent Git originals", func(t *testing.T) {
+		first, second := original, original
+		first.item.DocumentID, second.item.DocumentID = "doc", "doc"
+		first.item.MatchStart, second.item.MatchStart = 21, 22
+		first.item.SourceRef, second.item.SourceRef = "kb/a", "kb/b"
+		first.item.SourceRevision, second.item.SourceRevision = "revA", "revB"
+		second.sourceHash = "hash2"
+		second.item.Excerpt = "）是否支持及显示哪个入口，需要单独核对对应发布包。网关侧机制见[短信验证码登录与重置【已隐藏】。\n\n### 正向代理"
+		tools.evidence["first"], tools.evidence["second"] = first, second
+		draft := codex.AnswerItem{Kind: "guidance", Text: "**草稿称所有版本都支持此功能。**", EvidenceIDs: []string{"first", "second"}}
+		_, failure := tools.publishedGuidance(draft)
+		require.Equal(t, "unverified_claim", failure)
+		require.Contains(t, tools.checkedAfterRepair(p, draft, failure), roles)
+		for _, r := range []string{failure, "login_scope"} {
+			body := tools.clientLoginCheck(p, draft, r)
+			require.Contains(t, body, roles)
+			require.Contains(t, body, "单独核对对应发布包")
+			for _, term := range []string{"草稿", "2.1.7", "已隐藏", "所有版本"} {
+				require.NotContains(t, body, term)
+			}
+			require.Equal(t, []string{"hash1", "hash2"}, events[len(events)-1].Sources)
+		}
+		require.Empty(t, tools.clientLoginCheck(p, draft, "private_or_invalid"))
+		for _, ids := range [][]string{{"second", "first"}, {"first", "first"}, {"first", "second", "second"}} {
+			d := draft
+			d.EvidenceIDs = ids
+			require.Empty(t, tools.clientLoginCheck(p, d, failure))
+		}
+		for i, mutate := range []func(*citation){
+			func(c *citation) { c.original = false },
+			func(c *citation) { c.role = "target" },
+			func(c *citation) { c.object = "other" },
+			func(c *citation) { c.item.DocumentID = "other" },
+			func(c *citation) { c.item.ApplicableTo = "7.0.29.2" },
+			func(c *citation) { c.item.SourceRef = "other/b" },
+			func(c *citation) { c.item.SourceRef = "kb/a" },
+			func(c *citation) { c.item.MatchStart++ },
+			func(c *citation) { c.item.Excerpt += " SSLClient" },
+			func(c *citation) { c.item.Excerpt += "。短信验证码只能作为二次认证。" },
+			func(c *citation) { c.item.Excerpt += "。新版不支持短信认证。" },
+			func(c *citation) { c.item.Excerpt = page },
+		} {
+			c := second
+			mutate(&c)
+			tools.evidence["second"] = c
+			require.Empty(t, tools.clientLoginCheck(p, draft, failure), i)
+		}
+	})
 	for _, q := range []string{"请问 OneConnect 能否通过手机号+短信验证码直接登录？", "OneConnect 短信验证码是主认证还是二次认证？"} {
 		tools.question, tools.message = q, q
 		require.Equal(t, got, tools.clientLoginCheck(p, item, reason), q)
@@ -76,6 +124,7 @@ func TestClientLoginCheck(t *testing.T) {
 		strings.ReplaceAll(page, "目标平台实际发布包", "现场策略"),
 		strings.Split(page, "为准。")[0],
 		page + "。短信验证码仅可作为二次认证。",
+		page + "。新版不支持短信认证。",
 	} {
 		c := original
 		c.item.Excerpt = text

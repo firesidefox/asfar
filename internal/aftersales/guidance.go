@@ -279,6 +279,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	// the model's otherwise valid answer requests the full installation chain.
 	if body == "" {
 		tools.citations("guidance", reason, time.Time{}, item.EvidenceIDs)
+		if !req.Repair && (reason == "deployment_stage" || reason == "unverified_claim") {
+			if checked := tools.resourceReview(item.EvidenceIDs); checked != "" {
+				return checked, 0, nil
+			}
+		}
 	}
 	if body == "" || tools.simpleMenuDisplay() {
 		if checked := tools.versionCheck(item.EvidenceIDs); checked != "" {
@@ -404,8 +409,15 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 }
 
 func (tools *turnTools) checkedAfterRepair(p modelInput, item codex.AnswerItem, reason string) string {
-	if reason == "login_scope" {
-		return tools.clientLoginCheck(p, item, reason)
+	if reason == "deployment_stage" || reason == "unverified_claim" {
+		if checked := tools.resourceReview(item.EvidenceIDs); checked != "" {
+			return checked
+		}
+	}
+	if reason == "login_scope" || reason == "unverified_claim" {
+		if checked := tools.clientLoginCheck(p, item, reason); checked != "" {
+			return checked
+		}
 	}
 	return tools.checkedAccessAfterRepair(p, item, reason)
 }
@@ -635,7 +647,8 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		}
 	}
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
-	if tools.beforeStandbyJoin() && prematureComparison(plain) {
+	if tools.beforeStandbyJoin() && (prematureComparison(plain) ||
+		resourceGap.MatchString(tools.message) && (!stopJoin.MatchString(plain) || assumedOverwrite.MatchString(plain))) {
 		return "", "deployment_stage"
 	}
 	if reason := tools.probe.rejection(plain, inputs); reason != "" {

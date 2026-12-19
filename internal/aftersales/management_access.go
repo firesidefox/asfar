@@ -246,10 +246,17 @@ func (tools *turnTools) accessIntake(p modelInput, selected []string) string {
 	}
 	first := p.Previous == nil && tools.openAccessProposal()
 	keyScope := accessScopeAnswer(tools.message) && strings.Contains(strings.ToLower(tools.message), "ukey")
-	if !first && !((keyScope || keyStage.MatchString(tools.message)) && tools.planningAccess(p)) {
+	// For a comparison, use only a selected recommendation paired with
+	// the selected certificate boundary. A route alone cannot answer both.
+	compare := accessComparison(tools.message) && localKeyLogin.MatchString(tools.message) && len(selected) >= 2 &&
+		!accessIncident.MatchString(tools.message) && !accessAcceptance.MatchString(tools.message)
+	if !first && !((keyScope || keyStage.MatchString(tools.message) || compare) && tools.planningAccess(p)) {
 		return ""
 	}
 	if item, ok := tools.accessDirection(selected, p.LastReply); ok {
+		if compare && len(item.EvidenceIDs) != 2 {
+			return ""
+		}
 		if body, _ := tools.publishedGuidance(item); body != "" {
 			tools.citations("access_intake", "accepted", time.Time{}, item.EvidenceIDs)
 			return body

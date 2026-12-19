@@ -3,11 +3,57 @@ package aftersales
 import (
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestManagementAccessComparisonIntakeRequiresBothSelectedOriginals(t *testing.T) {
+	const original = "NSAG 管理端页面能否作为反向代理资源发布出去？"
+	const follow = "接着问 NSAG 管理页面反代。假如是外地实施人员临时维护本机管理台，用 UKey 登录，还没发布资源。应该优先用什么接入方式？与给内网访问另一台管理台有何区别？"
+	route := citation{original: true, product: "nsag", role: "current", object: "nsag-1", sourceHash: "route", item: retrieval.Evidence{
+		DocumentID: "guide", Title: "管理台接入", Readable: true, ReviewStatus: "approved", SourceType: "document", ApplicableTo: "all",
+		Excerpt: "远程运维优先受控管理通道，限定来源的内网国密访问再评估反代，见管理页面作为 L3VPN 资源。"}}
+	auth := route
+	auth.item.DocumentID, auth.item.Title, auth.sourceHash = "tls", "代理认证", "auth"
+	auth.item.Excerpt = "后端 HTTPS 管理端口要求浏览器提交硬件 UKey 证书，而 HTTP 反向代理不能取得 UKey 私钥时，可用普通 TCP 反向代理透传整段 TLS，让浏览器与后端直接完成证书握手。"
+	other := route
+	other.item.Title, other.item.Excerpt, other.sourceHash = "其他资料", "管理台其他说明。", "other"
+	var events []Diagnostic
+	tools := turnTools{service: &Service{cfg: Config{Observe: func(d Diagnostic) { events = append(events, d) }}},
+		question: original, message: follow, answers: []string{follow},
+		site:     catalog.Observations{{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current", Source: "first"}},
+		evidence: map[string]citation{"route": route, "auth": auth, "other": other}}
+	p := modelInput{Previous: &previousCase{Original: original}, LastReply: "管理员用 UKey 还是用口令？"}
+	ids := []string{"route", "auth", "other"}
+	body := tools.accessIntake(p, ids)
+	for _, part := range []string{"本机管理台", "L3VPN", "用原 UKey 实测管理员登录", "收回临时权限", "内网访问另一台", "不能假定 HTTPS 反代", "登录页出现前"} {
+		require.Contains(t, body, part)
+	}
+	require.NotContains(t, body, "其他资料")
+	require.Len(t, events, 1)
+	require.Equal(t, "access_intake", events[0].Stage)
+	require.Equal(t, []string{"route", "auth"}, events[0].Sources)
+	for _, selected := range [][]string{nil, {"route"}, {"auth"}, {"other", "route"}} {
+		require.Empty(t, tools.accessIntake(p, selected))
+	}
+	for _, change := range []func(*citation){
+		func(c *citation) { c.original = false },
+		func(c *citation) { c.item.ReviewStatus = "draft" },
+		func(c *citation) { c.object = "nsag-2" },
+		func(c *citation) { c.item.Excerpt = "要求浏览器提交硬件 UKey 证书。" },
+	} {
+		c := auth
+		change(&c)
+		tools.evidence["auth"] = c
+		require.Empty(t, tools.accessIntake(p, ids))
+	}
+	tools.evidence["auth"] = auth
+	tools.site[0].Version = "7.0.29.2"
+	require.Empty(t, tools.accessIntake(p, ids))
+}
 
 func TestManagementAccessBoundaries(t *testing.T) {
 	tools := turnTools{evidence: map[string]citation{"a": {product: "nsag", item: retrieval.Evidence{Excerpt: "远程运维优先受控管理通道，限定来源的内网可评估反代。"}}}}

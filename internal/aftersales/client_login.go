@@ -32,6 +32,16 @@ func loginExplanation(client, question, excerpt string) string {
 	if code != method+"验证码" || !strings.HasSuffix(pair, "加"+code) {
 		return ""
 	}
+	// Preserve an adjoining release caveat without copying a version example.
+	// Any additional capability claim makes the selected scope ambiguous.
+	before, tail, _ := strings.Cut(source, m[0])
+	if prior := priorLoginRelease.FindStringSubmatch(tail); prior != nil {
+		limit += "旧版" + prior[1]
+		tail = tail[len(prior[0]):]
+	}
+	if reviewedClaim("", before+"\n"+tail) {
+		return ""
+	}
 	question = strings.NewReplacer(" ", "", "＋", "加", "+", "加").Replace(namedClient.ReplaceAllString(question, ""))
 	q := loginOrder.FindStringSubmatch(question)
 	if q == nil || q[1] != pair && q[1] != code {
@@ -42,10 +52,24 @@ func loginExplanation(client, question, excerpt string) string {
 		"\n\n具体起始版本和客户端界面配置项，" + limit
 }
 
-// clientLoginCheck discards the draft and uses only its one selected
-// original. Never look up a more convenient grant in the rest of the turn.
+// The revision hashes belong to individual chunks. Check adjacency using
+// the binding, document and Git part number of two distinct original reads.
+func adjacentLoginOriginal(a, b citation, client string) bool {
+	x, y := a.item, b.item
+	kb, part, _ := strings.Cut(x.SourceRef, "/")
+	nextKB, nextPart, _ := strings.Cut(y.SourceRef, "/")
+	return b.original && approvedNSAGDocument(b.product, &y) && b.object == a.object && b.role == a.role &&
+		kb != "" && kb == nextKB && part != "" && nextPart != "" && part != nextPart &&
+		x.SourceRevision != "" && y.SourceRevision != "" && x.DocumentID != "" && x.DocumentID == y.DocumentID &&
+		x.Title == y.Title && x.ApplicableTo == y.ApplicableTo && x.MatchStart > 0 && y.MatchStart == x.MatchStart+1 &&
+		x.Excerpt != "" && y.Excerpt != "" && singleClient(clientsIn(x.Title+" "+x.Excerpt+y.Excerpt)) == client
+}
+
+var priorLoginRelease = regexp.MustCompile(`^旧版(?:（如\s*[0-9.]+）)?是否支持及显示哪个入口，(需要单独核对对应发布包。)`)
+
+// Discard the draft. Never look up a more convenient grant in the rest of the turn.
 func (tools *turnTools) clientLoginCheck(p modelInput, item codex.AnswerItem, reason string) string {
-	if reason != "login_scope" || item.Kind != "guidance" || len(item.EvidenceIDs) != 1 || tools.skipRecovery(p) ||
+	if (reason != "login_scope" && reason != "unverified_claim") || item.Kind != "guidance" || len(item.EvidenceIDs) < 1 || len(item.EvidenceIDs) > 2 || tools.skipRecovery(p) ||
 		len(p.Images) != 0 || tools.probe != unspecified || tools.otherCall || len(tools.facts) != 0 || len(tools.sources) != 0 {
 		return ""
 	}
@@ -70,7 +94,15 @@ func (tools *turnTools) clientLoginCheck(p modelInput, item codex.AnswerItem, re
 		return ""
 	}
 
-	item.Text = loginExplanation(client, cmp.Or(tools.message, tools.question), c.item.Excerpt)
+	source := c.item.Excerpt
+	if len(item.EvidenceIDs) == 2 {
+		next := tools.evidence[item.EvidenceIDs[1]]
+		if !git || !adjacentLoginOriginal(c, next, client) {
+			return ""
+		}
+		source += next.item.Excerpt
+	}
+	item.Text = loginExplanation(client, cmp.Or(tools.message, tools.question), source)
 	if item.Text == "" {
 		return ""
 	}

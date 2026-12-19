@@ -10,6 +10,48 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDeploymentResourceGapRequiresPreflight(t *testing.T) {
+	const page = "| TableType 枚举（共 21 类） | 业务含义 |\n|---|---|\n| APP / APP_GROUP / APP_GROUP_BIND / APP_NODE_BIND / APP_USER_AUTO_LOGIN | 资源、资源组、绑定、节点绑定、资源自动登录 |"
+	const draft = "**同步以主机为源、备机回拉，备机缺的资源会被主机覆盖，不属于要保留的配置。** 资源、资源组、绑定、节点绑定、资源自动登录均会被覆盖。"
+	o := catalog.Observation{ProductID: "nsag", ObjectRef: "nsag-1", Version: "7.0.29.2", VersionStatus: "confirmed"}
+	tools := turnTools{service: &Service{}, question: "两台 NSAG 7.0.29.2 还没接线，准备首次组热备，怎么留接口和地址？",
+		message: "备机上缺少主机的部分业务资源，怎么核对哪些配置会被同步？", site: catalog.Observations{o}}
+	c := citation{original: true, product: "nsag", object: o.ObjectRef, role: "current", item: retrieval.Evidence{
+		SourceType: "document", Readable: true, ReviewStatus: "approved", Title: "双机同步说明", Excerpt: page, ApplicableTo: o.Version}}
+	tools.evidence = map[string]citation{"row": c}
+	var accepted []string
+	tools.service.cfg.Observe = func(d Diagnostic) {
+		if d.Outcome == "accepted" {
+			accepted = append(accepted, d.Stage)
+		}
+	}
+	item := codex.AnswerItem{Kind: "guidance", Text: draft, EvidenceIDs: []string{"row"}}
+	_, reason := tools.publishedGuidance(item)
+	require.Equal(t, "deployment_stage", reason)
+	body, _, _ := tools.composePublished(t.Context(), modelInput{}, codex.Input{Repair: true}, []codex.AnswerItem{item})
+	for _, term := range []string{"暂停组建", "资源组", "节点绑定", "同步方向", "分别备份", "回退", "复验", "双机同步说明"} {
+		require.Contains(t, body, term)
+	}
+	require.NotContains(t, body, "会被主机覆盖")
+	require.Equal(t, []string{"deployment_check"}, accepted)
+	// The same check precedes the rewrite for an invalid initial draft.
+	direct, _, _ := tools.composePublished(t.Context(), modelInput{}, codex.Input{}, []codex.AnswerItem{item})
+	require.Equal(t, body, direct)
+	for _, mutate := range []func(*citation){
+		func(v *citation) { v.original = false }, func(v *citation) { v.object = "nsag-2" },
+		func(v *citation) { v.item.ApplicableTo = "7.0.28.9" }, func(v *citation) { v.item.ReviewStatus = "draft" },
+		func(v *citation) { v.item.Excerpt = strings.ReplaceAll(page, "资源组", "不含资源组") },
+		func(v *citation) { v.item.Title = "其他对比表" },
+	} {
+		changed := c
+		mutate(&changed)
+		tools.evidence["row"] = changed
+		tools.evidence["unselected"] = c
+		body, _, _ = tools.composePublished(t.Context(), modelInput{}, codex.Input{Repair: true}, []codex.AnswerItem{item})
+		require.Empty(t, body)
+	}
+}
+
 func TestDeploymentComparisonRespectsJoinStage(t *testing.T) {
 	const original = "两台 NSAG 7.0.29.2 还没接线，准备首次组热备，怎么留接口和地址？"
 	const missing = "备机上缺少主机的部分业务资源，怎么核对哪些配置会被同步？"
@@ -28,7 +70,7 @@ func TestDeploymentComparisonRespectsJoinStage(t *testing.T) {
 	} {
 		tools := turnTools{question: original, message: tc.actual, answers: []string{"当前承载业务的设备：主机。", "以备机配置为准。", tc.actual},
 			evidence: map[string]citation{"a": {product: "nsag", item: retrieval.Evidence{Excerpt: guide}}}}
-		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**先保留现网通路。** " + tc.text, EvidenceIDs: []string{"a"}})
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**先暂停组建，保留现网通路。** " + tc.text, EvidenceIDs: []string{"a"}})
 		require.Equal(t, tc.reason, reason, tc.text)
 	}
 }

@@ -36,9 +36,50 @@ var (
 	databaseAction = regexp.MustCompile(`登录(?:两端|主备)?数据库|(?:查[询看]?|核对|比对|对比|读取)[^，,。；;！？\n]{0,16}(?:主备库|主从库|数据库(?:实际|数据|记录))`)
 )
 
+var (
+	resourceGap      = regexp.MustCompile(`(?:缺少?|没有|少了)[^，,。！？\n]{0,24}资源|资源[^，,。！？\n]{0,8}(?:缺失|不全)`)
+	stopJoin         = regexp.MustCompile(`(?:先|应|请|立即|务必|^)(?:暂缓|暂停|停止|不要|暂不)(?:继续)?(?:组建|建群|创建集群|加入集群)`)
+	assumedOverwrite = regexp.MustCompile(`(?:会被|将被|以主机值|以备机值)[^，,。！？\n]{0,14}覆盖|不属于要保留|无需保留`)
+)
+
 func (tools *turnTools) beforeStandbyJoin() bool {
 	return deploymentMode(tools.question) == "热备" && standbyDifference.MatchString(tools.message) &&
 		!alreadyJoined.MatchString(tools.message) && !alreadyJoined.MatchString(strings.Join(tools.answers, "\n"))
+}
+
+// A synchronization table can identify resource relationships. It cannot
+// authorize overwriting a node or predict the outcome of the first join.
+func (tools *turnTools) resourceReview(ids []string) string {
+	if !tools.beforeStandbyJoin() || !resourceGap.MatchString(tools.message) || !strings.Contains(tools.message, "同步") ||
+		!tools.singleCurrentNSAG() || tools.otherCall || len(tools.sources)+len(tools.history)+len(tools.issueNotices)+len(tools.facts) != 0 {
+		return ""
+	}
+	o := tools.site[0]
+	if o.VersionStatus != "confirmed" || o.Version == "" || o.Build != "" || o.Branch != "" {
+		return ""
+	}
+	const fields = "资源、资源组、绑定、节点绑定、资源自动登录"
+	const row = "| APP / APP_GROUP / APP_GROUP_BIND / APP_NODE_BIND / APP_USER_AUTO_LOGIN | " + fields + " |"
+	for _, id := range ids {
+		c := tools.evidence[id]
+		if !c.original || c.role != "current" || c.object != o.ObjectRef || !approvedNSAGDocument(c.product, &c.item) ||
+			c.item.ApplicableTo != o.Version || !strings.Contains(c.item.Title, "双机同步") {
+			continue
+		}
+		lines := strings.Split(inlineText(c.item.Excerpt), "\n")
+		if !slices.Contains(lines, row) || !slices.Contains(lines, "| TableType 枚举（共 21 类） | 业务含义 |") {
+			continue
+		}
+		check := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{id}, Text: "**先暂停组建，保留现网通路。缺少的业务资源不能假定会自动补齐。**\n\n" +
+			"1. 分别备份两端配置。双机同步资料列出了" + fields + "。以在用业务为起点，在两台设备上分别只读核对这些项目，标出另一端缺少的资源、绑定和依赖策略。\n" +
+			"2. 清单只说明涉及哪些项目。拟用配置基准不能决定实际同步方向。分别记录各端管理地址、接口和路由，逐项确认哪些要独立保留，哪些可能被覆盖。\n" +
+			"3. 在用依赖未对齐、同步方向或恢复办法未确认前，不同步、不切换。确认后再约维护窗口，组建后复验管理登录、原业务及接管，失败按预案回退。"}
+		if body, _ := tools.publishedGuidance(check); body != "" {
+			tools.citations("deployment_check", "accepted", time.Time{}, check.EvidenceIDs)
+			return body
+		}
+	}
+	return ""
 }
 
 // Comparing nodes that are still independent cannot rely on the UI of
