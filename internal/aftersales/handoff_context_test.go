@@ -236,6 +236,7 @@ func TestHandoffStatusAndRestatement(t *testing.T) {
 				"NSAG 刚才这个问题，请转研发。",
 				"NSAG 转研进度如何？", "转研发的进度？", "NSAG 转研进度怎么样了？", "请问转研有进展吗？",
 				"刚才那个问题转研发了吗？", "NSAG 暂时不用转研发了。", report + "请问转研发了吗？", report + "请转研发。",
+				"已经转研发处理了吗？", "NSAG 转给研发跟进了没？", report + "请问转研发处理了吗？",
 			} {
 				d := send(text, "sent")
 				require.Empty(t, d.AtUserIDs, text)
@@ -274,6 +275,10 @@ func TestHandoffReadOnlyIntent(t *testing.T) {
 		"NSAG 管理台打不开。请问转研发了吗？",
 		"NSAG 管理台打不开。请转研发了吗？",
 		"NSAG 管理台打不开，请先帮忙排查，不需要联系研发。",
+		"NSAG 登录失败，暂时不用转研发处理。",
+		"NSAG 登录失败，先不要转给研发跟进。",
+		"NSAG 登录失败，不用请研发介入。",
+		"NSAG 登录失败，已经转研发处理了吗？",
 	} {
 		id := strconv.Itoa(i)
 		receive(t, s, message(id, id, text, p.now.UnixMilli()))

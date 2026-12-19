@@ -342,8 +342,9 @@ const repeatDevice = `(?:(?:仅|只)?(?:为|给|针对)?(主机|备机))?`
 
 var renewRequest = regexp.MustCompile(`(?i)^(?:([a-z0-9_-]+)[，,\s]*)?(?:请|麻烦)?(?:帮我|帮忙)?` + repeatDevice + repeatEscalation + `[。.!！]?$`)
 
-const transferStatus = `(?:(?:已(?:经)?)?(?:转(?:给)?研(?:发)?|通知研发|联系研发)(?:了吗|了没|了没有)|(?:转研(?:发)?|研发)的?(?:处理)?(?:有进展吗|(?:进度|进展|状态)(?:如何|怎么样了?|到哪一步了)?))`
-const declineTransfer = `(?:请)?(?:暂时|先)?(?:不要|不用|无需|不需要|别)(?:再)?(?:转(?:给)?研(?:发)?|通知研发|联系研发)(?:了)?`
+const observedTransfer = `(?:` + transferAction + `|通知研发)` + transferSuffix
+const transferStatus = `(?:(?:已(?:经)?)?` + observedTransfer + `(?:了吗|了没|了没有)|(?:转研(?:发)?|研发)的?(?:处理)?(?:有进展吗|(?:进度|进展|状态)(?:如何|怎么样了?|到哪一步了)?))`
+const declineTransfer = `(?:请)?(?:暂时|先)?(?:不要|不用|无需|不需要|别)(?:再)?(?:帮(?:我|忙)?)?` + observedTransfer + `(?:了)?`
 
 // “请分别转研” contains “别转研” but explicitly requests multiple handoffs.
 var readOnlyTransfer = regexp.MustCompile(`(?:` + transferStatus + `|(?:^|[^分])` + declineTransfer + `)\s*(?:[，,。.!！?？；;\n]|$)`)

@@ -855,7 +855,8 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	if first.product == "nsag" && tools.menuLocationOnly() && proposesMenuChange(plain) {
 		return "", "menu_change"
 	}
-	if first.product == "nsag" && unsupportedDenialCause(tools.message, plain) {
+	// A clarification may supply only the version or time of the earlier 403.
+	if first.product == "nsag" && unsupportedDenialCause(inputs+"\n"+tools.message, plain) {
 		return "", "menu_inference"
 	}
 	if first.product == "nsag" && missingMenu.MatchString(strings.ReplaceAll(tools.question, " ", "")) {

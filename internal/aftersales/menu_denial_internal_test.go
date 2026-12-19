@@ -48,4 +48,13 @@ func TestMenuDenialDraftWithoutPublishedRoute(t *testing.T) {
 	for _, msg := range []string{"管理台请求返回了 4030。", "工单编号 403。", "查询返回了 403 条记录。"} {
 		assert.False(t, unsupportedDenialCause(msg, "说明是后端接口拒绝。"), msg)
 	}
+	for _, inputs := range [][]string{
+		{"NSAG 管理台 XHR 请求返回了 403。", "7.0.29.2"},
+		{"NSAG 管理台页面打不开。", "管理台页面跳转到了 /403。", "7.0.29.2"},
+	} {
+		tools.question, tools.answers, tools.message = inputs[0], inputs[1:], inputs[len(inputs)-1]
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"row"},
+			Text: "**请核对启用链路检测。** 说明是后端接口拒绝。"})
+		assert.Equal(t, "menu_inference", reason, inputs)
+	}
 }

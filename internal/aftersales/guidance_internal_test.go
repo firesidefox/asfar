@@ -493,6 +493,9 @@ func TestMenuVisibilityDoesNotDetermineTheCause(t *testing.T) {
 	}
 	for _, tc := range []struct{ original, current, want string }{
 		{"系统管理员的链路检测入口在哪里？", "", "menu_change"},
+		{"系统管理员的链路检测入口在哪？", "", "menu_change"},
+		{"链路检测菜单在哪儿？", "", "menu_change"},
+		{"链路检测入口在哪？", "如何开启并保存该开关？", ""},
 		{"系统管理员看不到链路检测如何开启？", "", ""},
 		{question, "已获批准，如何开启并保存该开关？", ""},
 		{question, "开关已开启，还是看不到链路检测。", "menu_change"},
