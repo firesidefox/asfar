@@ -132,6 +132,39 @@ func setMatters(tx *gorm.DB, id, from, to string) error {
 	return tx.Model(&matter{}).Where("event_id=? AND status=?", id, from).Update("status", to).Error
 }
 
+// Unlike a retry, a renewal has a different task ID. Check its parent
+// under the same session lock as handed_ms, before granting delivery.
+func (s *Service) stopConflictedRenewal(tx *gorm.DB, d *dispatch) (bool, error) {
+	var prior duty.Registration
+	err := tx.Table("support_matters replacement").
+		Select("original.id AS matter_ref, original.event_id, original.object_ref, notice.target AS product_id, notice.reason AS status").
+		Joins("JOIN support_matters original ON original.id=replacement.supersedes AND original.case_id=replacement.case_id").
+		Joins("JOIN support_delivery_tasks notice ON notice.id=original.event_id").
+		Where("replacement.event_id=? AND replacement.status='sending' AND notice.reason='conflicting_receipt'", d.ID).
+		Limit(1).Find(&prior).Error
+	if err != nil || prior.MatterRef == "" {
+		return false, err
+	}
+	// Only the original should remain visible for follow-up questions.
+	if err := changed(tx.Model(&matter{}).Where("id=? AND status='superseded'", prior.MatterRef).Update("status", "blocked")); err != nil {
+		return false, err
+	}
+	if err := changed(tx.Model(&matter{}).Where("event_id=? AND supersedes=? AND status='sending'", d.ID, prior.MatterRef).Update("status", "superseded")); err != nil {
+		return false, err
+	}
+	if d.AttemptNo > 1 {
+		return true, nil // A retry must not replay the ordinary reply.
+	}
+	cipher, err := s.seal(output{Body: progress([]duty.Registration{prior}), Snapshot: d.out.Snapshot})
+	if err != nil {
+		return false, err
+	}
+	if err := changed(tx.Model(&turn{}).Where("id=?", d.TurnID).Update("result_cipher", cipher)); err != nil {
+		return false, err
+	}
+	return true, enqueue(tx, d.turn)
+}
+
 func (s *Service) Deliver(ctx context.Context, send Sender) (bool, error) {
 	if send == nil {
 		return false, ErrInput
@@ -389,6 +422,14 @@ func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, C
 			var row task
 			if err := lock(d.match(tx)).Take(&row).Error; err != nil {
 				return err
+			}
+			if d.Kind == "escalation" {
+				if stop, err := s.stopConflictedRenewal(tx, d); err != nil {
+					return err
+				} else if stop {
+					blockedReason = "conflicting_receipt"
+					return nil
+				}
 			}
 			if d.FallbackFor != "" {
 				var failed int64

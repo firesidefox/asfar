@@ -35,8 +35,12 @@ func (matter) TableName() string { return "support_matters" }
 
 func registrations(tx *gorm.DB, t turn, caseID string) ([]duty.Registration, error) {
 	var regs []duty.Registration
+	// A late acceptance can block the task after its matters were marked
+	// failed or queued for retry. Neither progress nor renewal may trust
+	// those earlier states while the receipt is disputed.
 	err := tx.Table("support_matters m").Select(`m.id AS matter_ref,m.event_id,m.case_id,m.object_ref,d.target AS product_id,d.business_date AS date,
  CASE WHEN d.resolved_ms>0 AND m.status='sent' THEN 'resolved'
+ WHEN d.reason='conflicting_receipt' AND m.status<>'cancelled' THEN 'conflicting_receipt'
  WHEN m.status='blocked' AND d.status='blocked' AND d.attempt_no=0
       AND d.reason IN ('invalid_decision','execution_failed') THEN 'unnotified'
  ELSE m.status END AS status,
@@ -433,6 +437,9 @@ func progress(regs []duty.Registration) string {
 	states := map[string]string{"pending": "等待发送", "sending": "发送中", "failed": "发送失败，需管理员核实后批准补发", "unknown": "渠道回执未知，正在等待核查", "sent": "钉钉已受理，尚未登记解决", "resolved": "已登记解决", "blocked": "未完成通知，需管理员核查", "cancelled": "已取消", "registered": "已登记，尚未发送"}
 	for _, m := range regs {
 		state := states[m.Status]
+		if m.Status == "conflicting_receipt" {
+			state = "通知回执有冲突，请联系管理员核对，暂不重复通知"
+		}
 		if m.Status == "unnotified" {
 			state = "已登记，尚未通知研发。请先联系管理员核对原编号"
 		}
@@ -491,6 +498,28 @@ func (s *Service) plan(tx *gorm.DB, t turn, out *output, failed bool) (bool, err
 	}
 	if err = (&turnTools{facts: out.proofs, handoffSummary: out.handoffSummary}).validateDetails(events, regs); err != nil {
 		return false, err
+	}
+	// A renewal can replace only one explicit matter. If the parent receipt
+	// changed after registration, retire just the replacement under this
+	// lock and preserve the disputed original for subsequent status queries.
+	for _, prior := range regs {
+		if prior.Status != "conflicting_receipt" || len(events) != 1 {
+			continue
+		}
+		r := tx.Model(&matter{}).Where("event_id=? AND supersedes=? AND status='registered'", events[0].EventID, prior.MatterRef).
+			Update("status", "superseded")
+		if r.Error != nil {
+			return false, r.Error
+		}
+		if r.RowsAffected == 0 {
+			continue
+		}
+		job := tx.Model(&task{}).Where("id=? AND turn_id=? AND status='registered'", events[0].EventID, t.ID)
+		if err := changed(job.Update("status", "cancelled")); err != nil {
+			return false, err
+		}
+		*out = output{Body: progress([]duty.Registration{prior}), Snapshot: out.Snapshot, TicketCaseID: prior.CaseID}
+		return false, nil
 	}
 	if out.Body == "" && !slices.ContainsFunc(events, func(e duty.Event) bool { return e.Status == "pending" }) {
 		out.Body = "本轮已取消转研，未通知研发。"
