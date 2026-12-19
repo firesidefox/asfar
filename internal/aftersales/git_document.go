@@ -272,8 +272,8 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 			ids = append(ids, row.ID)
 		}
 		tools.citations("deployment_rows", "matched", time.Time{}, ids)
-		if mode == "热备" && start == 1 && len(res.MatchingRows) >= 2 {
-			if e := tools.nextInterface(ctx, q, id, page.Next); e != nil {
+		if mode == "热备" && len(res.MatchingRows) >= 2 {
+			if e := tools.nextInterface(ctx, q, id, page, res.MatchingRows[0].Text); e != nil {
 				tools.retainOriginal(q, e)
 				tools.includeImages(res.Images, e.ID)
 				res.InterfacePassage = &passage{ID: e.ID, Text: e.Excerpt}

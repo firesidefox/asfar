@@ -11,6 +11,9 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 )
 
 // Use only the affirmative rows for the requested mode. Other rows in
@@ -40,11 +43,38 @@ func (tools *turnTools) standbyPlanning() bool {
 
 const managementRule = "管理口 IP 必须是真实网卡 IP，不应配置为 VRRP VIP"
 
+// The topology and interface tables occupy different subsections of one
+// chapter. Parse the contiguous span so shell comments inside code fences
+// do not look like chapter headings.
+func sameDeploymentChapter(current, following []retrieval.Evidence, firstRow string) bool {
+	var body strings.Builder
+	for _, page := range [][]retrieval.Evidence{current, following} {
+		for _, e := range page {
+			body.WriteString(e.Excerpt)
+		}
+	}
+	_, after, ok := strings.Cut(body.String(), firstRow)
+	if !ok {
+		return false
+	}
+	span, _, ok := strings.Cut(after, "| 管理口 |")
+	if !ok {
+		return false
+	}
+	root := goldmark.DefaultParser().Parse(text.NewReader([]byte(span)))
+	for n := root.FirstChild(); n != nil; n = n.NextSibling() {
+		if h, ok := n.(*ast.Heading); ok && h.Level <= 2 {
+			return false
+		}
+	}
+	return true
+}
+
 // The interface table can follow the topology page. Check at most the
 // immediately following page using its original scope. Neither its other
 // passages nor its navigation links become grants in this turn.
-func (tools *turnTools) nextInterface(ctx context.Context, q retrieval.Query, doc string, next int) *retrieval.Evidence {
-	if next == 0 || !tools.service.cfg.ComposeGuidance || tools.service.cfg.Handbook != nil ||
+func (tools *turnTools) nextInterface(ctx context.Context, q retrieval.Query, doc string, current retrieval.DocumentPage, firstRow string) *retrieval.Evidence {
+	if current.Next == 0 || !tools.service.cfg.ComposeGuidance || tools.service.cfg.Handbook != nil ||
 		q.ProductID != "nsag" || q.VersionRole != "current" || q.Purpose != "answer" || !tools.standbyPlanning() ||
 		q.Version != tools.site[0].Version || q.ObjectRef != tools.site[0].ObjectRef {
 		return nil
@@ -57,7 +87,7 @@ func (tools *turnTools) nextInterface(ctx context.Context, q retrieval.Query, do
 	var found *retrieval.Evidence
 	tools.extraLookup.Do(func() {
 		start := time.Now()
-		page, err := tools.service.cfg.Knowledge.ReadGitDocument(ctx, q, doc, next)
+		page, err := tools.service.cfg.Knowledge.ReadGitDocument(ctx, q, doc, current.Next)
 		if err != nil {
 			tools.activity("interface_lookup", "unavailable")
 			return
@@ -68,7 +98,8 @@ func (tools *turnTools) nextInterface(ctx context.Context, q retrieval.Query, do
 				continue
 			}
 			if found != nil || !e.Readable || e.DocumentID != doc || e.SourceType != "document" || e.ReviewStatus != "approved" ||
-				e.ApplicableTo != q.Version || !strings.Contains(e.Excerpt, managementRule) {
+				e.ApplicableTo != q.Version || !strings.Contains(e.Excerpt, managementRule) ||
+				!sameDeploymentChapter(current.Passages, page.Passages[:i+1], firstRow) {
 				found = nil
 				tools.activity("interface_lookup", "ambiguous")
 				return

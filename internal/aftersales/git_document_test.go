@@ -192,6 +192,60 @@ func TestDeploymentInterfaceSupplementPreservesPageAndScope(t *testing.T) {
 	require.Equal(t, 1, lookups)
 }
 
+func TestDeploymentInterfaceFromSearchPositionStaysInChapter(t *testing.T) {
+	const role = "| 热备 `HOTSPARE` | 一台承载业务，另一台待命 | VRRP + VIP 漂移 |\n"
+	const vip = "| 热备 | 心跳 Redis VIP 和业务 VIP 由 VRRP 接管 |\n"
+	const mgmt = "| 管理口 | 管理 | 否 | 管理口 IP 必须是真实网卡 IP，不应配置为 VRRP VIP |"
+	for _, tc := range []struct {
+		name, betweenRows, next string
+		want                    bool
+	}{
+		{"same chapter", "### 2.3.3 模式变更\n", "```bash\n# 宿主机路径\n```\n### 2.4 端口边界\n", true},
+		{"another chapter after rows", "", "## 3. 故障处理\n", false},
+		{"another chapter between rows", "## 3. 其他部署\n", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := setup(t)
+			c.ComposeGuidance, c.Products = true, pair(t)
+			all := catalog.Scope{All: true}
+			c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: all}}
+			body := "## 2. 核心组件\n### 2.3 集群模式\n" + role + tc.betweenRows + vip
+			body += strings.Repeat("x", 14999-len(body)) + "\n"
+			var docs []retrieval.Item
+			for i, original := range []string{"序言\n", "说明\n", "简介\n", "## 1. 概况\n", body, tc.next + mgmt, "\n## 4. 其他章节"} {
+				docs = append(docs, retrieval.Item{ID: string(rune('a' + i)), DocumentID: "ha", GitPath: "ha.md", Title: "双机部署", Content: original, Original: original, Approved: true, Scope: all, Revision: "r"})
+			}
+			var err error
+			c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{{KBID: "kb", Scope: all, Items: docs}}}})
+			require.NoError(t, err)
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				var hits retrieval.Result
+				require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "双机部署"})), &hits))
+				require.NotEmpty(t, hits.Evidence)
+				raw := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": hits.Evidence[0].DocumentID, "start": 5})
+				var page struct {
+					Next      int                    `json:"next_start"`
+					Interface *struct{ Text string } `json:"interface_passage"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(raw), &page))
+				require.Equal(t, 6, page.Next)
+				require.NotContains(t, raw, "其他章节")
+				if tc.want {
+					require.NotNil(t, page.Interface)
+					require.Contains(t, page.Interface.Text, mgmt)
+				} else {
+					require.Nil(t, page.Interface)
+				}
+				return ask("purpose", "哪台在承载业务？"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("q", "u", "两台 NSAG 7.0.29.2 还没接线，目标是首次组热备。进场前要留哪些接口和地址？怎样避免组建时影响原有业务？", 100))
+			process(t, s)
+			deliver(t, s, "sent")
+		})
+	}
+}
+
 func TestPublishedDocumentAndLinkedEvidenceInOneTurn(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) { checkPublishedLinks(t, false) })
 	t.Run("redacted", func(t *testing.T) { checkPublishedLinks(t, true) })
