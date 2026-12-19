@@ -525,6 +525,7 @@ class ReplayReportTest(unittest.TestCase):
         row = self.row(0)
         page = [f"{i:016x}" for i in range(12)]
         later, interface = "c" * 16, "d" * 16
+        row["trace"].insert(1, dict(stage="deployment_lookup", outcome="matched"))
         row["trace"][:1] = [
             dict(stage="read_document", outcome="ok", sources=page, evidence=19),
             dict(stage="deployment_rows", outcome="matched", sources=[page[-1], later]),
@@ -536,6 +537,7 @@ class ReplayReportTest(unittest.TestCase):
         result = audit.outcome(row)
         self.assertEqual(result["citations"]["in_read"], 3)
         self.assertEqual(result["interface_lookup"], "matched")
+        self.assertEqual(result["deployment_lookup"], "matched")
         self.assertEqual(result["validation"], ["guidance/incomplete_plan"])
         row["trace"][1]["outcome"] = "unknown"
         row["trace"][3]["outcome"] = "private-content"

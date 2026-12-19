@@ -337,6 +337,69 @@ func TestGitDocumentHighlightsOnlyRequestedModeInCurrentPage(t *testing.T) {
 	}
 }
 
+func TestDeploymentEmptyQuestionRetriesOnlyInCurrentScope(t *testing.T) {
+	const question = "两台 NSAG 7.0.28.9 还没接线，目标是首次组热备。进场前要留哪些接口和地址？怎样避免组建时影响原有业务？"
+	const topic = "热备模式 部署介绍 首次组建"
+	const management = "| 管理口 | 管理 | 否 | 管理口 IP 必须是真实网卡 IP，不应配置为 VRRP VIP |"
+	c := setup(t)
+	c.ComposeGuidance, c.Products = true, pair(t)
+	all := catalog.Scope{All: true}
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: all}}
+	doc := func(id, version string) retrieval.Item {
+		return retrieval.Item{ID: id, DocumentID: id, GitPath: id + ".md", Title: topic, Content: topic, Original: topic,
+			Revision: "r", Approved: true, Scope: catalog.Scope{Include: []string{version}}}
+	}
+	first := doc("on-site", "7.0.28.9")
+	first.Original += "\n| 热备 `HOTSPARE` | 一台承载业务，另一台待命 | VRRP + VIP 漂移 |\n| 热备 | 心跳 Redis VIP 和业务 VIP 由 VRRP 接管 |\n" + strings.Repeat(" ", 14900)
+	second := first
+	second.ID, second.Original, second.Content = "interfaces", management, management
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{
+		{KBID: "kb", Scope: all, Items: []retrieval.Item{first, second, doc("other-version", "7.0.21.27")}},
+		{KBID: "other", Scope: all, Items: []retrieval.Item{doc("other-kb", "7.0.28.9")}},
+	}}})
+	require.NoError(t, err)
+	var lookups []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "deployment_lookup" || d.Stage == "interface_lookup" {
+			lookups = append(lookups, d.Stage+"/"+d.Outcome)
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		search := func(term, purpose string) []retrieval.Evidence {
+			var result retrieval.Result
+			raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": term, "purpose": purpose})
+			require.NoError(t, json.Unmarshal([]byte(raw), &result))
+			return result.Evidence
+		}
+		require.Empty(t, search("另一个故障的定位词", "answer"))
+		require.Empty(t, search(question, "identify"))
+		require.Empty(t, lookups)
+		hits := search(question, "answer")
+		require.Len(t, hits, 1)
+		require.Equal(t, "on-site", hits[0].DocumentID)
+		require.True(t, hits[0].Readable)
+		require.Len(t, search(topic, "answer"), 1)
+		var page struct {
+			Interface struct {
+				ID   string `json:"evidence_id"`
+				Text string
+			} `json:"interface_passage"`
+		}
+		raw := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": hits[0].DocumentID, "start": 1})
+		require.NoError(t, json.Unmarshal([]byte(raw), &page))
+		require.Equal(t, management, page.Interface.Text)
+		r := guide(page.Interface.ID)
+		r.AnswerItems[0].Text = "**管理口 IP 必须是真实网卡 IP，不应配置为 VRRP VIP。**"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("q", "u", question, 100))
+	process(t, s)
+	require.Equal(t, []string{"deployment_lookup/matched", "interface_lookup/matched"}, lookups)
+	require.True(t, deliver(t, s, "sent").Composed)
+}
+
 func TestDeploymentInterfaceSupplementPreservesPageAndScope(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance, c.Products = true, pair(t)

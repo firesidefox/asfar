@@ -126,6 +126,33 @@ func (tools *turnTools) standbyPlanning() bool {
 
 const managementRule = "管理口 IP 必须是真实网卡 IP，不应配置为 VRRP VIP"
 
+// A whole planning question may return only leads. Retry once on the
+// deployment chapter, preserving the release, object and KB restrictions.
+// The caller must still open the original to establish topology and ports.
+func (tools *turnTools) includeStandbyPlan(ctx context.Context, q retrieval.Query, r *retrieval.Result) {
+	if q.ProductID != "nsag" || q.Purpose != "answer" || q.VersionRole != "current" ||
+		r.Status != "empty" || r.NoEligibleSources || r.Verification != "clear" ||
+		tools.service.cfg.Handbook != nil || q.Query != strings.TrimSpace(tools.question) {
+		return
+	}
+	tools.mu.Lock()
+	eligible := tools.standbyPlanning() && q.Version == tools.site[0].Version && q.ObjectRef == tools.site[0].ObjectRef
+	tools.mu.Unlock()
+	if !eligible {
+		return
+	}
+	tools.includePassage(ctx, q, r, "热备模式 部署介绍 首次组建", "deployment_lookup", func(hits []retrieval.Evidence) *retrieval.Evidence {
+		for i := range hits {
+			h := &hits[i]
+			if approvedNSAGDocument(q.ProductID, h) && h.ApplicableTo == q.Version &&
+				strings.Contains(h.Excerpt, "热备模式") && strings.Contains(h.Excerpt, "首次组建") {
+				return h
+			}
+		}
+		return nil
+	})
+}
+
 // The topology and interface tables occupy different subsections of one
 // chapter. Parse the contiguous span so shell comments inside code fences
 // do not look like chapter headings.
@@ -168,7 +195,7 @@ func (tools *turnTools) nextInterface(ctx context.Context, q retrieval.Query, do
 		}
 	}
 	var found *retrieval.Evidence
-	tools.extraLookup.Do(func() {
+	tools.interfaceRead.Do(func() {
 		start := time.Now()
 		page, err := tools.service.cfg.Knowledge.ReadGitDocument(ctx, q, doc, current.Next)
 		if err != nil {

@@ -40,7 +40,8 @@ type turnTools struct {
 	message        string
 	mu             sync.Mutex
 	extraLookup    sync.Once
-	preloadQuery   string // keywords of the original opened before the first model call
+	interfaceRead  sync.Once // A keyword retry must not consume the adjacent-page read.
+	preloadQuery   string    // keywords of the original opened before the first model call
 	displayProduct string
 	called         bool
 	otherCall      bool
@@ -245,6 +246,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			networkRow = tools.includeProbePassage(ctx, q, &result)
 			tools.includeMenuRow(ctx, q, &result)
 			steps = tools.includeManagementRoute(ctx, q, &result)
+			tools.includeStandbyPlan(ctx, q, &result)
 			if len(steps) == 1 {
 				auth = tools.managementAuthentication(ctx, q, result.Evidence)
 			}

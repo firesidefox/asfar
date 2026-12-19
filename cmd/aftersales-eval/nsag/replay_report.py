@@ -262,9 +262,10 @@ def outcome(row):
     if receipt not in ("sent", "unknown", "missing"):
         receipt = "failed"
     result = {"delivery": receipt}
-    lookups = [v for k, v in stages if k == "interface_lookup"]
-    if len(lookups) == 1 and lookups[0] in ("matched", "unavailable", "ambiguous", "no_exact_row"):
-        result["interface_lookup"] = lookups[0]
+    for stage in ("deployment_lookup", "interface_lookup"):
+        lookups = [v for k, v in stages if k == stage]
+        if len(lookups) == 1 and lookups[0] in ("matched", "unavailable", "ambiguous", "no_exact_row"):
+            result[stage] = lookups[0]
     if links:
         result["published_link"] = link
     accepted = [k for k, v in stages if k in ACCEPTANCE_STAGES and v == "accepted"]
