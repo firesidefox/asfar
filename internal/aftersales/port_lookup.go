@@ -16,7 +16,7 @@ var standaloneNumber = regexp.MustCompile(`\b[0-9]+\b`)
 
 // A missing container can be expected on another release. Neither that
 // observation nor one successful login establishes overall service health.
-var installVerdict = regexp.MustCompile(`(?:^|[，,。；;！\n])\s*(?:并非|不是|可以排除|可排除)(?:容器(?:挂了|异常|故障)[或和])?安装(?:异常|故障|问题)(?:$|[，,。；;！\n])`)
+var installVerdict = regexp.MustCompile(`(?:^|[，,。；;！\n])\s*(?:就|即|则)?(?:并非|不是|不属于|可以?排除)(?:容器(?:挂了|异常|故障)[或和])?安装(?:异常|故障|问题)(?:$|[，,。；;！\n])`)
 var routeVerdict = regexp.MustCompile(`(?:登录|访问)(?:成功|正常)[，, ]+\s*(?:就说明|则说明|说明|即可证明|就能确认)?(?:全部|所有)?管理面?路由(?:即在|均在|都在|都|均)?正常(?:工作)?(?:$|[，,。；;！\n])`)
 
 // A documented listener is not evidence of public reachability or a

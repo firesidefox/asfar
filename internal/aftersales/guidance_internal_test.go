@@ -674,6 +674,10 @@ func TestGuidanceCommandFailureRequiresSeparateHealthChecks(t *testing.T) {
 	for _, tt := range []struct{ body, reason string }{
 		{"没有新版容器属预期，不是容器挂了或安装异常。", "command_inference"},
 		{"并非安装异常。请对照实际部署的组件。", "command_inference"},
+		{"若本机监听与容器状态正常，就不属于安装异常。", "command_inference"},
+		{"容器在运行且端口有监听，即可排除安装问题。", "command_inference"},
+		{"正常监听也不能认为不属于安装异常。", ""},
+		{"还要核实是否属于安装异常。", ""},
 		{"若管理页面登录和访问正常，管理面路由即在正常工作。", "command_inference"},
 		{"管理台登录成功，就说明全部管理路由正常。", "command_inference"},
 		{"登录成功只验证当前请求，不能断定所有管理路由正常。", ""},

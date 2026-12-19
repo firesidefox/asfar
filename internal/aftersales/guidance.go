@@ -314,7 +314,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	case "listener_inference":
 		p.RepairHint = "本机监听不证明端口对外开放，也不能判定服务健康。只解释版本、端口用途和只读核对方法，另核对管理请求结果。"
 	case "command_inference":
-		p.RepairHint = "保留有依据的版本分界和命令适用范围。找不到指定容器不足以判断安装状态。登录成功只验证本次请求，不能推断全部管理路由正常。请核对实际组件和受影响的请求。"
+		p.RepairHint = "保留有依据的版本分界和命令适用范围。找不到指定容器不足以判断安装状态。即使容器和监听正常也不能排除安装问题。登录成功只验证本次请求，不能推断全部管理路由正常。请核对实际组件和受影响的请求。"
 	case "unsupported_value":
 		p.RepairHint = "删去无依据的具体数值、版本号和示例。保留用户已确认的条件和有依据的查法，不补猜参数。"
 	case "restricted_markup":
