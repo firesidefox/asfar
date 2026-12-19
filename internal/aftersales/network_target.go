@@ -42,8 +42,12 @@ var (
 	probeWindow       = regexp.MustCompile(`同一(?:个)?时(?:间|段|刻|点)|相近(?:的)?时(?:间|段|刻)|同时(?:间窗|探测|检测|测试)`)
 	probeMissing      = regexp.MustCompile(`还没|尚未|没有拿到|没拿到|未(?:在|确认|提供|检查|核对|查看|拿到|获取)|不确定|不清楚`)
 	neighborCheck     = regexp.MustCompile(`(?i)邻居|\b(?:arp|ndp)\b|ip\s+neigh|ARP表|NDP表`)
-	endpointReceived  = regexp.MustCompile(endpointPrefix + `(?:收到了?|接收到|看到)(?:来自)?(?:主机的?|网关的?)?(?:ICMP\s*)?(?:请求包?|探测包)` + endpointEnd)
+	endpointReceived  = regexp.MustCompile(endpointPrefix + `(?:收到了?|接收到|看到)(?:来自)?(?:(主机|备机)的?|网关的?)?(?:ICMP\s*)?(?:请求包?|探测包)` + endpointEnd)
 	endpointReplied   = regexp.MustCompile(endpointPrefix + `(?:(?:发出了?|发送了?|返回了?)(?:对应的?)?(?:响应包?|应答|回包)|已回包|回包了)` + endpointEnd)
+	failedProbeNode   = regexp.MustCompile(`(?i)(?:^|[，,。；;\s])(?:只有|仅|但(?:是)?)?(主机|备机)\s*(?:(?:无法|不能)\s*ping|(?:(?:ping|探测|检测)\s*(?:同一(?:个)?)?(?:后端|目标)?\s*)?(?:不通|超时|不可达|丢包|失败))`)
+	reassignedReply   = regexp.MustCompile(`(?:^|[，,：:。；;])\s*(?:之前|刚才|先前|上次)(?:看到|抓到|说|记录)?的(?:响应包?|应答|回包)(?:其实|实际)?(?:是|来自|属于)(主机|备机|另一次探测)的?[。！!]?$`)
+	uncertainPacket   = regexp.MustCompile(`^\s*(?:假如|如果|假设|可能是|不确定|怀疑|是否)`)
+	differentProbe    = regexp.MustCompile(`另一次(?:探测|检测|测试)|另一个(?:后端|目标)`)
 	checkReceipt      = regexp.MustCompile(`(?:目标|后端|服务器).{0,12}(?:是否|有没有|有无|能否).{0,6}(?:收到|接收|看到)`)
 	checkReply        = regexp.MustCompile(`(?:是否|有没有|有无|能否).{0,6}(?:发出|发送|返回|回包|响应|应答)`)
 	echoProbe         = regexp.MustCompile(`(?i)\b(?:ping|icmp|icmpv6)\b`)
@@ -177,7 +181,13 @@ func probeResult(target probeTarget, text string) bool {
 	case bothLinks:
 		return remainingProbe(text) != unspecified
 	case applicationEndpoint:
-		return !clusterLink.MatchString(text) && (endpointReceived.MatchString(text) || endpointReplied.MatchString(text) ||
+		if clusterLink.MatchString(text) || uncertainPacket.MatchString(text) {
+			return false
+		}
+		if reassignedReply.MatchString(text) {
+			return true
+		}
+		return !differentProbe.MatchString(text) && (endpointReceived.MatchString(text) || endpointReplied.MatchString(text) ||
 			!checkAction.MatchString(text) && businessResult.MatchString(text) && !impactUnknown.MatchString(text))
 	case peerLink:
 		return !checkAction.MatchString(text) && clusterLink.MatchString(text) && pairedProbe.MatchString(text) && !backendEndpoint.MatchString(text)
@@ -293,24 +303,55 @@ func (target probeTarget) rejection(text, question string) string {
 
 // Use the user's latest packet observations, not the assistant's suggested
 // steps, to decide which boundary to check next.
-func nextPacketCheck(question string) string {
+func nextPacketCheck(question string) (check string, replied bool) {
 	if !pairedProbe.MatchString(question) {
-		return ""
+		return "", false
 	}
-	if endpointReplied.MatchString(question) {
-		return "请按时间、源和目标地址、报文标识对齐同一次响应，沿途核对到主机入口。入口没看到时对照相邻观测点，入口已看到时再查本机接收和处理，暂不能确定具体丢包点。"
+	first, _, _ := strings.Cut(question, "\n")
+	node := "发起端"
+	if matches := failedProbeNode.FindAllStringSubmatch(first, 2); len(matches) == 1 {
+		node = matches[0][1]
 	}
-	if endpointReceived.MatchString(question) {
-		return "请说明在哪一端没看到响应。按同一次请求的时间、地址和报文标识，先核实后端是否发出响应，再核对主机入口。仅收到请求还不能定位到回程。"
+	// An incorrect response association invalidates that response only.
+	// Keep the request observed at the backend and allow later confirmation.
+	received := false
+	var reassigned string
+	for update := range strings.SplitSeq(question, "\n") {
+		if uncertainPacket.MatchString(update) {
+			continue
+		}
+		if correction := reassignedReply.FindStringSubmatch(update); correction != nil && correction[1] != node {
+			reassigned, replied = correction[1], false
+		} else if differentProbe.MatchString(update) {
+			continue
+		} else if endpointReplied.MatchString(update) {
+			replied = true
+		}
+		if source := endpointReceived.FindStringSubmatch(update); source != nil && (source[1] == "" || source[1] == node) {
+			received = true
+		}
 	}
-	return ""
+	if replied {
+		return "请按时间、源和目标地址、报文标识对齐同一次响应，沿途核对到" + node + "入口。入口没看到时对照相邻观测点，入口已看到时再查本机接收和处理，暂不能确定具体丢包点。", true
+	}
+	if received {
+		if reassigned != "" {
+			key := "报文标识"
+			if echoOnly(question) {
+				key = "ICMP 标识和序号"
+			}
+			return "后端已收到" + node + "的请求。之前的回包属于" + reassigned + "，仍需核实后端是否发出响应。请按时间、源和目标地址、" + key + "在后端出口核对同一次探测，确认发出后再对照" + node + "入口。", false
+		}
+		return "请说明在哪一端没看到响应。按同一次请求的时间、地址和报文标识，先核实后端是否发出响应，再核对" + node + "入口。仅收到请求还不能定位到回程。", false
+	}
+	return "", false
 }
 
 func (target probeTarget) hint(question string) string {
 	var hint string
 	switch target {
 	case applicationEndpoint:
-		if check := nextPacketCheck(question); check != "" {
+		if check, _ := nextPacketCheck(question); check != "" {
 			hint = "沿用到业务后端的同一探测，仅处理刚补充的结果，不重复已完成的检查。" + check
 		} else {
 			hint = "网关本机探测和用户经网关访问分别取证。逐端核对目标、出口、源地址、路由和邻居解析。直连时查目标 IP 对应的邻居，只有经路由转发时才查下一跳。网关发出但未见回包时，先查后端是否收到请求、是否发出响应，再查网关入口，不能直接归因于回程。"
@@ -335,7 +376,7 @@ func (target probeTarget) fallback(question string) string {
 	var body string
 	switch target {
 	case applicationEndpoint:
-		if check := nextPacketCheck(question); check != "" {
+		if check, _ := nextPacketCheck(question); check != "" {
 			return check
 		}
 		body = "暂时无法确定到后端的故障位置。请保留当前配置和运行状态，先做只读对照，将结果脱敏后发回。\n\n" +
@@ -365,14 +406,13 @@ func (target probeTarget) afterChange(question, body string) string {
 		return body
 	}
 	paired := target == applicationEndpoint && pairedProbe.MatchString(question)
-	if paired && endpointReplied.MatchString(question) {
-		return body
-	}
-	if paired && endpointReceived.MatchString(question) {
-		if !checkReply.MatchString(body) {
-			return body + "\n\n" + nextPacketCheck(question)
+	if paired {
+		if check, replied := nextPacketCheck(question); check != "" {
+			if !replied && !checkReply.MatchString(body) {
+				return body + "\n\n" + check
+			}
+			return body
 		}
-		return body
 	}
 	var upgraded, impactKnown bool
 	var observations []string

@@ -123,7 +123,7 @@ python3 -B cmd/aftersales-sync/fetch_client_sources.py "$DATA/git/gateway-source
 | 参数 | 用途 |
 | --- | --- |
 | `-nsag-client-kb "$DATA/state/client/knowledge.sqlite"` | 客户端产品范围和现场方法须先查再读。实现卡和历史统计仅作线索 |
-| `-nsag-client-sources "$DATA/git/client-sources"` | 绑定客户端库及产品资源 `nsag-client-sources` 后，可定位指定客户端源码快照 |
+| `-nsag-client-sources "$DATA/git/client-sources"` | 可独立于客户端知识库挂载。产品已启用并绑定适用的 `nsag-client-sources`、具备对应的 Git 发布范围且用户明确要求查源码时，才可定位客户端快照。不能用快照推断现场发行版本 |
 | `-nsag-module-sources "$DATA/git/gateway-sources"` | 配合产品资源 `nsag-module-sources` 查询 APISIX、PPS、VPN、SPA 补充仓库，不能替代发布版本 |
 | `-nsag-issue-index "$DATA/issueindex/nsag-redmine.json"` | 按工单号或完整补丁名查范围，结果不能证明正文和附件 |
 | `-nsag-kws <KWS 可执行文件绝对路径>` | 可选。使用本机身份，限原问题明确指定且在范围内的项目和工单，逐单核实实时状态。失败后保留离线索引 |

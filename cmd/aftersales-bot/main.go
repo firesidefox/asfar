@@ -111,8 +111,8 @@ func (o *options) parse(args []string) error {
 	if o.issueEvidence && (o.kws == "" || o.chat == "") {
 		return errors.New("工单证据读取需指定 KWS 和唯一服务群")
 	}
-	if o.kws != "" && o.issueIndex == "" || o.clientSourceRoot != "" && o.clientKB == "" {
-		return errors.New("KWS 需配套工单索引，客户端源码需配套客户端知识库")
+	if o.kws != "" && o.issueIndex == "" {
+		return errors.New("KWS 需配套工单索引")
 	}
 	return nil
 }

@@ -55,10 +55,10 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 		if tools.service.cfg.ModuleSource != nil && moduleSource {
 			add("query_module_source", "仅用户明确查 NSAG 辅助模块快照源码时定位原文关键词。与发行版本无关联，严禁代替 query_source 查询现场版。"+location, version, mcp.WithString("module", mcp.Required(), mcp.Enum("apisix", "pps", "vpn", "spa")), mcp.WithString("query", mcp.Required()))
 		}
+		if tools.service.cfg.ClientSource != nil && clientSource {
+			add("query_client_source", "明确要求 NSAG 客户端源码时，在关联客户端已镜像的提交中定位原文关键词。不能证明发行版本、安装状态或原因。"+location, version, mcp.WithString("client", mcp.Required(), mcp.Enum("sslclient", "oneconnect", "sslproxy", "scp")), mcp.WithString("query", mcp.Required()))
+		}
 		if tools.service.cfg.ClientKnowledge != nil {
-			if tools.service.cfg.ClientSource != nil && clientSource {
-				add("query_client_source", "明确要求 NSAG 客户端源码时，在关联客户端已镜像的提交中定位原文关键词。不能证明发行版本、安装状态或原因。"+location, version, mcp.WithString("client", mcp.Required(), mcp.Enum("sslclient", "oneconnect", "sslproxy", "scp")), mcp.WithString("query", mcp.Required()))
-			}
 			client := mcp.Enum("sslclient", "oneconnect", "sslproxy", "scp", "tbsg")
 			add("search_client_knowledge", "在 NSAG 关联客户端库按故障、错误码或字段检索。可省略 client 消歧，结果只是线索。", version, mcp.WithString("client", client), mcp.WithString("query", mcp.Required()))
 			add("read_client_document", "按本轮检索返回的 client（命中记录的 product）和 id 读客户端资料。start 是页号，从 1 开始，next 为后页。仅返回 evidence_id 时可用于一般操作指导。", version, mcp.WithString("client", mcp.Required(), client), mcp.WithString("id", mcp.Required()), mcp.WithNumber("start"))

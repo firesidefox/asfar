@@ -51,6 +51,9 @@ func TestProbeEvidenceStages(t *testing.T) {
 		require.NotContains(t, second, "是否收到请求")
 		require.NotContains(t, second, "邻居")
 	}
+	const uncertainResponse = "后端收到了主机的请求，还不确定是否发出了响应。"
+	require.True(t, probeResult(applicationEndpoint, uncertainResponse))
+	require.NotContains(t, applicationEndpoint.fallback(pair+"\n"+uncertainResponse), "是否收到请求")
 	third := applicationEndpoint.fallback(pair + "\n" + received + "\n" + replied)
 	require.NotContains(t, third, "是否发出响应")
 	require.Contains(t, third, "入口")
@@ -62,6 +65,39 @@ func TestProbeEvidenceStages(t *testing.T) {
 	require.Equal(t, "先查看两端角色。", peer)
 	require.Empty(t, peerLink.rejection("对照心跳端口的链路状态。", "主备心跳 IP 偶尔 ping 不通。"))
 	require.Equal(t, "probe_protocol", peerLink.rejection("请提供 ping 目标端口。", "主备心跳 IP 偶尔 ping 不通。"))
+}
+
+func TestProbeReassignedResponseDoesNotAdvanceAnotherProbe(t *testing.T) {
+	for _, pair := range [][2]string{{"主机", "备机"}, {"备机", "主机"}} {
+		failed, healthy := pair[0], pair[1]
+		q := "两台网关探测同一后端，" + failed + " ping 不通，" + healthy + "能通。"
+		received := "后端收到了" + failed + "的请求。"
+		reply := "后端确认已发出响应。"
+		correction := "之前看到的响应是" + healthy + "的。"
+		previous := q + "\n" + received + "\n" + reply
+		require.Contains(t, applicationEndpoint.fallback(previous), failed+"入口")
+		require.Contains(t, applicationEndpoint.fallback(q+"\n后端收到了"+healthy+"的请求。"), "是否收到请求")
+		for _, update := range []string{received + correction, correction, "刚才的回包属于另一次探测。"} {
+			require.True(t, probeResult(applicationEndpoint, update))
+			history := previous + "\n" + update
+			for _, text := range []string{applicationEndpoint.hint(history), applicationEndpoint.fallback(history),
+				applicationEndpoint.afterChange(history, "继续核对。")} {
+				require.Contains(t, text, "是否发出响应", history)
+				require.Contains(t, text, "收到"+failed+"的请求")
+				require.Contains(t, text, "ICMP")
+				require.NotContains(t, text, "是否收到请求", history)
+				require.NotContains(t, text, healthy+"入口", history)
+			}
+			require.NotContains(t, applicationEndpoint.fallback(history+"\n"+reply), "是否发出响应")
+		}
+		for _, update := range []string{correction + "吗？", "如果之前看到的响应是" + healthy + "的呢？", "后端收到了" + healthy + "的请求。", "之前看到的响应是" + failed + "的。"} {
+			require.Contains(t, applicationEndpoint.fallback(previous+"\n"+update), "沿途", update)
+		}
+		other := "另一次探测，后端确认已发出响应。"
+		require.Contains(t, applicationEndpoint.fallback(q+"\n"+received+"\n"+other), "是否发出响应")
+		require.False(t, probeResult(applicationEndpoint, other))
+		require.False(t, probeResult(applicationEndpoint, "如果，"+correction))
+	}
 }
 
 func TestProbeSeparatesPhysicalPortsAndBusinessChecksFromEcho(t *testing.T) {

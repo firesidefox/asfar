@@ -207,7 +207,7 @@ func TestMixedProbeRetainsVersionAndNarrowsOnlyAfterDelivery(t *testing.T) {
 	require.Equal(t, 2, repairs)
 }
 
-func TestComposedProbeFollowsObservationsAcrossThreeTurns(t *testing.T) {
+func TestComposedProbeFollowsObservationsAndCorrection(t *testing.T) {
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
@@ -217,6 +217,7 @@ func TestComposedProbeFollowsObservationsAcrossThreeTurns(t *testing.T) {
 	const original = "NSAG 7.0.29.2，两台网关检测同一个后端，主机 ping 不通，备机正常。"
 	const received = "用户经 VPN 访问业务正常。下一跳邻居解析正常。后端收到了主机的请求，但没看到响应。"
 	const replied = "后端确认已发出响应，主机没有收到回包。"
+	const corrected = "之前看到的响应是备机的。"
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		require.Empty(t, in.ThreadID)
 		var p struct {
@@ -242,6 +243,11 @@ func TestComposedProbeFollowsObservationsAcrossThreeTurns(t *testing.T) {
 				require.Equal(t, []string{received}, p.Previous.Answers)
 				require.Contains(t, p.Target, "入口")
 				require.NotContains(t, p.Target, "是否发出响应")
+			case corrected:
+				require.Equal(t, []string{received, replied}, p.Previous.Answers)
+				require.Contains(t, p.Target, "之前的回包属于备机")
+				require.Contains(t, p.Target, "是否发出响应")
+				require.NotContains(t, p.Target, "沿途")
 			}
 		}
 		answer := guide(lookup(t, in).ID)
@@ -249,12 +255,18 @@ func TestComposedProbeFollowsObservationsAcrossThreeTurns(t *testing.T) {
 		return answer, nil
 	})
 	s := open(t, c)
-	for _, text := range []string{original, received, replied} {
+	for _, text := range []string{original, received, replied, corrected} {
 		now += 1000
 		receive(t, s, message(strconv.FormatInt(now, 10), "one", text, now-10))
 		process(t, s)
 		d := deliver(t, s, "sent")
 		require.True(t, d.Composed)
+		if text == corrected {
+			require.Contains(t, d.Text, "之前的回包属于备机")
+			require.Contains(t, d.Text, "收到主机的请求")
+			require.Contains(t, d.Text, "是否发出响应")
+			require.NotContains(t, d.Text, "是否收到请求")
+		}
 		if text != original {
 			require.NotContains(t, d.Text, "同一时段")
 			require.NotContains(t, d.Text, "邻居")

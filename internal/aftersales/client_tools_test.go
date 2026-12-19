@@ -103,6 +103,7 @@ func TestClientGuidanceRequiresScopedRead(t *testing.T) {
 
 func TestSourceSnapshotsNeverSubstituteForARelease(t *testing.T) {
 	c := scopedClientSources(t)
+	c.ClientKnowledge = nil
 	c.ClientCoverage = func(name string) (clientsource.Coverage, error) {
 		return clientsource.Coverage{Available: []string{"PMEngine"}, PrimaryMissing: true}, nil
 	}
@@ -116,6 +117,11 @@ func TestSourceSnapshotsNeverSubstituteForARelease(t *testing.T) {
 		return nil, nil
 	}
 	c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
+		for _, tool := range []string{"search_client_knowledge", "read_client_document"} {
+			raw, status := callTool(t, in.MCP, in.MCP.Token, tool, map[string]any{"product_id": "nsag"})
+			require.Equal(t, 200, status)
+			require.Contains(t, raw, "tool not found")
+		}
 		query := func(name, term string) string {
 			return toolResult(t, in, "query_client_source", map[string]any{"product_id": "nsag", "client": name, "query": term})
 		}
@@ -155,15 +161,40 @@ func scopedClientSources(t *testing.T) a.Config {
 	return c
 }
 
+func TestClientSourceRequiresInScopeProductPublication(t *testing.T) {
+	c := scopedClientSources(t)
+	c.ClientKnowledge = nil
+	c.ClientSource = func(context.Context, string, string) ([]clientsource.Hit, error) {
+		t.Error("reader reached outside the published Git scope")
+		return nil, nil
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		// The source binding covers all releases, the NSAG publication only 7.0.29.2.
+		raw := toolResult(t, in, "query_client_source", map[string]any{"product_id": "nsag", "client": "sslclient", "query": "ERR_RUN"})
+		require.Equal(t, "error", raw)
+		return ask("version", "请确认当前安装版本。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("q", "one", "NSAG 7.0.28.2，在 SSLClient 源码中定位 ERR_RUN", 100))
+	process(t, s)
+}
+
 func TestConfiguredSourcesRequireTheMatchingProductBinding(t *testing.T) {
-	for _, tc := range []string{"not-configured", "disabled", "other-product", "unrelated-repository", "wrong-version"} {
+	for _, tc := range []string{"not-configured", "disabled", "disabled-product", "other-product", "unrelated-repository", "wrong-version", "no-reader", "ordinary"} {
 		t.Run(tc, func(t *testing.T) {
 			c := scopedClientSources(t)
 			p := &c.Products[0]
+			question := "NSAG 7.0.29.2，在 SSLClient 和 VPN 源码快照中定位 ERR_RUN"
 			switch tc {
+			case "ordinary":
+				question = "NSAG 7.0.29.2，SSLClient 连接 VPN 时出现 ERR_RUN"
+			case "disabled-product":
+				p.Enabled = false
 			case "not-configured":
+				c.ClientKnowledge = nil
 				p.Resources = p.Resources[:1]
 			case "disabled":
+				c.ClientKnowledge = nil
 				p.Resources[1].SourceDisabled = true
 				p.Resources[2].SourceDisabled = true
 			case "other-product":
@@ -181,6 +212,9 @@ func TestConfiguredSourcesRequireTheMatchingProductBinding(t *testing.T) {
 				return nil, nil
 			}
 			c.ModuleSource = c.ClientSource
+			if tc == "no-reader" {
+				c.ClientSource, c.ModuleSource = nil, nil
+			}
 			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 				for tool, args := range map[string]map[string]any{
 					"query_client_source": {"product_id": "nsag", "client": "sslclient", "query": "ERR_RUN"},
@@ -193,7 +227,7 @@ func TestConfiguredSourcesRequireTheMatchingProductBinding(t *testing.T) {
 				return ask("time", "何时发生？"), nil
 			})
 			s := open(t, c)
-			receive(t, s, message("q", "one", "NSAG 7.0.29.2，在 SSLClient 和 VPN 源码快照中定位 ERR_RUN", 100))
+			receive(t, s, message("q", "one", question, 100))
 			process(t, s)
 		})
 	}
