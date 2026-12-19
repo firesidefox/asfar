@@ -437,6 +437,7 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 		return codex.Result{}, "skipped"
 	}
 	req.Prompt, req.ThreadID, req.MCP, req.Repair = string(prompt), "", nil, true
+	tools.citations("repair_passages", "selected", time.Time{}, ids)
 	retry, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	res, err := tools.service.cfg.Runtime.Run(retry, req)
@@ -453,8 +454,16 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	if err != nil && !errors.Is(err, codex.ErrResult) {
 		return codex.Result{}, "runtime_error"
 	}
-	if err != nil || res.Validate() != nil || len(res.AnswerItems) != 1 || len(res.Escalations) != 0 ||
+	if err == nil {
+		err = res.Validate()
+	}
+	if reason := codex.ResultFailureReason(err); reason != "" {
+		tools.activity("repair_result", reason)
+		return codex.Result{}, "invalid_result"
+	}
+	if len(res.AnswerItems) != 1 || len(res.Escalations) != 0 ||
 		len(res.Images) != 0 || res.AnswerItems[0].Kind != "guidance" {
+		tools.activity("repair_result", "unexpected_shape")
 		return codex.Result{}, "invalid_result"
 	}
 	selected := res.AnswerItems[0].EvidenceIDs

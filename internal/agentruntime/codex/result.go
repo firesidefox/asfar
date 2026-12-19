@@ -2,10 +2,29 @@ package codex
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"regexp"
 	"strings"
 )
+
+type resultFailure string
+
+func (resultFailure) Error() string { return ErrResult.Error() }
+func (resultFailure) Unwrap() error { return ErrResult }
+
+// ResultFailureReason returns a fixed diagnostic code, never decoder or model
+// text. It returns an empty string for errors unrelated to ErrResult.
+func ResultFailureReason(err error) string {
+	if !errors.Is(err, ErrResult) {
+		return ""
+	}
+	var reason resultFailure
+	if errors.As(err, &reason) {
+		return string(reason)
+	}
+	return "unknown"
+}
 
 // Only the SDK can establish the thread and usage. The model owns the answer
 // payload, and may not submit delivery targets, approval flags or facts.
@@ -16,7 +35,7 @@ func decodeResult(raw []byte) (Result, error) {
 		Answer   string `json:"answer"`
 	}
 	if json.Unmarshal(raw, &turn) != nil {
-		return Result{}, ErrResult
+		return Result{}, resultFailure("envelope")
 	}
 	var body struct {
 		AnswerItems []AnswerItem      `json:"answer_items"`
@@ -25,8 +44,15 @@ func decodeResult(raw []byte) (Result, error) {
 	}
 	dec := json.NewDecoder(strings.NewReader(turn.Answer))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&body) != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
-		return Result{}, ErrResult
+	if dec.Decode(&body) != nil {
+		// Unknown-field errors contain model-supplied names. Do not wrap them.
+		if !json.Valid([]byte(turn.Answer)) {
+			return Result{}, resultFailure("answer_json")
+		}
+		return Result{}, resultFailure("answer_schema")
+	}
+	if dec.Decode(new(json.RawMessage)) != io.EOF {
+		return Result{}, resultFailure("trailing_data")
 	}
 	result := Result{
 		ThreadID: turn.ThreadID, Usage: turn.Usage,
@@ -43,17 +69,22 @@ var opaqueID = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._:-]{0,255}$`)
 // Validate checks the SDK result's shape only. The caller must still verify
 // evidence, image ownership and exact coverage of registered escalation matters.
 func (r Result) Validate() error {
-	if !opaqueID.MatchString(r.ThreadID) || r.AnswerItems == nil || r.Escalations == nil || len(r.AnswerItems)+len(r.Escalations) == 0 {
-		return ErrResult
+	switch {
+	case !opaqueID.MatchString(r.ThreadID):
+		return resultFailure("thread_id")
+	case r.AnswerItems == nil || r.Escalations == nil:
+		return resultFailure("missing_lists")
+	case len(r.AnswerItems)+len(r.Escalations) == 0:
+		return resultFailure("empty_answer")
 	}
 	for _, item := range r.AnswerItems {
 		if !item.valid() {
-			return ErrResult
+			return resultFailure("answer_item")
 		}
 	}
 	for _, id := range r.Images {
 		if !opaqueID.MatchString(id) {
-			return ErrResult
+			return resultFailure("image_ref")
 		}
 	}
 	for _, raw := range r.Escalations {
@@ -64,7 +95,7 @@ func (r Result) Validate() error {
 			Cancel    []string `json:"cancel_refs"`
 		}
 		if json.Unmarshal(raw, &decision) != nil || decision.EventID == "" || decision.ProductID == "" || decision.Confirm == nil || decision.Cancel == nil || len(decision.Confirm)+len(decision.Cancel) == 0 {
-			return ErrResult
+			return resultFailure("escalation")
 		}
 	}
 	return nil

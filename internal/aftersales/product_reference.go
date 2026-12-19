@@ -1,7 +1,10 @@
 package aftersales
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
@@ -26,13 +29,28 @@ func (tools *turnTools) attachGuide(p *modelInput) {
 		id = p.Defaults[0]
 	}
 	if o, err := tools.site.Resolve(catalog.Selection{ProductID: id}); err == nil {
-		p.Guide, p.Skills = engine.GitGuide(tools.knowledgeQuery(o, "answer", ""))
+		p.Guide, p.Skills = tools.productGuide(o)
 	}
+}
+
+func (tools *turnTools) productGuide(o catalog.Observation) (string, []string) {
+	guide, skills := tools.service.cfg.Knowledge.GitGuide(tools.knowledgeQuery(o, "answer", ""))
+	if len(skills) > 0 {
+		tools.activity("skill_catalog", "available")
+	}
+	return guide, skills
 }
 
 // Reference text supplies terminology and search directions. It never
 // mints a citation, grants a document handle or executes repository files.
 func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	begin := time.Now()
+	search := req.Params.Name == "search_product_references"
+	d := Diagnostic{Stage: "reference_read", Outcome: "unavailable"}
+	if search {
+		d.Stage = "reference_search"
+	}
+	defer func() { tools.service.observe(tools.turn, begin, d) }()
 	engine := tools.service.cfg.Knowledge
 	o, err := tools.site.Resolve(selection(req, ""))
 	if !tools.service.cfg.ComposeGuidance || engine == nil || err != nil {
@@ -43,14 +61,41 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 		return mcp.NewToolResultError("该产品或版本没有可用的查证参考"), nil
 	}
 	path := req.GetString("path", "")
-	var body string
-	if req.Params.Name == "search_product_references" {
-		body, err = lib.SearchFiles(path, privacy.PublishedText(strings.TrimSpace(req.GetString("query", ""))), 20)
+	type result struct {
+		ReferenceOnly bool     `json:"reference_only"`
+		Text          string   `json:"text"`
+		NextStart     int      `json:"next_start,omitempty"`
+		Related       []string `json:"related_references,omitempty"`
+	}
+	out := result{ReferenceOnly: true}
+	if search {
+		out.Text, err = lib.SearchFiles(path, privacy.PublishedText(strings.TrimSpace(req.GetString("query", ""))), 20)
 	} else {
-		body, err = lib.ReadCompleteLines(path, req.GetInt("start", 1), 120)
+		start := 1
+		if arg, present := req.GetArguments()["start"]; present {
+			n, ok := arg.(float64)
+			if !ok || n < 1 || n > 100000 || float64(int(n)) != n {
+				return mcp.NewToolResultError("起始行须为有效正整数"), nil
+			}
+			start = int(n)
+		}
+		page, readErr := lib.ReadReference(path, start, 120)
+		err = readErr
+		out.Text, out.NextStart, out.Related = page.Text, page.NextStart, page.Related
+		if page.SkillPath != "" {
+			d.Stage = "skill_read"
+			hash := sha256.Sum256([]byte(page.SkillPath))
+			d.Sources = []string{fmt.Sprintf("%x", hash[:8])}
+		}
 	}
 	if err != nil {
 		return mcp.NewToolResultError("请使用本产品参考库中的相对路径和有效行号"), nil
 	}
-	return toolJSON(map[string]any{"reference_only": true, "text": body})
+	d.Outcome = "ok"
+	if out.Text == "" {
+		d.Outcome = "empty"
+	} else if out.NextStart > 0 {
+		d.Outcome = "partial"
+	}
+	return toolJSON(out)
 }

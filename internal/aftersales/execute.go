@@ -316,6 +316,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if s.cfg.ProductDB != nil {
 		s.observePhase(t, "runtime", start, err)
 	}
+	if reason := codex.ResultFailureReason(err); reason != "" {
+		tools.activity("model_result", reason)
+	}
 	if request.ComposeGuidance && !request.Handbook && len(res.Escalations) == 0 && len(res.Images) == 0 &&
 		errors.Is(err, codex.ErrResult) {
 		if fixed, failure := tools.recoverStructure(ctx, p, request); failure == "" {

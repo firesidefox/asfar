@@ -1,11 +1,69 @@
 package retrieval_test
 
 import (
+	"strings"
 	"testing"
 
 	r "github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGitReferencePageFollowsPublishedSkillLinksOnly(t *testing.T) {
+	const skill = ".agents/skills/nsag-admin/SKILL.md"
+	const own = ".agents/skills/nsag-admin/references/guide.md"
+	const peer = ".agents/skills/nsag-version/references/check.md"
+	lib, err := r.NewLibrary(map[string]string{
+		skill: "[步骤](references/guide.md) [重复](references/guide.md#步骤) [缺失](references/missing.md)\n" +
+			"[版本](../nsag-version/references/check.md#确认) [伪造](../nsag-version/references/../SKILL.md)\n" +
+			"[未发布技能](../nsag-other/references/test.md) [越界](../../../AGENTS.md) [脚本](references/run.sh)",
+		own: "步骤", peer: "版本", "AGENTS.md": "入口",
+		".agents/skills/nsag-version/SKILL.md":         "版本核查",
+		".agents/skills/nsag-admin/references/run.sh":  "不可运行",
+		".agents/skills/nsag-other/references/test.md": "未登记",
+		"other/SKILL.md": "[步骤](references/guide.md)",
+	})
+	require.NoError(t, err)
+	page, err := lib.ReadReference("./"+skill, 1, 1)
+	require.NoError(t, err)
+	require.Equal(t, skill, page.SkillPath)
+	require.Equal(t, []string{own}, page.Related)
+	require.Equal(t, 2, page.NextStart)
+	page, err = lib.ReadReference(skill, page.NextStart, 120)
+	require.NoError(t, err)
+	require.Equal(t, []string{peer}, page.Related)
+	require.Zero(t, page.NextStart)
+	for _, name := range []string{own, peer, "other/SKILL.md", "AGENTS.md"} {
+		page, err = lib.ReadReference(name, 1, 120)
+		require.NoError(t, err)
+		require.Empty(t, page.SkillPath)
+		require.Empty(t, page.Related)
+	}
+	_, err = lib.ReadReference(".agents/skills/nsag-admin/../nsag-version/references/check.md", 1, 120)
+	require.Error(t, err)
+}
+
+func TestGitReferencePageResumesAtFirstOmittedLine(t *testing.T) {
+	long := strings.Repeat("甲", 11995)
+	lib, err := r.NewLibrary(map[string]string{"guide": long + "\r\n内容\n\n末尾", "exact": strings.Repeat("文", 11998) + "\n"})
+	require.NoError(t, err)
+	first, err := lib.ReadReference("guide", 1, 120)
+	require.NoError(t, err)
+	require.Equal(t, "1 "+long, first.Text)
+	require.Equal(t, 2, first.NextStart)
+	second, err := lib.ReadReference("guide", first.NextStart, 2)
+	require.NoError(t, err)
+	require.Equal(t, "2 内容\n3 ", second.Text)
+	require.Equal(t, 4, second.NextStart)
+	last, err := lib.ReadReference("guide", second.NextStart, 120)
+	require.NoError(t, err)
+	require.Equal(t, "4 末尾", last.Text)
+	require.Zero(t, last.NextStart)
+	for _, start := range []int{1, 2} {
+		page, err := lib.ReadReference("exact", start, 120)
+		require.NoError(t, err)
+		require.Zero(t, page.NextStart)
+	}
+}
 
 func gitReferenceBinding(kb string) r.Binding {
 	return r.Binding{KBID: kb, Scope: all,

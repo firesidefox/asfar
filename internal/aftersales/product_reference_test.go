@@ -2,16 +2,30 @@ package aftersales_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance = true
+	const skillPath = ".agents/skills/nsag-diagnostic-next-action/SKILL.md"
+	const refPath = ".agents/skills/nsag-diagnostic-next-action/references/log-evidence.md"
+	var trace []a.Diagnostic
+	c.Observe = func(d a.Diagnostic) {
+		if strings.HasPrefix(d.Stage, "reference_") || strings.HasPrefix(d.Stage, "skill_") {
+			trace = append(trace, d)
+		}
+	}
 	c.Products = pair(t)
 	c.Groups = map[string][]string{"room": {"nsag"}}
 	scope := catalog.Scope{Include: []string{"7.0.29.2"}}
@@ -19,7 +33,8 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 	var err error
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []retrieval.Binding{{
 		KBID: "kb", Scope: scope, GitReferences: map[string]string{
-			"AGENTS.md": "按场景选择。", ".agents/skills/nsag-diagnostic-next-action/SKILL.md": "区分管理面与业务路径。", "00_产品事实/产品模块/_MODULE_REGISTRY.toml": "查找模块 NETMAN", "10_现场支持/_素材/样本.md": "历史说法不作结论",
+			"AGENTS.md": "按场景选择。", skillPath: "区分管理面与业务路径。[取证](references/log-evidence.md)", "00_产品事实/产品模块/_MODULE_REGISTRY.toml": "查找模块 NETMAN", "10_现场支持/_素材/样本.md": "历史说法不作结论",
+			refPath: strings.Repeat("日志位置\n", 120) + "注意事项",
 		}, Items: []retrieval.Item{{ID: "chunk", DocumentID: "doc", Approved: true, Revision: "1", Title: "检测", Content: "核对实际出接口和源地址。", Scope: scope, GitPath: "00_产品事实/检测.md", Original: "核对实际出接口和源地址。"}},
 	}}}})
 	require.NoError(t, err)
@@ -39,10 +54,24 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 		require.Contains(t, in.Prompt, "nsag-diagnostic-next-action")
 		require.NotContains(t, in.Prompt, "历史说法")
 		require.NotContains(t, in.Prompt, "区分管理面")
-		skill := read("nsag", ".agents/skills/nsag-diagnostic-next-action/SKILL.md")
+		skill := read("nsag", "./"+skillPath)
 		require.Contains(t, skill, "区分管理面")
 		require.Contains(t, skill, "reference_only")
 		require.NotContains(t, skill, "evidence_id")
+		require.Contains(t, skill, `"related_references":["`+refPath+`"]`)
+		first := read("nsag", refPath)
+		require.Contains(t, first, `"next_start":121`)
+		require.NotContains(t, first, "注意事项")
+		page := func(start any) string {
+			return toolResult(t, in, "read_product_reference", map[string]any{"product_id": "nsag", "path": refPath, "start": start})
+		}
+		last := page(121)
+		require.Contains(t, last, "121 注意事项")
+		require.NotContains(t, last, "next_start")
+		require.NotContains(t, last, "evidence_id")
+		for _, value := range []any{"121", 1.2, 0, -1, 100001} {
+			require.Equal(t, "error", page(value))
+		}
 		require.Equal(t, "error", read("ca", "AGENTS.md"))
 		require.Equal(t, "error", read("nsag", "../../AGENTS.md"))
 		require.Equal(t, "error", read("nsag", "00_产品事实/检测.md"))
@@ -57,7 +86,25 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 	process(t, s)
 	deliver(t, s, "sent")
 	allowed = false
+	require.NotEmpty(t, trace)
+	require.Equal(t, "skill_catalog", trace[0].Stage)
+	require.Equal(t, "available", trace[0].Outcome)
+	require.Equal(t, "skill_read", trace[1].Stage)
+	require.Equal(t, "ok", trace[1].Outcome)
+	require.Equal(t, []string{fmt.Sprintf("%x", sha256.Sum256([]byte(skillPath)))[:16]}, trace[1].Sources)
+	require.Equal(t, "reference_read", trace[2].Stage)
+	require.Equal(t, "partial", trace[2].Outcome)
+	require.Equal(t, "ok", trace[3].Outcome)
+	raw, err := json.Marshal(trace)
+	require.NoError(t, err)
+	for _, private := range []string{"nsag-", "NETMAN", "取证", "AGENTS.md", "日志位置", "evidence"} {
+		require.NotContains(t, string(raw), private)
+	}
+	trace = nil
 	receive(t, s, message("second", "other", "NSAG 7.0.28.2 网络检测", 200))
 	process(t, s)
 	deliver(t, s, "sent")
+	require.Len(t, trace, 1)
+	require.Equal(t, "unavailable", trace[0].Outcome)
+	require.Empty(t, trace[0].Sources)
 }

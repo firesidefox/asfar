@@ -77,6 +77,91 @@ class ReplayReportTest(unittest.TestCase):
                          ["markup_check/version_comparison", "privacy_check/placeholder", "claim_check/usage_phrase",
                           "guidance/command_inference", "repair/command_inference"])
 
+    def test_rejected_draft_and_invalid_model_results_keep_only_fixed_reasons(self):
+        row = self.row(0, "fallback")
+        row["trace"][:0] = [
+            dict(stage="model_result", outcome="answer_schema"),
+            dict(stage="model_result", outcome="unexpected_shape"),
+            dict(stage="guidance", outcome="absent_client"),
+            dict(stage="repair", outcome="reachability_inference"),
+            dict(stage="repair_result", outcome="trailing_data"),
+            dict(stage="repair_result", outcome="unexpected_shape"),
+            dict(stage="verification", outcome="unknown_evidence"),
+            dict(stage="repair_result", outcome="private-response"),
+        ]
+        self.assertEqual(audit.outcome(row)["validation"], [
+            "model_result/answer_schema", "guidance/absent_client", "repair/reachability_inference",
+            "repair_result/trailing_data", "repair_result/unexpected_shape", "verification/unknown_evidence",
+        ])
+
+    def test_reference_reads_are_observations_not_citations(self):
+        row, catalog, legacy = [self.row(i, "fallback") for i in range(3)]
+        catalog["trace"].insert(0, dict(stage="skill_catalog", outcome="available"))
+        known, other = "76ad5f1e123fb358", "b"*16
+        row["trace"][:0] = [
+            dict(stage="skill_read", outcome="partial", sources=[known]),
+            dict(stage="skill_read", outcome="ok", sources=[known]),
+            dict(stage="skill_read", outcome="ok", sources=[other], skill="private-skill"),
+            dict(stage="skill_read", outcome="partial", sources=[other]),
+            dict(stage="skill_read", outcome="empty"),
+            dict(stage="reference_search", outcome="ok"),
+            dict(stage="reference_search", outcome="unavailable"),
+            dict(stage="reference_read", outcome="ok"),
+            dict(stage="reference_read", outcome="partial"),
+            dict(stage="reference_read", outcome="empty"),
+        ]
+        report = audit.report(self.refs, [self.write([row, catalog, legacy])])
+        read, listed, old = [turn["runs"][0] for turn in report["turns"][:3]]
+        self.assertEqual(read["references"], {"skills_read": ["nsag-client-support"], "unknown_skills": 1,
+                                              "pages_read": 2, "searches": 1})
+        self.assertEqual(read["fallback_evidence"], "unconfirmed")
+        self.assertNotIn("citations", read)
+        self.assertEqual(listed["references"], {"skills_read": [], "unknown_skills": 0, "pages_read": 0, "searches": 0})
+        self.assertNotIn("references", old)
+        for secret in (known, other, "private-"):
+            self.assertNotIn(secret, json.dumps(report))
+        for invalid in ([], [known, other], [known.upper()], ["private-path"], known):
+            row["trace"][0]["sources"] = invalid
+            with self.assertRaises(ValueError):
+                audit.outcome(row)
+
+    def test_only_client_guidance_pages_supply_evidence(self):
+        page, hint = "b"*16, "c"*16
+        row = self.row(0, "fallback")
+        row["trace"][:0] = [
+            dict(stage="client_search", outcome="guidance_found", leads=2),
+            dict(stage="client_read", outcome="reference_only", leads=1, sources=[hint]),
+            dict(stage="client_read", outcome="unavailable"),
+        ]
+        self.assertEqual(audit.outcome(row)["fallback_evidence"], "unconfirmed")
+        row["trace"].insert(3, dict(stage="client_read", outcome="ok", evidence=1, sources=[page]))
+        self.assertEqual(audit.outcome(row)["fallback_evidence"], "after_read")
+        accepted = self.row(0)
+        accepted["trace"][0]["sources"] = [page, hint]
+        accepted["trace"][:0] = row["trace"][:4]
+        state = audit.outcome(accepted)
+        self.assertEqual(state["client"], {"searches": 1, "reference_pages": 1, "guidance_pages": 1})
+        self.assertEqual(state["citations"], {"draft": 2, "accepted": 2, "in_search": 0,
+                                              "in_read": 1, "in_client_read": 1})
+
+    def test_repair_selection_is_distinct_from_the_draft_and_final_citations(self):
+        first, second = "1"*16, "2"*16
+        selected = dict(stage="repair_passages", outcome="selected", sources=[first, second])
+        row = self.row(0, "repaired")
+        row["trace"][0]["sources"] = [second]
+        row["trace"][:0] = [dict(stage="guidance", outcome="menu_route", sources=[first]), selected]
+        result = audit.outcome(row)
+        self.assertEqual(result["validation"], ["guidance/menu_route"])
+        self.assertEqual(result["citations"], {"draft": 1, "selected": 2, "accepted": 1,
+                                              "in_search": 0, "in_read": 0, "in_selection": 1, "dropped": 1})
+        failed = self.row(0, "timeout")
+        failed["trace"].insert(0, selected)
+        self.assertEqual(audit.outcome(failed)["citations"], {"selected": 2})
+        for invalid in (["private-id"], [f"{i:016x}" for i in range(7)]):
+            selected["sources"] = invalid
+            with self.assertRaises(ValueError):
+                audit.outcome(row)
+
     def test_repair_citations_only_report_known_reasons(self):
         reasons = ("missing", "duplicate", "out_of_order", "outside_selection")
         rows = [self.row(i, "fallback") for i in range(len(reasons))]

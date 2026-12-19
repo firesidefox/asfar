@@ -102,6 +102,10 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 
 带段落摘要的回放会在 `replay_report.py` 每轮结果中附上 `citations` 计数。`draft` 是初答引用的不同段落数，`accepted` 是通过校验的引用数，`dropped` 是定稿未保留的初答引用数。`in_search` 和 `in_read` 分别计算通过校验的引用中有多少能与检索、原文阶段的记录对应。同一段可以同时命中两项，每次调用最多记录 12 个摘要。旧记录没有选段信息时省略相应字段。计数只说明段落被引用，仍须核对正文是否使用了正确的事实。
 
+`references` 区分技能目录可用、技能读取和普通参考资料读取。有监测标记时，`skills_read` 列出工具成功读取的已知技能，`unknown_skills` 只统计其他技能数量。`pages_read`、`searches` 分别统计普通参考非空页和有结果的参考检索。旧回放缺少监测事件时省略整项，不能推断没有使用技能。读取记录既不能证明模型采纳了内容，也不计正式引用。
+
+`client` 将有结果的客户端检索、只作参考的资料和可答正文分开统计。`citations.in_client_read` 是已读客户端正文与最终引用的交集。发生隔离修订时，`selected` 统计交给修订的正式段落，`in_selection` 统计其中最终引用的段落。初答和修订的结构问题分别在 `model_result`、`repair_result` 下记录固定类别，`unknown` 表示没有更细的错误信息。
+
 回退按轮次分成三类。同一轮多次检索和阅读只计一次，已读原文优先。
 
 - `fallback_after_read` 表示成功读取了至少一段发布原文。

@@ -2,6 +2,8 @@ package retrieval
 
 import (
 	"errors"
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -38,16 +40,56 @@ func (e *Engine) GitGuide(q Query) (root string, skills []string) {
 	if err != nil {
 		return "", nil
 	}
-	for _, path := range lib.paths {
-		rel, ok := strings.CutPrefix(path, ".agents/skills/nsag-")
-		if !ok {
-			continue
-		}
-		name, file, _ := strings.Cut(rel, "/")
-		if name != "" && file == "SKILL.md" {
-			skills = append(skills, "nsag-"+name)
+	for _, file := range lib.paths {
+		if name := gitSkill(file); name != "" {
+			skills = append(skills, name)
 		}
 	}
 	slices.Sort(skills)
 	return lib.files["AGENTS.md"].text, skills
+}
+
+func gitSkill(file string) string {
+	rel, ok := strings.CutPrefix(file, ".agents/skills/")
+	name, leaf, _ := strings.Cut(rel, "/")
+	if ok && leaf == "SKILL.md" && skillName.MatchString(name) {
+		return name
+	}
+	return ""
+}
+
+type ReferencePage struct {
+	Text      string
+	NextStart int
+	Related   []string
+	SkillPath string // canonical catalog entry for diagnostics only
+}
+
+// Resolve only the published skill's own Markdown links and its sibling
+// skills' reference guides. Tool inputs still reject all parent components.
+var skillLink = regexp.MustCompile(`\]\(((?:\.\./nsag-[a-zA-Z0-9_-]{1,96}/)?references/[a-zA-Z0-9_-]+\.md)(?:#[^()\s]*)?\)`)
+
+func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, error) {
+	text, err := l.ReadCompleteLines(name, start, limit)
+	if err != nil || text == "" {
+		return ReferencePage{}, err
+	}
+	file := path.Clean(name)
+	page := ReferencePage{Text: text}
+	// Count only complete lines actually returned, including blank lines.
+	if next := start + strings.Count(text, "\n") + 1; next <= len(l.files[file].lines) {
+		page.NextStart = next
+	}
+	if gitSkill(file) == "" {
+		return page, nil
+	}
+	page.SkillPath = file
+	for _, link := range skillLink.FindAllStringSubmatch(text, -1) {
+		target := path.Join(path.Dir(file), link[1])
+		owner := path.Join(path.Dir(path.Dir(target)), "SKILL.md")
+		if l.files[owner].text != "" && l.files[target].text != "" && !slices.Contains(page.Related, target) {
+			page.Related = append(page.Related, target)
+		}
+	}
+	return page, nil
 }

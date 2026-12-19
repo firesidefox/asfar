@@ -202,8 +202,8 @@ func (tools *turnTools) documentsRead(stage, status string, start time.Time, ite
 	tools.service.observe(tools.turn, start, d)
 }
 
-// Only report grants already checked by composePublished. Never hash or
-// log an unknown ID supplied by the model.
+// Report only existing grants, including the inputs to an isolated repair.
+// Never hash or log an unknown ID supplied by the model.
 func (tools *turnTools) citations(stage, status string, start time.Time, ids []string) {
 	if tools.service.cfg.Observe == nil {
 		return

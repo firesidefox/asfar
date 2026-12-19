@@ -28,8 +28,20 @@ func TestRecoverMalformedPublishedAnswer(t *testing.T) {
 	var mode, ref string
 	var calls int
 	var phases []string
+	var diagnosis []string
+	var selected, retrieved []string
 	var form string
 	c.Observe = func(d a.Diagnostic) {
+		switch d.Stage {
+		case "retrieval":
+			retrieved = d.Sources
+		case "model_result", "repair_result":
+			require.Empty(t, d.Sources)
+			diagnosis = append(diagnosis, d.Stage+"/"+d.Outcome)
+		case "repair_passages":
+			require.Equal(t, "selected", d.Outcome)
+			selected = d.Sources
+		}
 		if d.Stage == "repair_id_form" {
 			form = d.Outcome
 			require.Empty(t, d.Sources)
@@ -111,6 +123,7 @@ func TestRecoverMalformedPublishedAnswer(t *testing.T) {
 		{"transfer", 1, codex.ErrResult, false}, {"issuer", 1, codex.ErrResult, false},
 	} {
 		mode, calls, phases, form = tc.mode, 0, nil, ""
+		diagnosis, selected, retrieved = nil, nil, nil
 		question := "远程维护如何准备？"
 		switch mode {
 		case "transfer":
@@ -123,6 +136,22 @@ func TestRecoverMalformedPublishedAnswer(t *testing.T) {
 		require.True(t, taken)
 		require.Equal(t, tc.calls, calls, tc.mode)
 		require.ErrorIs(t, err, tc.problem)
+		if tc.calls == 2 {
+			require.Len(t, retrieved, 1)
+			require.Equal(t, retrieved, selected)
+		} else {
+			require.Empty(t, selected)
+		}
+		switch mode {
+		case "invalid":
+			require.Equal(t, []string{"model_result/missing_lists"}, diagnosis)
+		case "repeat":
+			require.Equal(t, []string{"model_result/unknown", "repair_result/unknown"}, diagnosis)
+		case "escalate":
+			require.Equal(t, []string{"model_result/unknown", "repair_result/unexpected_shape"}, diagnosis)
+		case "transport":
+			require.Empty(t, diagnosis)
+		}
 		d := deliver(t, s, "sent")
 		require.Equal(t, tc.ok, d.Composed)
 		require.Empty(t, d.AtUserIDs)

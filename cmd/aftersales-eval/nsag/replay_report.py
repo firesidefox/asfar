@@ -15,15 +15,31 @@ KEYS = ("suite", "case_id", "turn_id", "turn_index", "input_fingerprint")
 FIELDS = {*KEYS, "snapshot", "simulated_reply", "composed", "execution_failed", "trace"}
 MISSING = {"delivery": "missing", "output": "missing"}
 # Never copy an unrecognized event or free-form model error into the report.
+PROBE_REJECTIONS = {"target_mismatch", "probe_change", "probe_neighbor", "probe_protocol", "probe_inference"}
 REJECTIONS = frozenset("""
     format private_or_invalid restricted_markup reserved unverified_claim unsupported_value
     management_access mode_mismatch build_inference passage_not_used missing_argument unsupported_block incomplete_plan
-    command_inference listener_inference port_inference menu_order unsafe_operation target_mismatch probe_change
-    probe_neighbor probe_protocol probe_inference response_body_inference handshake_inference
+    command_inference listener_inference port_inference menu_order menu_route menu_inference unsafe_operation
+    response_body_inference handshake_inference login_scope absent_client reachability_inference
+""".split()) | PROBE_REJECTIONS
+MODEL_RESULTS = frozenset("""
+    envelope answer_json answer_schema trailing_data thread_id missing_lists empty_answer answer_item
+    image_ref escalation unknown
 """.split())
+REPAIR_ERRORS = {"invalid_result", "invalid_citations", "runtime_error", "timeout", "canceled"}
 VALIDATION = {
+    "model_result": MODEL_RESULTS,
+    "repair_result": MODEL_RESULTS | {"unexpected_shape"},
+    "verification": PROBE_REJECTIONS | set("""
+        escalation_unavailable image_limit unknown_fact fact_mismatch manual_release manual_restricted manual_citation
+        document_as_evidence fact_as_evidence unknown_evidence evidence_format empty_evidence unsupported_item
+        duplicate_clarification clarification_options clarification_restricted clarification_citation
+        unsupported_notice unapproved_image
+    """.split()),
+    "clarification": {"already_given", "instruction"},
     "guidance": REJECTIONS,
-    "repair": REJECTIONS | {"invalid_result", "invalid_citations", "runtime_error", "timeout", "canceled"},
+    "repair": REJECTIONS | REPAIR_ERRORS,
+    "structure_repair": REPAIR_ERRORS | {"no_eligible_passages", "skipped", "valid_structure"},
     "repair_citations": {"missing", "duplicate", "out_of_order", "outside_selection"},
     "repair_id_form": {"zero", "padded", "out_of_range", "long_handle", "other"},
     "markup_check": {"version_comparison", "square_bracket", "angle_bracket"},
@@ -51,26 +67,74 @@ def unique(pairs):
 
 
 ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check")
+SKILLS = {
+    sha256(f".agents/skills/{name}/SKILL.md".encode()).hexdigest()[:16]: name for name in (
+        "nsag-client-support", "nsag-diagnostic-next-action", "nsag-management-surface-verification",
+        "nsag-redmine", "nsag-upgrade-route", "nsag-version-capability-verification",
+        "nsag-vulnerability-impact-assessment",
+    )
+}
+
+
+def source_digests(event, limit=12):
+    values = event.get("sources")
+    if not isinstance(values, list) or len(values) > limit or any(
+            not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{16}", v) for v in values):
+        raise ValueError("无效来源摘要")
+    return values
+
+
+def reference_counts(events):
+    # Report observed reads only. A skill's path digest is never a passage ID.
+    skills = set()
+    pages = searches = 0
+    monitored = False
+    for event in events:
+        stage, outcome = event["stage"], event["outcome"]
+        if (stage, outcome) == ("skill_catalog", "available"):
+            monitored = True
+        elif stage in ("skill_read", "reference_read", "reference_search"):
+            monitored = True
+            if stage == "reference_search":
+                searches += outcome == "ok"
+            elif outcome in ("ok", "partial"):
+                if stage == "skill_read":
+                    digest, = source_digests(event, 1)
+                    skills.add(digest)
+                else:
+                    pages += 1
+    if monitored:
+        return dict(skills_read=sorted(SKILLS[d] for d in skills if d in SKILLS),
+                    unknown_skills=len(skills - SKILLS.keys()), pages_read=pages, searches=searches)
 
 
 def citation_counts(events, accepted_by):
     # A digest can occur in both a search excerpt and the original page.
     # Count only observed matches. Older traces lack the selection entirely.
-    groups = {stage: set() for stage in ("retrieval", "read_document", "deployment_rows", *ACCEPTANCE_STAGES)}
+    groups = {stage: set() for stage in ("retrieval", "read_document", "client_read", "deployment_rows",
+                                         *ACCEPTANCE_STAGES)}
+    selected = set()
     for event in events:
         stage = event["stage"]
+        if stage == "repair_passages" and event["outcome"] == "selected":
+            selected.update(source_digests(event, 6))
+            continue
         if stage not in groups or "sources" not in event:
             continue
         if stage == "deployment_rows" and event["outcome"] != "matched":
             continue
-        values = event["sources"]
-        if not isinstance(values, list) or len(values) > 12 or any(
-                not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{16}", v) for v in values):
-            raise ValueError("无效来源摘要")
-        groups[stage].update(values)
+        if stage in ("read_document", "client_read") and event["outcome"] != "ok":
+            continue
+        if stage == "retrieval" and event["outcome"] not in ("ok", "partial"):
+            continue
+        groups[stage].update(source_digests(event))
     draft = groups["guidance"]
     counts = {"draft": len(draft)} if draft else {}
     final = groups.get(accepted_by)
+    if selected:
+        counts["selected"] = len(selected)
+        if final:
+            counts["in_selection"] = len(selected & final)
     highlighted = groups["deployment_rows"]
     if highlighted:
         counts["deployment"] = {"shown": len(highlighted), "draft": len(highlighted & draft)}
@@ -79,8 +143,11 @@ def citation_counts(events, accepted_by):
     if final:
         # Highlighted rows are originals on this page, including those
         # beyond the first twelve digests in the ordinary read event.
+        client = groups["client_read"]
         counts.update(accepted=len(final), in_search=len(final & groups["retrieval"]),
-                      in_read=len(final & (groups["read_document"] | highlighted)))
+                      in_read=len(final & (groups["read_document"] | highlighted | client)))
+        if client:
+            counts["in_client_read"] = len(final & client)
         if accepted_by != "guidance" and draft:
             counts["dropped"] = len(draft - final)
     return counts
@@ -96,7 +163,7 @@ def fallback_evidence(events):
         size = event.get("evidence", 0)
         if not event.get("sources") and not (type(size) is int and size > 0):
             continue
-        if event["stage"] == "read_document" and event["outcome"] == "ok":
+        if event["stage"] in ("read_document", "client_read") and event["outcome"] == "ok":
             return "after_read"
         if event["stage"] == "retrieval" and event["outcome"] in ("ok", "partial"):
             stage = "after_search"
@@ -162,6 +229,15 @@ def outcome(row):
     checks = [f"{k}/{v}" for k, v in stages if v in VALIDATION.get(k, ())]
     if checks:
         result["validation"] = checks
+    references = reference_counts(events)
+    if references:
+        result["references"] = references
+    if any(k in ("client_search", "client_read") for k, _ in stages):
+        result["client"] = dict(
+            searches=sum(k == "client_search" and v in ("guidance_found", "leads_only") for k, v in stages),
+            reference_pages=stages.count(("client_read", "reference_only")),
+            guidance_pages=stages.count(("client_read", "ok")),
+        )
     citations = citation_counts(events, result.get("accepted_by"))
     if citations:
         result["citations"] = citations

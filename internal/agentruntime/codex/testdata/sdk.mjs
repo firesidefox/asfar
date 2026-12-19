@@ -84,7 +84,7 @@ export class Codex {
           assert.match(policy, /ev_.*document_id/)
           assert.match(policy, /半角尖括号.*方括号.*早于.*从该版本起/)
           assert.match(policy, /源码核验.*资料.*本轮/)
-          for (const field of ["readable", "read_document", "related_documents", "next_start", "passages", "product_guide", "product_skills", "read_product_reference", "search_product_references", "reference_only"]) {
+          for (const field of ["readable", "read_document", "related_documents", "next_start", "passages", "product_guide", "product_skills", "read_product_reference", "search_product_references", "related_references", "reference_only"]) {
             assert.ok(policy.includes(field), field)
           }
         }
