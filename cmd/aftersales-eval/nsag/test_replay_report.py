@@ -153,6 +153,14 @@ class ReplayReportTest(unittest.TestCase):
         row["trace"][5]["outcome"] = "accepted"
         self.assertEqual(audit.outcome(row)["output"], "unconfirmed")
 
+    def test_general_management_read_is_not_a_versioned_procedure(self):
+        row = self.row(0, "fallback")
+        row["trace"][:0] = [dict(stage="management_direction", outcome="matched", sources=["1"*16])]
+        result = audit.outcome(row)
+        self.assertEqual(result["fallback_evidence"], "after_read")
+        self.assertEqual(result["citations"]["management_direction"]["shown"], 1)
+        self.assertNotIn("management_procedure", result["citations"])
+
     def test_management_procedure_is_read_only_when_matched_and_not_proof_of_acceptance(self):
         route, check = "a"*16, "b"*16
         event = dict(stage="management_procedure", outcome="matched", sources=[route, check])

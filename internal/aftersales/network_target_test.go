@@ -81,6 +81,8 @@ func TestProbeCaptureObservationLimits(t *testing.T) {
 	for _, advice := range []string{
 		"到后端出口抓包：用系统管理员 sys 登录管理台，进入「网络配置 → 网络诊断 → 数据包捕获」。",
 		"在后端服务器上打开「网络配置 → 网络诊断 → 数据包捕获」。",
+		"到后端出口抓包：用 NSAG 系统管理员登录，进入「网络配置 → 网络诊断 → 数据包捕获」。",
+		"先从备机发起一次 ping，再启动抓包。",
 		"只见请求、不见同标识符序号的应答：后端未对主机探测发出回包。",
 		"后端出口没抓到回包，说明后端没有发出响应。",
 	} {
@@ -89,6 +91,9 @@ func TestProbeCaptureObservationLimits(t *testing.T) {
 	for _, advice := range []string{
 		"后端出口由服务器管理员核对。在网关上进入「网络配置 → 网络诊断 → 数据包捕获」。",
 		"到后端出口核对，另在主用 NSAG 进入「网络配置 → 网络诊断 → 数据包捕获」。",
+		"在后端出口核对，另在备机上进入「网络配置 → 网络诊断 → 数据包捕获」。",
+		"先在备机上开始抓包，再发起一次 ping，最后停止抓包。",
+		"不要先从备机发起一次 ping，再启动抓包。",
 		"后端出口没抓到回包，不能证明后端没有发出响应。",
 		"只见请求，需确认后端是否发出响应。",
 	} {
@@ -133,6 +138,49 @@ func TestProbeReassignedResponseDoesNotAdvanceAnotherProbe(t *testing.T) {
 		require.False(t, probeResult(applicationEndpoint, other))
 		require.False(t, probeResult(applicationEndpoint, "如果，"+correction))
 	}
+}
+
+func TestProbeKeepsRepliesWithTheirOwnRequest(t *testing.T) {
+	for _, roles := range [][2]string{{"主机", "备机"}, {"备机", "主机"}} {
+		failed, healthy := roles[0], roles[1]
+		first := "两台网关 ping 同一后端，" + failed + "不通，" + healthy + "能通。\n"
+		request := "后端已收到" + failed + "请求。"
+		other := "后端收到" + healthy + "的请求，"
+		reply := "后端确认已发出响应。"
+		for _, observations := range []string{other + reply, other + "\n" + reply, "后端已向" + healthy + "发出响应。"} {
+			_, sent := nextPacketCheck(first + observations)
+			require.False(t, sent, observations)
+			body := applicationEndpoint.fallback(first + request + "\n" + observations)
+			require.Contains(t, body, "收到"+failed+"的请求", observations)
+			require.Contains(t, body, "是否发出响应", observations)
+			require.NotContains(t, body, "沿途", observations)
+		}
+		correction := "之前看到的是" + healthy + "响应。"
+		require.True(t, probeResult(applicationEndpoint, correction))
+		require.False(t, probeResult(applicationEndpoint, "之前看到的是"+healthy+"响应吗？"))
+		history := first + request + "\n" + reply + "\n" + correction
+		body := applicationEndpoint.fallback(history)
+		require.Contains(t, body, "之前的回包属于"+healthy)
+		require.Contains(t, body, failed+"入口")
+		require.NotContains(t, body, "沿途")
+		for _, next := range []string{"后端已向" + failed + "发出响应。", request + reply} {
+			require.Contains(t, applicationEndpoint.fallback(history+"\n"+next), "沿途", next)
+		}
+	}
+}
+
+func TestProbeDoesNotRepeatCompleteReplyCheck(t *testing.T) {
+	const q = "两台网关 ping 同一后端，主机不通，备机能通。\n后端收到了主机的请求，但没看到响应。"
+	for _, body := range []string{
+		"在后端实际回程出口核对是否有 Echo Reply 发出。再比对主机入口。",
+		"请后端确认对应这次请求是否已发送响应。",
+	} {
+		require.Equal(t, body, applicationEndpoint.afterChange(q, body))
+	}
+	require.Contains(t, applicationEndpoint.afterChange(q, "请核实主机是否发出响应。"), "后端出口")
+	const correction = "两台网关 ping 同一后端，备机不通，主机能通。\n后端已收到备机请求。\n之前看到的是主机响应。"
+	const advice = "上次回包属于主机，先在后端出口确认有没有发往备机的回显应答。"
+	require.Equal(t, advice, applicationEndpoint.afterChange(correction, advice))
 }
 
 func TestProbeSeparatesPhysicalPortsAndBusinessChecksFromEcho(t *testing.T) {

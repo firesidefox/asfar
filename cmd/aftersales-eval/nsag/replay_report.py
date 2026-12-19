@@ -41,6 +41,7 @@ VALIDATION = {
     "repair": REJECTIONS | REPAIR_ERRORS,
     "access_verification": REJECTIONS,
     "management_procedure": {"unavailable", "ambiguous", "no_link", "incomplete"},
+    "management_direction": {"unavailable"},
     "structure_repair": REPAIR_ERRORS | {"no_eligible_passages", "skipped", "valid_structure"},
     "citation_repair": REPAIR_ERRORS | {"no_eligible_passages", "skipped", "valid_structure"},
     "repair_citations": {"missing", "duplicate", "out_of_order", "outside_selection"},
@@ -74,7 +75,7 @@ def unique(pairs):
 
 ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check", "access_verification")
 ORIGINAL_READS = {"read_document": "ok", "client_read": "ok", "deployment_rows": "matched",
-                  "management_procedure": "matched"}
+                  "management_procedure": "matched", "management_direction": "matched"}
 SKILLS = {
     sha256(f".agents/skills/{name}/SKILL.md".encode()).hexdigest()[:16]: name for name in (
         "nsag-client-support", "nsag-diagnostic-next-action", "nsag-management-surface-verification",
@@ -159,7 +160,8 @@ def citation_counts(events, accepted_by):
         counts["selected"] = len(selected)
         if final:
             counts["in_selection"] = len(selected & final)
-    for stage, key in (("deployment_rows", "deployment"), ("management_procedure", "management_procedure")):
+    for stage, key in (("deployment_rows", "deployment"), ("management_procedure", "management_procedure"),
+                       ("management_direction", "management_direction")):
         shown = groups[stage]
         if shown:
             counts[key] = {"shown": len(shown), candidate: len(shown & draft)}

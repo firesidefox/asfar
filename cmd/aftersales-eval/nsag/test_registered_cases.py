@@ -19,8 +19,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("15 题，36 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 270 题，366 轮，28 张图片", self.command())
+        self.assertIn("16 题，40 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 271 题，370 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -101,7 +101,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 4, 2, 2, 2, 2, 2, 3, 2, 1, 4, 2, 3, 2])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 4, 2, 2, 2, 2, 2, 3, 2, 1, 4, 2, 3, 2, 4])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -244,6 +244,16 @@ class RegisteredCasesTest(unittest.TestCase):
         ])
         for row in rows:
             self.assertEqual(set(row), {"case_id", "suite", "turn_id", "turn_index", "user", "images", "input_fingerprint"})
+
+    def test_standby_case_keeps_correction_in_the_last_turn(self):
+        selected = registry.select(["synthetic-regression"], ["SYN-20261219-HA-STANDBY-001"])
+        payload, _ = registry.inputs(selected)
+        users = [json.loads(row)["user"] for row in payload.splitlines()]
+        self.assertEqual(len(users), 4)
+        self.assertIn("备机不通，主机能通", users[0])
+        self.assertEqual(users[-1], "之前看到的是主机响应。")
+        self.assertNotIn("之前看到", "".join(users[:-1]))
+        self.assertNotIn(b"retract-comparison-reply", payload)
 
     def test_export_keeps_order_and_rejects_leaked_judge_fields(self):
         selection = ["--selector", "SYN-20261218-HOST-LIVE-001", "--selector", "SYN-20261218-HA-HEARTBEAT-001"]

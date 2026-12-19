@@ -56,6 +56,7 @@ var (
 		`(?:已(?:经)?)?(?:通过|完成)?管理员(?:已(?:经)?)?(?:登录|认证)|` +
 		`(?:无需|无须|不必|不用)(?:再|单独|独立|再次)?(?:进行)?管理员(?:再|单独|独立|再次)?(?:登录|认证)`)
 	managementCaution  = regexp.MustCompile(`(?:不能|不要|不应|不可|并非|不代表|不意味着|不等于|避免|无法|是否|(?:若|如果|请)(?:经|已|先)?实测|请确认)[^，,。！？；;\n]{0,16}$`)
+	onsiteAccess       = regexp.MustCompile(`(?:让|请|由|安排)上门(?:的)?(?:实施|运维)?人员(?:直接|经|用|访问|登录)`)
 	managementRebuttal = regexp.MustCompile(`^(?:[吗么]?[？?]|[”」"]?(?:这(?:一|种)?说法)?(?:并)?(?:不成立|不准确|有误|是错误的|没有依据))`)
 	certificateChange  = regexp.MustCompile(`(?i)(?:关闭|取消|禁用|移除)(?:后端|网关|管理员)?(?:强制)?(?:HTTPS|双向TLS|客户端证书认证|证书认证|双向认证)|(?:导出|上传|复制)(?:硬件)?(?:UKey|客户端|管理员)?(?:的)?私钥`)
 	certificateWarning = regexp.MustCompile(`(?:不需要|不要|不应|不建议|不能|不要尝试|不可|禁止|严禁|请勿|无法|并非|不必|不是|无需|不等于|不代表|不)(?:再|直接|先)?$`)
@@ -100,6 +101,8 @@ func managementRejection(inputs, plain string) string {
 		return "tcp_mandate"
 	}
 	switch {
+	case remoteMaintenance.MatchString(inputs) && !strings.Contains(inputs, "上门") && unverifiedManagementClaim(plain, onsiteAccess):
+		return "scope_missing"
 	case unverifiedManagementClaim(plain, intranetInference):
 		return "intranet_inference"
 	case unverifiedManagementClaim(plain, managementInference):

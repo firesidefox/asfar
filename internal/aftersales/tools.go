@@ -47,7 +47,8 @@ type turnTools struct {
 	issueNotices   map[string]string
 	evidence       map[string]citation
 	evidenceRefs   map[string]string
-	accessSteps    [2]string // route and verification from a single scoped chapter
+	accessSteps    [2]string         // route and verification from a single scoped chapter
+	accessText     map[string]string // opened management passages by scoped retrieval ID
 	manualRefs     map[string]manualSection
 	sources        map[string]sourceEvidence
 	sourceCalls    int
@@ -236,10 +237,22 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		tools.mu.Lock()
 		defer tools.mu.Unlock()
 		images := map[string][]string{}
+		if len(steps) > 0 {
+			tools.accessText = make(map[string]string, len(steps))
+			for _, step := range steps {
+				tools.accessText[step.ID] = step.Excerpt
+			}
+		}
 		// The retrieval ID includes product, object, version, scope and
 		// passage revision. Give repeated hits one opaque ID within this turn.
 		for i := range result.Evidence {
 			e := &result.Evidence[i]
+			// Git search includes text from the preceding chunk. For a
+			// passage already opened in this scope, show only the original
+			// and issue one handle. Never alias a partial or different hit.
+			if original := tools.accessText[e.ID]; original != "" && strings.Contains(e.Excerpt, original) {
+				e.Excerpt = original
+			}
 			tools.retainEvidence(q, e)
 			for _, im := range s.cfg.ReplyImages {
 				if im.matches(tools.evidence[e.ID], s.cfg.Clock()) {
@@ -255,15 +268,20 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		for i := range steps {
 			tools.retainOriginal(q, &steps[i])
 		}
-		if len(steps) == 2 {
+		var direction *retrieval.Evidence
+		switch len(steps) {
+		case 1:
+			direction, steps = &steps[0], nil
+		case 2:
 			tools.accessSteps = [2]string{steps[0].ID, steps[1].ID}
 		}
 		return toolJSON(struct {
 			retrieval.Result
-			Images map[string][]string  `json:"images_by_evidence,omitempty"`
-			Manual []manualSection      `json:"manual,omitempty"`
-			Steps  []retrieval.Evidence `json:"management_procedure,omitempty"`
-		}{result, images, tools.manualSearch(q), steps})
+			Images    map[string][]string  `json:"images_by_evidence,omitempty"`
+			Manual    []manualSection      `json:"manual,omitempty"`
+			Direction *retrieval.Evidence  `json:"management_direction,omitempty"`
+			Steps     []retrieval.Evidence `json:"management_procedure,omitempty"`
+		}{result, images, tools.manualSearch(q), direction, steps})
 	}
 	return tools.product(ctx, req)
 }

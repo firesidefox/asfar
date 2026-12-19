@@ -94,6 +94,8 @@ func checkDeliveredProbe(t *testing.T, composed bool) {
 		{"service", "用户经 VPN 访问业务失败。", "sent", 1100, true},
 		{"received", "后端收到了主机的请求，但没看到响应。", "sent", 1100, true},
 		{"sent", "后端确认已发出响应，主机没有收到回包。", "sent", 1100, true},
+		{"correction", "之前看到的是主机响应。", "sent", 1100, true},
+		{"other_reply", "之前看到的是主机日志。", "sent", 1100, false},
 		{"unknown", "还不确定后端是否收到请求。", "sent", 1100, false},
 		{"duplicate", "请核对后端有没有收到请求。", "sent", 1100, false},
 		{"unrelated", "客户端收到了一条通知。", "sent", 1100, false},

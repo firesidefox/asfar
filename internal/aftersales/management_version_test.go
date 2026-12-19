@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 	items := []retrieval.Item{{ID: "ref", Title: "运维", DocumentID: "index", GitPath: "index.md", GitPart: 1, Scope: all, Content: route, Original: route, Revision: "1", Approved: true}}
 	for i, text := range []string{"## 管理页面作为 L3VPN 资源\n", tunnel, "保留独立管理通道。", verify, "## 无关章节\n"} {
 		items = append(items, retrieval.Item{ID: fmt.Sprint(i), Title: "接入手册", DocumentID: "vpn", GitPath: "vpn.md", GitPart: i + 1,
-			Original: text, Content: text, Revision: "1", Approved: true, Scope: retrieval.Scope{Include: []string{"7.0.29.2"}}})
+			Original: text, Content: "相邻段落尾行。\n" + text, Revision: "1", Approved: true, Scope: retrieval.Scope{Include: []string{"7.0.29.2"}}})
 	}
 	var err error
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []retrieval.Binding{{KBID: "docs", Scope: all, Items: items}}}})
@@ -51,7 +52,8 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
 		var got struct {
 			retrieval.Result
-			Steps []retrieval.Evidence `json:"management_procedure"`
+			Direction *retrieval.Evidence  `json:"management_direction"`
+			Steps     []retrieval.Evidence `json:"management_procedure"`
 		}
 		data := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "远程运维 管理页面"})
 		require.NoError(t, json.Unmarshal([]byte(data), &got))
@@ -59,6 +61,10 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 			require.NotContains(t, data, "接入手册")
 			require.Empty(t, got.Steps)
 			require.NotEmpty(t, got.Evidence)
+			require.NotNil(t, got.Direction)
+			require.Equal(t, got.Evidence[0].ID, got.Direction.ID)
+			require.Equal(t, "all", got.Direction.ApplicableTo)
+			require.Contains(t, got.Direction.Excerpt, "远程运维优先受控管理通道")
 			if mode != "guidance" {
 				if mode == "opened" {
 					raw := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": got.Evidence[0].DocumentID, "start": got.Evidence[0].MatchStart})
@@ -71,6 +77,7 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 			return r, nil
 		}
 		require.NotNil(t, p.Previous)
+		require.Nil(t, got.Direction)
 		require.Equal(t, first, p.Previous.Original)
 		require.Equal(t, "7.0.29.2", got.Version)
 		require.Len(t, got.Steps, 2)
@@ -82,8 +89,28 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 			require.Regexp(t, "^ev_[0-9]{15}$", section.ID)
 		}
 		r := guide(got.Steps[0].ID)
+		if mode == "overlap" {
+			var again retrieval.Result
+			data := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "验证管理员登录 按原值恢复本次新增资源或授权"})
+			require.NoError(t, json.Unmarshal([]byte(data), &again))
+			var found bool
+			for _, e := range again.Evidence {
+				if e.DocumentID == got.Steps[1].DocumentID && e.MatchStart == got.Steps[1].MatchStart {
+					found = true
+					require.Equal(t, got.Steps[1].Excerpt, e.Excerpt)
+					require.Equal(t, got.Steps[1].ID, e.ID)
+				}
+			}
+			require.True(t, found)
+		}
 		r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, got.Steps[1].ID)
 		r.AnswerItems[0].Text = "**通过 OneConnect 建立 L3VPN 后访问原管理地址。**\n\n核对策略、路由和回程，验证管理员登录。验证未通过且既有业务未受影响时，按原值恢复本次新增资源或授权。"
+		if mode == "omitted" || mode == "route-only" {
+			r.AnswerItems[0].Text = "**通过 OneConnect 建立 L3VPN 后访问原管理地址。**\n\n核对管理员登录结果，按运维用户或组最小范围授权。"
+			if mode == "route-only" {
+				r.AnswerItems[0].EvidenceIDs = r.AnswerItems[0].EvidenceIDs[:1]
+			}
+		}
 		if mode == "rejected" || mode == "dropped" {
 			// The group trace also included the intervening passage.
 			var page struct {
@@ -100,7 +127,7 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 		return r, nil
 	})
 	s := open(t, c)
-	for _, mode = range []string{"guidance", "opened", "clarify", "dropped", "rejected"} {
+	for _, mode = range []string{"guidance", "opened", "clarify", "dropped", "rejected", "omitted", "route-only", "overlap"} {
 		for i, text := range []string{first, version} {
 			receive(t, s, message(mode+fmt.Sprint(i), mode, text, 1001+int64(i)))
 			process(t, s)
@@ -108,11 +135,19 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 			if i == 0 {
 				require.Contains(t, d.Text, "请补充这台 NSAG 当前安装的完整版本号。")
 				require.NotContains(t, d.Text, "远程维护菜单")
-				if mode == "opened" {
+				if mode != "guidance" {
 					for _, term := range []string{"受控管理通道", "L3VPN", "管理员登录", "内网", "独立管理通道", "运维"} {
 						require.Contains(t, d.Text, term)
 					}
 					require.NotContains(t, d.Text, "原管理地址")
+				}
+			} else if mode == "route-only" || mode == "omitted" {
+				require.Contains(t, d.Text, "原管理地址")
+				if mode == "omitted" {
+					require.Contains(t, d.Text, "回程")
+					require.Contains(t, d.Text, "管理监听")
+				} else {
+					require.NotContains(t, d.Text, "回程")
 				}
 			} else if mode == "dropped" {
 				require.NotContains(t, d.Text, "按原值恢复")
@@ -126,6 +161,7 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 				}
 				require.Contains(t, d.Text, "按原值恢复本次新增资源或授权")
 				require.Contains(t, d.Text, "接入手册")
+				require.Equal(t, 1, strings.Count(d.Text, "回程"))
 				require.NotContains(t, d.Text, "请补充")
 			}
 		}

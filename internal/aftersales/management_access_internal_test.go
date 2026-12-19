@@ -14,6 +14,9 @@ func TestManagementAccessBoundaries(t *testing.T) {
 	for _, tc := range []struct{ question, text, want string }{
 		{"NSAG 管理端页面能否作为反向代理资源发布出去？", "可以发布，但先确定用途。", "management_access"},
 		{"管理页反代怎么做？", "可以直接发布管理页面。", "management_access"},
+		{"假如是外地实施人员临时维护本机管理台，用 UKey 登录。", "让上门人员直接访问这台设备的管理入口即可。", "management_access"},
+		{"外地临时维护本机管理台，用 UKey 登录。", "远程维护优先评估受控管理通道，无需上门人员到场。", ""},
+		{"外地临时维护本机管理台，有上门人员配合。", "请上门人员核对设备状态。", ""},
 		{"能反代管理台吗？", "管理页面可以作为反向代理资源发布。", "management_access"},
 		{"远程访问本机管理台，用 UKey 登录。", "使用 UKey 只能改用 TCP 反向代理。", "management_access"},
 		{"外地临时维护本机管理台，用 UKey 登录。", "可以直接发布管理页面。", "management_access"},

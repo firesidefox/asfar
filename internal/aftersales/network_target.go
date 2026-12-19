@@ -43,15 +43,17 @@ var (
 	probeMissing      = regexp.MustCompile(`还没|尚未|没有拿到|没拿到|未(?:在|确认|提供|检查|核对|查看|拿到|获取)|不确定|不清楚`)
 	neighborCheck     = regexp.MustCompile(`(?i)邻居|\b(?:arp|ndp)\b|ip\s+neigh|ARP表|NDP表`)
 	endpointReceived  = regexp.MustCompile(endpointPrefix + `(?:收到了?|接收到|看到)(?:来自)?(?:(主机|备机)的?|网关的?)?(?:ICMP\s*)?(?:请求包?|探测包)` + endpointEnd)
-	endpointReplied   = regexp.MustCompile(endpointPrefix + `(?:(?:发出了?|发送了?|返回了?)(?:对应的?)?(?:响应包?|应答|回包)|已回包|回包了)` + endpointEnd)
+	endpointReplied   = regexp.MustCompile(endpointPrefix + `(?:(?:向|给)(主机|备机))?(?:(?:发出了?|发送了?|返回了?)(?:对应的?)?(?:响应包?|应答|回包)|已回包|回包了)` + endpointEnd)
 	failedProbeNode   = regexp.MustCompile(`(?i)(?:^|[，,。；;\s])(?:只有|仅|但(?:是)?)?(主机|备机)\s*(?:(?:无法|不能)\s*ping|(?:(?:ping|探测|检测)\s*(?:同一(?:个)?)?(?:后端|目标)?\s*)?(?:不通|超时|不可达|丢包|失败))`)
-	reassignedReply   = regexp.MustCompile(`(?:^|[，,：:。；;])\s*(?:之前|刚才|先前|上次)(?:看到|抓到|说|记录)?的(?:响应包?|应答|回包)(?:其实|实际)?(?:是|来自|属于)(主机|备机|另一次探测)的?[。！!]?$`)
+	reassignedReply   = regexp.MustCompile(correctionPrefix + `(?:响应包?|应答|回包)(?:其实|实际)?(?:是|来自|属于)(主机|备机|另一次探测)的?[。！!]?$`)
+	reassignedOwner   = regexp.MustCompile(correctionPrefix + `(?:其实|实际)?是(主机|备机|另一次探测)的?(?:响应包?|应答|回包)[。！!]?$`)
 	uncertainPacket   = regexp.MustCompile(`^\s*(?:假如|如果|假设|可能是|不确定|怀疑|是否)`)
 	differentProbe    = regexp.MustCompile(`另一次(?:探测|检测|测试)|另一个(?:后端|目标)`)
 	checkReceipt      = regexp.MustCompile(`(?:目标|后端|服务器).{0,12}(?:是否|有没有|有无|能否).{0,6}(?:收到|接收|看到)`)
-	checkReply        = regexp.MustCompile(`(?:是否|有没有|有无|能否).{0,6}(?:发出|发送|返回|回包|响应|应答)`)
+	checkReply        = regexp.MustCompile(`(?i)(?:(?:后端|目标|服务器)[^。；;\n]{0,36}(?:是否|有没有|有无|能否).{0,6}(?:发出|发送|返回|回包|响应|回显应答|应答)|(?:是否有?|有没有|有无)\s*echo reply\s*(?:发出|发送|返回))`)
 	backendMenu       = regexp.MustCompile(`(?:在|到|从)(?:后端|目标端|业务服务器)[^。；;\n]{0,50}?(?:网络配置\s*→\s*网络诊断|进入.{0,10}数据包捕获)`)
-	gatewayContext    = regexp.MustCompile(`(?i)网关|NSAG|主用设备|备用设备`)
+	gatewayContext    = regexp.MustCompile(`(?i)(?:在|到|从)\s*(?:主用|备用|主、?备)?\s*(?:网关|NSAG|主机|备机|主用设备|备用设备)`)
+	lateCapture       = regexp.MustCompile(`(?i)(?:^|[。；;\n])\s*请?先[^，,。；;\n]{0,20}\bping\b[^，,。；;\n]{0,12}[，,]\s*再(?:开始|启动|开启)(?:抓包|采集)`)
 	captureVerdict    = regexp.MustCompile(`(?:只见请求|仅见请求|未见|不见|没(?:有)?(?:看到|抓到)|未(?:看到|抓到))[^。；;\n]{0,22}[：:，,]\s*(?:说明|证明|表明|可见|所以)?(?:后端|目标端|服务器)(?:并)?(?:未|没有|没)[^，,。；;\n]{0,12}(?:发出|发送|返回|回复|响应|回包|应答)`)
 	echoProbe         = regexp.MustCompile(`(?i)\b(?:ping|icmp|icmpv6)\b`)
 	connectionProbe   = regexp.MustCompile(`(?i)\b(?:tcp|udp|https?|tls)\b|端口|握手`)
@@ -93,6 +95,16 @@ func absentClientProbe(message string) bool {
 // and traffic from the working standby must not advance the diagnosis.
 const endpointPrefix = `(?i)(?:^|[，,。；;\n])\s*(?:后端(?:服务器)?|目标端|目标主机)(?:确认|抓包确认)?(?:已经?|确实)?`
 const endpointEnd = `(?:[，,。；;\n]|$)`
+const correctionPrefix = `(?:^|[，,：:。；;])\s*(?:之前|刚才|先前|上次)(?:看到|抓到|说|记录)?的`
+
+func correctedReplyOwner(text string) string {
+	for _, pattern := range []*regexp.Regexp{reassignedReply, reassignedOwner} {
+		if m := pattern.FindStringSubmatch(text); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
 
 const echoHint = "本次 ping 用 ICMP 标识符、序号、地址和时间关联请求与响应，不要求端口、握手或应用层日志。"
 
@@ -187,7 +199,7 @@ func probeResult(target probeTarget, text string) bool {
 		if clusterLink.MatchString(text) || uncertainPacket.MatchString(text) {
 			return false
 		}
-		if reassignedReply.MatchString(text) {
+		if correctedReplyOwner(text) != "" {
 			return true
 		}
 		return !differentProbe.MatchString(text) && (endpointReceived.MatchString(text) || endpointReplied.MatchString(text) ||
@@ -281,7 +293,7 @@ func (target probeTarget) rejection(text, question string) string {
 				return "probe_capture"
 			}
 		}
-		if captureVerdict.MatchString(text) {
+		if captureVerdict.MatchString(text) || lateCapture.MatchString(text) {
 			return "probe_capture"
 		}
 	}
@@ -330,20 +342,34 @@ func nextPacketCheck(question string) (check string, replied bool) {
 	// An incorrect response association invalidates that response only.
 	// Keep the request observed at the backend and allow later confirmation.
 	received := false
-	var reassigned string
+	var reassigned, requestOwner string
 	for update := range strings.SplitSeq(question, "\n") {
 		if uncertainPacket.MatchString(update) {
 			continue
 		}
-		if correction := reassignedReply.FindStringSubmatch(update); correction != nil && correction[1] != node {
-			reassigned, replied = correction[1], false
-		} else if differentProbe.MatchString(update) {
+		correction := correctedReplyOwner(update)
+		if correction == "" && differentProbe.MatchString(update) {
 			continue
-		} else if endpointReplied.MatchString(update) {
-			replied = true
 		}
-		if source := endpointReceived.FindStringSubmatch(update); source != nil && (source[1] == "" || source[1] == node) {
-			received = true
+		// An unqualified response refers to the last reported request,
+		// which can be from the working comparison node.
+		for _, clause := range strings.FieldsFunc(update, func(r rune) bool {
+			return strings.ContainsRune("，,。；;", r)
+		}) {
+			if source := endpointReceived.FindStringSubmatch(clause); source != nil {
+				requestOwner = source[1]
+				if requestOwner == "" || requestOwner == node {
+					received = true
+				}
+			}
+			if response := endpointReplied.FindStringSubmatch(clause); response != nil {
+				if response[1] == node || response[1] == "" && (requestOwner == "" || requestOwner == node) {
+					replied = true
+				}
+			}
+		}
+		if correction != "" && correction != node {
+			reassigned, replied = correction, false
 		}
 	}
 	if !received && !replied {

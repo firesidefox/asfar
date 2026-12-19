@@ -56,7 +56,24 @@ func (tools *turnTools) includeManagementRoute(ctx context.Context, q retrieval.
 		}
 		return nil, cmp.Or(general, navigation)
 	})
-	if selected == nil || !preferRemote || !accessAcceptance.MatchString(inputs) || selected.MatchStart < 1 || selected.DocumentID == "" {
+	if selected == nil || selected.MatchStart < 1 || selected.DocumentID == "" {
+		return nil
+	}
+	if q.Version == "" && needsAccessVersion(tools.site) && remoteMaintenance.MatchString(inputs) {
+		// Open only the all-version recommendation. The linked configuration
+		// page can belong to a specific release and must wait for a version.
+		begin := time.Now()
+		page, err := tools.service.cfg.Knowledge.ReadGitDocument(ctx, q, selected.DocumentID, selected.MatchStart)
+		if err != nil || len(page.Passages) == 0 || page.Passages[0].ID != selected.ID ||
+			!approvedNSAGDocument(q.ProductID, &page.Passages[0]) || page.Passages[0].ApplicableTo != "all" ||
+			!strings.Contains(page.Passages[0].Excerpt, "远程运维优先受控管理通道") {
+			tools.activity("management_direction", "unavailable")
+			return nil
+		}
+		tools.documentsRead("management_direction", "matched", begin, page.Passages[:1], 0, 0)
+		return page.Passages[:1]
+	}
+	if !preferRemote || !accessAcceptance.MatchString(inputs) {
 		return nil
 	}
 	return tools.managementProcedure(ctx, q, *selected)
@@ -131,12 +148,12 @@ func (tools *turnTools) managementProcedure(ctx context.Context, q retrieval.Que
 	return nil
 }
 
-// After a failed rewrite, use only the paired original passages retained
-// by both drafts. Never copy either draft or promote a search excerpt.
-func (tools *turnTools) accessVerificationCheck(p modelInput, ids []string) string {
+// The route and acceptance instructions must still be cited together,
+// for the same installation and within the opened chapter.
+func (tools *turnTools) accessSection(ids []string) string {
 	steps := tools.accessSteps[:]
 	if steps[0] == "" || !slices.Contains(ids, steps[0]) || !slices.Contains(ids, steps[1]) ||
-		!tools.singleCurrentNSAG() || tools.skipRecovery(p) || !strings.Contains(tools.question, "本机") ||
+		!tools.singleCurrentNSAG() || !strings.Contains(tools.question, "本机") ||
 		!strings.Contains(tools.question, "临时") || !remoteMaintenance.MatchString(tools.question) ||
 		!accessAcceptance.MatchString(tools.question) {
 		return ""
@@ -154,15 +171,38 @@ func (tools *turnTools) accessVerificationCheck(p modelInput, ids []string) stri
 			return ""
 		}
 	}
+	return accessHeading.Split(check.item.Excerpt, 2)[0]
+}
+
+const accessReturnEvidence = "同一台网关回访自身管理地址时，需要核对实际策略、路由、回包、管理监听和来源访问限制。"
+
+func (tools *turnTools) includeAccessReturnCheck(text string, ids []string) string {
+	if tools.accessSteps[0] == "" || !strings.Contains(text, "原管理地址") ||
+		!strings.Contains(text, "L3VPN") || !strings.Contains(text, "管理员登录") ||
+		strings.Contains(text, "回程") || strings.Contains(text, "回包") ||
+		!strings.Contains(tools.accessSection(ids), accessReturnEvidence) {
+		return text
+	}
+	return text + "\n\n若连接 VPN 后无法访问本机管理地址，请核对实际策略、路由和回程、管理监听及来源访问限制。"
+}
+
+// After a failed rewrite, use only the paired original passages retained
+// by both drafts. Never copy either draft or promote a search excerpt.
+func (tools *turnTools) accessVerificationCheck(p modelInput, ids []string) string {
+	section := tools.accessSection(ids)
+	if section == "" || tools.skipRecovery(p) {
+		return ""
+	}
+	steps := tools.accessSteps[:]
+	route := tools.evidence[steps[0]]
 	// Preserve the exact scope of the authorization and recovery condition.
 	// A partial match or a later heading cannot supply the missing steps.
 	const grant = "把目标 NSAG 的实际管理 IP 和 HTTPS 管理端口作为 VPN 资源，按运维用户或组最小范围授权。"
 	const restore = "验证未通过且既有业务未受影响时，按原值恢复本次新增资源或授权"
-	section := accessHeading.Split(check.item.Excerpt, 2)[0]
 	_, after, found := strings.Cut(section, "\n配置前保留可用的独立管理通道，按最小范围授权，记录本次资源和授权原值。用授权测试账号连接 VPN，打开实际管理地址并验证管理员登录。"+restore)
 	if !found || !(strings.HasPrefix(after, "。") || strings.HasPrefix(after, "；")) ||
 		!strings.Contains(strings.ReplaceAll(route.item.Excerpt, "**", ""), "远程运维接入（推荐优先）：在登录 OneConnect、建立 L3VPN 后使用原管理地址，"+grant) ||
-		!strings.Contains(section, "同一台网关回访自身管理地址时，需要核对实际策略、路由、回包、管理监听和来源访问限制。") {
+		!strings.Contains(section, accessReturnEvidence) {
 		return ""
 	}
 	login := "验证管理员登录"
