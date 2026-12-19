@@ -186,8 +186,27 @@ func (tools *turnTools) includeAccessReturnCheck(text string, ids []string) stri
 	return text + "\n\n若连接 VPN 后无法访问本机管理地址，请核对实际策略、路由和回程、管理监听及来源访问限制。"
 }
 
-// After a failed rewrite, use only the paired original passages retained
-// by both drafts. Never copy either draft or promote a search excerpt.
+// A structural repair and a content repair both spend the single rewrite.
+// Discard the rejected prose. Keep only a direction or procedure still
+// cited by the repaired answer and verified against current originals.
+func (tools *turnTools) checkedAccessAfterRepair(p modelInput, item codex.AnswerItem, reason string) string {
+	if len(item.EvidenceIDs) == 0 || (reason != "unverified_claim" && reason != "private_or_invalid" && reason != "management_access") {
+		return ""
+	}
+	if tools.planningAccess(p) {
+		if answer, ok := tools.accessDirection(item.EvidenceIDs); ok {
+			body, outcome := tools.publishedGuidance(answer)
+			if body != "" {
+				outcome = "accepted"
+			}
+			tools.citations("access_verification", outcome, time.Time{}, answer.EvidenceIDs)
+			return body
+		}
+	}
+	return tools.accessVerificationCheck(p, item.EvidenceIDs)
+}
+
+// Version-specific steps require both parts of the same procedure.
 func (tools *turnTools) accessVerificationCheck(p modelInput, ids []string) string {
 	section := tools.accessSection(ids)
 	if section == "" || tools.skipRecovery(p) {

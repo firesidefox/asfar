@@ -2,6 +2,7 @@ package aftersales
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
@@ -17,7 +18,7 @@ var (
 		`|(?:异地|远程|外地|内网|公网)(?:实施人员?)?(?:临时)?(?:维护|运维|访问)(?:本机|本台|这台|另一台|对端)的?` + managementPage)
 	// Treat a bare yes before the prerequisites as a commitment. A
 	// conditional assessment after establishing the scope is still valid.
-	accessPromise = regexp.MustCompile(`^(?:NSAG\s*)?(?:` + managementPage + `)?\s*(?:可以|能)(?:直接)?(?:发布|反代|反向代理|作为反向代理资源|[，。！])`)
+	accessPromise = regexp.MustCompile(`^(?:NSAG\s*)?(?:` + managementPage + `)?\s*(?:可以|能)(?:直接)?(?:发布|反代|反向代理|作为反向代理(?:资源|入口)|[，。！])`)
 	accessPublish = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n])\s*(?:并|请|建议|直接)?(?:按|用|通过)(?:手册的?)?\s*(?:L3VPN|反向代理|反代)\s*(?:方式)?(?:直接)?发布`)
 	accessMandate = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n]|UKey|证书)\s*(?:只能|必须)(?:改为|改用|采用|通过|使用|用|走)?\s*TCP\s*(?:反代|反向代理|透传)|` +
 		`(?:^|[，,。；;！？\n])\s*(?:请|建议)?(?:直接)?(?:将|把)?` + managementPage + `(?:直接)?(?:反代|发布|开放|暴露)(?:到|至|在|给)公网`)
@@ -212,22 +213,41 @@ func (p *modelInput) bindInstalledAccessVersion(m ingress.Message, prev conversa
 // access recommendation. Keep only the verified direction and the question.
 // The normal guidance checks still run before the answer can be delivered.
 func (tools *turnTools) accessBeforeVersion(p modelInput, item codex.AnswerItem) (codex.AnswerItem, bool) {
-	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
-	// A short answer to an access question supplies the scope or login
-	// stage without repeating the original request for a recommendation.
-	progress := accessProposal.MatchString(tools.question) && remoteLocal.MatchString(inputs) &&
-		(accessScopeAnswer(tools.message) || keyStage.MatchString(tools.message))
 	if item.Kind != "clarify" || len(item.Options) != 0 || item.Field != "version" && item.Field != "product_version" ||
-		!needsAccessVersion(tools.site) || tools.probe != unspecified || !managementAccess.MatchString(tools.question) ||
-		!remoteMaintenance.MatchString(inputs) || !(accessAcceptance.MatchString(inputs) || accessChoice.MatchString(inputs) || progress) ||
-		proxySetupRequested.MatchString(inputs) || tools.skipRecovery(p) {
+		!tools.planningAccess(p) {
 		return item, false
 	}
 	if !p.versionSubject(item.Question, tools.site[0]) {
 		tools.activity("access_planning", "different_subject")
 		return item, false
 	}
+	if answer, ok := tools.accessDirection(nil); ok {
+		tools.activity("access_planning", "selected")
+		return answer, true
+	}
+	tools.activity("access_planning", "no_eligible_direction")
+	return codex.AnswerItem{Kind: "clarify", Field: "version", Question: accessVersionAsk}, true
+}
+
+func (tools *turnTools) planningAccess(p modelInput) bool {
+	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
+	// A short answer to an access question supplies the scope or login
+	// stage without repeating the original request for a recommendation.
+	progress := accessProposal.MatchString(tools.question) && remoteLocal.MatchString(inputs) &&
+		(accessScopeAnswer(tools.message) || keyStage.MatchString(tools.message))
+	return needsAccessVersion(tools.site) && tools.probe == unspecified && managementAccess.MatchString(tools.question) &&
+		remoteMaintenance.MatchString(inputs) && (accessAcceptance.MatchString(inputs) || accessChoice.MatchString(inputs) || progress) &&
+		!proxySetupRequested.MatchString(inputs) && !tools.skipRecovery(p)
+}
+
+// A version clarification has no selection. A repaired draft must retain
+// the exact direction it cited, even if another passage ranked higher.
+func (tools *turnTools) accessDirection(selected []string) (codex.AnswerItem, bool) {
+	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
 	for _, id := range tools.rankRecoveryCitations(true) {
+		if selected != nil && !slices.Contains(selected, id) {
+			continue
+		}
 		c := tools.evidence[id]
 		s := inlineText(c.item.Excerpt)
 		if c.item.ApplicableTo != "all" || !strings.Contains(s, "远程运维优先受控管理通道") ||
@@ -252,11 +272,9 @@ func (tools *turnTools) accessBeforeVersion(p modelInput, item codex.AnswerItem)
 				text += "\n\n请在登录页沿用原 UKey 操作核实管理员身份，不据此推断 TLS 握手要求。"
 			}
 		}
-		tools.activity("access_planning", "selected")
 		return codex.AnswerItem{Kind: "guidance", Text: text + "\n\n" + accessVersionAsk, EvidenceIDs: []string{id}}, true
 	}
-	tools.activity("access_planning", "no_eligible_direction")
-	return codex.AnswerItem{Kind: "clarify", Field: "version", Question: accessVersionAsk}, true
+	return codex.AnswerItem{}, false
 }
 
 // Only a request in the delivered body can invite a bare version. A

@@ -288,7 +288,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return body, 0, nil
 	}
 	if req.Repair {
-		return "", 0, nil
+		return tools.checkedAccessAfterRepair(p, item, reason), 0, nil
 	}
 	switch reason {
 	case "menu_route":
@@ -376,10 +376,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	}
 	tools.citations("repair", reason, start, item.EvidenceIDs)
 	if body == "" {
-		if reason == "unverified_claim" || reason == "private_or_invalid" || reason == "management_access" {
-			return tools.accessVerificationCheck(p, item.EvidenceIDs), 0, nil
-		}
-		return "", 0, nil
+		return tools.checkedAccessAfterRepair(p, item, reason), 0, nil
 	}
 	return body, tools.replyLink(item.EvidenceIDs, item.Text), item.EvidenceIDs
 }

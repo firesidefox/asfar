@@ -368,6 +368,60 @@ func TestManagementScopeBeforeVersion(t *testing.T) {
 	}
 }
 
+func TestManagementFinalRepairKeepsOnlyCitedDirection(t *testing.T) {
+	const input = "NSAG 管理页面反代。外地临时维护本机管理台，用 UKey 登录，优先用什么接入方式？与内网访问另一台管理台有何区别？"
+	const direction = "远程运维优先受控管理通道，限定来源的内网国密访问再评估反代，见管理页面作为 L3VPN 资源。"
+	for _, test := range []string{"retained", "not-cited", "search-only", "other-device", "not-current", "unchecked", "escalation", "ask-to-configure", "menu", "versioned", "empty-selection"} {
+		t.Run(test, func(t *testing.T) {
+			var events []Diagnostic
+			s := &Service{cfg: Config{Observe: func(d Diagnostic) { events = append(events, d) }}}
+			tools := turnTools{service: s, question: input, message: input, site: catalog.Observations{{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current", Source: "first"}}}
+			c := citation{original: true, product: "nsag", role: "current", object: "nsag-1", item: retrieval.Evidence{Readable: true, ReviewStatus: "approved", SourceType: "document", ApplicableTo: "all", Excerpt: direction, DocumentID: "index", Title: "接入原则"}}
+			other := c
+			other.item.Title, other.item.Excerpt = "其他资料", "远程维护白名单。"
+			r := codex.AnswerItem{Kind: "guidance", Text: "**远程运维优先受控管理通道。** 管理员可以直接登录。", EvidenceIDs: []string{"route", "other"}}
+			switch test {
+			case "not-cited":
+				r.EvidenceIDs = []string{"other"}
+			case "search-only":
+				c.original = false
+			case "other-device":
+				c.object = "nsag-2"
+			case "not-current":
+				c.role = "previous"
+			case "unchecked":
+				c.item.ReviewStatus = "draft"
+			case "escalation":
+				tools.message = "转研"
+			case "ask-to-configure":
+				tools.question += "已确定使用 TCP 反代。"
+			case "menu":
+				tools.question = "外地临时维护本机管理台，白名单开关在哪里？"
+			case "versioned":
+				tools.site[0].Version = "7.0.29.2"
+			case "empty-selection":
+				r.EvidenceIDs = nil
+			}
+			tools.evidence = map[string]citation{"route": c, "other": other}
+			body, _, refs := tools.composePublished(t.Context(), modelInput{}, codex.Input{Repair: true}, []codex.AnswerItem{r})
+			require.Empty(t, refs)
+			if test != "retained" {
+				require.Empty(t, body)
+				return
+			}
+			require.Contains(t, body, "本机管理台")
+			require.Contains(t, body, "优先评估 L3VPN")
+			require.Contains(t, body, "收回临时权限")
+			require.Contains(t, body, "请观察 UKey")
+			require.Contains(t, body, "接入原则")
+			require.NotContains(t, body, "其他资料")
+			require.NotContains(t, body, "可以直接登录")
+			require.Equal(t, "access_verification", events[len(events)-1].Stage)
+			require.Equal(t, "accepted", events[len(events)-1].Outcome)
+		})
+	}
+}
+
 func TestManagementAccessAskOnlyMissingScope(t *testing.T) {
 	const first = "NSAG 管理端页面能否作为反向代理资源发布出去？"
 	const passage = "远程运维优先受控管理通道，限定来源的内网国密访问再评估反代。"

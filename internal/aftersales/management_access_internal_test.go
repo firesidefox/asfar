@@ -13,6 +13,8 @@ func TestManagementAccessBoundaries(t *testing.T) {
 	tools := turnTools{evidence: map[string]citation{"a": {product: "nsag", item: retrieval.Evidence{Excerpt: "远程运维优先受控管理通道，限定来源的内网可评估反代。"}}}}
 	for _, tc := range []struct{ question, text, want string }{
 		{"NSAG 管理端页面能否作为反向代理资源发布出去？", "可以发布，但先确定用途。", "management_access"},
+		{"NSAG 管理端页面能否作为反向代理资源发布出去？", "可以作为反向代理入口发布，但先按用途和访问范围分流。", "management_access"},
+		{"NSAG 管理端页面能否作为反向代理资源发布出去？", "可以先确认访问来源，再评估方案。", ""},
 		{"管理页反代怎么做？", "可以直接发布管理页面。", "management_access"},
 		{"假如是外地实施人员临时维护本机管理台，用 UKey 登录。", "让上门人员直接访问这台设备的管理入口即可。", "management_access"},
 		{"外地临时维护本机管理台，用 UKey 登录。", "远程维护优先评估受控管理通道，无需上门人员到场。", ""},
