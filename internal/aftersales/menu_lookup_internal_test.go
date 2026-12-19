@@ -64,6 +64,49 @@ func TestEnabledMenuCheckNeedsReportedRoleSwitchAndCurrentEvidence(t *testing.T)
 	require.Empty(t, check(prior, delivered, feedback))
 }
 
+func TestMenuDenialAfterAnEnabledSwitchNeedsTheCurrentRoute(t *testing.T) {
+	const version = "7.0.29.2"
+	const report = "刚才在同一登录会话里打开链路检测，看到了 403。能确定是权限问题吗？我需要回传什么？"
+	const last = "你反馈“启用链路检测”（linkTest）已开启。请只读核对「维护 → 链路检测」的菜单权限。"
+	const route = "| License / MODE / 角色 403 拦截 | 依次校验，任一不通过即 next({ name: 'no-permission' })（/403）。 |"
+	c := citation{product: "nsag", object: "nsag-1", role: "current", original: true, item: retrieval.Evidence{
+		Title: "菜单权限矩阵.md", SourceType: "document", ReviewStatus: "approved", Readable: true, ApplicableTo: version, Excerpt: route}}
+	p := modelInput{Previous: &previousCase{Original: lookupQuestion, Facts: []string{"开关已开启，还是看不到链路检测。"}}, LastReply: last}
+	tools := turnTools{service: &Service{}, question: lookupQuestion, message: report, answers: []string{report},
+		site: catalog.Observations{{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current", Version: version, VersionStatus: "confirmed"}}}
+	check := func(source citation, msg string) string {
+		tools.message = msg
+		tools.evidence = map[string]citation{"x": source}
+		item := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"x"}, Text: "**请进入「维护 → 未核实入口」。** 角色 403 拦截。"}
+		body, _, _ := tools.composePublished(t.Context(), p, codex.Input{Repair: true}, []codex.AnswerItem{item})
+		return body
+	}
+	for _, line := range []string{route, "| /403 / /404 | 无权限 / 未找到页面 | 守卫拒绝时跳转 name: 'no-permission'（/403） |"} {
+		source := c
+		source.item.Excerpt = line
+		body := check(source, report)
+		first, _, _ := tools.composePublished(t.Context(), p, codex.Input{}, []codex.AnswerItem{
+			{Kind: "guidance", EvidenceIDs: []string{"x"}, Text: "**请修改权限。**"},
+		})
+		require.Equal(t, body, first)
+		for _, want := range []string{"不能", "页面跳转", "请求", "脱敏", "时间", "状态码", "菜单权限矩阵.md"} {
+			require.Contains(t, body, want)
+		}
+		require.NotContains(t, body, "未核实入口")
+	}
+	for _, msg := range []string{"打开其他菜单看到了 403。", "打开链路检测看到了 4030。", "链路检测返回了 500。", "链路检测看到了 403，转研发。"} {
+		require.Empty(t, check(c, msg))
+	}
+	for _, mutate := range []func(*citation){
+		func(x *citation) { x.original = false }, func(x *citation) { x.object = "nsag-2" },
+		func(x *citation) { x.item.ApplicableTo = "all" }, func(x *citation) { x.item.Excerpt = "角色 403 拦截待确认。" },
+	} {
+		source := c
+		mutate(&source)
+		require.Empty(t, check(source, report))
+	}
+}
+
 func TestMenuDirectRouteDoesNotIdentifyTheCause(t *testing.T) {
 	tools := turnTools{question: lookupQuestion, message: "开关已开启，还是看不到链路检测。", evidence: map[string]citation{
 		"x": {product: "nsag", role: "current", item: retrieval.Evidence{Excerpt: lookupRow, SourceType: "document", Readable: true, ReviewStatus: "approved", ApplicableTo: "all"}},

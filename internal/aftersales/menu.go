@@ -266,6 +266,49 @@ func (tools *turnTools) enabledMenuCheck(p modelInput, ids []string) string {
 	return tools.menuVisibilityCheck(ids, name, label)
 }
 
+var observedForbidden = regexp.MustCompile(`(?:看到|显示|出现|报错|提示)(?:了|的是|为)?\s*403\b`)
+
+// A visible error page and an HTTP response are different observations.
+// Recover only the question about that distinction, never a cause or a
+// permission change. The route must be in the selected original itself.
+func (tools *turnTools) menuDenialCheck(p modelInput, ids []string) string {
+	if !observedForbidden.MatchString(tools.message) || p.Previous == nil || len(p.Previous.Facts) == 0 ||
+		len(p.Images) != 0 || tools.skipRecovery(p) || !tools.singleCurrentNSAG() {
+		return ""
+	}
+	name, state := menuSwitchReport(tools.question, p.LastReply, p.Previous.Facts[len(p.Previous.Facts)-1])
+	if name == "" || !switchEnabled.MatchString(state) || !strings.Contains(tools.message, name) {
+		return ""
+	}
+	o := tools.site[0]
+	if o.VersionStatus != "confirmed" || o.Version == "" {
+		return ""
+	}
+	for _, id := range ids {
+		c := tools.evidence[id]
+		if !c.original || !approvedNSAGDocument(c.product, &c.item) || c.role != "current" ||
+			c.object != o.ObjectRef || c.item.ApplicableTo != o.Version {
+			continue
+		}
+		for _, line := range strings.Split(inlineText(c.item.Excerpt), "\n") {
+			if !strings.Contains(line, "no-permission") || !strings.Contains(line, "（/403）") {
+				continue
+			}
+			check := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{id},
+				Text: "**仅凭看到 403，还不能确定是账号权限问题。**\n\n" +
+					"请在同一登录会话打开浏览器开发者工具的「网络」面板，保留记录，再打开一次原入口。先不改权限或开关。\n\n" +
+					"1. 若只是页面跳转到无权限页（/403），请记录跳转前后的脱敏路径。\n" +
+					"2. 若有具体请求返回 403，请记录该请求的脱敏路径、请求类型和响应状态码。\n\n" +
+					"请一并回传发生时间。去掉查询参数，不要发送凭据或完整请求头。"}
+			if body, _ := tools.publishedGuidance(check); body != "" {
+				tools.citations("menu_check", "accepted", time.Time{}, check.EvidenceIDs)
+				return body
+			}
+		}
+	}
+	return ""
+}
+
 // The user has supplied the one field requested by the last reply. Check
 // its row again in this turn's publication before soliciting a new draft.
 // Keep failed lookups out of the subsequent model's citation pool.

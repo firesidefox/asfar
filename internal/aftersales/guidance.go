@@ -303,6 +303,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if req.Repair {
 		return tools.checkedAfterRepair(p, item, reason), 0, nil
 	}
+	if body := tools.menuDenialCheck(p, item.EvidenceIDs); body != "" {
+		return body, 0, nil
+	}
 	switch reason {
 	case "menu_route":
 		p.RepairHint = "菜单入口和开关设置页是两个页面。若要打开页面，写明具体页面名，保留协议、主机和端口，替换路径和查询参数。不要用“该路由”指代多个页面，也不要把通用的路由检查说成某一页必然执行的步骤。"
@@ -409,6 +412,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 }
 
 func (tools *turnTools) checkedAfterRepair(p modelInput, item codex.AnswerItem, reason string) string {
+	if body := tools.menuDenialCheck(p, item.EvidenceIDs); body != "" {
+		return body
+	}
 	if reason == "deployment_stage" || reason == "unverified_claim" {
 		if checked := tools.resourceReview(item.EvidenceIDs); checked != "" {
 			return checked
