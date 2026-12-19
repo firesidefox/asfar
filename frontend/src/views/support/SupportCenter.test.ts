@@ -20,25 +20,35 @@ function roster(): Roster {
   }
 }
 
-function setup(t: TestContext, getRoster = async () => roster(), saveRoster = async (draft: Roster) => draft) {
+function setup(t: TestContext, getRoster = async () => roster(), saveRoster = async (draft: Roster) => draft,
+  getDirectory = async (_channel: string) => directorySnapshot(), requestDirectorySync = getDirectory) {
   const auth = reactive({ effectiveTenantId: 42, hasRole: (): boolean => true })
-  const { vm } = fixture(t).component(new URL('./SupportCenter.vue', import.meta.url), {
+  const testFixture = fixture(t)
+  const { vm } = testFixture.component(new URL('./SupportCenter.vue', import.meta.url), {
     'vue-i18n': i18n,
     'vue-router': { onBeforeRouteLeave() {} },
     'tdesign-vue-next': { MessagePlugin: { success() {} } },
     '@/stores/auth': { useAuthStore: () => auth },
     '@/api/products': { listProducts: async () => [{ id: 'nsag', code: 'NSAG', enabled: true }, { id: 'ca', code: 'CA', enabled: true }] },
-    '@/api/support': { getRoster, saveRoster },
+    '@/api/support': { getRoster, saveRoster, getDirectory, requestDirectorySync },
   })
-  return { vm, auth }
+  return { vm, auth, testFixture }
+}
+
+function schedule(t: TestContext, draft: Roster, testFixture = fixture(t)) {
+  return testFixture.component(new URL('./ScheduleCalendar.vue', import.meta.url), { 'vue-i18n': i18n }, {
+    roster: draft, people, saving: false,
+    products: [{ id: 'nsag', code: 'NSAG', name: 'NSAG 网关', enabled: true }, { id: 'ca', code: 'CA', name: 'CA', enabled: true }],
+    onChange: (value: Roster) => Object.assign(draft, value),
+  }).vm
 }
 
 test('editing one shift preserves all other product-days and the original channel revision', async t => {
   const get = async () => roster()
   const save = t.mock.fn(async (draft: Roster) => ({ ...draft, revision: 8 }))
-  const { vm } = setup(t, get, save)
+  const { vm, testFixture } = setup(t, get, save)
   await flush()
-  vm.setShift('nsag', '2026-12-16', ['a', 'b', 'a'])
+  schedule(t, vm.data, testFixture).setShift('nsag', '2026-12-16', ['a', 'b', 'a'])
   assert.equal(vm.dirty, true)
   await vm.submit()
   const payload = save.mock.calls[0].arguments[0]
@@ -52,15 +62,16 @@ test('editing one shift preserves all other product-days and the original channe
 })
 
 test('staff outside a verified group are flagged and stale saves keep the draft', async t => {
-  const { vm } = setup(t, async () => roster(), async () => { throw { status: 409 } })
+  const { vm, testFixture } = setup(t, async () => roster(), async () => { throw { status: 409 } })
   await flush()
-  assert.equal(vm.blocked('nsag','2026-12-16'), 'support.missing')
-  vm.setShift('nsag','2026-12-16',['a'])
+  const calendar = schedule(t, vm.data, testFixture)
+  assert.equal(calendar.blocked('nsag','2026-12-16'), 'support.missing')
+  calendar.setShift('nsag','2026-12-16',['a'])
   await vm.submit()
   assert.equal(vm.saveError, 'support.stale')
   assert.equal(vm.dirty, true)
-  assert.deepEqual(Array.from(vm.assigned('nsag', '2026-12-16')), ['a'])
-  assert.equal(vm.blocked('nsag','2026-12-16'), '')
+  assert.deepEqual(Array.from(calendar.assigned('nsag', '2026-12-16')), ['a'])
+  assert.equal(calendar.blocked('nsag','2026-12-16'), '')
 })
 
 test('a slow roster response never exposes another tenant’s groups', async t => {
@@ -75,91 +86,77 @@ test('a slow roster response never exposes another tenant’s groups', async t =
   assert.equal(vm.loadError, 'support.adminOnly')
 })
 
-test('editing verified membership only updates the specified group and does not silently change shifts', async t => {
-  const update = t.mock.fn((_r: Roster) => {})
-  const original = roster()
-  const { vm } = fixture(t).component(new URL('./DirectoryEditor.vue', import.meta.url), {
-    'vue-i18n': i18n,
-    '@/api/support': { getDirectory: async () => directorySnapshot() },
-  }, { roster: original, products: [], section: 'groups', saving: false, onChange: update })
-  vm.edit(0)
-  vm.draft.staff_ids.push('c')
-  assert.equal(original.groups[0].staff_ids.length, 2)
-  vm.apply()
-  const changed = update.mock.calls[0].arguments[0]
-  assert.deepEqual(Array.from(changed.groups[0].staff_ids), ['a', 'b', 'c'])
-  assert.equal(changed.groups[0].chat_id, 'room')
-  assert.deepEqual(changed.shifts, original.shifts)
-})
-
 function directorySnapshot(): DirectorySync {
   return { state: 'idle', finished_ms: 10, next_check_ms: 20,
     organization: { status: 'ready', attempted_ms: 10, synced_ms: 10, full_scope: true,
-      people: [{ staff_id: 'new', name: '新研发', departments: ['研发部'] }] } }
+      people: [...['a', 'b', 'c'].map(staff_id => ({ staff_id, name: staff_id, departments: [] })),
+        { staff_id: 'new', name: '新研发', departments: ['研发部'] }] } }
 }
 
-test('selecting a synced engineer fills the identity without altering group membership or shifts', async t => {
-  const original = roster()
-  const update = t.mock.fn((_r: Roster) => {})
+test('a new channel schedules directory users directly without registering them or granting group mentions', async t => {
+  const original = { ...roster(), staff: [], shifts: [] }
   const requestSync = t.mock.fn(async () => directorySnapshot())
-  const { vm } = fixture(t).component(new URL('./DirectoryEditor.vue', import.meta.url), {
-    'vue-i18n': i18n,
-    '@/api/support': { getDirectory: async () => directorySnapshot(), requestDirectorySync: requestSync },
-  }, { roster: original, products: [], section: 'staff', saving: false, onChange: update })
+  const { vm } = setup(t, async () => original, undefined, undefined, requestSync)
   await flush()
-  assert.deepEqual(Array.from(vm.candidateOptions.map((o: {value:string}) => o.value)), ['new'])
+  assert.equal(vm.people.length, 4)
   await vm.loadDirectory(true)
   assert.equal(requestSync.mock.calls.length, 1)
-  vm.edit()
-  vm.chooseCandidate('new')
-  assert.equal(vm.draft.name, '新研发')
-  assert.equal(vm.draft.staff_id, 'new')
-  vm.apply()
-  const changed = update.mock.calls[0].arguments[0]
-  assert.equal(changed.staff.length, 4)
-  assert.deepEqual(Array.from(changed.groups[0].staff_ids), ['a', 'b'])
-  assert.deepEqual(changed.shifts, original.shifts)
-  assert.deepEqual(original.groups[0].staff_ids, ['a','b'])
+  assert.equal(vm.dirty, false)
+  const calendar = schedule(t, vm.data, vm.people)
+  calendar.openDay('2026-12-16', 'nsag')
+  calendar.dayEdit.ids = ['new']
+  calendar.confirmDay()
+  assert.equal(calendar.memberName('new'), '新研发')
+  assert.equal(calendar.blocked('nsag', '2026-12-16'), 'support.missing')
+  assert.deepEqual(Array.from(calendar.assigned('nsag', '2026-12-16')), ['new'])
+  assert.deepEqual(Array.from(vm.data.groups[0].staff_ids), ['a', 'b'])
+  assert.equal(vm.data.staff.length, 0)
+  assert.equal(vm.dirty, true)
 })
 
-test('organization directory filters employees and adds selected people across pages in one roster draft', async t => {
-  const original = roster()
+test('editing group mentions uses directory choices independently of shifts', t => {
   const update = t.mock.fn((_r: Roster) => {})
-  const directory = directorySnapshot()
-  directory.organization.people = [
-    { staff_id: 'a', name: '已有研发', departments: ['研发部'] },
-    ...Array.from({ length: 14 }, (_, i) => ({ staff_id: `new-${i}`, name: `研发${String(i).padStart(2, '0')}`, departments: ['研发部'] })),
-    { staff_id: 'other', name: '行政专员', departments: ['行政部'] },
-  ]
-  const { vm } = fixture(t).component(new URL('./DirectoryEditor.vue', import.meta.url), {
+  const original = roster()
+  const { vm } = fixture(t).component(new URL('./GroupEditor.vue', import.meta.url), {
     'vue-i18n': i18n,
-    '@/api/support': { getDirectory: async () => directory },
-  }, { roster: original, products: [], section: 'staff', saving: false, onChange: update })
-  await flush()
-  vm.openDirectory()
-  assert.equal(vm.filteredEmployees.length, 16)
-  vm.employeeDepartment = '研发部'
-  await flush()
-  assert.equal(vm.filteredEmployees.length, 15)
-  vm.toggleEmployee('a')
-  assert.equal(vm.employeeSelection.length, 0)
-  vm.togglePage()
-  const firstPage = vm.employeeSelection.length
-  assert.ok(firstPage > 0 && firstPage <= 12)
-  vm.employeePage = 2
-  vm.togglePage()
-  assert.equal(vm.employeeSelection.length, 14)
-  vm.employeeSearch = '行政专员'
-  await flush()
-  assert.equal(vm.employeePage, 1)
-  assert.equal(vm.filteredEmployees.length, 0)
-  assert.equal(vm.employeeSelection.length, 14)
-  vm.addEmployees()
+  }, { roster: original, people: directorySnapshot().organization.people, products: [], saving: false, onChange: update })
+  vm.edit(0)
+  assert.equal(vm.options.some((o: { value: string }) => o.value === 'new'), true)
+  vm.draft.staff_ids.push('new')
+  assert.equal(original.groups[0].staff_ids.length, 2)
+  vm.apply()
   const changed = update.mock.calls[0].arguments[0]
-  assert.equal(changed.staff.length, 17)
+  assert.deepEqual(Array.from(changed.groups[0].staff_ids), ['a', 'b', 'new'])
   assert.deepEqual(changed.shifts, original.shifts)
-  assert.equal(original.staff.length, 3)
-  assert.equal(vm.directoryOpen, false)
+  assert.deepEqual(changed.staff, original.staff)
+})
+
+test('switching channels discards an outstanding directory response', async t => {
+  let resolve!: (snapshot: DirectorySync) => void
+  const { vm } = setup(t, async (id = 'one') => ({ ...roster(), channel_id: id }), undefined,
+    async channel => channel === 'one' ? new Promise<DirectorySync>(done => { resolve = done }) : directorySnapshot())
+  await flush()
+  await vm.load('two')
+  await flush()
+  const stale = directorySnapshot()
+  stale.organization.people = []
+  resolve(stale)
+  await flush()
+  assert.equal(vm.people.length, 4)
+  assert.equal(vm.data.channel_id, 'two')
+})
+
+test('a missing directory keeps old names but cannot supply new shifts', t => {
+  const data = reactive(roster())
+  const vm = schedule(t, data, [])
+  assert.equal(vm.memberName('b'), 'b')
+  assert.equal(vm.activeMembers.length, 0)
+  assert.equal(vm.blocked('nsag','2026-12-16'), 'support.unavailable')
+  vm.jumpDate('2026-12-16')
+  vm.openCopy()
+  assert.equal(vm.copyPlan.changes.length, 0)
+  vm.setShift('nsag','2026-12-16', [])
+  assert.equal(vm.assigned('nsag','2026-12-16').length, 0)
 })
 
 function deliveries(t: TestContext) {
@@ -241,15 +238,77 @@ test('reopening an uncommitted registration requires confirmation and does not r
 })
 
 test('a disabled engineer can be taken off an existing shift but cannot be selected for other slots', async t => {
-  const data = roster()
+  const data = reactive(roster())
   data.staff[2].enabled = false
-  const { vm } = setup(t, async () => data)
-  await flush()
+  const vm = schedule(t, data)
   assert.equal(vm.blocked('nsag','2026-12-16'), 'support.unavailable')
   assert.equal(vm.options('nsag','2026-12-16').some((s: { value: string }) => s.value === 'c'), true)
   vm.setShift('nsag','2026-12-16', ['a'])
   assert.equal(vm.options('nsag','2026-12-16').some((s: { value: string }) => s.value === 'c'), false)
   assert.equal(vm.blocked('nsag','2026-12-16'), '')
+})
+
+test('monthly and weekly calendar navigation keeps the chosen day and handles month boundaries', t => {
+  const vm = schedule(t, reactive(roster()))
+  assert.equal(vm.view, 'month')
+  vm.jumpDate('2026-12-19')
+  assert.equal(vm.periodDays.length, 31)
+  assert.equal(vm.calendarDays[0], '2026-11-30')
+  assert.equal(vm.calendarDays.at(-1), '2027-01-03')
+  vm.view = 'week'
+  assert.deepEqual(Array.from(vm.periodDays), ['2026-12-14','2026-12-15','2026-12-16','2026-12-17','2026-12-18','2026-12-19','2026-12-20'])
+  vm.movePeriod(1)
+  assert.equal(vm.periodDays[0], '2026-12-21')
+  vm.view = 'month'
+  vm.movePeriod(1)
+  assert.equal(vm.periodDays[0], '2027-01-01')
+  vm.jumpDate('2028-02-15')
+  assert.equal(vm.periodDays.length, 29)
+  vm.productFilter = 'nsag'
+  assert.equal(vm.visibleProducts.length, 1)
+  assert.equal(vm.summary.total, 29)
+})
+
+test('batch scheduling respects weekdays, the selected product and existing shifts', t => {
+  const data = reactive(roster())
+  const vm = schedule(t, data)
+  vm.jumpDate('2026-12-14')
+  vm.productFilter = 'nsag'
+  vm.openBatch()
+  Object.assign(vm.batch, { dates: ['2026-12-14', '2026-12-20'], days: 'workdays', ids: ['a','a','b'] })
+  assert.equal(vm.batchChanges.length, 4)
+  vm.confirmBatch()
+  assert.deepEqual(Array.from(vm.assigned('nsag', '2026-12-16')), ['c'])
+  assert.deepEqual(Array.from(vm.assigned('nsag', '2026-12-14')), ['a','b'])
+  assert.equal(vm.assigned('nsag', '2026-12-19').length, 0)
+  assert.deepEqual(Array.from(vm.assigned('ca', '2026-12-16')), ['b'])
+  vm.openBatch()
+  Object.assign(vm.batch, { dates: ['2026-12-16', '2026-12-16'], ids: ['a'], overwrite: true })
+  vm.confirmBatch()
+  assert.deepEqual(Array.from(vm.assigned('nsag', '2026-12-16')), ['a'])
+  assert.equal(data.revision, 7)
+})
+
+test('copying last week skips occupied dates and disabled people, with explicit replacement available', t => {
+  const data = reactive(roster())
+  data.staff[2].enabled = false
+  data.shifts.push({ product_id: 'nsag', date: '2026-12-09', staff_id: 'c' }, { product_id: 'nsag', date: '2026-12-17', staff_id: 'a' })
+  const vm = schedule(t, data)
+  vm.jumpDate('2026-12-17')
+  vm.productFilter = 'nsag'
+  vm.openCopy()
+  assert.equal(vm.copySource[0], '2026-12-07')
+  assert.equal(vm.copyTarget[0], '2026-12-14')
+  assert.equal(vm.copyPlan.occupied, 1)
+  assert.equal(vm.copyPlan.unavailable, 1)
+  assert.equal(vm.copyPlan.changes.length, 0)
+  vm.copy.overwrite = true
+  assert.equal(vm.copyPlan.changes.length, 1)
+  vm.confirmCopy()
+  assert.deepEqual(Array.from(vm.assigned('nsag', '2026-12-17')), ['b'])
+  assert.deepEqual(Array.from(vm.assigned('nsag', '2026-12-16')), ['c'])
+  assert.deepEqual(Array.from(vm.assigned('ca', '2026-12-16')), ['b'])
+  assert.deepEqual(Array.from(vm.assigned('nsag', '2026-12-10')), ['b'])
 })
 
 test('only explicitly corrected escalation retries request the latest roster', async t => {
