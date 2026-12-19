@@ -49,7 +49,7 @@ type Calendar struct {
 	ChannelID string    `json:"channel_id"`
 	Channels  []Channel `json:"channels"`
 	Groups    []Group   `json:"groups"`
-	Staff     []Staff   `json:"staff"`
+	Staff     []Staff   `json:"staff"` // Derived snapshot for display and dispatch. Never trusted on write.
 	Shifts    []Shift   `json:"shifts"`
 }
 
@@ -75,21 +75,12 @@ func validName(s string) bool {
 }
 
 func (c *Calendar) validate(tx *gorm.DB, tenant uint64) error {
-	if c.Groups == nil || c.Staff == nil || c.Shifts == nil {
-		return invalid("请提交当前频道完整的服务群、研发人员和排班")
+	if c.Groups == nil || c.Shifts == nil {
+		return invalid("请提交当前频道完整的服务群和排班")
 	}
 	var products []string
 	if err := tx.Table("support_products").Where("tenant_id=?", tenant).Pluck("id", &products).Error; err != nil {
 		return err
-	}
-	staff := map[string]bool{}
-	for i := range c.Staff {
-		person := &c.Staff[i]
-		person.Name = strings.TrimSpace(person.Name)
-		if !validID(person.StaffID) || !validName(person.Name) || staff[person.StaffID] {
-			return invalid("请检查研发姓名和钉钉人员 ID，不能重复登记")
-		}
-		staff[person.StaffID] = true
 	}
 	groups := map[string]bool{}
 	for i := range c.Groups {
@@ -110,11 +101,6 @@ func (c *Calendar) validate(tx *gorm.DB, tenant uint64) error {
 				return invalid("群默认产品不存在")
 			}
 		}
-		for _, id := range g.StaffIDs {
-			if !staff[id] {
-				return invalid("群内可提及人员尚未登记")
-			}
-		}
 	}
 	seen := map[Shift]bool{}
 	c.Shifts = slices.DeleteFunc(c.Shifts, func(v Shift) bool {
@@ -123,8 +109,69 @@ func (c *Calendar) validate(tx *gorm.DB, tenant uint64) error {
 		return duplicate
 	})
 	for _, shift := range c.Shifts {
-		if _, err := time.Parse(time.DateOnly, shift.Date); err != nil || shift.Date < "0001-01-01" || !staff[shift.StaffID] || !slices.Contains(products, shift.ProductID) {
-			return invalid("请检查排班日期、产品和研发人员")
+		if _, err := time.Parse(time.DateOnly, shift.Date); err != nil || shift.Date < "0001-01-01" || !slices.Contains(products, shift.ProductID) {
+			return invalid("请检查排班日期和产品")
+		}
+	}
+	return nil
+}
+
+// Snapshot only the people referenced by this revision. A directory scope change
+// must not erase an existing assignment or make it selectable in another cell.
+func (c *Calendar) snapshotStaff(tx *gorm.DB, tenant uint64, bot string, current Calendar) error {
+	row, err := directoryRowFor(tx, tenant, c.ChannelID, bot)
+	if err != nil {
+		return err
+	}
+	directory, err := decodeDirectory(row)
+	if err != nil {
+		return err
+	}
+	names := make(map[string]string, len(directory.Organization.People))
+	for _, p := range directory.Organization.People {
+		names[p.StaffID] = strings.TrimSpace(p.Name)
+	}
+	previous := make(map[string]Staff, len(current.Staff))
+	for _, p := range current.Staff {
+		previous[p.StaffID] = p
+	}
+	c.Staff = []Staff{}
+	used := map[string]bool{}
+	include := func(id string, retained bool) error {
+		person, known := previous[id]
+		if validID(id) && validName(names[id]) && (!known || person.Enabled) {
+			person = Staff{StaffID: id, Name: names[id], Enabled: true}
+		} else if !known || !retained {
+			return invalid("所选人员不在当前可用的组织通讯录中，请同步后重新选择")
+		}
+		if !used[id] {
+			c.Staff = append(c.Staff, person)
+			used[id] = true
+		}
+		return nil
+	}
+
+	type membership struct{ chat, staff string }
+	members := map[membership]bool{}
+	for _, group := range current.Groups {
+		for _, id := range group.StaffIDs {
+			members[membership{group.ChatID, id}] = true
+		}
+	}
+	for _, group := range c.Groups {
+		for _, id := range group.StaffIDs {
+			if err := include(id, members[membership{group.ChatID, id}]); err != nil {
+				return err
+			}
+		}
+	}
+	shifts := make(map[Shift]bool, len(current.Shifts))
+	for _, shift := range current.Shifts {
+		shifts[shift] = true
+	}
+	for _, shift := range c.Shifts {
+		if err := include(shift.StaffID, shifts[shift]); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -165,21 +212,21 @@ func read(db *gorm.DB, tenant uint64, id string) (Calendar, error) {
 	if i < 0 {
 		return c, errMissing
 	}
-	ch := c.Channels[i]
-	if err := c.loadGroups(db, tenant, ch); err != nil {
-		return c, err
-	}
-	if c.Revision == 0 {
-		return c, nil
+	err := c.loadRevision(db, tenant, c.Channels[i])
+	return c, err
+}
+
+func (c *Calendar) loadRevision(db *gorm.DB, tenant uint64, ch Channel) error {
+	if err := c.loadGroups(db, tenant, ch); err != nil || c.Revision == 0 {
+		return err
 	}
 	q := func() *gorm.DB {
 		return db.Where("tenant_id=? AND channel_id=? AND revision=?", tenant, c.ChannelID, c.Revision)
 	}
 	if err := q().Table("support_developers").Order("staff_id").Find(&c.Staff).Error; err != nil {
-		return c, err
+		return err
 	}
-	err := q().Table("support_duties").Order("product_id,duty_date,staff_id").Find(&c.Shifts).Error
-	return c, err
+	return q().Table("support_duties").Order("product_id,duty_date,staff_id").Find(&c.Shifts).Error
 }
 
 func (c *Calendar) loadGroups(db *gorm.DB, tenant uint64, ch Channel) error {
@@ -205,14 +252,17 @@ func save(db *gorm.DB, tenant uint64, c *Calendar) error {
 		if err != nil {
 			return err
 		}
-		var current Calendar
-		if err := current.loadGroups(tx, tenant, ch); err != nil {
+		current := Calendar{ChannelID: ch.ID}
+		if err := current.loadRevision(tx, tenant, ch); err != nil {
 			return err
 		}
 		if current.Revision != c.Revision {
 			return errConflict
 		}
 		if err := c.validate(tx, tenant); err != nil {
+			return err
+		}
+		if err := c.snapshotStaff(tx, tenant, ch.BotIdentity, current); err != nil {
 			return err
 		}
 		c.Revision++

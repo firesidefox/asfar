@@ -165,11 +165,18 @@ func installTestRoster(t *testing.T, db *gorm.DB, channel string, groups []roste
 	}
 	call("POST", "/products", map[string]any{"name": "NSAG", "code": "NSAG", "enabled": true})
 	c := roster.Calendar{ChannelID: channel, Groups: groups}
+	var directory roster.DirectorySnapshot
+	directory.Organization.Status = "ready"
+	directory.Organization.SyncedMS = time.Now().UnixMilli()
 	for i, id := range c.Groups[0].StaffIDs {
-		c.Staff = append(c.Staff, roster.Staff{StaffID: id, Name: fmt.Sprintf("测试研发%d", i+1), Enabled: true})
+		directory.Organization.People = append(directory.Organization.People, roster.DirectoryPerson{StaffID: id, Name: fmt.Sprintf("测试研发%d", i+1)})
 		c.Shifts = append(c.Shifts, roster.Shift{ProductID: "nsag", Date: time.Now().In(time.FixedZone("Shanghai", 8*3600)).Format(time.DateOnly), StaffID: id})
 	}
-	call("PUT", "/roster", map[string]any{"channel_id": c.ChannelID, "revision": 0, "groups": c.Groups, "shifts": c.Shifts, "staff": c.Staff})
+	snapshot, err := json.Marshal(directory)
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(`INSERT INTO support_directory_sync(tenant_id,channel_id,bot_identity,snapshot_json)
+ SELECT tenant_id,id,bot_identity,? FROM im_channels WHERE id=?`, string(snapshot), channel).Error)
+	call("PUT", "/roster", map[string]any{"channel_id": c.ChannelID, "revision": 0, "groups": c.Groups, "shifts": c.Shifts})
 }
 
 func serveEscalation(t *testing.T, sdk, model string) dingtalk.SupportDelivery {

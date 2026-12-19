@@ -57,9 +57,10 @@ func (p *pilot) call(t *testing.T, method, path string, data any, status int) js
 func (p *pilot) roster(t *testing.T, schedule map[string][]string) {
 	t.Helper()
 	people := []string{"a", "b", "c", "d"}
-	staff := []any{}
-	for _, id := range people {
-		staff = append(staff, map[string]any{"staff_id": id, "name": "工程师" + id, "enabled": true})
+	if p.rev == 0 {
+		require.NoError(t, p.c.DB.Exec(`INSERT INTO support_directory_sync(tenant_id,channel_id,bot_identity,snapshot_json)
+ VALUES(1,'channel','dingtalk:bot',?)`, `{"organization":{"status":"ready","synced_ms":1,"people":[
+ {"staff_id":"a","name":"工程师a"},{"staff_id":"b","name":"工程师b"},{"staff_id":"c","name":"工程师c"},{"staff_id":"d","name":"工程师d"}]}}`).Error)
 	}
 	shifts := []any{}
 	for product, ids := range schedule {
@@ -68,7 +69,7 @@ func (p *pilot) roster(t *testing.T, schedule map[string][]string) {
 		}
 	}
 	p.call(t, "PUT", "/roster", map[string]any{
-		"channel_id": "channel", "revision": p.rev, "staff": staff, "shifts": shifts,
+		"channel_id": "channel", "revision": p.rev, "shifts": shifts,
 		"groups": []any{map[string]any{"chat_id": "room", "name": "试点", "enabled": true, "default_products": []string{"nsag"}, "staff_ids": people}}}, 200)
 	p.rev++
 }

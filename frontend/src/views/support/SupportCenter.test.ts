@@ -35,7 +35,7 @@ function setup(t: TestContext, getRoster = async () => roster(), saveRoster = as
   return { vm, auth, testFixture }
 }
 
-function schedule(t: TestContext, draft: Roster, testFixture = fixture(t)) {
+function schedule(t: TestContext, draft: Roster, testFixture = fixture(t), people = directorySnapshot().organization.people!) {
   return testFixture.component(new URL('./ScheduleCalendar.vue', import.meta.url), { 'vue-i18n': i18n }, {
     roster: draft, people, saving: false,
     products: [{ id: 'nsag', code: 'NSAG', name: 'NSAG 网关', enabled: true }, { id: 'ca', code: 'CA', name: 'CA', enabled: true }],
@@ -96,13 +96,13 @@ function directorySnapshot(): DirectorySync {
 test('a new channel schedules directory users directly without registering them or granting group mentions', async t => {
   const original = { ...roster(), staff: [], shifts: [] }
   const requestSync = t.mock.fn(async () => directorySnapshot())
-  const { vm } = setup(t, async () => original, undefined, undefined, requestSync)
+  const { vm, testFixture } = setup(t, async () => original, undefined, undefined, requestSync)
   await flush()
   assert.equal(vm.people.length, 4)
   await vm.loadDirectory(true)
   assert.equal(requestSync.mock.calls.length, 1)
   assert.equal(vm.dirty, false)
-  const calendar = schedule(t, vm.data, vm.people)
+  const calendar = schedule(t, vm.data, testFixture, vm.people)
   calendar.openDay('2026-12-16', 'nsag')
   calendar.dayEdit.ids = ['new']
   calendar.confirmDay()
@@ -148,7 +148,7 @@ test('switching channels discards an outstanding directory response', async t =>
 
 test('a missing directory keeps old names but cannot supply new shifts', t => {
   const data = reactive(roster())
-  const vm = schedule(t, data, [])
+  const vm = schedule(t, data, undefined, [])
   assert.equal(vm.memberName('b'), 'b')
   assert.equal(vm.activeMembers.length, 0)
   assert.equal(vm.blocked('nsag','2026-12-16'), 'support.unavailable')
@@ -287,6 +287,19 @@ test('batch scheduling respects weekdays, the selected product and existing shif
   vm.confirmBatch()
   assert.deepEqual(Array.from(vm.assigned('nsag', '2026-12-16')), ['a'])
   assert.equal(data.revision, 7)
+})
+
+test('batch scheduling never drops only some of the selected people after directory refresh', t => {
+  const data = reactive(roster())
+  const people = reactive(directorySnapshot().organization.people!)
+  const vm = schedule(t, data, undefined, people)
+  vm.openBatch()
+  Object.assign(vm.batch, { dates: ['2026-12-14', '2026-12-15'], ids: ['new', 'b'] })
+  assert.equal(vm.batchChanges.length, 2)
+  people.pop()
+  assert.equal(vm.batchChanges.length, 0)
+  vm.confirmBatch()
+  assert.equal(data.shifts.length, 3)
 })
 
 test('copying last week skips occupied dates and disabled people, with explicit replacement available', t => {

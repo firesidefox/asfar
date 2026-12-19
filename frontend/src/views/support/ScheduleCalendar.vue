@@ -55,7 +55,8 @@
     <t-dialog v-if="dayEdit" :visible="true" :header="labels.editDate(dayEdit.date)" width="min(480px, 94vw)" placement="center" :close-on-overlay-click="false" :confirm-btn="{ content: labels.apply, disabled: saving || !dayEdit.product }" :cancel-btn="t('common.cancel')" @close="dayEdit = undefined" @confirm="confirmDay">
       <div class="schedule-form">
         <label>{{ labels.product }}<t-select :value="dayEdit.product" :options="enabledProductOptions" filterable @change="changeDayProduct" /></label>
-        <label>{{ labels.engineers }}<t-select v-model="dayEdit.ids" :options="options(dayEdit.product, dayEdit.date)" multiple filterable clearable :placeholder="labels.vacant" /></label>
+        <label>{{ labels.engineers }}<t-select v-model="dayEdit.ids" :options="options(dayEdit.product, dayEdit.date)" multiple filterable clearable
+          :scroll="{ type: 'virtual' }" :filter="filterMember" :placeholder="t('support.directorySearch')" /></label>
         <t-alert v-if="blockedFor(dayEdit.ids)" theme="warning" :message="blockedFor(dayEdit.ids)" />
         <small>{{ labels.draftHint }}</small>
       </div>
@@ -66,7 +67,8 @@
         <label>{{ labels.product }}<t-select v-model="batch.product" :options="enabledProductOptions" filterable /></label>
         <label>{{ labels.dateRange }}<t-date-range-picker v-model="batch.dates" value-type="YYYY-MM-DD" :clearable="false" allow-input /></label>
         <label>{{ labels.days }}<t-select v-model="batch.days" :options="dayOptions" /></label>
-        <label>{{ labels.engineers }}<t-select v-model="batch.ids" :options="activeMembers" multiple filterable clearable :placeholder="labels.chooseEngineers" /></label>
+        <label>{{ labels.engineers }}<t-select v-model="batch.ids" :options="activeMembers" multiple filterable clearable
+          :scroll="{ type: 'virtual' }" :filter="filterMember" :placeholder="t('support.directorySearch')" /></label>
         <t-checkbox v-model="batch.overwrite">{{ labels.overwrite }}</t-checkbox>
         <div class="operation-preview"><strong>{{ labels.applyCount(batchChanges.length) }}</strong><span>{{ labels.draftHint }}</span></div>
         <t-alert v-if="blockedFor(batch.ids)" theme="warning" :message="blockedFor(batch.ids)" />
@@ -89,24 +91,25 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Product } from '@/api/products'
-import type { Roster } from '@/api/support'
+import type { DirectoryPerson, Roster } from '@/api/support'
+import { directoryMembers, filterMember } from './directory'
 
-const props = defineProps<{ roster: Roster; products: Product[]; saving: boolean }>()
+const props = defineProps<{ roster: Roster; people: DirectoryPerson[]; products: Product[]; saving: boolean }>()
 const emit = defineEmits<{ change: [roster: Roster] }>()
 const { t, locale } = useI18n()
 const labels = computed(() => locale.value.startsWith('zh') ? {
   today: '今天', previous: '上一期', next: '下一期', month: '月', week: '周', view: '日历视图', product: '产品', allProducts: '全部产品', allEnabledProducts: '全部启用产品',
   batch: '批量排班', copyWeek: '复制上周', coverage: '排班覆盖', vacant: '未排班', attention: '需核查', engineers: '值班研发',
   editDate: (date: string) => `${date} 排班`, apply: '应用到草稿', draftHint: '应用后请保存配置。', dateRange: '日期范围', days: '排班日期',
-  allDays: '全部日期', workdays: '周一至周五', weekends: '周六、周日', chooseEngineers: '选择研发人员', overwrite: '覆盖目标日期已有排班',
-  applyCount: (count: number) => `将更新 ${count} 个产品日`, sourceWeek: '来源周', targetWeek: '目标周', copyHint: '复制来源周已排班的日期，跳过含停用人员的班次。',
-  copySkipped: (occupied: number, unavailable: number) => `已有排班 ${occupied} 项 · 含停用人员 ${unavailable} 项跳过`,
+  allDays: '全部日期', workdays: '周一至周五', weekends: '周六、周日', overwrite: '覆盖目标日期已有排班',
+  applyCount: (count: number) => `将更新 ${count} 个产品日`, sourceWeek: '来源周', targetWeek: '目标周', copyHint: '复制来源周已排班的日期，跳过含停用人员或通讯录外人员的班次。',
+  copySkipped: (occupied: number, unavailable: number) => `已有排班 ${occupied} 项 · 人员不可选 ${unavailable} 项跳过`,
 } : {
   today: 'Today', previous: 'Previous period', next: 'Next period', month: 'Month', week: 'Week', view: 'Calendar view', product: 'Product', allProducts: 'All products', allEnabledProducts: 'All enabled products',
   batch: 'Batch schedule', copyWeek: 'Copy last week', coverage: 'Duty coverage', vacant: 'Unscheduled', attention: 'Needs review', engineers: 'On-call engineers',
   editDate: (date: string) => `Schedule for ${date}`, apply: 'Apply to draft', draftHint: 'Save the configuration after applying.', dateRange: 'Date range', days: 'Days',
-  allDays: 'Every day', workdays: 'Monday–Friday', weekends: 'Saturday–Sunday', chooseEngineers: 'Select engineers', overwrite: 'Replace existing shifts on target dates',
-  applyCount: (count: number) => `${count} product-days will be updated`, sourceWeek: 'Source week', targetWeek: 'Target week', copyHint: 'Copy scheduled dates from the source week. Shifts with disabled engineers are skipped.',
+  allDays: 'Every day', workdays: 'Monday–Friday', weekends: 'Saturday–Sunday', overwrite: 'Replace existing shifts on target dates',
+  applyCount: (count: number) => `${count} product-days will be updated`, sourceWeek: 'Source week', targetWeek: 'Target week', copyHint: 'Copy scheduled dates from the source week. Shifts with unavailable contacts are skipped.',
   copySkipped: (occupied: number, unavailable: number) => `${occupied} existing shifts and ${unavailable} unavailable shifts skipped`,
 })
 
@@ -159,13 +162,9 @@ const enabledProductOptions = computed(() => enabledProducts.value.map(p => ({ v
 const copyProductOptions = computed(() => [{ value: '', label: labels.value.allEnabledProducts }, ...enabledProductOptions.value])
 watch(() => props.products, rows => { if (productFilter.value && !rows.some(p => p.id === productFilter.value)) productFilter.value = '' })
 
-const members = computed(() => {
-  const counts = new Map<string, number>()
-  for (const s of props.roster.staff) counts.set(s.name, (counts.get(s.name) ?? 0) + 1)
-  return props.roster.staff.map(s => ({ value: s.staff_id, enabled: s.enabled, label: counts.get(s.name) === 1 ? s.name : `${s.name} · ${s.staff_id}` }))
-})
-const activeMembers = computed(() => members.value.filter(s => s.enabled))
-const memberName = (id: string) => members.value.find(s => s.value === id)?.label ?? id
+const members = computed(() => directoryMembers(props.people, props.roster.staff))
+const activeMembers = computed(() => [...members.value.values()].filter(s => s.enabled))
+const memberName = (id: string) => members.value.get(id)?.label ?? id
 const slotKey = (product: string, date: string) => `${product}/${date}`
 const assignments = computed(() => {
   const cells = new Map<string, string[]>()
@@ -177,10 +176,13 @@ const assignments = computed(() => {
   return cells
 })
 function assigned(product: string, date: string) { return assignments.value.get(slotKey(product, date)) ?? [] }
-function options(product: string, date: string) { return members.value.filter(s => s.enabled || assigned(product, date).includes(s.value)) }
+function options(product: string, date: string) {
+  const current = assigned(product, date)
+  return [...members.value.values()].filter(s => s.enabled || current.includes(s.value))
+}
 function blockedFor(ids: string[]) {
   if (!ids.length) return ''
-  if (ids.some(id => !props.roster.staff.some(s => s.enabled && s.staff_id === id))) return t('support.unavailable')
+  if (ids.some(id => !members.value.get(id)?.enabled)) return t('support.unavailable')
   const missing = props.roster.groups.filter(g => g.enabled && ids.some(id => !g.staff_ids.includes(id)))
   return missing.length ? t('support.missing', { groups: missing.map(g => g.name).join(', ') }) : ''
 }
@@ -211,11 +213,11 @@ function applyChanges(changes: SlotChange[]) {
 }
 function setShift(product: string, date: string, selection: unknown) {
   if (!validDate(date) || !enabledProducts.value.some(p => p.id === product) || !Array.isArray(selection)) return
-  const allowed = options(product, date).map(s => s.value)
-  const unique = [...new Set(selection)]
-  const ids = unique.filter((id): id is string => typeof id === 'string' && allowed.includes(id))
-  if (ids.length !== unique.length) return
+  const ids = [...new Set(selection)]
+  const current = assigned(product, date)
+  if (ids.some(id => typeof id !== 'string' || (!members.value.get(id)?.enabled && !current.includes(id)))) return
   applyChanges([{ product, date, ids }])
+  return true
 }
 const dayEdit = ref<{ date: string; product: string; ids: string[] }>()
 function openDay(day: string, product: string) {
@@ -235,8 +237,7 @@ function changeDayProduct(value: unknown) {
 }
 function confirmDay() {
   if (!dayEdit.value || props.saving) return
-  setShift(dayEdit.value.product, dayEdit.value.date, dayEdit.value.ids)
-  dayEdit.value = undefined
+  if (setShift(dayEdit.value.product, dayEdit.value.date, dayEdit.value.ids)) dayEdit.value = undefined
 }
 
 const batch = ref<{ product: string; dates: string[]; days: string; ids: string[]; overwrite: boolean }>()
@@ -248,8 +249,8 @@ function openBatch() {
 const batchChanges = computed(() => {
   const form = batch.value
   if (!form || !Array.isArray(form.dates) || !Array.isArray(form.ids) || !enabledProducts.value.some(p => p.id === form.product)) return []
-  const ids = [...new Set(form.ids)].filter(id => activeMembers.value.some(s => s.value === id))
-  if (!ids.length) return []
+  const ids = [...new Set(form.ids)]
+  if (!ids.length || ids.some(id => !members.value.get(id)?.enabled)) return []
   return datesBetween(form.dates[0], form.dates[1])
     .filter(date => (form.days === 'all' || isWeekend(date) === (form.days === 'weekends')) && (form.overwrite || !assigned(form.product, date).length))
     .map(date => ({ product: form.product, date, ids })).filter(different)
@@ -277,7 +278,7 @@ const copyPlan = computed(() => {
     for (const [index, date] of copyTarget.value.entries()) {
       const ids = assigned(product.id, copySource.value[index])
       if (!ids.length) continue
-      if (ids.some(id => !activeMembers.value.some(s => s.value === id))) { unavailable++; continue }
+      if (ids.some(id => !members.value.get(id)?.enabled)) { unavailable++; continue }
       if (!copy.value.overwrite && assigned(product.id, date).length) { occupied++; continue }
       const change = { product: product.id, date, ids: [...ids] }
       if (different(change)) changes.push(change)

@@ -150,8 +150,8 @@ func TestTicketTransferStatusTracksExistingResolution(t *testing.T) {
 func TestTicketSenderMatchesOrganizationDirectory(t *testing.T) {
 	p := operationPilot(t)
 	p.c.ArchiveKey = bytes.Repeat([]byte{5}, 32)
-	require.NoError(t, p.c.DB.Exec(`INSERT INTO support_directory_sync(tenant_id,channel_id,bot_identity,snapshot_json)
- VALUES(1,'channel','dingtalk:bot',?)`, `{"organization":{"status":"ready","synced_ms":10,"people":[{"staff_id":"questioner","name":"真实姓名","departments":["实施部"]}]},"groups":{"room":{"status":"ready","member_ids":[]}}}`).Error)
+	require.NoError(t, p.c.DB.Exec(`UPDATE support_directory_sync SET snapshot_json=?
+ WHERE tenant_id=1 AND channel_id='channel' AND bot_identity='dingtalk:bot'`, `{"organization":{"status":"ready","synced_ms":10,"people":[{"staff_id":"questioner","name":"真实姓名","departments":["实施部"]}]},"groups":{"room":{"status":"ready","member_ids":[]}}}`).Error)
 	s := open(t, p.c)
 	a.RegisterTickets(p.r.Group("/support"), p.c.DB, p.c.ArchiveKey)
 	for _, item := range []struct{ id, staff, sender, want string }{
@@ -206,8 +206,8 @@ func TestBackfillTicketSendersPreservesHistoryAndSkipsActiveTurns(t *testing.T) 
 	cipher, err := utils.EncryptAESGCMAlways(string(raw), p.c.ArchiveKey)
 	require.NoError(t, err)
 	require.NoError(t, db.Exec("UPDATE support_turns SET archive_input_cipher=? WHERE id=?", cipher, known).Error)
-	require.NoError(t, db.Exec(`INSERT INTO support_directory_sync(tenant_id,channel_id,bot_identity,snapshot_json)
- VALUES(1,'channel','dingtalk:bot',?)`, `{"organization":{"status":"ready","synced_ms":10,"people":[{"staff_id":"questioner","name":"真实姓名","departments":["实施部","交付部"]}]}}`).Error)
+	require.NoError(t, db.Exec(`UPDATE support_directory_sync SET snapshot_json=?
+ WHERE tenant_id=1 AND channel_id='channel' AND bot_identity='dingtalk:bot'`, `{"organization":{"status":"ready","synced_ms":10,"people":[{"staff_id":"questioner","name":"真实姓名","departments":["实施部","交付部"]}]}}`).Error)
 	result, err := a.BackfillTicketSenders(t.Context(), db, p.c.Binding, p.c.CorpID, p.c.ArchiveKey)
 	require.NoError(t, err)
 	require.Equal(t, a.TicketSenderBackfill{Tickets: 3, MatchedTickets: 1, Turns: 3, MatchedTurns: 1, UpdatedTurns: 1, UnmatchedTurns: 1, SkippedTurns: 1}, result)

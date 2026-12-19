@@ -17,7 +17,7 @@ export interface Roster {
   channels: Channel[]
   channel_id: string
   groups: Group[]
-  staff: Staff[]
+  staff: Staff[] // Read-only snapshot of people referenced by the saved configuration.
   shifts: Shift[]
 }
 
@@ -58,8 +58,8 @@ export async function getPublicationStatus(channel: string) {
   return read(await get<Response<PublicationStatus>>(`${api}/publication`, { params: { channel_id: channel }, timeout: 90_000 }))
 }
 
-export async function saveRoster({ channel_id, revision, groups, shifts, staff }: Roster) {
-  return read(await put<Response<Roster>>(`${api}/roster`, { channel_id, revision, groups, shifts, staff }))
+export async function saveRoster({ channel_id, revision, groups, shifts }: Roster) {
+  return read(await put<Response<Roster>>(`${api}/roster`, { channel_id, revision, groups, shifts }))
 }
 
 export interface DirectoryPerson { staff_id: string; name: string; departments: string[]; title?: string }

@@ -22,7 +22,6 @@ import (
 
 const body = `{"channel_id":"c","revision":0,
  "groups":[{"chat_id":"room","name":"综合服务群","enabled":true,"default_products":[],"staff_ids":["a","b","c","d"]}],
- "staff":[{"staff_id":"a","name":"甲","enabled":true},{"staff_id":"b","name":"乙","enabled":true},{"staff_id":"c","name":"丙","enabled":true},{"staff_id":"d","name":"丁","enabled":true}],
  "shifts":[{"product_id":"nsag","date":"2026-12-17","staff_id":"a"},{"product_id":"nsag","date":"2026-12-17","staff_id":"b"},
  {"product_id":"nsag","date":"2026-12-17","staff_id":"c"},{"product_id":"nsag","date":"2026-12-17","staff_id":"b"},
  {"product_id":"aisg","date":"2026-12-17","staff_id":"d"}]}`
@@ -40,6 +39,10 @@ func api(t *testing.T) (*gorm.DB, *gin.Engine) {
  VALUES ('c',1,'dingtalk','agent','dingtalk:bot','after_sales'),
  ('ordinary',1,'dingtalk','agent','dingtalk:ordinary',''),
  ('other',2,'dingtalk','agent','dingtalk:other','after_sales')`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO support_directory_sync(tenant_id,channel_id,bot_identity,snapshot_json)
+ VALUES(1,'c','dingtalk:bot',?)`, `{"organization":{"status":"ready","synced_ms":1,"people":[
+ {"staff_id":"a","name":"甲"},{"staff_id":"b","name":"乙"},{"staff_id":"c","name":"丙"},{"staff_id":"d","name":"丁"},
+ {"staff_id":"unused","name":"未排班"}]}}`).Error)
 	r := gin.New()
 	center.Register(r.Group("/products"), db)
 	roster.Register(r.Group(""), db)
@@ -84,6 +87,8 @@ func TestT09DirectoryAndCompleteRoster(t *testing.T) {
 	require.NotContains(t, first, "other")
 	saved := call(t, r, 1, "PUT", "/roster", body, 200)
 	require.Equal(t, 4, strings.Count(saved, `"date"`))
+	require.Contains(t, saved, `"name":"甲"`)
+	require.NotContains(t, saved, "unused")
 	require.JSONEq(t, saved, call(t, r, 1, "GET", "/roster?channel_id=c", "", 200))
 	group, err := roster.GroupFor(db, 1, "c", "room")
 	require.NoError(t, err)
@@ -138,8 +143,8 @@ func TestT10T12ReassignmentAndMissingMember(t *testing.T) {
 	require.ErrorIs(t, roster.CheckMembers(db, 1, "c", "room", []string{"a", "b", "c"}), duty.ErrRoster)
 	// An inactive staff member blocks the complete day even when listed in the group.
 	changed = strings.Replace(changed, `"staff_ids":["a","c","d"]`, `"staff_ids":["a","b","c","d"]`, 1)
-	changed = strings.Replace(changed, `"name":"丙","enabled":true`, `"name":"丙","enabled":false`, 1)
 	changed = call(t, r, 1, "PUT", "/roster", changed, 200)
+	require.NoError(t, db.Exec("UPDATE support_developers SET enabled=false WHERE staff_id='c'").Error)
 	get(date)
 	require.ErrorIs(t, roster.CheckMembers(db, 1, "c", "room", []string{"a", "b", "c"}), duty.ErrRoster)
 	changed = strings.Replace(changed, `"name":"综合服务群","enabled":true`, `"name":"综合服务群","enabled":false`, 1)
@@ -204,7 +209,7 @@ func TestValidationDoesNotConsumeRevision(t *testing.T) {
 		{`"revision":0`, `"revision":0,"tenant_id":2`},
 		{`"chat_id":"room"`, `"chat_id":" two "`},
 		{`"staff_id":"a"`, `"staff_id":"all"`},
-		{`"staff_id":"a"`, `"staff_id":"b"`},
+		{`"staff_id":"a"`, `"staff_id":"unknown"`},
 		{`"default_products":[]`, `"default_products":["unknown"]`},
 		{`"staff_ids":["a"`, `"staff_ids":["unknown"`},
 		{`"date":"2026-12-17"`, `"date":"2026-02-29"`},
@@ -239,4 +244,33 @@ func TestRosterCompareAndSwap(t *testing.T) {
 	var response struct{ Data json.RawMessage }
 	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &response))
 	require.JSONEq(t, string(response.Data), call(t, r, 1, "GET", "/roster", "", 200))
+}
+
+func TestRosterUsesDirectoryForBothShiftsAndGroups(t *testing.T) {
+	db, r := api(t)
+	// An old client may echo staff, but cannot set names or introduce new IDs.
+	input := `{"channel_id":"c","revision":0,"staff":[{"staff_id":"a","name":"冒名","enabled":false},{"staff_id":"other","name":"外部","enabled":true}],
+	"groups":[{"chat_id":"room","name":"群","enabled":true,"staff_ids":["a"]}],
+	"shifts":[{"product_id":"nsag","date":"2026-12-17","staff_id":"b"}]}`
+	call(t, r, 1, "PUT", "/roster", strings.Replace(input, `["a"]`, `["other"]`, 1), 400)
+	saved := call(t, r, 1, "PUT", "/roster", input, 200)
+	require.Contains(t, saved, `"name":"甲","enabled":true`)
+	require.Contains(t, saved, `"name":"乙","enabled":true`)
+	require.NotContains(t, saved, "other")
+	_, err := roster.Resolve(db, 1, "c", "room", "corp", "nsag", "2026-12-17")
+	require.ErrorIs(t, err, duty.ErrRoster)
+
+	require.NoError(t, db.Exec(`UPDATE support_directory_sync SET snapshot_json='{}'`).Error)
+	// Changing unrelated settings keeps the exact existing references, even with no contacts.
+	saved = call(t, r, 1, "PUT", "/roster", strings.Replace(saved, `"name":"群"`, `"name":"试点"`, 1), 200)
+	require.Contains(t, saved, `"name":"乙"`)
+	call(t, r, 1, "PUT", "/roster", strings.Replace(saved, "2026-12-17", "2026-12-18", 1), 400)
+	call(t, r, 1, "PUT", "/roster", strings.Replace(saved, `["a"]`, `["a","b"]`, 1), 400)
+	require.NoError(t, db.Exec(`UPDATE support_directory_sync SET snapshot_json=?`,
+		`{"organization":{"status":"permission_denied","synced_ms":10,"people":[{"staff_id":"b","name":"乙新"}]}}`).Error)
+	saved = call(t, r, 1, "PUT", "/roster", strings.Replace(saved, `["a"]`, `["b"]`, 1), 200)
+	require.NotContains(t, saved, "甲")
+	rows, err := roster.Resolve(db, 1, "c", "room", "corp", "nsag", "2026-12-17")
+	require.NoError(t, err)
+	require.Equal(t, "乙新", rows[0].Name)
 }
