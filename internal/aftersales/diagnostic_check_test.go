@@ -141,4 +141,8 @@ func TestDiagnosticReviewProtectedRequestNeedsAnExample(t *testing.T) {
 	answer := topic.comparison(question, first, limit, opening, false)
 	require.Contains(t, answer, "打开一个受保护的只读页面")
 	require.Empty(t, topic.comparison(question, first, limit, answer, false))
+	for _, observation := range []string{"原地址没有返回登录页。", "原站点返回登录界面，后来登录成功。", "如果原站点返回登录页怎么办？"} {
+		result := topic.comparison(question+observation, first, limit, "", true)
+		require.NotContains(t, result, "收到登录页只能确认", observation)
+	}
 }

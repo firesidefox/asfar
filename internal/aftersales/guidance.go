@@ -703,7 +703,9 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	tools.citations("repair_passages", "selected", time.Time{}, ids)
 	retry, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	start := time.Now()
 	res, err := tools.service.cfg.Runtime.Run(retry, req)
+	tools.service.observePhase(tools.turn, "repair_runtime", start, err)
 	// Some SDK errors mask the child context's deadline. Report the
 	// failure class without logging the model response or raw error.
 	if err != nil {

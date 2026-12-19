@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -75,6 +76,59 @@ func lookup(t *testing.T, in codex.Input) retrieval.Evidence {
 func guide(id string) codex.Result {
 	return codex.Result{ThreadID: "thread", AnswerItems: []codex.AnswerItem{{Kind: "guidance", Text: "不要直接发送模型任意生成的文字", EvidenceIDs: []string{id}}}, Escalations: []json.RawMessage{}}
 }
+
+func TestMCPDispatchDistinguishesIdleAndRejectedQueries(t *testing.T) {
+	for _, tc := range []struct{ name, outcome string }{
+		{"idle", "idle"}, {"unauthorized", "idle"}, {"rejected", "called"}, {"retrieved", "called"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := setup(t)
+			c.ComposeGuidance, c.Knowledge = true, fixture(t)
+			var mu sync.Mutex
+			var trace []string
+			c.Observe = func(d a.Diagnostic) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch d.Stage {
+				case "mcp_dispatch":
+					require.Empty(t, d.Sources)
+					require.Zero(t, d.Evidence)
+					trace = append(trace, d.Outcome)
+				case "retrieval":
+					if d.Origin == "mcp" && d.Evidence > 0 {
+						trace = append(trace, "hit")
+					}
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				require.NotNil(t, in.MCP)
+				switch tc.name {
+				case "unauthorized":
+					_, status := callMCP(t, in.MCP, "bad-token", "nsag")
+					require.Equal(t, http.StatusUnauthorized, status)
+				case "rejected":
+					raw, _ := callTool(t, in.MCP, in.MCP.Token, "search_product_knowledge",
+						map[string]any{"product_id": "nsag", "query": "诊断日志", "unexpected": "private-query"})
+					require.Contains(t, raw, "不支持的查询字段")
+				case "retrieved":
+					lookup(t, in)
+				}
+				return ask("affected_object", "请说明现场设备。"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("mcp", "one", "NSAG 诊断日志怎么导出？", 100))
+			process(t, s)
+			want := []string{tc.outcome}
+			if tc.name == "retrieved" {
+				want = []string{"hit", tc.outcome}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			require.Equal(t, want, trace)
+		})
+	}
+}
+
 func TestAskForVersionBeforeGivingUnrelatedSteps(t *testing.T) {
 	c := setup(t)
 	c.Knowledge = fixture(t)

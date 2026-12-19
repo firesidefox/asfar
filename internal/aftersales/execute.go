@@ -297,6 +297,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				// Keep only this message's independently observed scope.
 				prior.Site = nil
 			}
+			if s.cfg.ComposeGuidance && !linked && prior.AcceptedSeq == t.Seq-1 && p.bindDiagnosticReport(m, prior) {
+				p.Previous = &previousCase{Original: prior.Original, Facts: prior.Facts}
+				if prior.UnresolvedDiagnostic {
+					prior.Site = nil
+				}
+			}
 			if s.cfg.ComposeGuidance && prior.Question == nil && (prior.LastComposed || prior.ProbeRequest != "") {
 				if p.Previous == nil && (prior.ProbeRequest != menuReleaseCheck || prior.AcceptedSeq == t.Seq-1) {
 					p.Previous = p.continueGuidance(m, prior)
@@ -555,6 +561,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		return output{}, err
 	}
 	start := time.Now()
+	traceRuntime := s.cfg.ProductDB != nil || request.ComposeGuidance && !request.Handbook
 	res, err := s.cfg.Runtime.Run(ctx, request)
 	closeTools() // A correction must not reopen retrieval or register another matter.
 	// Even with the current original in hand the SDK can time out. Discard
@@ -566,7 +573,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		readOnly := !tools.otherCall && !tools.clientLookup && len(tools.history)+len(tools.issueNotices)+len(tools.sources)+len(tools.facts) == 0
 		tools.mu.Unlock()
 		if check := next.packetFollowup(); readOnly && check != "" {
-			if s.cfg.ProductDB != nil {
+			if traceRuntime {
 				s.observePhase(t, "runtime", start, context.DeadlineExceeded)
 			}
 			next.ProbeRequest, next.AcceptedSeq = check, t.Seq
@@ -577,7 +584,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if err == nil {
 		err = res.Validate()
 	}
-	if s.cfg.ProductDB != nil {
+	if traceRuntime {
 		s.observePhase(t, "runtime", start, err)
 	}
 	if reason := codex.ResultFailureReason(err); reason != "" {
@@ -593,7 +600,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			next.AcceptedSeq = t.Seq
 			if p.Previous == nil {
 				next.LastGuidance, next.LastComposed = check, true
-				return output{Next: &next, Snapshot: s.cfg.Snapshot, verifiedProbe: check}, err
+				return output{Next: &next, Snapshot: s.cfg.Snapshot, verifiedCheck: check}, err
 			}
 			next.ProbeRequest = check
 			return output{Next: &next, Snapshot: s.cfg.Snapshot}, err
@@ -623,6 +630,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				return output{Next: &next, Snapshot: s.cfg.Snapshot}, err
 			}
 		} else if ctx.Err() == nil && len(next.Pictures)+len(m.Images)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
+			if failure == "timeout" && !m.Quoted && res.ThreadID == "" && len(res.AnswerItems) == 0 {
+				if check := tools.reportAfterRepairTimeout(ctx, p); check != "" {
+					next.LastGuidance, next.LastComposed, next.AcceptedSeq = check, true, t.Seq
+					return output{Next: &next, Snapshot: s.cfg.Snapshot, verifiedCheck: check}, err
+				}
+			}
 			// A repair timeout or invalid citation is still a failure. Never
 			// reuse the reply. Ask only for missing site facts when the
 			// current turn independently opened the access recommendation.

@@ -206,6 +206,31 @@ def knowledge_activity(events):
     return order if observed else None
 
 
+def mcp_knowledge(events):
+    # The endpoint closes once. A catalog entry or host preload alone
+    # cannot establish that no tool was called on an older run.
+    markers = [i for i, e in enumerate(events) if e["stage"] == "mcp_dispatch"]
+    if len(markers) != 1:
+        return "unknown"
+    end = markers[0]
+    dispatch = events[end]["outcome"]
+    if dispatch not in ("called", "idle"):
+        return "unknown"
+    result = "not_called" if dispatch == "idle" else "called_no_evidence"
+    for i, e in enumerate(events):
+        stage, status, origin = e["stage"], e["outcome"], e.get("origin")
+        if origin == "mcp" and (dispatch == "idle" or i > end):
+            return "unknown"
+        if stage not in ("retrieval", "read_document", "client_read"):
+            continue
+        if origin not in ("mcp", "host"):
+            return "unknown"
+        hit = status == "ok" or (stage == "retrieval" and status == "partial")
+        if origin == "mcp" and hit and "sources" in e and source_digests(e):
+            result = "evidence"
+    return result
+
+
 def skill_activity(events, activity, diagnostic_lookup):
     # Count calls, including unsuccessful attempts. A partial page followed
     # by the last page is two calls, but remains one entry in skills_read.
@@ -373,6 +398,14 @@ def outcome(row):
     if receipt not in ("sent", "unknown", "missing"):
         receipt = "failed"
     result = {"delivery": receipt}
+    # Overlapping clocks. An omitted stage is not a zero-length call.
+    elapsed = {}
+    for phase in ("runtime", "repair_runtime", "execute"):
+        values = [e.get("elapsed_ms") for e in events if e["stage"] == phase]
+        if len(values) == 1 and type(values[0]) is int and 0 <= values[0] < 2**63:
+            elapsed[phase] = values[0]
+    if elapsed:
+        result["elapsed_ms"] = elapsed
     if row["turn_index"] > 1:
         # A verified quote identifies a reply, not whether it was used.
         context = [v for k, v in stages if k == "reply_context"]
@@ -395,6 +428,9 @@ def outcome(row):
         replies = [v for k, v in stages if k == "failure_reply"]
         if len(replies) == 1 and replies[0] in ("active_node", "menu_version", "access", "packet", "probe_check", "retry", "handoff", "provider"):
             result["failure_reply"] = replies[0]
+        elif (replies == ["diagnostic_check"] and action == "invalid_model_result" and row["composed"]
+              and ("structure_repair", "timeout") in stages and accepted == ["diagnostic_check"]):
+            result["failure_reply"] = "diagnostic_check"
         if action in ("provider_unavailable", "provider_usage_limit"):
             result["provider_failure"] = action
     elif not action or not row["simulated_reply"].strip() or row["composed"] != (action == "composed"):
@@ -423,6 +459,7 @@ def outcome(row):
         result["validation"] = checks
     activity = knowledge_activity(events)
     result["knowledge_activity"] = activity or "unknown"
+    result["mcp_knowledge"] = mcp_knowledge(events)
     references = reference_counts(events, activity)
     if references:
         result["references"] = references

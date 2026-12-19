@@ -183,7 +183,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		default:
 			failure = "execution_failed"
 		}
-		next, verifiedProbe := out.Next, out.verifiedProbe
+		next, verifiedCheck := out.Next, out.verifiedCheck
 		caseID := out.TicketCaseID
 		if next != nil {
 			caseID = next.CaseID
@@ -206,9 +206,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			case "provider_unavailable":
 				out.Body = "模型服务暂时不可用，本轮未登记转研，未通知研发。请稍后重发原问题和转研请求。"
 			}
-		} else if providerFailure(runErr) && verifiedProbe != "" && next != nil &&
-			next.LastGuidance == verifiedProbe && next.Snapshot != "" && s.accepts(run, next.Snapshot) {
-			out = output{Body: verifiedProbe, Composed: true, Next: next, Snapshot: next.Snapshot}
+		} else if (providerFailure(runErr) || failure == "invalid_model_result") && verifiedCheck != "" && next != nil &&
+			next.LastGuidance == verifiedCheck && next.Snapshot != "" && s.accepts(run, next.Snapshot) {
+			out = output{Body: verifiedCheck, Composed: true, Next: next, Snapshot: next.Snapshot}
 		} else if failure == "timeout" && next != nil && next.ProbeRequest != "" && next.ProbeRequest == next.packetFollowup() &&
 			ctx.Err() == nil && s.accepts(ctx, next.Snapshot) {
 			// The execution deadline has expired. Revalidate the snapshot
@@ -368,6 +368,8 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			kind = "handoff"
 		} else if out.Composed && providerFailure(runErr) {
 			kind = "probe_check"
+		} else if out.Composed && failure == "invalid_model_result" {
+			kind = "diagnostic_check"
 		} else if out.Next != nil && out.Next.ProbeRequest != "" && out.Body == out.Next.ProbeRequest {
 			switch {
 			case out.Body == loadCheck:

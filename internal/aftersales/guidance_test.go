@@ -180,6 +180,14 @@ func TestPublishedGuidanceCanRecoverWithoutToolsOrNewReferences(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance = true
 	c.Knowledge = fixture(t)
+	var phases []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "runtime" || d.Stage == "repair_runtime" {
+			require.Empty(t, d.Sources)
+			require.GreaterOrEqual(t, d.ElapsedMS, int64(0))
+			phases = append(phases, d.Stage)
+		}
+	}
 	var id string
 	retries := 0
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
@@ -210,6 +218,8 @@ func TestPublishedGuidanceCanRecoverWithoutToolsOrNewReferences(t *testing.T) {
 		process(t, s)
 		d := deliver(t, s, "sent")
 		require.Equal(t, i+1, retries)
+		require.Equal(t, []string{"runtime", "repair_runtime"}, phases)
+		phases = nil
 		require.Equal(t, i == 0, d.Composed)
 		require.NotContains(t, d.Text, "清空")
 		if i == 1 {

@@ -46,7 +46,7 @@ type Binding struct {
 
 // GuidanceRevision identifies the host's routing and conversation rules.
 // Replays and live service snapshots must invalidate old guidance together.
-const GuidanceRevision = "guidance-v131"
+const GuidanceRevision = "guidance-v132"
 
 type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)
@@ -271,7 +271,7 @@ type input struct {
 type output struct {
 	proofs         map[string]fact
 	handoffSummary string
-	verifiedProbe  string // worker-only, independently checked original on provider failure
+	verifiedCheck  string // worker-only, independently checked originals after runtime failure
 	Events         []duty.Event
 	Decisions      []json.RawMessage `json:"-"`
 	Joint          bool

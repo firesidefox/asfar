@@ -2,6 +2,7 @@ package aftersales
 
 import (
 	"cmp"
+	"context"
 	"regexp"
 	"strings"
 	"time"
@@ -12,9 +13,9 @@ import (
 )
 
 var (
-	portConnected    = regexp.MustCompile(`(?i)telnet[^，。；？\n否不没未非]{0,24}(?:能通|仍然通|连通|成功)`)
+	portConnected    = regexp.MustCompile(`(?i)telnet[^，。；？\n否不没未非]{0,24}(?:能通|仍然通|连通|成功|连上了)`)
 	protectedRequest = regexp.MustCompile(`(?i)(?:访问|打开|请求|读取|查看|GET\s+)[^，。；\n]{0,20}(?:页面|路径|接口|文件|只读资源)`)
-	loadReceipt      = regexp.MustCompile(`(?:备节点|备机).{0,8}(?:收到|接到|实收)`)
+	loadReceipt      = regexp.MustCompile(`(?:备节点|备机).{0,8}(?:收到|接到|实收|分到(?:了)?(?:请求|流量))`)
 	loadSample       = regexp.MustCompile(`(?:选(?:择|取|定)?|发起|进行|执行|记录|记下|找出|定位)(?:一[次条个笔]|同一[次条个笔])?.{0,12}(?:访问|请求|测试|时间|标识)`)
 )
 
@@ -22,11 +23,7 @@ var (
 // be in the current read. Never borrow a second grant from search or a
 // previous turn, or replace a model answer based on other material.
 func (tools *turnTools) diagnosticCheck(p modelInput, draft codex.AnswerItem, reason, stage string) (string, bool) {
-	if p.DiagnosticFocus == "" || len(p.Manual) != 2 || draft.Kind != "guidance" || len(draft.EvidenceIDs) == 0 ||
-		tools.skipRecovery(p) || tools.otherCall || tools.clientLookup ||
-		!tools.diagnosticScope(p) || newTopic.MatchString(tools.message) ||
-		len(tools.imageText)+len(tools.history)+len(tools.sources)+len(tools.facts) != 0 ||
-		len(deploymentRelease.FindAllString(tools.message, 2)) > 1 {
+	if draft.Kind != "guidance" || len(draft.EvidenceIDs) == 0 {
 		return "", false
 	}
 	switch reason {
@@ -49,6 +46,33 @@ func (tools *turnTools) diagnosticCheck(p modelInput, draft codex.AnswerItem, re
 	if reason != "" {
 		draft.Text = ""
 	}
+	return tools.compareOriginals(p, draft, reason, stage)
+}
+
+// Both the malformed response and the timed-out correction are discarded.
+// Only a recognized observation following a delivered diagnostic can use
+// the independent check. Keep the original execution error for the caller.
+func (tools *turnTools) reportAfterRepairTimeout(ctx context.Context, p modelInput) string {
+	if p.diagnosticReport == nil || p.Previous == nil || ctx.Err() != nil ||
+		tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
+		return ""
+	}
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	if tools.called || len(tools.evidence) != 2 {
+		return ""
+	}
+	body, _ := tools.compareOriginals(p, codex.AnswerItem{}, "timeout", "")
+	return body
+}
+
+func (tools *turnTools) compareOriginals(p modelInput, draft codex.AnswerItem, reason, stage string) (string, bool) {
+	if p.DiagnosticFocus == "" || len(p.Manual) != 2 || tools.skipRecovery(p) || tools.otherCall || tools.clientLookup ||
+		!tools.diagnosticScope(p) || newTopic.MatchString(tools.message) ||
+		len(tools.imageText)+len(tools.history)+len(tools.sources)+len(tools.facts) != 0 ||
+		len(deploymentRelease.FindAllString(tools.message, 2)) > 1 {
+		return "", false
+	}
 	ids := []string{p.Manual[0].ID, p.Manual[1].ID}
 	for _, id := range draft.EvidenceIDs {
 		if id != ids[0] && id != ids[1] {
@@ -68,7 +92,7 @@ func (tools *turnTools) diagnosticCheck(p modelInput, draft codex.AnswerItem, re
 		}
 		page[i] = c.item
 	}
-	topic := diagnosticLookup(tools.message)
+	topic := p.lookupDiagnostic(tools.message)
 	if !topic.matches(tools.knowledgeQuery(o, "answer", topic.query), &page[0]) ||
 		diagnosticBoundary(o.ProductID, page[:], topic.boundary) == nil {
 		return "", false
@@ -77,7 +101,9 @@ func (tools *turnTools) diagnosticCheck(p modelInput, draft codex.AnswerItem, re
 	if text == "" {
 		return "", false
 	}
-	tools.citations(stage, cmp.Or(reason, "diagnostic_incomplete"), time.Time{}, draft.EvidenceIDs)
+	if stage != "" {
+		tools.citations(stage, cmp.Or(reason, "diagnostic_incomplete"), time.Time{}, draft.EvidenceIDs)
+	}
 	body, rejected := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: text, EvidenceIDs: ids})
 	if rejected != "" {
 		tools.activity("diagnostic_check", rejected)
@@ -101,8 +127,9 @@ func hasDiagnosticTerms(text string, terms ...string) bool {
 func (topic diagnosticTopic) comparison(question, first, limit, draft string, rejected bool) string {
 	switch topic.query {
 	case spaAccess:
-		example := strings.Contains(question, "请求") || strings.Contains(question, "对照")
-		if !portConnected.MatchString(question) ||
+		webResult := reportedLoginPage(question)
+		example := webResult || strings.Contains(question, "请求") || strings.Contains(question, "对照")
+		if !webResult && !portConnected.MatchString(question) ||
 			!hasDiagnosticTerms(first, "到目标端口成功只证明客户端到某个 TCP 监听或转发入口能建连", "同一客户端、同一时间点的真实业务访问结果", "缺省同网段放行名单") ||
 			!strings.Contains(limit, "| 对齐放行名单、在线终端和日志时间窗 |") {
 			return ""
@@ -111,13 +138,19 @@ func (topic diagnosticTopic) comparison(question, first, limit, draft string, re
 		// but does not tell the operator which read-only request to make.
 		concrete := protectedRequest.MatchString(draft) && hasDiagnosticTerms(draft, "受保护", "源地址") &&
 			(strings.Contains(draft, "在线终端") || strings.Contains(draft, "认证记录"))
-		if !rejected && !strings.Contains(draft, "管理台登录") && hasDiagnosticTerms(draft, "TCP", "业务") && (!example || concrete) {
+		if !rejected && webResult && concrete && hasDiagnosticTerms(draft, "登录", "时间", "实际") {
+			return ""
+		}
+		if !rejected && !webResult && !strings.Contains(draft, "管理台登录") && hasDiagnosticTerms(draft, "TCP", "业务") && (!example || concrete) {
 			return ""
 		}
 		if !example {
 			return "**telnet 通只证明 TCP 能建连，不能据此判定 SPA 已放行或失效。**\n\n请用同一台测试机，沿原路径向原地址和端口发起获准的真实业务访问。若是 Web 资源，对比实际返回与预期的受保护内容。仅见登录页、拒绝或超时，都不能单独确定原因。\n\n若意外读到内容，再按访问时间核对网关实际看到的源地址、放行名单（含缺省同网段条件）和在线终端记录。"
 		}
 		opening := "**用原资源的一次只读请求对照预期业务内容。TCP 连通和状态码都不足以证明 SPA 放行。**"
+		if webResult {
+			opening = "**收到登录页只能确认页面有响应，不能证明已经取得受保护的业务内容。**\n\n记录本次访问的时间、目标、状态码、预期内容和实际返回。仅凭页面和状态码还不能判断 SPA 是否放行。"
+		}
 		return opening + "\n\n1. 保持同一台测试机、原目标、端口和访问路径不变。若是 Web 资源，在获准范围内打开一个受保护的只读页面，核对实际返回的业务内容。仅出现登录页、被拒绝或超时，都不能单独确定原因。\n2. 若意外取得受保护内容，记录这次真实业务访问的时间，核对网关实际看到的源地址和 NAT 前后的差异，再对照放行名单、缺省同网段放行条件、在线终端和同一时段的认证记录。"
 	case siteHandshake:
 		if !hasDiagnosticTerms(first, "普通 Chrome / Edge 浏览器默认不支持国密协议", "不代表 SM2 配置失效，也无需为此取消 RSA 默认证书", "核对资源前端 SSL 已启用国密协议且签名/加密双证书配套", "TLCP") ||
@@ -125,7 +158,7 @@ func (topic diagnosticTopic) comparison(question, first, limit, draft string, re
 			strings.Contains(question, "已确认") || strings.Contains(question, "私钥") {
 			return ""
 		}
-		compare := strings.Contains(question, "对照") || strings.Contains(question, "配对")
+		compare := certificateRetry.MatchString(question) || strings.Contains(question, "对照") || strings.Contains(question, "配对")
 		if !rejected && hasDiagnosticTerms(draft, "国密模式", "握手", "RSA") &&
 			(!compare && strings.Contains(draft, "TLS") || compare && hasDiagnosticTerms(draft, "签名", "加密", "前端")) {
 			return ""
@@ -136,11 +169,12 @@ func (topic diagnosticTopic) comparison(question, first, limit, draft string, re
 		opening := "**先对照访问端的实际握手和反代资源的前端 SSL，保留默认 RSA 证书。**"
 		return opening + "\n\n1. 在同一域名和端口，分别用普通模式和国密模式访问，记录实际握手协议（国际 TLS 或国密 TLCP）和返回的站点证书。\n2. 只读核对对应资源前端 SSL 是否启用了国密协议、SM2 签名/加密双证书是否配套。若国密模式下仍收到 RSA，请提供同次握手和前端设置的脱敏结果，单凭返回证书不能判定配置有误。"
 	case loadStatus:
-		if !loadReceipt.MatchString(question) || !hasDiagnosticTerms(first, "集群自负载状态页历史读图参考", "开关启用或计数变化不单独证明备节点在真实业务接口收到同一请求、完成响应或业务恢复", "零计数也不单独定位故障") ||
+		counter := standbyCounter.MatchString(question)
+		if !counter && !loadReceipt.MatchString(question) || !hasDiagnosticTerms(first, "集群自负载状态页历史读图参考", "开关启用或计数变化不单独证明备节点在真实业务接口收到同一请求、完成响应或业务恢复", "零计数也不单独定位故障") ||
 			!strings.Contains(limit, "首轮只完成主从同一时间窗抓包") || strings.Contains(question, "不返回") {
 			return ""
 		}
-		acceptance := strings.Contains(question, "验收") || strings.Contains(question, "怎样确认")
+		acceptance := counter || strings.Contains(question, "验收") || strings.Contains(question, "怎样确认")
 		// Observing counters needs no traffic sample. Acceptance requires
 		// an action to identify one visit, not just a list of fields.
 		if !rejected && hasDiagnosticTerms(draft, "负载状态", "转发地址", "连接数", "包数", "备") &&

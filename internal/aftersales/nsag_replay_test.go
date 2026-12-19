@@ -217,6 +217,166 @@ func TestPublishedNSAGDiagnosticChecks(t *testing.T) {
 	}
 }
 
+// The follow-up reports an observation without repeating the product or
+// topic. It needs a new read, even if the last response had good citations.
+func TestPublishedNSAGDiagnosticReports(t *testing.T) {
+	pilot := publishedPilot(t)
+	for _, tc := range []struct {
+		topic, boundary string
+		want            []string
+	}{
+		{"SPA-WEB", "网关实际看到的源地址", []string{"登录页", "受保护", "时间", "网关", "实际返回"}},
+		{"SM2-RECHECK", "这次客户端握手收到该证书", []string{"同一域名", "握手", "前端 SSL", "签名", "加密", "不能判定"}},
+		{"SELFLOAD-VERIFY", "主机真实业务网卡", []string{"同一次", "备节点", "时间", "业务 VIP", "端口", "响应"}},
+	} {
+		t.Run(tc.topic, func(t *testing.T) {
+			c := pilot(t)
+			turns := fixtureQuestions(t, "SYN-20261220-"+tc.topic+"-001")
+			require.Len(t, turns, 2)
+			var ids []string
+			var reads, continued, round int
+			c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "read_document" && d.Origin == "host" && d.Outcome == "ok" {
+					reads++
+				}
+				if d.Stage == "reply_context" && d.Outcome == "continued" {
+					continued++
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				require.False(t, in.Repair)
+				require.Empty(t, in.ThreadID)
+				var p struct {
+					Message  string
+					Previous *struct{ Original string } `json:"previous_case"`
+					Manual   []struct {
+						ID   string `json:"evidence_id"`
+						Text string `json:"passage"`
+					}
+				}
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				require.Equal(t, turns[round], p.Message)
+				if round == 1 {
+					require.NotNil(t, p.Previous)
+					require.Equal(t, turns[0], p.Previous.Original)
+					for _, id := range ids {
+						require.NotContains(t, in.Prompt, id)
+					}
+				}
+				require.Len(t, p.Manual, 2)
+				require.Contains(t, p.Manual[1].Text, tc.boundary)
+				ids = append(ids, p.Manual[0].ID, p.Manual[1].ID)
+				r := guide(p.Manual[0].ID)
+				r.AnswerItems[0].Text = "**请核对实际结果。** 再试一次。"
+				return r, nil
+			})
+			s := open(t, c)
+			for i, text := range turns {
+				round = i
+				receive(t, s, message(strconv.Itoa(i), "me", text, c.Clock().UnixMilli()+int64(i)))
+				process(t, s)
+				d := deliver(t, s, "sent")
+				require.Empty(t, d.AtUserIDs)
+				require.Contains(t, d.Text, "〔nsag · ")
+				if i == 1 {
+					for _, term := range tc.want {
+						require.Contains(t, d.Text, term)
+					}
+				}
+				none(t, s)
+			}
+			require.Equal(t, 2, reads)
+			require.Equal(t, 1, continued)
+		})
+	}
+}
+
+func TestPublishedNSAGDiagnosticRepairTimeout(t *testing.T) {
+	pilot := publishedPilot(t)
+	turns := fixtureQuestions(t, "SYN-20261220-SPA-WEB-001")
+	for _, mode := range []string{"timeout", "tool_used", "bad_repair", "initial"} {
+		t.Run(mode, func(t *testing.T) {
+			c := pilot(t)
+			var reports []string
+			var opened, accepted []string
+			c.Observe = func(d a.Diagnostic) {
+				switch d.Stage {
+				case "failure_reply", "structure_repair", "execute":
+					reports = append(reports, d.Stage+"/"+d.Outcome)
+				case "read_document":
+					if d.Origin == "host" && d.Outcome == "ok" {
+						opened = d.Sources
+					}
+				case "diagnostic_check":
+					if d.Outcome == "accepted" {
+						accepted = d.Sources
+					}
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				if in.Repair {
+					require.Nil(t, in.MCP)
+					if mode == "bad_repair" {
+						return guide("ev_99"), nil
+					}
+					return codex.Result{}, context.DeadlineExceeded
+				}
+				if mode != "initial" && strings.Contains(in.Prompt, turns[0]) && !strings.Contains(in.Prompt, turns[1]) {
+					var p struct {
+						Manual []struct {
+							ID string `json:"evidence_id"`
+						}
+					}
+					require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+					require.Len(t, p.Manual, 2)
+					r := guide(p.Manual[0].ID)
+					r.AnswerItems[0].Text = "**请核对实际结果。** 再试一次。"
+					return r, nil
+				}
+				if mode == "tool_used" {
+					_, _ = callTool(t, in.MCP, in.MCP.Token, "get_product", map[string]any{"product_id": "nsag"})
+				}
+				return codex.Result{}, codex.ErrResult
+			})
+			s := open(t, c)
+			now := c.Clock().UnixMilli()
+			if mode != "initial" {
+				receive(t, s, message("first", "me", turns[0], now))
+				process(t, s)
+				require.True(t, deliver(t, s, "sent").Composed)
+			}
+			opened, accepted, reports = nil, nil, nil
+			msg := turns[1]
+			if mode == "initial" {
+				msg = turns[0]
+			}
+			receive(t, s, message("report", "me", msg, c.Clock().UnixMilli()+1))
+			done, err := s.Process(t.Context())
+			require.True(t, done)
+			require.ErrorIs(t, err, codex.ErrResult)
+			d := deliver(t, s, "sent")
+			require.Empty(t, d.AtUserIDs)
+			require.Contains(t, reports, "execute/invalid_model_result")
+			if mode != "bad_repair" {
+				require.Contains(t, reports, "structure_repair/timeout")
+			}
+			if mode == "timeout" {
+				require.Contains(t, reports, "failure_reply/diagnostic_check")
+				require.True(t, d.Composed)
+				require.Contains(t, d.Text, "受保护")
+				require.Contains(t, d.Text, "登录页")
+				require.Len(t, opened, 2)
+				require.ElementsMatch(t, opened, accepted)
+			} else {
+				require.False(t, d.Composed)
+				require.Empty(t, accepted)
+				require.Contains(t, reports, "failure_reply/retry")
+			}
+			none(t, s)
+		})
+	}
+}
+
 func TestPublishedNSAGMenuAndHandoff(t *testing.T) {
 	pilot := publishedPilot(t)
 	denial := []string{"不能确定", "页面跳转", "具体请求", "脱敏路径", "请求方法", "状态码", "发生时间"}

@@ -16,7 +16,29 @@ var otherDiagnosticGateway = regexp.MustCompile(`(?i)\b(?:AISG|TBSG|SSL-?[56W]|S
 
 // Match explicit deductions from the switch or aggregate counters. A
 // separate, correlated observation at the receiving node is different.
-var loadStatusVerdict = regexp.MustCompile(`(?:^|[，,。；;！？\n])\s*(?:页面|自负载|负载状态)?(?:开关(?:已经?)?(?:开启|打开)|(?:计数|包数|连接数)(?:增加|变化|增长|为[零0]))了?[，,]?\s*(?:就)?(?:说明|证明|意味着|表明)(?:备节点|备机)(?:已经?)?(?:收到|接到|故障|异常|没有收到|未收到)`)
+var loadStatusVerdict = regexp.MustCompile(`(?:^|[，,。；;！？\n])\s*(?:页面|自负载|负载状态|备节点|备机)?的?` +
+	`(?:开关(?:已经?)?(?:开启|打开|开着|是开的)|(?:累计)?(?:计数|包数|报文数|连接数)(?:增加|变化|增长|在?涨|上涨|为[零0]))了?[，,]?\s*` +
+	`就?能?(?:说明|证明|意味着|表明)(?:备节点|备机)(?:已经?)?(?:收到|接到|分到|故障|异常|没有收到|未收到)`)
+
+var (
+	loadInquiry     = regexp.MustCompile(`哪|多少|几[条个]|怎么|怎样|如何|能否|验收|核对|查看|查一下|[只请想要][看查]|[?？]`)
+	otherLoadIntent = regexp.MustCompile(`热备|外部负载|重置|清空|切换|(?:修改|调整|变更|设置|关闭|禁用)(?:集群)?(?:自负载|转发|连接|开关)|(?:如何|怎样|怎么|想|需要|计划)(?:配置|修改|设置|调整|填)`)
+	loadDestination = regexp.MustCompile(`转发(?:地址|\s*IP)|(?:转发?|分发|分配)(?:到|给)了?哪`)
+	loadConnections = regexp.MustCompile(`连接[数量]|(?:多少|几)[条个]?连接|连(?:接)?了?(?:多少|几[条个])`)
+	loadPackets     = regexp.MustCompile(`(?:包|报文)[数量]|(?:多少|几)个?(?:包|报文)`)
+)
+
+// Require a read-only question about at least two distinct status columns.
+// A destination alone might be a configuration target, and a single
+// counter can refer to unrelated traffic or a connection limit.
+func asksLoadMetrics(text string) bool {
+	if !strings.Contains(text, "自负载") || !loadInquiry.MatchString(text) ||
+		otherLoadIntent.MatchString(text) || wiringPlan.MatchString(text) {
+		return false
+	}
+	connections, packets := loadConnections.MatchString(text), loadPackets.MatchString(text)
+	return connections && packets || loadDestination.MatchString(text) && (connections || packets || strings.Contains(text, "计数"))
+}
 
 // Long field reports can bury the technical terms below the acceptance
 // threshold. Narrow only the lookup, never the user's actual question.
@@ -53,8 +75,7 @@ func diagnosticLookup(message string) diagnosticTopic {
 			"先交代普通浏览器默认的协议前提。按国际 TLS 与国密模式分别核对，不用‘支持’或‘不支持’作能力判断。仅凭一次收到的证书不能断言客户端发过什么或配置是否正确。保留默认证书，对照同一域名和端口的实际握手和返回证书，再只读核对资源前端。不要把原文中的假设当作实测。",
 		})
 	}
-	if strings.Contains(text, "自负载") && strings.Contains(text, "转发地址") &&
-		(strings.Contains(text, "连接数") || strings.Contains(text, "包数") || strings.Contains(text, "计数")) {
+	if asksLoadMetrics(text) {
 		topics = append(topics, diagnosticTopic{
 			loadStatus,
 			[]string{"集群自负载", "负载状态", "转发地址", "计数", "同一请求"},
@@ -119,7 +140,7 @@ func (tools *turnTools) preloadDiagnostic(ctx context.Context, p *modelInput) {
 	if !tools.diagnosticScope(*p) {
 		return
 	}
-	topic := diagnosticLookup(tools.message)
+	topic := p.lookupDiagnostic(tools.message)
 	scope := tools.question + "\n" + tools.message
 	if topic.query == "" || certificateIssuer.MatchString(scope) || otherDiagnosticGateway.MatchString(scope) {
 		return

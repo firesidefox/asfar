@@ -73,6 +73,9 @@ type previousCase struct {
 }
 
 type modelInput struct {
+	// A verified link between two user observations. Never serialized,
+	// supplied by a model, or reused as a document or evidence grant.
+	diagnosticReport  *diagnosticTopic
 	Guide             string                  `json:"product_guide,omitempty"`
 	Skills            []retrieval.SkillInfo   `json:"product_skills,omitempty"`
 	LastReply         string                  `json:"last_delivered_reply,omitempty"`

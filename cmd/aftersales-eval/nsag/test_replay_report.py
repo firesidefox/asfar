@@ -515,6 +515,52 @@ class ReplayReportTest(unittest.TestCase):
             self.assertEqual(result["references"]["skills_read"], ["nsag-client-support"])
             self.assertNotIn("citations", result)
 
+    def test_runtime_and_correction_timings_are_separate_from_total(self):
+        row = self.row(0, "repaired")
+        self.assertNotIn("elapsed_ms", audit.outcome(row))
+        row["trace"][-2]["elapsed_ms"] = 500
+        row["trace"][:0] = [
+            dict(stage="runtime", outcome="ok", elapsed_ms=330),
+            dict(stage="repair_runtime", outcome="ok", elapsed_ms=120),
+        ]
+        self.assertEqual(audit.outcome(row)["elapsed_ms"], {"runtime": 330, "repair_runtime": 120, "execute": 500})
+        row["trace"].insert(0, dict(stage="runtime", outcome="ok", elapsed_ms=330))
+        for value in (None, "private", False, -1):
+            row["trace"][2]["elapsed_ms"] = value
+            self.assertEqual(audit.outcome(row)["elapsed_ms"], {"execute": 500})
+        row["trace"][2].update(outcome="failed", elapsed_ms=0)
+        self.assertEqual(audit.outcome(row)["elapsed_ms"], {"repair_runtime": 0, "execute": 500})
+
+    def test_mcp_dispatch_distinguishes_attempts_from_knowledge_evidence(self):
+        idle = dict(stage="mcp_dispatch", outcome="idle")
+        called = dict(stage="mcp_dispatch", outcome="called")
+        host = dict(stage="read_document", outcome="ok", origin="host", sources=["a"*16])
+        hit = dict(stage="retrieval", outcome="ok", origin="mcp", sources=["a"*16])
+        for expected, events in (
+            ("not_called", [host, idle]),
+            ("called_no_evidence", [host, called]),
+            ("called_no_evidence", [dict(stage="retrieval", outcome="leads_only", origin="mcp"), called]),
+            ("called_no_evidence", [dict(stage="client_read", outcome="reference_only", origin="mcp"), called]),
+            ("called_no_evidence", [dict(stage="skill_read", outcome="ok", origin="mcp", sources=["a"*16]), called]),
+            ("evidence", [host, hit, called]),
+            ("evidence", [dict(hit, outcome="partial"), called]),
+            ("evidence", [dict(host, origin="mcp"), called]),
+            ("evidence", [dict(hit, stage="client_read"), called]),
+            ("unknown", [host]),
+            ("unknown", [hit]),
+            ("unknown", [hit, idle]),
+            ("unknown", [called, hit]),
+            ("unknown", [called, idle]),
+            ("unknown", [dict(hit, origin="private"), called]),
+            ("unknown", [dict(idle, outcome="private")]),
+        ):
+            with self.subTest(events=events):
+                row = self.row(0, "unverified_output")
+                row["trace"][:0] = events
+                result = audit.outcome(row)
+                self.assertEqual(result["mcp_knowledge"], expected)
+                self.assertNotIn("private", json.dumps(result))
+
     def test_prefetch_is_not_an_mcp_search_or_original_read(self):
         row = self.row(0)
         original, other = "a"*16, "b"*16
@@ -1081,6 +1127,19 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(result["output"], "failed")
         self.assertEqual(result["provider_failure"], "provider_usage_limit")
         self.assertEqual(result["failure_reply"], "probe_check")
+        self.assertNotIn("accepted_by", result)
+
+    def test_diagnostic_check_after_repair_timeout_is_still_failed(self):
+        row = self.row(0, "invalid_model_result")
+        row.update(composed=True, execution_failed=True)
+        row["trace"][:0] = [
+            dict(stage="structure_repair", outcome="timeout"),
+            dict(stage="diagnostic_check", outcome="accepted"),
+            dict(stage="failure_reply", outcome="diagnostic_check"),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["output"], "failed")
+        self.assertEqual(result["failure_reply"], "diagnostic_check")
         self.assertNotIn("accepted_by", result)
 
     def test_preloaded_original_does_not_imply_final_citation(self):

@@ -118,7 +118,22 @@ func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func()
 		}),
 	}
 	go func() { _ = srv.Serve(listener) }()
-	return func() { _ = srv.Close(); _ = listener.Close() }, nil
+	return func() {
+		_ = srv.Close()
+		_ = listener.Close()
+		// A dispatched tool can fail before retrieval emits a diagnostic.
+		// Record one marker at SDK return, never tool names or arguments.
+		if request.ComposeGuidance && !request.Handbook {
+			tools.mu.Lock()
+			called := tools.called
+			tools.mu.Unlock()
+			if called {
+				tools.activity("mcp_dispatch", "called")
+			} else {
+				tools.activity("mcp_dispatch", "idle")
+			}
+		}
+	}, nil
 }
 
 func toolJSON(x any) (*mcp.CallToolResult, error) {
