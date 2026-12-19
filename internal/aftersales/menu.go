@@ -150,11 +150,19 @@ func menuSwitchReport(original, lastReply, text string) (string, string) {
 			}
 		} else {
 			label := "启用" + labels[0][1]
-			for _, quoted := range []string{"“" + label + "”", "「" + label + "」"} {
-				if suffix, ok := strings.CutPrefix(state, quoted); ok {
-					state = "开关" + strings.TrimPrefix(suffix, "开关")
-					break
+			for _, prefix := range []string{"“" + label + "”", "「" + label + "」", label} {
+				suffix, ok := strings.CutPrefix(state, prefix)
+				if !ok {
+					continue
 				}
+				suffix = strings.TrimPrefix(suffix, "开关")
+				// An unquoted label begins with an imperative (启用).
+				// Require an explicit observation, not an instruction.
+				if prefix == label && !strings.HasPrefix(suffix, "已") {
+					return "", ""
+				}
+				state = "开关" + suffix
+				break
 			}
 			if !switchState.MatchString(state) {
 				return "", ""

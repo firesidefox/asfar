@@ -120,6 +120,15 @@ func TestMenuDenialNetworkReportContinuesOnlyDeliveredCheck(t *testing.T) {
 		continued    bool
 	}{
 		{"xhr", "同一会话，F12 里 XHR 请求返回了 403。", true},
+		{"no-redirect", "同一会话，F12 里页面没有跳转，XHR 请求返回了 403。", true},
+		{"no-redirect-route", "同一会话，地址栏未跳转到 /403，但 XHR 请求返回了 HTTP 403。", true},
+		{"no-redirect-address", "同一会话，地址栏未跳转，但接口返回了 HTTP 403。", true},
+		{"no-redirect-short", "同一登录会话，页面没跳转。网络面板里接口返回了 403。", true},
+		{"no-denial", "同一会话，F12 里没有请求返回 403。", false},
+		{"neither", "同一会话，页面未跳转到 /403，F12 里也没有请求返回 403。", false},
+		{"conditional-trace", "同一会话，如果页面没跳转，XHR 请求返回了 403 怎么办？", false},
+		{"other-host", "同一会话，另一台页面没跳转，XHR 请求返回了 403。", false},
+		{"no-route-alone", "同一会话，地址栏未跳转到 /403。", false},
 		{"route", "同一会话，地址栏跳到了 /403，网络面板没有失败请求。", true},
 		{"other", "另一台设备 F12 里 XHR 请求返回了 403。", false},
 		{"unrelated", "同一会话，业务资源的 XHR 请求返回了 403。", false},
@@ -161,6 +170,10 @@ func TestMenuDenialClarificationCannotAttribute403ToCurrentAccount(t *testing.T)
 		{"clause", "403，当前账号没有权限"},
 		{"account", "403 说明当前账户没有权限"},
 		{"leading", "当前账号权限不足"},
+		{"access", "403 说明当前账号没有访问权限"},
+		{"missing", "当前账号缺少权限"},
+		{"forbidden", "403 确认当前用户无权访问"},
+		{"backend", "后端接口拒绝了这次请求"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			draft = tc.claim + "，几点出现的？"
