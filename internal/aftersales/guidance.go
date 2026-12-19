@@ -368,7 +368,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if tools.simpleMenuDisplay() {
 		p.RepairHint += "本轮只解释右上角展示值的局限，给一个核实实际版本的最短查法。不重复确认登录身份，不要求补丁清单。"
 	}
-	if namedClient.MatchString(tools.question) && strings.Contains(tools.question, "登录") {
+	if len(clientsIn(tools.question)) > 0 && strings.Contains(tools.question, "登录") {
 		p.RepairHint += "有关认证方式的提问，说明本次要用哪种输入。在同一客户端已读原文有明确说明时，逐字保留含主要认证、二次认证的完整句和适用范围。标明对应客户端和新旧版范围，具体界面及起始版本按目标平台发布包核实。不推断具体发行版能力。缺少对应资料时，只问目标客户端的平台与版本。"
 	}
 	if absentClientProbe(tools.message) {

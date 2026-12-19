@@ -29,8 +29,8 @@ var (
 		"|" + gatewayNoun + "(?:当前)?(?:版本号?)?[是为：:]?(" + legacySeries + ")" +
 		"|(ssl-?[56w]|sag-w)(?:\\.[0-9]+){0,2}(?:sp[0-9]+)?(?:网关)?)")
 	otherEndpoint = regexp.MustCompile("客户端|sslclient|sslproxy|oneconnect|(?:作为|用作|是|做)后端|被代理|7\\.0\\.|升级到|迁移到")
-	tbsgGateway   = regexp.MustCompile(`(?i)\bTBSG\s*网关`)
-	tbsgMixed     = regexp.MustCompile(`nsag|aisg|ssl-?[56wv]|sag-[wv]|网关|经由|经过|通过|作为|用作|充当|对比|比较|^(?:和|与|及|、)`)
+	tbsgGateway   = regexp.MustCompile(`(?i)\bTBSG(?:\s*网关|-A\b(?:\s*网关)?)`)
+	tbsgMixed     = regexp.MustCompile(`nsag|aisg|ssl-?[56wv]|sag-[wv]|网关|经由|经过|通过.{0,12}(?:路由器|服务器|防火墙|代理|第三方|vpn|设备)|作为|用作|充当|对比|比较|^(?:和|与|及|、)`)
 )
 
 var haModes = map[string]string{"热备": "HOTSPARE", "自负载": "ADAPTIVELOAD", "外部负载": "EXTERNALLOAD"}
@@ -108,6 +108,21 @@ func (p *modelInput) observeGatewayBase(m ingress.Message, products []catalog.Pr
 	}
 }
 
+// TBSG-A names a SAPG gateway. It is neither the TBSG client nor an
+// alias for a standalone TBSG product. Both gateways can share GA support.
+func (p *modelInput) tbsgProduct(subject string) string {
+	labels := []string{"TBSG 网关", "TBSG网关"}
+	if strings.HasPrefix(strings.ToLower(subject), "tbsg-a") {
+		labels = []string{"TBSG-A", "SAPG"}
+	}
+	for _, label := range append(labels, "SSL-GA", "GA 网关", "GA网关") {
+		if id := p.exactProduct(label); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
 func (p *modelInput) gatewayReferral(m ingress.Message, prior conversation) string {
 	text := strings.TrimSpace(p.Message)
 	if prior.ScopeNotice != "" && len(m.Images) == 0 && (stepQuestion.MatchString(text) || requestsHandoff(m) || quotedTransfer.MatchString(text) ||
@@ -121,22 +136,25 @@ func (p *modelInput) gatewayReferral(m ingress.Message, prior conversation) stri
 	text = gatewayStart.ReplaceAllString(strings.ToLower(strings.Join(strings.Fields(text), "")), "")
 	// TBSG also names a client. Only an explicit gateway subject can
 	// override the NSAG group default, never a transit or upstream device.
-	if tail, ok := strings.CutPrefix(text, "tbsg网关"); ok {
-		if otherEndpoint.MatchString(tail) || tbsgMixed.MatchString(tail) || len(clientsIn(p.Message)) != 0 {
+	if subject := tbsgGateway.FindString(text); subject != "" && strings.HasPrefix(text, subject) {
+		tail := text[len(subject):]
+		if otherEndpoint.MatchString(tail) || tbsgMixed.MatchString(tail) || certificateIssuer.MatchString(p.Message) || len(clientsIn(p.Message)) != 0 {
 			return ""
 		}
-		for _, label := range []string{"TBSG 网关", "TBSG网关", "SSL-GA", "GA 网关", "GA网关"} {
-			if id := p.exactProduct(label); id != "" {
-				if len(p.Site) == 0 || len(p.Site) == 1 && p.Site[0].ProductID == id {
-					p.Defaults = []string{id}
-				}
-				return ""
+		if id := p.tbsgProduct(subject); id != "" {
+			if len(p.Site) == 0 || len(p.Site) == 1 && p.Site[0].ProductID == id {
+				p.Defaults = []string{id}
 			}
+			return ""
 		}
 		if len(p.Site) != 0 {
 			return ""
 		}
-		return "您咨询的是 TBSG 网关。当前接入的 NSAG 7 系资料不适用于这台设备，请通过 GA 网关支持渠道核对操作步骤。"
+		name := "TBSG"
+		if strings.HasPrefix(subject, "tbsg-a") {
+			name = "TBSG-A"
+		}
+		return "您咨询的是 " + name + " 网关。当前接入的 NSAG 7 系资料不适用于这台设备，请通过 GA 网关支持渠道核对操作步骤。"
 	}
 	if len(p.Site) != 0 {
 		return ""

@@ -34,7 +34,10 @@ var (
 // is independent of the gateway even when only the gateway is registered.
 func (p *modelInput) versionSubject(q string, o catalog.Observation) bool {
 	role := catalog.Role(o.Role)
-	if otherVersion.MatchString(q) || namedClient.MatchString(q) ||
+	if subject := tbsgGateway.FindString(q); subject != "" && (o.ProductID == "" || p.tbsgProduct(subject) != o.ProductID) {
+		return false
+	}
+	if otherVersion.MatchString(q) || len(clientsIn(q)) > 0 ||
 		o.ProductID != "ca" && certificateIssuer.MatchString(q) ||
 		role != "target" && targetVersion.MatchString(q) ||
 		role != "previous" && strings.Contains(q, "升级前") ||

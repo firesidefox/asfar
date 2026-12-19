@@ -10,6 +10,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestClientGatewayVersionUsesConfiguredSubject(t *testing.T) {
+	products := []retrieval.ProductInfo{{ID: "nsag"}, {ID: "ssl-ga", Name: "GA 网关"}}
+	for _, tc := range []struct {
+		subject, product string
+		want             bool
+	}{
+		{"TBSG 网关", "ssl-ga", true},
+		{"tbsg网关", "ssl-ga", true},
+		{"TBSG-A 网关", "ssl-ga", true},
+		{"TBSG-A", "nsag", false},
+		{"TBSG 网关", "nsag", false},
+		{"TBSG 客户端", "ssl-ga", false},
+		{"TBSG", "ssl-ga", false},
+		{"OneConnect 和 TBSG 网关", "ssl-ga", false},
+		{"NSAG 和 TBSG 网关", "ssl-ga", false},
+	} {
+		q := tc.subject + "当前完整版本是多少？"
+		o := catalog.Observation{ProductID: tc.product, ObjectRef: "gw", Role: "current", Version: "7.0.29.2", VersionStatus: "confirmed", VersionGranularity: "exact"}
+		p := modelInput{Products: products, Site: catalog.Observations{o}}
+		require.Equal(t, tc.want, p.knownCurrentVersion(q, ""), tc.subject)
+		require.Equal(t, tc.want, p.versionForSite(conversation{Site: p.Site, Question: &codex.AnswerItem{Kind: "clarify", Field: "version", Question: q}}), tc.subject)
+	}
+	p := modelInput{Products: []retrieval.ProductInfo{{ID: "edge", Aliases: []string{"TBSG 网关"}}}}
+	require.True(t, p.versionSubject("tbsg网关当前版本是多少？", catalog.Observation{ProductID: "edge"}))
+	p.Products = nil
+	require.False(t, p.versionSubject("TBSG 网关当前版本是多少？", catalog.Observation{}))
+}
+
 func TestPublishedGuidanceCitedNounIsNotAnAssertion(t *testing.T) {
 	const base = "核对访问名称与后端证书。"
 	const title = "TRP-TCP反向代理支持边界与PROXY-Protocol"

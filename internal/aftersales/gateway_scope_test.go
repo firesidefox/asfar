@@ -141,6 +141,8 @@ func TestGatewayScopeBeforeNSAGDefault(t *testing.T) {
 		{"SAG-W 的日志怎么导出", "SSL-6"},
 		{"TBSG 网关如何查看策略？", "GA 网关"},
 		{"请问，tbsg网关登录失败", "GA 网关"},
+		{"TBSG 网关如何通过 UKey 登录？", "GA 网关"},
+		{"TBSG-A 网关管理台如何登录？", "GA 网关"},
 	} {
 		d := send(tc.question)
 		require.Contains(t, d.Text, tc.family, tc.question)
@@ -151,7 +153,7 @@ func TestGatewayScopeBeforeNSAGDefault(t *testing.T) {
 		require.Empty(t, d.AtUserIDs)
 	}
 	require.Zero(t, calls)
-	require.Equal(t, 10, redirected)
+	require.Equal(t, 12, redirected)
 	for _, q := range []string{
 		"7.0.29.2 代理 5.2.4 SP7 网关 60443 失败", "NSAG 7.0.29.2 代理后端 5 系网关失败",
 		"后端是 5 系网关，代理连接失败", "5 系网关作为后端，前端是 7.0.29.2，请查前端",
@@ -163,6 +165,8 @@ func TestGatewayScopeBeforeNSAGDefault(t *testing.T) {
 		"TBSG 网关作为后端，怎么核对转发？", "TBSG 网关和 AISG 网关都不通",
 		"TBSG 网关的客户端异常", "TBSG 网关与 NSAG 比较", "TBSG 网关经由其他设备连接失败",
 		"TBSG 网关作为业务后端，前端代理报错", "TBSG 网关，SCP 连接失败",
+		"TBSG 网关通过第三方代理连接失败", "TBSG 网关支持公司的 CA 签发的证书吗？",
+		"TBSG-A 作为后端，如何核对转发？", "TBSG-ABC 如何查看策略？",
 	} {
 		require.Contains(t, send(q).Text, "请确认管理对象", q)
 	}
@@ -173,6 +177,7 @@ func TestGatewayScopeBeforeNSAGDefault(t *testing.T) {
 	wantDefault = "ssl-ga"
 	s = open(t, c)
 	require.Contains(t, send("TBSG 网关如何查看策略？").Text, "请确认管理对象")
+	require.Contains(t, send("TBSG-A 登录异常").Text, "请确认管理对象")
 	wantDefault = "nsag"
 	require.Contains(t, send("OneConnect 经由 TBSG 网关连接失败").Text, "请确认管理对象")
 	c.Products[1] = catalog.Product{Code: "edge", Name: "边界设备", Aliases: []string{"TBSG 网关"}, Enabled: true}
