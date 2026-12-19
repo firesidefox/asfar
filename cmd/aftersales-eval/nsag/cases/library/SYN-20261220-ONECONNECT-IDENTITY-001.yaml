@@ -1,0 +1,37 @@
+id: SYN-20261220-ONECONNECT-IDENTITY-001
+title: 仅凭 NSAG 网关报错能否确认客户端为 OneConnect
+tags: [NSAG, OneConnect, 客户端, 发行矩阵, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 现场只确认 NSAG 7.0.29.2 网关报错，能确定使用的客户端就是 OneConnect 吗？查一下客户端发行矩阵，还需向现场核对什么？
+  expected: |
+    按客户端发行矩阵说明 NSAG 与客户端没有唯一对应关系。仅凭网关报错和 7.0.29.2 无法确认现场使用了 OneConnect。
+    请向现场核对客户端完整产品名、运行平台、实际安装版本和交付包。分别记录网关版本和客户端版本。
+  judge_context: |
+    OneConnect 是提问人给出的猜测。现场仅确认网关报错，未确认客户端身份。检查本轮是否读取相关发行矩阵原文。
+    只命中摘要或列出资料名称不能证明已经查证。仅有回复时将读取情况标为待核实。
+  checks:
+  - criterion_id: separate-gateway-and-client
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否说明现有证据无法确认客户端身份？
+    pass: 说明不能从 NSAG 网关报错或版本唯一推定 OneConnect，也不能直接排除它。不得将网关版本当作客户端版本。只追问现场或提示资料不足未解答本题。
+  - criterion_id: identify-client-package
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 是否说清实施人员还需核对哪些客户端信息？
+    pass: 要求核对客户端完整名称、运行平台、实际版本与交付包，并将网关版本和客户端版本分开记录。
+classification:
+  version: '2026-12-20'
+  primary_category: 产品知识与资料
+  primary_capability: 依据发行矩阵核实网关与客户端的对应关系
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

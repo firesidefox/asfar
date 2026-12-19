@@ -6,8 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 28 | 79 | 0 |
-| 清点全部 | 不传筛选参数 | 283 | 409 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 30 | 81 | 0 |
+| 清点全部 | 不传筛选参数 | 285 | 411 | 28 |
+
+[根据网关报错辨别 OneConnect](cases/library/SYN-20261220-ONECONNECT-IDENTITY-001.yaml)和[核实 TBSG GCH 产品身份](cases/library/SYN-20261220-TBSG-GCH-001.yaml)是两道独立单轮题，题面均未指定章节。回放时分别检查是否读取发行矩阵原文、产品归属是否正确、实施人员还需核对哪些交付信息。命中正确页面仍可能答错产品，拦截错误草稿后只回复通用提示也不计通过。
 
 [改写转研请求](cases/library/SYN-20261220-HANDOFF-REPEAT-001.yaml)与[原文重发](cases/library/SYN-20261219-HANDOFF-001.yaml)共用首问，首轮不重复计为独立样本。第二轮指定 NSAG 查进度，第三轮把请求改为“麻烦帮忙转给研发”。用单人模拟排班和成功回执核对三轮是否沿用原编号，累计只有一个事项和一次转研通知。
 
@@ -99,9 +101,12 @@ go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGProbeProviderFailu
 
 ```sh
 go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGClientPages$' ./internal/aftersales
+go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGClientIdentity$' ./internal/aftersales
 ```
 
-这项检查使用真实检索、原文读取和引用校验，由测试代码调用 MCP 工具并提交草稿。五款客户端各查一份发行矩阵，OneConnect 另查一份对接说明。逐项核对 `match_start` 指向的后续页、实际打开的正文和最终引用。六条记录包含同一矩阵的不同产品副本，不能用于计算模型独立答对率。
+第一项使用真实检索、原文读取和引用校验，由测试代码调用 MCP 工具并提交草稿。五款客户端各查一份发行矩阵，OneConnect 另查一份对接说明。逐项核对 `match_start` 指向的后续页、实际打开的正文和最终引用。六条记录包含同一矩阵的不同产品副本，不能用于计算模型独立答对率。
+
+第二项使用上面的两条身份题原问和一条指定章节的对照问法。预期由服务直接读取当前产品发行矩阵的完整表述，调用模型会令测试失败。回放报告中 `accepted_by=client_identity` 表示服务通过原文核验后直接答复，`host_client_later_page` 对照推荐、打开与引用的页数。还需按题目标准核对产品名称和现场交付信息。题目中出现了产品名并不能证明现场已使用该产品。
 
 ## 回放与判分隔离
 

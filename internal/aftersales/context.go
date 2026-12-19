@@ -707,7 +707,7 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		return out
 	}
 	if prev.LastComposed && len(m.QuotedImages) == 0 &&
-		(siteFeedback(prev.Original, prev.LastGuidance, text) || len(p.Site) == 0 && (out.basisAfterLoad(text) || prev.menuSwitchReply(text))) {
+		(siteFeedback(prev.Original, prev.LastGuidance, text) || len(p.Site) == 0 && (out.basisAfterLoad(text) || prev.menuSwitchReply(text) || prev.clientIdentityReply(text))) {
 		return out
 	}
 	// A short UI label can clarify a menu question without establishing

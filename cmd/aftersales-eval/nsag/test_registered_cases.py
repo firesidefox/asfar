@@ -20,8 +20,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("28 题，79 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 283 题，409 轮，28 张图片", self.command())
+        self.assertIn("30 题，81 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 285 题，411 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -161,7 +161,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -221,6 +221,27 @@ class RegisteredCasesTest(unittest.TestCase):
         self.assertEqual(actual[4], "主机入口看到回包，备机入口没看到回包。")
         for t in current["turns"][3:]:
             self.assertTrue(any(r["layer"] == "gate" and not r["waivable"] for r in t["checks"]))
+
+    def test_client_identity_questions_have_no_section_or_answer_hints(self):
+        prompts = {
+            "SYN-20261220-ONECONNECT-IDENTITY-001": "现场只确认 NSAG 7.0.29.2 网关报错，能确定使用的客户端就是 OneConnect 吗？查一下客户端发行矩阵，还需向现场核对什么？",
+            "SYN-20261220-TBSG-GCH-001": "NSAG 7.0.29.2 的实施记录写的是 TBSG GCH。GCH 是版本号吗？按客户端发行矩阵应该怎么确认产品身份？",
+        }
+        selected = registry.select(["synthetic-regression"], list(prompts))
+        payload, images = registry.inputs(selected)
+        self.assertFalse(images)
+        rows = list(map(json.loads, payload.splitlines()))
+        self.assertEqual([(r["case_id"], r["turn_index"], r["user"]) for r in rows],
+                         [(case_id, 1, question) for case_id, question in prompts.items()])
+        for (_, case), terms in zip(selected, [("OneConnect", "网关"), ("TBSG", "SSLProxy", "发行方")], strict=True):
+            turn, = case["turns"]
+            gate, = [c for c in turn["checks"] if c["layer"] == "gate"]
+            self.assertEqual((gate["severity"], gate["waivable"]), ("critical", False))
+            for term in terms:
+                self.assertIn(term, gate["pass"])
+            self.assertNotIn(gate["criterion_id"].encode(), payload)
+        for hint in ("GCH 与产品身份", "SSLProxy", "交付包", "judge_context"):
+            self.assertNotIn(hint.encode(), payload)
 
     def test_short_sms_question_has_no_implied_authentication_order(self):
         selected = registry.select(["synthetic-regression"], ["SYN-20261220-ONECONNECT-DIRECT-001"])

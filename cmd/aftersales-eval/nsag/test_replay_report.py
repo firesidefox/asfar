@@ -183,6 +183,18 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(result["accepted_by"], "client_login")
         self.assertIn("repair/login_scope", result["validation"])
 
+    def test_client_identity_requires_an_opened_matrix_page(self):
+        row = self.row(0)
+        page = "b"*16
+        row["trace"][:1] = [dict(stage="client_match", outcome="later_page", origin="host", sources=[page]),
+                            dict(stage="client_read", outcome="ok", origin="host", sources=[page]),
+                            dict(stage="client_identity", outcome="accepted", sources=[page])]
+        result = audit.outcome(row)
+        self.assertEqual(result["accepted_by"], "client_identity")
+        self.assertEqual(result["citations"]["host_client_later_page"],
+                         {"shown": 1, "opened": 1, "accepted": 1})
+        self.assertEqual(result["citations"]["in_mcp_read"], 0)
+
     def test_client_login_rejection_does_not_disclose_messages(self):
         row = self.row(0, "fallback")
         row["trace"][:0] = [dict(stage="client_login_scope", outcome=reason)

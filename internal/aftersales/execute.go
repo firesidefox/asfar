@@ -491,7 +491,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 		}
 		if textOnly && !m.Quoted && !requestsHandoff(m) {
-			tools.preloadClientTopic(ctx, &p)
+			if body := tools.preloadClientTopic(ctx, &p); body != "" {
+				next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
+				return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+			}
 		}
 		tools.attachGuide(&p)
 	}

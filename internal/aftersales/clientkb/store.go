@@ -176,26 +176,43 @@ func queryTerms(q string) []string {
 
 // Locate the first whole phrase or identifier in priority order. A partial
 // match is still useful if the user only knows part of a diagnostic code.
-func matchOffset(text string, terms []string) int {
+func matchOffset(text string, terms []string, catalog bool) int {
 	body := strings.ToLower(text)
 	insideWord := func(i int) bool {
 		return i > 0 && i < len(body) && syntax.IsWordChar(rune(body[i-1])) && syntax.IsWordChar(rune(body[i]))
 	}
 	partial := -1
-	for _, term := range terms {
+	for priority, term := range terms {
+		first, line := -1, 0
 		for from := 0; from < len(body); {
 			i := strings.Index(body[from:], term)
 			if i < 0 {
 				break
 			}
 			i += from
+			if catalog && priority == 0 {
+				if nl := strings.LastIndexByte(body[from:i], '\n'); nl >= 0 {
+					line = from + nl + 1
+				}
+			}
 			from = i + len(term)
 			if !insideWord(i) && !insideWord(from) {
-				return utf8.RuneCountInString(body[:i])
+				// A catalog may mention a topic in an overview table before
+				// its dedicated section. Prefer only a whole-query heading.
+				if !catalog || priority != 0 || strings.HasPrefix(body[line:i], "## ") {
+					return utf8.RuneCountInString(body[:i])
+				}
+				if first < 0 {
+					first = i
+				}
+				continue
 			}
 			if partial < 0 {
 				partial = i
 			}
+		}
+		if first >= 0 {
+			return utf8.RuneCountInString(body[:first])
 		}
 	}
 	if partial >= 0 {
@@ -276,10 +293,10 @@ func (s *Store) Search(ctx context.Context, product, query string, limit int) ([
 		}
 		body := privacy.RepositoryText(c.body)
 		c.Title = privacy.RepositoryText(c.Title)
-		offset := matchOffset(body, terms)
+		offset := matchOffset(body, terms, c.Kind == "catalog")
 		if offset >= 0 {
 			c.MatchStart = offset/pageSize + 1
-		} else if matchOffset(c.Title, terms) < 0 {
+		} else if matchOffset(c.Title, terms, false) < 0 {
 			continue
 		}
 		runes := []rune(body)

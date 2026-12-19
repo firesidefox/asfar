@@ -11,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/clientkb"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -202,44 +203,53 @@ func (tools *turnTools) retainClientPage(q retrieval.Query, page clientkb.Page, 
 
 var clientTopic = regexp.MustCompile(`(?:^|[，。！?,!？；;\s])(?:请|麻烦)?(?:帮忙|帮我)?(?:查阅|查询|查|核对|找)(?:一下)?客户端(?:知识库|手册|资料)(?:里|中)?的?\s*[“「"]([^”」"\r\n]{2,64})[”」"]`)
 
-// A request for a specific term in a client manual can be resolved before
-// drafting. A hit alone never grants a citation. Check the exact words in
-// the redacted original under the same publication and client selection.
-func (tools *turnTools) preloadClientTopic(ctx context.Context, p *modelInput) {
+// Only an unambiguous original can answer a matrix question directly. Other
+// explicit requests still supply the scoped page to the regular model turn.
+func (tools *turnTools) preloadClientTopic(ctx context.Context, p *modelInput) string {
 	s := tools.service
 	if s.cfg.ClientKnowledge == nil || s.cfg.Knowledge == nil || !tools.singleCurrentNSAG() ||
 		p.Previous != nil || len(p.Manual)+len(p.Missing) > 0 || tools.skipRecovery(*p) ||
 		strings.Contains(tools.message, "工单") || ticketMention.MatchString(tools.message) {
-		return
+		return ""
 	}
 	matches := clientTopic.FindAllStringSubmatch(tools.message, 2)
-	if len(matches) != 1 {
-		return
+	if len(matches) > 1 {
+		return ""
 	}
 	client := singleClient(tools.clientContext())
-	topic := strings.TrimSpace(matches[0][1])
+	matrix := matrixTopic(tools.message)
+	topic := matrix
+	if len(matches) == 1 {
+		topic = strings.TrimSpace(matches[0][1])
+		if !strings.Contains(topic, matrix) {
+			matrix = ""
+		}
+	}
 	if client == "" || topic == "" || privacy.Text(topic) != topic || !s.publicationCurrent(ctx) {
-		return
+		return ""
 	}
 	q := tools.knowledgeQuery(tools.site[0], "answer", "")
 	if _, err := s.cfg.Knowledge.GitReferences(q); err != nil {
-		return
+		return ""
 	}
 	start := time.Now()
 	hits, err := s.cfg.ClientKnowledge.Search(ctx, client, topic, 8)
 	if err != nil {
 		tools.documentsRead("client_search", "unavailable", start, nil, 0, 0)
-		return
+		return ""
 	}
 	var candidates []clientkb.Hit
 	for _, h := range hits {
+		if matrix != "" && (h.Kind != "catalog" || !clientMatrixTitle.MatchString(h.Title)) {
+			continue
+		}
 		if clientGuidance(h) && h.Product == client && h.MatchStart > 0 && strings.Contains(h.Excerpt, topic) {
 			candidates = append(candidates, h)
 		}
 	}
 	if len(candidates) != 1 {
 		tools.documentsRead("client_search", "no_unique_match", start, nil, len(hits), 0)
-		return
+		return ""
 	}
 	h := candidates[0]
 	tools.documentsRead("client_search", "guidance_found", start, nil, len(hits), 0)
@@ -251,13 +261,28 @@ func (tools *turnTools) preloadClientTopic(ctx context.Context, p *modelInput) {
 	start = time.Now()
 	page, err := s.cfg.ClientKnowledge.Read(ctx, client, h.ID, h.MatchStart)
 	if err != nil || page.Product != client || page.ID != h.ID || !clientGuidance(page.Hit) ||
+		matrix != "" && (page.Kind != h.Kind || page.Title != h.Title) ||
 		!strings.Contains(privacy.Text(page.Text), topic) || s.current(ctx, tools.turn) != nil || !s.publicationCurrent(ctx) {
 		tools.documentsRead("client_read", "unavailable", start, nil, 0, 0)
-		return
+		return ""
 	}
 	e := tools.retainClientPage(q, page, h.MatchStart, "host", start)
 	tools.clientLookup = true
 	p.Manual = []manualSection{{ID: e.ID, Title: e.Title, Text: e.Excerpt}}
+	if matrix == "" {
+		return ""
+	}
+	text := matrixExplanation(matrix, tools.message, client, e.Excerpt)
+	if text == "" {
+		return ""
+	}
+	item := codex.AnswerItem{Kind: "guidance", Text: text, EvidenceIDs: []string{e.ID}}
+	body, reason := tools.publishedGuidance(item)
+	if body != "" {
+		reason = "accepted"
+	}
+	tools.citations("client_identity", reason, time.Time{}, item.EvidenceIDs)
+	return body
 }
 
 // Clients are associated materials of the selected NSAG publication. A

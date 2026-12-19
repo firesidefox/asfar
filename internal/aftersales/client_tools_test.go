@@ -444,6 +444,179 @@ func TestPublishedNSAGClientPages(t *testing.T) {
 	}
 }
 
+func TestPublishedNSAGClientIdentity(t *testing.T) {
+	path := os.Getenv("WEKNORA_CLIENTKB_TEST_DB")
+	if path == "" {
+		t.Skip("set WEKNORA_CLIENTKB_TEST_DB to inspect client pages")
+	}
+	pilot := publishedPilot(t)
+	kb, err := clientkb.Open(path)
+	require.NoError(t, err)
+	defer kb.Close()
+	for _, tc := range []struct {
+		client, question, wrong string
+		want                    []string
+	}{
+		{"oneconnect", fixtureQuestions(t, "SYN-20261220-ONECONNECT-IDENTITY-001")[0], "据此现场一定是 OneConnect。",
+			[]string{"不唯一对应 OneConnect", "客户端", "平台", "网关版本"}},
+		{"tbsg", fixtureQuestions(t, "SYN-20261220-TBSG-GCH-001")[0], "客户端类型为 GCH SSLProxy，由 TBSG 发行。",
+			[]string{"不是一个固定版本号或发布渠道", "保留 TBSG 身份", "网关版本"}},
+		{"tbsg", "NSAG 7.0.29.2，TBSG 客户端交付单里写的是 GCH。请查客户端知识库里的“GCH 与产品身份”，这是版本号吗？实施记录应该怎么写？", "客户端类型为 GCH SSLProxy，由 TBSG 发行。",
+			[]string{"不是一个固定版本号或发布渠道", "保留 TBSG 身份", "网关版本"}},
+	} {
+		t.Run(tc.client, func(t *testing.T) {
+			c := pilot(t)
+			c.ClientKnowledge = kb
+			var suggested, read, cited []string
+			c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "client_match" && d.Outcome == "later_page" {
+					suggested = append(suggested, d.Sources...)
+				}
+				if d.Stage == "client_read" && d.Outcome == "ok" {
+					read = append(read, d.Sources...)
+				}
+				if d.Stage == "client_identity" && d.Outcome == "accepted" {
+					cited = append(cited, d.Sources...)
+				}
+			}
+			c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+				t.Error("the verified catalog statement should not require the model")
+				return codex.Result{}, codex.ErrResult
+			})
+			s := open(t, c)
+			receive(t, s, message("q", "one", tc.question, c.Clock().UnixMilli()))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			require.NotContains(t, d.Text, tc.wrong)
+			for _, term := range tc.want {
+				require.Contains(t, d.Text, term)
+			}
+			require.Contains(t, d.Text, "〔nsag · "+tc.client+" · 产品发行平台与对接服务端矩阵〕")
+			require.Len(t, read, 1)
+			require.Equal(t, suggested, read)
+			for _, term := range []string{"实际交付包", "客户端完整产品名", "运行平台", "实际安装版本", "发行渠道", "客户端版本"} {
+				require.Contains(t, d.Text, term)
+			}
+			require.Len(t, cited, 1)
+			require.Contains(t, read, cited[0])
+			require.True(t, d.Composed)
+			require.Empty(t, d.AtUserIDs)
+		})
+	}
+}
+
+type matrixKB struct{ body string }
+
+func (kb matrixKB) Search(_ context.Context, product, _ string, _ int) ([]clientkb.Hit, error) {
+	return []clientkb.Hit{{ID: "matrix", Product: product, Title: "产品发行平台与对接服务端矩阵", Kind: "catalog", Answerable: true, MatchStart: 1, Excerpt: kb.body}}, nil
+}
+
+func (kb matrixKB) Read(ctx context.Context, product, _ string, _ int) (clientkb.Page, error) {
+	hits, _ := kb.Search(ctx, product, "", 1)
+	return clientkb.Page{Hit: hits[0], Text: kb.body}, nil
+}
+
+func TestClientIdentityKeepsTheActualRequest(t *testing.T) {
+	const prefix = "NSAG 7.0.29.2 "
+	const identity = "## EDU 与产品身份\n在当前客户端语境中，“EDU/教育版 SSLProxy”指向 SSLProxy 实现与产品资料，不是一个固定版本号或发布渠道。仅有 EDU 字样时结合上下文；TBSG EDU 保留 TBSG 身份，不能改写为 SSLProxy。"
+	const relation = "## NSAG 服务端不唯一对应 OneConnect\n不能从“NSAG 网关报错”反推现场使用 OneConnect。\n- 网关版本与客户端版本分别记录。"
+	const page = identity + "\n" + relation
+	const tagQuestion = "客户端交付包写的是 TBSG EDU。EDU 是版本号吗？"
+	const serverQuestion = "只凭网关报错能确定是 OneConnect 客户端吗？"
+	for _, tc := range []struct{ question, source, want string }{
+		{tagQuestion, page, "保留 TBSG 身份"},
+		{"TBSG EDU 是版本号吗？", page, "保留 TBSG 身份"},
+		{"TBSG 客户端交付包不是 TBSG EDU。EDU 是版本号吗？", page, ""},
+		{"TBSG 客户端交付包写的是 EDU。最新版本号是什么？", page, ""},
+		{"OneConnect 客户端已经确认，网关报错，怎么收集日志？", page, ""},
+		{"TBSG 客户端交付包写的是 EDU。能安装在哪些平台？", page, ""},
+		{tagQuestion + "怎么安装？", page, ""},
+		{tagQuestion + "支持哪个平台？", page, ""},
+		{tagQuestion + "请转研。", page, ""},
+		{tagQuestion + "和 SSLClient 兼容吗？", page, ""},
+		{serverQuestion, strings.Replace(relation, "“NSAG 网关报错”", "网关错误提示", 1), "不唯一对应 OneConnect"},
+		{serverQuestion, "## NSAG 服务端不唯一对应 OneConnect\n- 网关版本与客户端版本分别记录。", ""},
+		{"已确定用的是 OneConnect 客户端，网关管理台如何修改密码？", page, ""},
+		{serverQuestion + "证书到期怎么续签？", page, ""},
+		{tagQuestion + "证书到期怎么续签？", page, ""},
+		{"使用 TBSG 客户端，不是 EDU。产品身份怎么写？", page, ""},
+		{"EDU 只是对照项目，现场 TBSG 客户端的产品身份还没确认。", page, ""},
+		{"TBSG 网关的客户端是 EDU 吗？怎么确认产品身份？", page, ""},
+		{tagQuestion + "还涉及 OneConnect。", page, ""},
+		{tagQuestion, strings.Replace(page, "在当前客户端语境中", "仅在旧版测试包的示例中", 1), ""},
+		{tagQuestion, strings.Replace(page, "保留 TBSG 身份", "保留其他产品身份", 1), ""},
+		{tagQuestion, page + "\n" + identity, ""},
+	} {
+		t.Run(tc.question, func(t *testing.T) {
+			c := scopedClient(t)
+			c.ClientKnowledge = matrixKB{tc.source}
+			c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+				return ask("purpose", "请确认现场的具体需求。"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("m", "one", prefix+tc.question, 100))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			if tc.want == "" {
+				require.Contains(t, d.Text, "请确认现场的具体需求。")
+				return
+			}
+			require.Contains(t, d.Text, tc.want)
+			require.Contains(t, d.Text, "产品发行平台与对接服务端矩阵")
+		})
+	}
+}
+
+func TestClientIdentityFollowupUsesReportedClient(t *testing.T) {
+	c := scopedClient(t)
+	c.ClientKnowledge = matrixKB{"## NSAG 服务端不唯一对应 OneConnect\n不能从网关错误提示反推现场使用 OneConnect。"}
+	now := int64(1000)
+	c.Clock = func() time.Time { return time.UnixMilli(now) }
+	const question = "NSAG 7.0.29.2 网关报错，能确定是 OneConnect 客户端吗？"
+	const reply = "核对了交付包，实际用的是 SSLClient 客户端。日志怎么收集？"
+	continued := false
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var p struct {
+			Previous *struct {
+				Original string `json:"original"`
+			} `json:"previous_case"`
+			Manual []json.RawMessage
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		require.Empty(t, p.Manual)
+		if !continued {
+			require.Nil(t, p.Previous)
+			return ask("product", "请说明现场使用的网关。"), nil
+		}
+		require.NotNil(t, p.Previous)
+		require.Equal(t, question, p.Previous.Original)
+		var hits []clientkb.Hit
+		raw := toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": "日志"})
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		require.Len(t, hits, 1)
+		require.Equal(t, "sslclient", hits[0].Product)
+		return ask("time", "请补充报错时间。"), nil
+	})
+	s := open(t, c)
+	send := func(id, who, body, want string) {
+		t.Helper()
+		now += 1000
+		receive(t, s, message(id, who, body, now-10))
+		process(t, s)
+		require.Contains(t, deliver(t, s, "sent").Text, want)
+	}
+	send("a", "one", question, "不唯一对应")
+	send("b", "other", reply, "请说明现场使用的网关。")
+	continued = true
+	send("c", "one", reply, "请补充报错时间。")
+	continued = false
+	send("d", "two", question, "不唯一对应")
+	send("e", "two", "新问题，"+reply, "请说明现场使用的网关。")
+	send("f", "three", question, "不唯一对应")
+	now += 11 * time.Minute.Milliseconds()
+	send("g", "three", reply, "请说明现场使用的网关。")
+}
+
 func TestClientRecoveryRequiresOneOpenedSource(t *testing.T) {
 	c := scopedClientWithScope(t, catalog.Scope{All: true})
 	c.Groups = map[string][]string{"room": {"nsag"}, "mixed-default": {"nsag", "ca"}, "wrong-default": {"ca"}}

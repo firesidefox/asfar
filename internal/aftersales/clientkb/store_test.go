@@ -32,6 +32,8 @@ func fixture(t *testing.T) string {
 		{"111111111111111111111111", "oneconnect", "support", "安装手册", strings.Repeat("检查", 800) + "ERR_AT_BOUNDARY"},
 		{"222222222222222222222222", "oneconnect", "support", "OneConnect 操作说明", "OneConnect 登录与退出。"},
 		{"333333333333333333333333", "oneconnect", "support", "移动端说明", "OneConnect 平台说明。" + strings.Repeat("检查", 800) + "Android 安装方式。"},
+		{"444444444444444444444444", "tbsg", "catalog", "产品发行矩阵", "| 产品身份 | 示例 |\n" +
+			"见 TAG 文档。\n" + strings.Repeat("说明", 810) + "\n## TAGX 与产品身份\n请核对交付包。"},
 	} {
 		_, err = db.Exec("INSERT INTO entries VALUES(?,?,?,?,?)", row[0], row[1], row[2], row[3], row[4])
 		require.NoError(t, err)
@@ -39,6 +41,18 @@ func fixture(t *testing.T) string {
 	require.NoError(t, db.Close())
 	require.NoError(t, os.Chmod(path, 0400))
 	return path
+}
+
+func TestCatalogLocatesExactHeadingBeforeIncidentalTableMention(t *testing.T) {
+	store, err := clientkb.Open(fixture(t))
+	require.NoError(t, err)
+	defer store.Close()
+	for query, want := range map[string]int{"产品身份": 2, "TAG": 1, "tagx": 2, "发行矩阵": 0} {
+		hits, err := store.Search(t.Context(), "tbsg", query, 8)
+		require.NoError(t, err)
+		require.Len(t, hits, 1)
+		require.Equal(t, want, hits[0].MatchStart, query)
+	}
 }
 
 func TestClientPageOriginalSpanUsesRedactedTextAndByteOffsets(t *testing.T) {
