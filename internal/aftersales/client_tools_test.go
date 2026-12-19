@@ -16,8 +16,15 @@ import (
 
 type testClientKB struct{}
 
-func (testClientKB) Search(context.Context, string, string, int) ([]clientkb.Hit, error) {
-	return []clientkb.Hit{{ID: "manual", Product: "sslclient", Kind: "support", Answerable: true}, {ID: "hint", Product: "sslclient", Kind: "history"}}, nil
+func (testClientKB) Search(_ context.Context, _, query string, _ int) ([]clientkb.Hit, error) {
+	hits := []clientkb.Hit{{ID: "manual", Product: "sslclient", Kind: "support", Answerable: true}, {ID: "hint", Product: "sslclient", Kind: "history"}}
+	switch query {
+	case "无匹配":
+		return nil, nil
+	case "仅历史":
+		return hits[1:], nil
+	}
+	return hits, nil
 }
 func (s testClientKB) Read(ctx context.Context, product, id string, start int) (clientkb.Page, error) {
 	hits, _ := s.Search(ctx, product, "", 2)
@@ -47,6 +54,12 @@ func scopedClient(t *testing.T) a.Config {
 
 func TestClientGuidanceRequiresScopedRead(t *testing.T) {
 	c := scopedClient(t)
+	var stages []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "client_search" || d.Stage == "client_read" {
+			stages = append(stages, d.Stage+" "+d.Outcome)
+		}
+	}
 	allowed := true
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		read := func(client, id string) string {
@@ -60,6 +73,10 @@ func TestClientGuidanceRequiresScopedRead(t *testing.T) {
 		}
 		require.Contains(t, search, "manual")
 		require.NotContains(t, search, "evidence_id")
+		for _, query := range []string{"仅历史", "无匹配"} {
+			raw := toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": query})
+			require.NotContains(t, raw, "evidence_id")
+		}
 		require.Equal(t, "error", read("oneconnect", "manual"))
 		require.NotContains(t, read("sslclient", "hint"), "evidence_id")
 		var doc struct {
@@ -77,6 +94,7 @@ func TestClientGuidanceRequiresScopedRead(t *testing.T) {
 	answer := deliver(t, s, "sent")
 	require.True(t, answer.Composed)
 	require.Contains(t, answer.Text, "客户端现场检查")
+	require.Equal(t, []string{"client_search guidance_found", "client_search leads_only", "client_search empty", "client_read reference_only", "client_read ok"}, stages)
 	allowed = false
 	receive(t, s, message("second", "two", "NSAG 7.0.28.2 SSLClient 如何检查连接？", 200))
 	process(t, s)

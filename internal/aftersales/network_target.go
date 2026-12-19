@@ -28,7 +28,7 @@ var (
 	checkAction       = regexp.MustCompile(`检查|核对|确认|查看|验证|排查|建议|请|执行|尝试|先查|对比|是否|需|应当`)
 	operationalChange = regexp.MustCompile(`(?:逐台|串行|批量)安装|安装(?:对应|该|最新|此|指定)?补丁(?:$|[。！,，；;\s]|后|再)|` + routeChange + `|` + nodeChange + `|` + disconnectHeartbeat + `|切换主备|主备切换后|重启(?:系统|服务|设备|网关|主机|备机)|回退到`)
 	probeClause       = regexp.MustCompile(`[^，,。；;！？：:\n]+`)
-	probeCaution      = regexp.MustCompile(`^(?:请)?(?:暂时|先|暂)?(?:不要|不得|不应|无需|不用|不需要|避免|禁止|不建议|勿|不)(?:先|直接|主动|随意|盲目)?` + cautionAction + `(?:[、或和]` + cautionAction + `)*$`)
+	probeCaution      = regexp.MustCompile(`^(?:请|也)?(?:暂时|先|暂)?(?:不要|不得|不应|无需|不用|不需要|避免|禁止|不建议|勿|不)(?:先|直接|主动|随意|盲目|为此)?` + cautionAction + `(?:[、或和]` + cautionAction + `)*$`)
 	probeCheck        = regexp.MustCompile(`(?:核对|确认|检查|查看)(?:实际|当前)?(?:(?:业务|服务|链路)是否可用|用户能否(?:正常)?访问|高可用(?:状态|告警|事件))`)
 	afterUpgrade      = regexp.MustCompile(`(?:升(?:级)?(?:到|至)\s*[Vv]?\d+(?:\.\d+)+\s*(?:版本)?|升级|安装补丁|打补丁)\s*(?:完成|成功|之)?后|已经?升级`)
 	uncertainUpgrade  = regexp.MustCompile(`如果|假如|假设|计划|准备|打算|预计|尚未|未升级|没有升级|是否`)
@@ -60,7 +60,27 @@ var (
 const routeChange = `(?:修改|改|更换|调整|添加|删除)(?:默认|静态)?路由`
 const nodeChange = `(?:在(?:[主备从]节点|主机|备机|两端|各节点)上?(?:单独|手动|分别|逐台)?|单独|手动|分别|逐台)(?:修改|更改|调整|同步配置)(?:网络配置|配置|参数|路由)?`
 const disconnectHeartbeat = `(?:断开|拔掉|拔出|关闭|禁用)(?:主机|备机|两端)?(?:的)?心跳(?:网线|线|网口|口|接口|链路)?`
-const cautionAction = `(?:切换主备|主备切换|` + routeChange + `|` + nodeChange + `|` + disconnectHeartbeat + `|重启(?:设备|服务|网关|系统|主机|备机)?|回退|安装补丁)`
+const cautionAction = `(?:切换主备|主备切换|` + routeChange + `|` + nodeChange + `|` + disconnectHeartbeat + `|` + protectionChange + `|重启(?:设备|服务|网关|系统|主机|备机)?|回退|安装补丁)`
+
+const protectionChange = `(?i:(?:删除|取消|移除|关闭|禁用)\s*(?:默认\s*RSA\s*证书|RSA\s*默认证书|SPA\b))`
+
+var (
+	removeProtection    = regexp.MustCompile(protectionChange)
+	unsupportedBypass   = regexp.MustCompile(`(?i)(?:不能|无法|不足以)(?:据此|单独|直接)?证明(?:实际)?(?:业务|请求)?(?:已|已经)?绕过\s*SPA\b`)
+	noClient            = regexp.MustCompile(`(?i)(?:没有|未|没)(?:安装|装)\s*(?:SPA\s*)?客户端`)
+	telnetProbe         = regexp.MustCompile(`(?i)\btelnet\b`)
+	clientInstalled     = regexp.MustCompile(`(?i)(?:已经?|后来|现在)(?:安装|装好)了?\s*(?:SPA\s*)?客户端`)
+	clientInvestigation = regexp.MustCompile(`(?i)客户端(?:侧|的|运行|程序){0,2}日志|客户端.{0,24}(?:发包|发.{0,8}报文|向.{0,8}UDP)|cgroup|BPF\s*挂载`)
+	probeVerdict        = regexp.MustCompile(`(?i)(?:telnet|端口)\s*(?:连接|连通|通|成功){1,2}[，,]?\s*(?:就)?(?:说明|证明|意味着)\s*SPA\s*(?:已)?(?:失效|放行)|` +
+		`(?:超时|复位|被拒绝)[，,]?\s*(?:就)?(?:说明|证明|意味着)\s*(?:请求|业务)?被\s*(?:SPA\s*)?拦截`)
+)
+
+// Restrict only the initial connectivity check. A later business result or
+// a new installation must not inherit a missing-client assumption.
+func absentClientProbe(message string) bool {
+	return noClient.MatchString(message) && telnetProbe.MatchString(message) &&
+		!clientInstalled.MatchString(message) && !businessResult.MatchString(message)
+}
 
 // Only explicit observations at the target count. Questions, hypotheses
 // and traffic from the working standby must not advance the diagnosis.

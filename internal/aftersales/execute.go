@@ -90,6 +90,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			s.observe(t, time.Time{}, Diagnostic{Stage: "product_scope", Outcome: "redirect"})
 			return output{Body: referral, Next: &next, Snapshot: s.cfg.Snapshot}, nil
 		}
+		p.observeGatewayBase(m, s.cfg.Products)
 	}
 	var request codex.Input
 	if prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot {

@@ -3,6 +3,7 @@ package aftersales
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -15,6 +16,71 @@ import (
 type ClientKnowledge interface {
 	Search(context.Context, string, string, int) ([]clientkb.Hit, error)
 	Read(context.Context, string, string, int) (clientkb.Page, error)
+}
+
+func clientGuidance(h clientkb.Hit) bool {
+	return h.Answerable && (h.Kind == "catalog" || h.Kind == "support")
+}
+
+var namedClient = regexp.MustCompile(`(?i)\b(?:OneConnect|SSLClient|SSLProxy|SCP|TBSG)\b`)
+var authRole = regexp.MustCompile(`主要认证|主认证|二次认证`)
+
+// A product manual may describe how the same input is used at two
+// different login stages. Keep the entire sentence and its scope. This
+// check cannot authorize a version claim or promote a search hit.
+func (tools *turnTools) loginScope(text string, ids []string) bool {
+	client := namedClient.FindString(tools.question)
+	if client == "" || !authRole.MatchString(text) {
+		return true
+	}
+	sameClient := func(s string) bool {
+		names := namedClient.FindAllString(s, -1)
+		for _, name := range names {
+			if !strings.EqualFold(name, client) {
+				return false
+			}
+		}
+		return len(names) != 0
+	}
+	if !sameClient(text) || !sameClient(tools.question) {
+		return false
+	}
+	sentences := func(s string) []string {
+		return strings.FieldsFunc(s, func(r rune) bool { return r == '。' || r == '\n' })
+	}
+	quoted := make(map[string]bool)
+	for _, id := range ids {
+		c := tools.evidence[id]
+		git := c.original && approvedNSAGDocument(c.product, &c.item)
+		pageRead := c.product == "nsag" && c.item.SourceType == "client" && c.item.Readable &&
+			c.item.ReviewStatus == "client_guidance" && c.item.ApplicableTo == "client:"+strings.ToLower(client)
+		if !(git || pageRead) || c.role != "current" {
+			continue
+		}
+		page := inlineText(c.item.Excerpt)
+		if !sameClient(c.item.Title+" "+page) || !authRole.MatchString(page) {
+			continue
+		}
+		for _, term := range []string{"新版", "目标平台", "发布包"} {
+			if strings.Contains(page, term) && !strings.Contains(text, term) {
+				return false
+			}
+		}
+		for line := range strings.SplitSeq(page, "\n") {
+			// The end of a chunk can cut a sentence in half.
+			for sentence := range strings.SplitAfterSeq(line, "。") {
+				if s, complete := strings.CutSuffix(sentence, "。"); complete && authRole.MatchString(s) {
+					quoted[strings.TrimSpace(s)] = true
+				}
+			}
+		}
+	}
+	for _, sentence := range sentences(text) {
+		if authRole.MatchString(sentence) && !quoted[strings.TrimSpace(sentence)] {
+			return false
+		}
+	}
+	return true
 }
 
 // Clients are associated materials of the selected NSAG publication. A
@@ -45,6 +111,13 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 		if len(hits) == 0 {
 			outcome = "empty"
 		}
+		for _, hit := range hits {
+			if clientGuidance(hit) {
+				// Only a subsequent scoped read can grant a citation.
+				outcome = "guidance_found"
+				break
+			}
+		}
 		tools.documentsRead("client_search", outcome, begin, nil, len(hits), 0)
 		tools.mu.Lock()
 		defer tools.mu.Unlock()
@@ -69,7 +142,7 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 		return mcp.NewToolResultError("未找到所选客户端资料或页码"), nil
 	}
 	result := map[string]any{"page": page, "reference_only": true}
-	if page.Answerable && (page.Kind == "catalog" || page.Kind == "support") && page.Text != "" {
+	if clientGuidance(page.Hit) && page.Text != "" {
 		// Isolate each client from other clients and version-specific gateway
 		// excerpts. Only this page can support an operational explanation.
 		e := retrieval.Evidence{

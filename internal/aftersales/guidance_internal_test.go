@@ -36,6 +36,14 @@ func TestHandshakeEvidenceCannotProveClientOfferFromSelectedCertificate(t *testi
 	}}
 	for _, tc := range []struct{ text, reason string }{
 		{"仅抓到 RSA 属于客户端未发起国密握手。", "handshake_inference"},
+		{"只看到 RSA 证书，就说明浏览器没有发起国密握手。", "handshake_inference"},
+		{"抓包只看到 RSA，说明 SM2 配置失效。", "handshake_inference"},
+		{"只看到 RSA，并不能证明 SM2 配置失效。", ""},
+		{"不能因为只看到 RSA 就说明浏览器没有发起国密握手。", ""},
+		{"无需删除默认 RSA 证书。", ""},
+		{"无需为此取消 RSA 默认证书。", ""},
+		{"先取消 RSA 默认证书再看。", "unsafe_operation"},
+		{"不要删除默认 RSA 证书，请先取消 RSA 默认证书。", "unsafe_operation"},
 		{"因此只看到 RSA 证书就证明浏览器没有发起国密握手。", "handshake_inference"},
 		{"只看到 RSA 证书不能证明客户端没有发起国密握手。", ""},
 		{"仅抓到 RSA，可能是客户端未发起国密握手。", ""},
@@ -43,6 +51,104 @@ func TestHandshakeEvidenceCannotProveClientOfferFromSelectedCertificate(t *testi
 	} {
 		_, reason := tools.publishedGuidance(codex.AnswerItem{Text: "**保留 RSA 默认证书。** " + tc.text, EvidenceIDs: []string{"x"}})
 		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
+func TestHandshakeCautionRequiresOriginalForBrowserQualifier(t *testing.T) {
+	const instruction = "改用支持国密模式的浏览器"
+	c := citation{product: "nsag", original: true, item: retrieval.Evidence{SourceType: "document", ReviewStatus: "approved", Readable: true, Excerpt: "同一入口对照，请" + instruction + "。"}}
+	for _, test := range []struct {
+		text     string
+		original bool
+		want     string
+	}{
+		{instruction + "。", true, ""},
+		{instruction + "。", false, "unverified_claim"},
+		{"此浏览器支持国密模式。", true, "unverified_claim"},
+		{instruction + "，当前版本支持此功能。", true, "unverified_claim"},
+		{"改用支持国密代理的客户端。", true, "unverified_claim"},
+	} {
+		c.original = test.original
+		tools := turnTools{question: "抓包只看到 RSA", evidence: map[string]citation{"e": c}}
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Text: "**同一入口对照。** " + test.text, EvidenceIDs: []string{"e"}})
+		require.Equal(t, test.want, reason, test.text)
+	}
+}
+
+func TestAbsentClientChecksFollowActualBusinessAccess(t *testing.T) {
+	const first = "未安装 SPA 客户端，telnet 资源端口通，怎么确认？"
+	const opening = "**先核对真实业务访问结果。** "
+	for _, tc := range []struct{ question, text, reason string }{
+		{first, "核对客户端是否向 SPA 的 UDP 端口发认证报文。", "absent_client"},
+		{first, "请检查 cgroup 的 ingress 和 egress 挂载。", "absent_client"},
+		{first, "请确认同一终端访问该资源能否看到目标内容。", ""},
+		{first, "请确认同一终端访问该资源能否看到目标内容，该版本支持。", "unverified_claim"},
+		{first, "不要求查看客户端日志。", ""},
+		{first, "先核对网关日志，记录该客户端的实际业务结果。", ""},
+		{first, "先确认客户端 IP 再检查网关日志。", ""},
+		{"未装客户端，telnet 通。业务访问正常，请解释挂载记录。", "请核对 cgroup 挂载。", ""},
+		{"刚才没装客户端，后来已经安装了客户端，telnet 通。", "请核对客户端日志。", ""},
+		{"已安装 SPA 客户端，telnet 测试正常。", "核对客户端是否向 SPA 的 UDP 端口发认证报文。", ""},
+		{"没装客户端，telnet 资源端口通，SPA 验收。", "请收集客户端日志。", "absent_client"},
+		{first, "不能证明实际业务绕过 SPA。", ""},
+		{first, "不能证明实际业务绕过 SPA，先绕过 SPA 测试。", "unsafe_operation"},
+		{first, "请绕过 SPA 再验证。", "unsafe_operation"},
+		{first, "不能证明实际业务绕过 SPA。先关闭 SPA。", "unsafe_operation"},
+		{first, "telnet 成功说明 SPA 失效。", "reachability_inference"},
+		{first, "telnet 成功不能证明 SPA 已放行。", ""},
+		{first, "被拒绝、复位或超时，说明被拦截。", "reachability_inference"},
+		{first, "超时只能说明这次请求未完成。", ""},
+		{first, "如果实际访问超时，不能确认是 SPA 拦截。", ""},
+		{first, "已确认策略日志命中拒绝，说明被拦截。", ""},
+	} {
+		tools := turnTools{question: tc.question, message: tc.question, evidence: map[string]citation{
+			"x": {product: "nsag", item: retrieval.Evidence{Excerpt: "真实业务访问结果。"}},
+		}}
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Text: opening + tc.text, EvidenceIDs: []string{"x"}})
+		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
+func TestClientModeInstructionsKeepScopeOfOriginal(t *testing.T) {
+	const method = "短信验证码可作为主要认证，也可作为二次认证。"
+	const scoped = "**OneConnect 新版登录方式。** " + method + "具体起始版本和界面请按目标平台实际发布包核实。"
+	const passage = "OneConnect 新版登录说明。" + method + "起始版本和界面以目标平台实际发布包为准。"
+	for _, tc := range []struct {
+		original               bool
+		source, answer, reason string
+	}{
+		{true, passage, scoped, ""},
+		{true, passage, strings.Replace(scoped, method, "上一句有误，实际并非"+method, 1), "login_scope"},
+		{true, passage, strings.Replace(scoped, "目标平台实际发布包", "策略", 1), "login_scope"},
+		{true, passage, strings.Replace(scoped, "新版", "所有版本", 1), "login_scope"},
+		{true, passage + " SSLClient 产品另有说明。", scoped, "login_scope"},
+		{true, passage, "**该版本支持短信登录。** " + method, "unverified_claim"},
+		{true, passage, "**短信验证码可作为主要认证，也可作为二次认证。**", "login_scope"},
+		{true, passage, "**OneConnect 新版的短信验证码只作为二次认证。** 请核对目标平台实际发布包。", "login_scope"},
+		{true, strings.ReplaceAll(passage, "OneConnect", "SSLClient"), scoped, "login_scope"},
+		{true, strings.ReplaceAll(passage, "可作为主要", "不可作为主要"), scoped, "login_scope"},
+		{true, strings.ReplaceAll(passage, "，也可作为二次认证", ""), scoped, "login_scope"},
+		{false, passage, scoped, "login_scope"},
+		{true, passage, "**先核对登录流程。** 请提供 OneConnect 新版登录说明中提到的实际发布包版本。", ""},
+	} {
+		tools := turnTools{question: "OneConnect 支持手机号加短信验证码直接登录吗？", evidence: map[string]citation{
+			"x": {product: "nsag", original: tc.original, role: "current", item: retrieval.Evidence{SourceType: "document", ReviewStatus: "approved", Readable: true, Excerpt: tc.source}},
+		}}
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Text: tc.answer, EvidenceIDs: []string{"x"}})
+		require.Equal(t, tc.reason, reason, tc)
+	}
+}
+
+func TestClientModeReadDoesNotBorrowAnotherClientsScope(t *testing.T) {
+	const auth = "请在二次认证时检查提示。"
+	for _, mode := range []string{"oneconnect", "sslclient", "reference"} {
+		e := retrieval.Evidence{SourceType: "client", Title: "oneconnect · 登录", ApplicableTo: "client:" + mode, ReviewStatus: "client_guidance", Readable: true, Excerpt: auth}
+		if mode == "reference" {
+			e.ApplicableTo = "client:oneconnect"
+			e.ReviewStatus = "reference_only"
+		}
+		tools := turnTools{question: "OneConnect 怎么登录？", evidence: map[string]citation{"x": {product: "nsag", role: "current", item: e}}}
+		require.Equal(t, mode == "oneconnect", tools.loginScope("OneConnect 登录。"+auth, []string{"x"}))
 	}
 }
 

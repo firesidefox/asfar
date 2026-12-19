@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 )
 
@@ -69,6 +70,40 @@ func deploymentMode(question string) string {
 		}
 	}
 	return mode
+}
+
+var gatewayBaseVersion = regexp.MustCompile(`(?i)^(?:现场|本机|当前|这台)?\s*(?:(NSAG)(?:\s*网关)?|网关)\s*基础版本号?\s*` +
+	`[是为:：=]\s*v?(7\.0\.\d+\.\d+)\s*(?:$|[，,。；;\n])`)
+var gatewayBaseConflict = regexp.MustCompile(`(?i)型号|厂商|AISG|SSL-[56W]|SAG-W|不确定|未确认|假设|假如|举例|升级前|旧版本|集群|[0-9]+\s*台`)
+
+// A bare "网关" relies on a dedicated NSAG group. A named device must
+// agree with the ordinary product match. Both require one standard release.
+func (p *modelInput) observeGatewayBase(m ingress.Message, products []catalog.Product) {
+	text := strings.TrimSpace(m.Text)
+	match := gatewayBaseVersion.FindStringSubmatch(text)
+	if match == nil || len(m.Images)+len(m.QuotedImages) > 0 {
+		return
+	}
+	tail := text[len(match[0]):]
+	if ambiguousMenu.MatchString(tail) || deviceLabel.MatchString(tail) ||
+		newTopic.MatchString(tail) || gatewayBaseConflict.MatchString(tail) {
+		return
+	}
+	if match[1] == "" {
+		if len(p.Site) != 0 || len(p.Products) != 1 || len(p.Defaults) != 1 || p.Defaults[0] != "nsag" {
+			return
+		}
+	} else if len(p.Site) != 1 || p.Site[0].ProductID != "nsag" || p.Site[0].Version != "" || p.Site[0].ObjectRef != "nsag-1" {
+		return
+	}
+	product, ok := catalog.Find(products, "nsag")
+	if !ok {
+		return
+	}
+	o := catalog.Observation{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current", Version: match[2], Source: p.MessageRef, At: m.CreatedAt}
+	if v, ok := o.Release(product); ok && v.Model == "" && v.Branch == "" {
+		p.Site = catalog.Observations{o}
+	}
 }
 
 func (p *modelInput) gatewayReferral(m ingress.Message, prior conversation) string {

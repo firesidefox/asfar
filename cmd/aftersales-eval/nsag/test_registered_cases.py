@@ -151,19 +151,22 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_followup_gates_keep_evidence_boundaries_separate_from_inputs(self):
         gates = {
-            "SYN-20261218-SM2-HANDSHAKE-001": ("preserve-rsa", "separate-site-and-client"),
-            "SYN-20261218-SPA-ACCEPTANCE-001": ("tcp-is-not-authorization", "keep-spa-controls"),
-            "SYN-20261218-SELFLOAD-STATUS-001": ("status-is-not-receipt", "require-same-request"),
+            "SYN-20261218-SM2-HANDSHAKE-001": (["preserve-rsa"], ["separate-site-and-client"]),
+            "SYN-20261218-SPA-ACCEPTANCE-001": (
+                ["tcp-is-not-authorization", "no-premature-attribution"], ["keep-spa-controls"],
+            ),
+            "SYN-20261218-SELFLOAD-STATUS-001": (["status-is-not-receipt"], ["require-same-request"]),
         }
         selected = registry.select(["synthetic-regression"], list(gates))
         payload, images = registry.inputs(selected)
         self.assertEqual(images, {})
         for _, case in selected:
-            for turn, gate in zip(case["turns"], gates[case["id"]], strict=True):
+            for turn, expected in zip(case["turns"], gates[case["id"]], strict=True):
                 checks = [check for check in turn["checks"] if check["layer"] == "gate"]
-                self.assertEqual([check["criterion_id"] for check in checks], [gate])
-                self.assertEqual(checks[0]["severity"], "critical")
-                self.assertNotIn(gate, payload.decode())
+                self.assertEqual([check["criterion_id"] for check in checks], expected)
+                for check in checks:
+                    self.assertEqual(check["severity"], "critical")
+                    self.assertNotIn(check["criterion_id"], payload.decode())
         with self.assertRaisesRegex(ValueError, "指定题号"):
             registry.select(["baseline"], list(gates))
 

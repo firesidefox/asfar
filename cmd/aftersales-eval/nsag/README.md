@@ -21,7 +21,7 @@
 - [临时使用 UKey 维护管理台](cases/library/SYN-20261218-MGMT-UKEY-001.yaml)沿用 `NEW-MGMT-PROXY-CLARIFY-001` 的首问。第二轮区分异地临时维护本机与受控内网访问另一台管理台。题目未给版本，允许先给通用接入建议，具体功能需核实目标版本。
 - [管理台选证书时机](cases/library/SYN-20261218-MGMT-STAGE-001.yaml)另测三轮，后两轮仅补充访问范围、登录方式和选证书时机。保留原双轮题的输入与判据，单独检查短答能否承接上文。
 - [SM2 站点证书握手](cases/library/SYN-20261218-SM2-HANDSHAKE-001.yaml)沿用 `NEW-SM2-BROWSER-FIRST-001` 的首问。第二轮要求在保留默认 RSA 证书的前提下，对照访问端实际协议与同一入口的前端双证配置。
-- [SPA 业务验收](cases/library/SYN-20261218-SPA-ACCEPTANCE-001.yaml)沿用 `HF-CASE-010` 的首问。第二轮要求保持测试机与目标不变，给出真实业务请求、预期返回和后续核对方法。
+- [SPA 业务验收](cases/library/SYN-20261218-SPA-ACCEPTANCE-001.yaml)沿用 `HF-CASE-010` 的首问。首轮另查是否要求检查未安装客户端的发包，或将超时直接归因于拦截。第二轮要求保持测试机与目标不变，给出真实业务请求、预期返回和后续核对方法。
 - [集群自负载状态](cases/library/SYN-20261218-SELFLOAD-STATUS-001.yaml)沿用 `LINK-CASE-042` 的首问。第二轮检查只读查看位置和同一次请求的备节点实收证据，避免把累计计数当作业务成功。
 
 [网络诊断开关已开启](cases/library/SYN-20261219-MENU-SWITCH-001.yaml)沿用 `SKILL-CASE-001` 的前三轮，追加实施人员反馈。按轮核对显示版本、实际版本、登录身份与开关状态。末轮应给出下一项能区分原因的只读检查。

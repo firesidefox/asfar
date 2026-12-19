@@ -27,7 +27,7 @@ var (
 	quotedMenu       = regexp.MustCompile(`[“「][^”」\n\x60]{1,180}[”」]`)
 	riskyOperation   = regexp.MustCompile(`(?i)重启|停机|停服|删除|清空|禁用|绕过|重置|卸载|格式化|强制|降级|恢复出厂|\b(?:sudo|curl|wget|powershell|systemctl|chmod|shutdown|reboot)\b`)
 	diagnosticIssue  = regexp.MustCompile(`(?:页面|内容|其他)兼容性?问题`)
-	fieldCheck       = regexp.MustCompile(`(?:核对|确认|检查|验证|实测)(?:(?:用户|两端|对端|本机|业务|客户端)?能否(?:正常)?(?:访问|登录|打开|连通)|(?:业务|服务|链路)是否可用)`)
+	fieldCheck       = regexp.MustCompile(`(?:核对|确认|检查|验证|实测)(?:(?:用户|两端|对端|本机|业务|客户端)?能否(?:正常)?(?:访问|登录|打开|连通)|(?:业务|服务|链路)是否可用|(?:同一)?(?:终端|客户端)访问(?:该|同一|目标)资源能否(?:看到|获取)(?:业务|目标)内容)`)
 	portExclusion    = regexp.MustCompile(`(?:\b[0-9]{2,5}\b|端口)[^。；;！？\n]{0,40}(?:不适用|没有对应依据|不能用于|不再使用)|` +
 		`(?:不适用|不要检查|不用检查|无需检查)[^，,。；;！？\n]{0,18}\b[0-9]{2,5}\b\s*端口`)
 	uncertainPort = regexp.MustCompile(`(?:不能|无法|不足以)(?:仅凭此|据此)?(?:断定|判定|推断|说明|证明|确认)\s*[0-9]{2,5}\s*(?:端口)?不适用`)
@@ -38,7 +38,7 @@ var (
 	bodyFromHeaders = regexp.MustCompile(`(?i)(?:Content-Type|响应头|状态码)\s*(?:只能|只|能|足以|直接|已经|已)?(?:说明|证明|表明|确认|断定)` +
 		`(?:[^，,。；;？?！!不未无\n]{0,36}、)?(?:实际|响应)?(?:(?:正文|响应体)(?:就是|为|是[^否])|返回的?是\s*(?:HTML|JSON|图片|验证码|登录页|错误页)\s*(?:正文|内容))`)
 	// A selected certificate alone does not tell us what the client offered.
-	offerFromCert   = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n]|因此)\s*(?:只|仅)(?:抓到|看到|见到|见)\s*RSA\s*(?:证书)?(?:就)?(?:证明|说明|属于|意味着|是因为)(?:客户端|浏览器)(?:未|没有)发起国密握手`)
+	offerFromCert   = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n]|因此)\s*(?:抓包)?(?:只|仅)(?:抓到|看到|见到|见)\s*RSA\s*(?:证书)?[，,]?\s*(?:就)?(?:证明|说明|属于|意味着|是因为)\s*(?:(?:客户端|浏览器)(?:未|没有)发起国密握手|SM2\s*(?:证书)?配置(?:已)?失效)`)
 	hypothesis      = regexp.MustCompile(`支持(\s*(?:该|这个|这一|上述|[A-Za-z0-9_-]+\s*(?:方向)?的)假设)`)
 	commandTemplate = regexp.MustCompile(`\x60([\w./-]+(?:[ \t]+[\w./-]+)*)[ \t]+<([^<>\x60\n]+)>`)
 	runCommand      = regexp.MustCompile(`(?:执行|运行|查看|看)[ \t:：]*(?:\x60[^\x60\n]+\x60[ \t、，,和]+)*$`)
@@ -56,6 +56,18 @@ func diagnosticContent(text string) string {
 // Titles and menu paths must be cited verbatim. Field names also need a
 // read-only action. The original reply still goes through all other checks.
 func (tools *turnTools) maskCitedLabels(text string, ids []string) string {
+	// A browser qualification in a cited diagnostic step is not a verdict
+	// about a product. Keep every other claim in the sentence intact.
+	const step = "改用支持国密模式的浏览器"
+	if strings.Contains(text, step) {
+		for _, id := range ids {
+			c := tools.evidence[id]
+			if c.original && approvedNSAGDocument(c.product, &c.item) && strings.Contains(c.item.Excerpt, step) {
+				text = strings.ReplaceAll(text, step, "改用国密浏览器")
+				break
+			}
+		}
+	}
 	return citedLabel.ReplaceAllStringFunc(text, func(part string) string {
 		label := citedLabel.FindStringSubmatch(part)[1]
 		if label == "" {
@@ -309,6 +321,12 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			p.RepairHint += "将原文中“可用于”等用途说明改写为进场前的核对项。按所选模式和原文列出两端接口、地址与创建前提，交代同步方向、接管验证和回退安排。缺依据的项目明确待确认。"
 		}
 	}
+	if namedClient.MatchString(tools.question) && strings.Contains(tools.question, "登录") {
+		p.RepairHint += "有关认证方式的提问，说明本次要用哪种输入。在同一客户端已读原文有明确说明时，逐字保留含主要认证、二次认证的完整句和适用范围。标明对应客户端和新旧版范围，具体界面及起始版本按目标平台发布包核实。不推断具体发行版能力。缺少对应资料时，只问目标客户端的平台与版本。"
+	}
+	if absentClientProbe(tools.message) {
+		p.RepairHint += "测试机没有安装客户端。只回答端口连通能证明什么，再给同一终端向同一目标发起真实业务请求的做法和判据。只看这次是否拿到目标内容。拒绝、复位或超时不能证明是谁拦截。省略菜单、发包、容器和内核检查。"
+	}
 	if commandFailure.MatchString(tools.message) || commandFailure.MatchString(tools.question) && commandImpact.MatchString(tools.message) {
 		p.RepairHint += "先写现场版本实际使用的组件和原命令适用范围。用“请核对”直接写只读动作，避免“可用”“支持”等措辞，不复制命令或原文里的比较符。"
 		if strings.Contains(tools.message, "端口") || strings.Contains(tools.question, "端口") {
@@ -539,6 +557,16 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	if offerFromCert.MatchString(plain) {
 		return "", "handshake_inference"
 	}
+	if absentClientProbe(tools.message) {
+		if probeVerdict.MatchString(plain) {
+			return "", "reachability_inference"
+		}
+		for _, part := range probeClause.FindAllString(plain, -1) {
+			if clientInvestigation.MatchString(part) && !notRequired.MatchString(part) {
+				return "", "absent_client"
+			}
+		}
+	}
 	claims := diagnosticContent(claimContent(plain))
 	claims = tools.maskCitedLabels(claims, item.EvidenceIDs)
 	claims = fieldCheck.ReplaceAllString(claims, "")
@@ -555,6 +583,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 
 	first := tools.evidence[item.EvidenceIDs[0]]
+	if !tools.loginScope(plain, item.EvidenceIDs) {
+		return "", "login_scope"
+	}
 	if first.product == "nsag" && missingMenu.MatchString(strings.ReplaceAll(tools.question, " ", "")) {
 		if unverifiedMenuCause(plain) {
 			return "", "menu_inference"
@@ -646,6 +677,14 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		}
 	}
 	actions := withoutChangeWarnings(plain)
+	// A denial of what a test proves is not advice to bypass authentication.
+	actions = unsupportedBypass.ReplaceAllString(actions, "")
+	if removeProtection.MatchString(actions) {
+		if tools.service != nil {
+			tools.activity("operation_check", "destructive")
+		}
+		return "", "unsafe_operation"
+	}
 	if switchAction.MatchString(actions) && (tools.probe != unspecified || !verifiedSwitchover(plain, reviewed)) {
 		if tools.service != nil {
 			tools.activity("operation_check", "service_state")

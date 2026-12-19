@@ -2,15 +2,102 @@ package aftersales_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGatewayBaseVersionScopesPublishedLogs(t *testing.T) {
+	const version = "7.0.29.2"
+	const question = "网关基础版本是 7.0.29.2。今天 14:20 左右创建证书会话时连接 PPS 超时。运行日志里已选 PPS，该怎么取？"
+	const passage = "请在运行日志中选择服务 PPS 和故障节点。"
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Groups = map[string][]string{"room": {"nsag"}}
+	all := catalog.Scope{All: true}
+	c.Products = []catalog.Product{{
+		Code: "NSAG", Name: "NSAG 网关", Enabled: true,
+		Versions:  []catalog.Version{{ID: "standard", Series: "7.x", Version: version, Status: "active", EvidenceRef: catalog.NSAGIndexRef(version)}},
+		Resources: []catalog.Resource{{Kind: "document", Ref: "kb", Scope: all}},
+	}}
+	item := retrieval.Item{ID: "login", DocumentID: "login", Title: "认证与登录.md", Content: passage, Original: passage,
+		GitPath: "login.md", Approved: true, Scope: catalog.Scope{Include: []string{version}}, Revision: "1"}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "kb", Scope: all, Items: []retrieval.Item{item}}}}})
+	require.NoError(t, err)
+	var want, current string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var hits retrieval.Result
+		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "PPS 运行日志"})
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		require.Equal(t, want, hits.Version, current)
+		if want == "" {
+			require.Empty(t, hits.Evidence)
+			require.Equal(t, "error", toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": "login"}))
+			return ask("version", "请核对网关基础版本。"), nil
+		}
+		require.Len(t, hits.Evidence, 1)
+		doc := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": hits.Evidence[0].DocumentID})
+		require.Contains(t, doc, passage)
+		answer := guide(hits.Evidence[0].ID)
+		answer.AnswerItems[0].Text = "**" + passage + "**"
+		return answer, nil
+	})
+	s := open(t, c)
+	i := 0
+	check := func(q, expected string) {
+		t.Helper()
+		i++
+		id := fmt.Sprint(i)
+		want, current = expected, q
+		receive(t, s, message(id, id, q, int64(1000+i)))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Equal(t, expected != "", d.Composed, q)
+		if d.Composed {
+			require.Contains(t, d.Text, passage)
+		}
+	}
+	check(question, version)
+	// A new question from the same sender cannot inherit the earlier gateway.
+	want, current = "", "另一个问题，PPS 运行日志怎么取？"
+	receive(t, s, message("next", "1", current, 1020))
+	process(t, s)
+	require.False(t, deliver(t, s, "sent").Composed)
+	for _, q := range []string{
+		"连接 PPS 超时，运行日志里能选 PPS，怎么取？", "7.0.29.2", "网关基础版本是 7.0。",
+		"网关基础版本是 7.0.99.9。", "网关基础版本是 7.0.29.2-patch005.zip",
+		"假如网关基础版本是 7.0.29.2，怎么取？", "网关基础版本是 7.0.29.2 吗？",
+		"AISG 网关基础版本是 7.0.29.2。", "另一台 NSAG 网关基础版本是 7.0.29.2。",
+		"网关基础版本是 7.0.29.2，实际输出却是 7.0.28.10。",
+		"网关基础版本是 7.0.29.2。两台设备的日志怎么取？", "网关基础版本是 7.0.29.2，备机怎么取日志？",
+		"网关基础版本是 7.0.29.2，这是目标版本。", "网关基础版本是 7.0.29.2，设备型号是 AISG。",
+		"NSAG 基础版本为 7.0.29.2，这只是举例。", "网关基础版本是 7.0.29.2，实际版本尚未确认。",
+	} {
+		check(q, "")
+	}
+	c.Products[0].Versions[0].Status = "draft"
+	s = open(t, c)
+	check(question, "")
+	c.Products[0].Versions[0].Status = "active"
+	c.Groups = nil
+	s = open(t, c)
+	check(question, "")
+	check("NSAG 基础版本为 7.0.29.2。", version)
+	c.Products = append(c.Products, catalog.Product{Code: "AISG", Name: "AISG 网关", Enabled: true})
+	c.Groups = map[string][]string{"room": {"nsag", "aisg"}}
+	s = open(t, c)
+	check(question, "")
+	check("NSAG 网关基础版本：7.0.29.2，怎么取运行日志？", version)
+}
 
 func TestGatewayScopeBeforeNSAGDefault(t *testing.T) {
 	c := setup(t)
