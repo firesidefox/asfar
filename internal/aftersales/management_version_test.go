@@ -35,6 +35,7 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []retrieval.Binding{{KBID: "docs", Scope: all, Items: items}}}})
 	require.NoError(t, err)
 	var mode string
+	const choose = "接着问 NSAG 管理页面反代。假如是外地实施人员临时维护本机管理台，用 UKey 登录，还没发布资源。应该优先用什么接入方式？与给内网访问另一台管理台有何区别？"
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		if in.Repair {
 			require.Contains(t, []string{"rejected", "dropped", "assumed"}, mode)
@@ -64,7 +65,7 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 		}
 		data := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "远程运维 管理页面"})
 		require.NoError(t, json.Unmarshal([]byte(data), &got))
-		if p.Message == first {
+		if p.Message == first || p.Message == choose {
 			require.NotContains(t, data, "接入手册")
 			require.Empty(t, got.Steps)
 			require.NotEmpty(t, got.Evidence)
@@ -137,12 +138,21 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 		return r, nil
 	})
 	s := open(t, c)
-	for _, mode = range []string{"guidance", "opened", "clarify", "dropped", "rejected", "omitted", "route-only", "overlap", "assumed"} {
-		for i, text := range []string{first, version} {
+	for _, mode = range []string{"guidance", "opened", "clarify", "dropped", "rejected", "omitted", "route-only", "overlap", "assumed", "choose"} {
+		initial := first
+		if mode == "choose" {
+			initial = choose
+		}
+		for i, text := range []string{initial, version} {
 			receive(t, s, message(mode+fmt.Sprint(i), mode, text, 1001+int64(i)))
 			process(t, s)
 			d := deliver(t, s, "sent")
 			if i == 0 {
+				if mode == "choose" {
+					require.Contains(t, d.Text, "L3VPN")
+					require.Contains(t, d.Text, "UKey")
+					break
+				}
 				require.Contains(t, d.Text, "请补充这台 NSAG 当前安装的完整版本号。")
 				require.NotContains(t, d.Text, "远程维护菜单")
 				if mode != "guidance" {

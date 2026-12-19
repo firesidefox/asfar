@@ -323,6 +323,8 @@ func TestManagementAccessAskOnlyMissingScope(t *testing.T) {
 	require.Contains(t, answer, "管理员用 UKey 还是用口令？")
 	require.True(t, accessFeedback(first, answer, "外地临时维护本机管理台，用 UKey 登录。"))
 	require.Equal(t, answer, tools.requestAccessFacts(answer, first, passage))
+	partial := text + "请确认用途、目标设备和允许访问的网络范围。"
+	require.Equal(t, partial+"\n\n目标是本机还是另一台管理台？管理员用 UKey 还是用口令？", tools.requestAccessFacts(partial, first, passage))
 	require.Equal(t, text, tools.requestAccessFacts(text, first, "内网反代案例"))
 	require.Equal(t, text, tools.requestAccessFacts(text, first+"\n外地临时维护本机管理台，用 UKey 登录。", passage))
 	tools.question = "管理页面反代出现证书告警，怎么办？"

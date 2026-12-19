@@ -43,6 +43,15 @@ func TestProbeEvidenceStages(t *testing.T) {
 	const received = "后端收到了主机的请求，但没看到响应。"
 	const replied = "后端确认已发出响应，主机没有收到回包。"
 	first := applicationEndpoint.fallback(pair)
+	for _, status := range []string{"用户经 VPN 访问正常。", "用户实际访问该资源失败。"} {
+		body := applicationEndpoint.fallback(pair + status)
+		require.NotContains(t, body, "是否受影响")
+		require.NotContains(t, body, "是否也受影响")
+		require.Contains(t, body, "不同路径")
+	}
+	for _, status := range []string{"", "用户经 VPN 访问是否正常？", "尚未确认用户访问是否受影响。", "如果用户访问正常，怎么查？"} {
+		require.Contains(t, applicationEndpoint.fallback(pair+status), "受影响？")
+	}
 	require.Equal(t, 1, strings.Count(first, "邻居"))
 	require.Equal(t, 1, strings.Count(first, "是否收到请求"))
 	for _, partial := range []string{received, "后端已收到请求，尚未确认是否发出响应。"} {

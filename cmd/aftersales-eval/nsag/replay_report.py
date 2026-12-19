@@ -54,7 +54,7 @@ VALIDATION = {
     "operation_check": {"service_state", "destructive", "force", "bypass", "command"},
     "management_check": {"premature_promise", "tcp_mandate", "public_exposure",
                          "authentication_inference", "scope_missing", "certificate_change", "intranet_inference",
-                         "unconfirmed_port", "unpublished_resource"},
+                         "unconfirmed_port", "unpublished_resource", "unrequested_proxy"},
 }
 
 

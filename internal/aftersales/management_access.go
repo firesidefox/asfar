@@ -38,6 +38,7 @@ var (
 	accessAcceptance       = regexp.MustCompile(`开通后|接入后|如何验|怎么验|怎样验|验收|回程|回退`)
 	unpublishedResource    = regexp.MustCompile(`(?:尚未|还没(?:有)?|未)(?:发布|上线)(?:任何)?(?:业务)?资源`)
 	accessProposal         = regexp.MustCompile(`(?:能否|能不能|可不可以|是否|可以).{0,20}(?:反代|反向代理|发布)`)
+	accessChoice           = regexp.MustCompile(`(?:优先|首选|如何选|怎么选|哪种).{0,16}(?:接入|访问方式|运维通道)`)
 	accessVersionUnknown   = regexp.MustCompile(`(?:尚?未(?:确认|提供|核实)版本|版本尚?未(?:确认|提供|核实))`)
 )
 
@@ -127,6 +128,9 @@ func accessRepairHint(question string, sections []manualSection) string {
 	if management && unpublishedResource.MatchString(question) {
 		hint += "尚未发布业务资源，验收只验证管理员登录并做一次管理台只读查询。"
 	}
+	if remote && reportedKeyStage(question) && !proxySetupRequested.MatchString(question) {
+		hint += "选证书的时机只补充了认证条件。仍按原临时维护目标核实原管理地址和管理员实际登录。不要新增资源、开放入口或给出发布步骤。"
+	}
 	if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(question, "")), "ukey") {
 		hint += "仅凭 UKey 登录不能判断握手要求。按现场可观察到的时机区分握手选证书与登录页签名，省略签名格式与实现细节。"
 		if !acceptance && !handshake && !reportedKeyStage(question) {
@@ -207,9 +211,11 @@ func (p *modelInput) bindInstalledAccessVersion(m ingress.Message, prev conversa
 // access recommendation. Keep only the verified direction and the question.
 // The normal guidance checks still run before the answer can be delivered.
 func (tools *turnTools) accessBeforeVersion(p modelInput, item codex.AnswerItem) (codex.AnswerItem, bool) {
+	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
 	if item.Kind != "clarify" || len(item.Options) != 0 || item.Field != "version" && item.Field != "product_version" ||
 		!needsAccessVersion(tools.site) || tools.probe != unspecified || !managementAccess.MatchString(tools.question) ||
-		!remoteMaintenance.MatchString(tools.question) || !accessAcceptance.MatchString(tools.question) || tools.skipRecovery(p) {
+		!remoteMaintenance.MatchString(inputs) || !(accessAcceptance.MatchString(inputs) || accessChoice.MatchString(inputs)) ||
+		!p.versionSubject(item.Question, tools.site[0]) || tools.skipRecovery(p) {
 		return item, false
 	}
 	for _, id := range tools.rankRecoveryCitations(true) {
@@ -220,10 +226,10 @@ func (tools *turnTools) accessBeforeVersion(p modelInput, item codex.AnswerItem)
 			continue
 		}
 		text := "**远程运维优先评估 L3VPN 等受控管理通道。**\n\n限定访问目标和维护时段，保留独立管理通道。接通后再验证管理员登录，做一次只读查询。维护结束后收回临时权限。"
-		if strings.Contains(tools.question, "内网") {
+		if strings.Contains(inputs, "内网") {
 			text += "\n\n内网访问先核对原地址的连通性、允许来源和认证要求，再判断是否需要反代。"
 		}
-		if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(tools.question, "")), "ukey") && !reportedKeyStage(tools.question+"\n"+strings.Join(tools.answers, "\n")) {
+		if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(inputs, "")), "ukey") && !reportedKeyStage(inputs) {
 			text += "\n\n请观察 UKey 是在登录页出现前要求选择证书，还是进入登录页后才使用？"
 		}
 		return codex.AnswerItem{Kind: "guidance", Text: text + "\n\n" + accessVersionAsk, EvidenceIDs: []string{id}}, true
@@ -261,7 +267,11 @@ func (tools *turnTools) requestAccessFacts(text, inputs, reviewed string) string
 	if accessProposal.MatchString(tools.question) && !accessOrigin.MatchString(inputs) && !accessDestination.MatchString(inputs) {
 		var ask []string
 		if !strings.Contains(text, "本机") || !strings.Contains(text, "另一台") {
-			ask = append(ask, "请确认用途、访问来源和目标是本机还是另一台管理台。")
+			if strings.Contains(text, "用途") && (strings.Contains(text, "访问来源") || strings.Contains(text, "网络范围")) {
+				ask = append(ask, "目标是本机还是另一台管理台？")
+			} else {
+				ask = append(ask, "请确认用途、访问来源和目标是本机还是另一台管理台。")
+			}
 		}
 		if !strings.Contains(strings.ToLower(inputs), "ukey") && !passwordMethod.MatchString(inputs) &&
 			!strings.Contains(text, "口令") && !strings.Contains(text, "登录方式") {

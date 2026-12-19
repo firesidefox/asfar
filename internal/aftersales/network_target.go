@@ -444,6 +444,16 @@ func (target probeTarget) hint(question string) string {
 	return hint + "用中文说明检查位置和判据，避免照搬手册中的内部页面路由或参数不完整的命令。"
 }
 
+func reportedBusinessImpact(question string) bool {
+	for _, part := range probeClause.FindAllString(question, -1) {
+		if businessResult.MatchString(part) && !probeMissing.MatchString(part) &&
+			!impactUnknown.MatchString(part) && !strings.Contains(part, "是否") && !uncertainPacket.MatchString(part) {
+			return true
+		}
+	}
+	return false
+}
+
 // No approved answer survived review. Request observations only, without
 // inferring deployment details, naming a product feature or issuing commands.
 func (target probeTarget) fallback(question string) string {
@@ -453,8 +463,12 @@ func (target probeTarget) fallback(question string) string {
 		if check, _ := nextPacketCheck(question); check != "" {
 			return check
 		}
+		impact := "用户实际访问该资源是否受影响？"
+		if reportedBusinessImpact(question) {
+			impact = ""
+		}
 		body = "暂时无法确定到后端的故障位置。请保留当前配置和运行状态，先做只读对照，将结果脱敏后发回。\n\n" +
-			"1. 用户实际访问该资源是否受影响？设备本机探测和用户经网关（如 VPN）访问可能走不同路径，请分别记录结果。\n" +
+			"1. " + impact + "设备本机探测和用户经网关（如 VPN）访问可能走不同路径，请分别记录结果。\n" +
 			"2. 请各节点在同一时段对同一后端 IP 做相同检测，按角色标注时间、目标和完整结果，包括报错或丢包。\n" +
 			"3. 逐端核对出接口、实际源 IP、命中路由和下一跳。检查邻居解析状态时，直连查目标，非直连查下一跳。若有差异，先查第一处不同。若一致，再核实目标是否收到请求、是否发出响应及源端是否收到。"
 	case peerLink:
@@ -488,7 +502,8 @@ func (target probeTarget) afterChange(question, body string) string {
 			return body
 		}
 	}
-	var upgraded, impactKnown bool
+	impactKnown := reportedBusinessImpact(question)
+	var upgraded bool
 	var observations []string
 	for _, part := range probeClause.FindAllString(question, -1) {
 		upgraded = upgraded || afterUpgrade.MatchString(part) && !uncertainUpgrade.MatchString(part)
@@ -496,7 +511,6 @@ func (target probeTarget) afterChange(question, body string) string {
 			continue
 		}
 		observations = append(observations, part)
-		impactKnown = impactKnown || businessResult.MatchString(part) && !impactUnknown.MatchString(part) && !strings.Contains(part, "是否")
 	}
 	context := strings.Join(observations, "\n") + "\n" + body
 	var ask string
