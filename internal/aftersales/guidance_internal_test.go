@@ -300,6 +300,29 @@ func TestAbsentClientChecksFollowActualBusinessAccess(t *testing.T) {
 	}
 }
 
+func TestClientMatrixDoesNotReassignProductIdentity(t *testing.T) {
+	const question = "NSAG 7.0.29.2，TBSG 客户端交付单里写的是 GCH，这是版本号吗？实施记录应该怎么写？"
+	const identity = "仅有 GCH 字样时结合上下文；TBSG GCH 保留 TBSG 身份，不能自动变成标准 SSLProxy。"
+	const page = "GCH 与产品身份\nGCH 不是固定版本号。" + identity + "\nOneConnect 需要核对发行平台。"
+	tools := turnTools{question: question, message: question, evidence: map[string]citation{
+		"id": {product: "nsag", role: "current", original: true, item: retrieval.Evidence{
+			SourceType: "client", ApplicableTo: "client:tbsg", Readable: true, ReviewStatus: "client_guidance", Excerpt: page,
+		}},
+	}}
+	for _, tc := range []struct{ draft, want string }{
+		{"客户端类型为 GCH SSLProxy，由 TBSG 发行。", "client_scope"},
+		{"TBSG GCH 自动变成标准 SSLProxy。", "client_scope"},
+		{"请按 OneConnect 记录，并核对 TBSG 产品身份。", "client_scope"},
+		{"保留 TBSG 身份。OneConnect 需要核对发行平台。", "client_scope"},
+		{identity, ""},
+		{"保留 TBSG 身份，产品版本请单独核实。", ""},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"id"},
+			Text: "**GCH 不是固定版本号。** " + tc.draft})
+		require.Equal(t, tc.want, reason, tc.draft)
+	}
+}
+
 func TestClientModeInstructionsKeepScopeOfOriginal(t *testing.T) {
 	const method = "短信验证码可作为主要认证，也可作为二次认证。"
 	const scoped = "**OneConnect 新版登录方式。** " + method + "具体起始版本和界面请按目标平台实际发布包核实。"

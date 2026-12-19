@@ -21,7 +21,7 @@ REJECTIONS = frozenset("""
     format private_or_invalid restricted_markup reserved unverified_claim unsupported_value
     management_access mode_mismatch build_inference passage_not_used missing_argument unsupported_block incomplete_plan
     command_inference command_scope listener_inference port_inference menu_order menu_route menu_inference menu_change unsafe_operation
-    response_body_inference handshake_inference login_scope absent_client reachability_inference deployment_stage
+    response_body_inference handshake_inference login_scope client_scope absent_client reachability_inference deployment_stage
 """.split()) | PROBE_REJECTIONS
 MODEL_RESULTS = frozenset("""
     envelope answer_json answer_schema trailing_data thread_id missing_lists empty_answer answer_item
@@ -203,8 +203,14 @@ def citation_counts(events, accepted_by, activity):
     groups = {stage: set() for stage in ("retrieval", *ORIGINAL_READS, *ACCEPTANCE_STAGES)}
     by_origin = {(origin, kind): set() for origin in activity or () for kind in ("search", "read")}
     selected = set()
+    later_pages = {origin: set() for origin in ("mcp", "host")}
+    opened_later = {origin: set() for origin in later_pages}
     for event in events:
         stage = event["stage"]
+        origin = event.get("origin")
+        if stage == "client_match" and event["outcome"] == "later_page" and origin in later_pages:
+            later_pages[origin].update(source_digests(event, 8))
+            continue
         if stage == "repair_passages" and event["outcome"] == "selected":
             selected.update(source_digests(event, 6))
             continue
@@ -215,6 +221,8 @@ def citation_counts(events, accepted_by, activity):
         if stage == "retrieval" and event["outcome"] not in ("ok", "partial"):
             continue
         sources = source_digests(event)
+        if stage == "client_read" and origin in later_pages:
+            opened_later[origin].update(later_pages[origin].intersection(sources))
         groups[stage].update(sources)
         if by_origin and (stage == "retrieval" or stage in ORIGINAL_READS):
             kind = "search" if stage == "retrieval" else "read"
@@ -227,6 +235,11 @@ def citation_counts(events, accepted_by, activity):
     draft = groups["guidance"]
     counts = {candidate: len(draft)} if draft else {}
     final = groups.get(accepted_by)
+    for origin, key in (("mcp", "client_later_page"), ("host", "host_client_later_page")):
+        if later_pages[origin]:
+            opened = opened_later[origin]
+            counts[key] = dict(shown=len(later_pages[origin]), opened=len(opened),
+                               accepted=len(opened.intersection(final or ())))
     if selected:
         counts["selected"] = len(selected)
         if final:

@@ -490,6 +490,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				}
 			}
 		}
+		if textOnly && !m.Quoted && !requestsHandoff(m) {
+			tools.preloadClientTopic(ctx, &p)
+		}
 		tools.attachGuide(&p)
 	}
 	p.IssueLookup = (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil

@@ -23,7 +23,11 @@ func clientGuidance(h clientkb.Hit) bool {
 	return h.Answerable && (h.Kind == "catalog" || h.Kind == "support")
 }
 
-var namedClient = regexp.MustCompile(`(?i:\b(?:OneConnect|SSLClient|SSLProxy|SCP|TBSG)\b)`)
+func clientPageID(q retrieval.Query, key string, start int) string {
+	return fmt.Sprintf("%s:%d:%s:%s:%s", key, start, q.ObjectRef, q.VersionRole, q.Version)
+}
+
+var namedClient = regexp.MustCompile(`(?i:\b(?:One[ \t]*Connect|SSL[ \t]*(?:Client|Proxy)|SCP|TBSG)\b)`)
 var clientCorrection = correctionPattern(namedClient)
 var authRole = regexp.MustCompile(`主要认证|主认证|二次认证`)
 
@@ -33,7 +37,7 @@ func correctionPattern(name *regexp.Regexp) *regexp.Regexp {
 
 func clientsIn(text string) []string {
 	text = tbsgGateway.ReplaceAllString(text, " ")
-	return namedClient.FindAllString(strings.ToLower(text), -1)
+	return namedClient.FindAllString(strings.ToLower(clientkb.CompactNames(text)), -1)
 }
 
 func (tools *turnTools) clientContext() []string {
@@ -80,6 +84,45 @@ func singleClient(names []string) string {
 		client = name
 	}
 	return client
+}
+
+// A shared matrix can name the underlying implementation and several
+// unrelated clients. Keep cross-client statements with their qualifiers.
+func (tools *turnTools) clientAnswerScope(text string, ids []string) bool {
+	first := tools.evidence[ids[0]].item
+	if first.SourceType != "client" {
+		return true
+	}
+	client := strings.TrimPrefix(first.ApplicableTo, "client:")
+	if subject := singleClient(tools.clientContext()); subject != "" && subject != client {
+		return false
+	}
+	names := clientsIn(text)
+	if len(names) == 0 || singleClient(names) == client {
+		return true
+	}
+	if !slices.Contains(names, client) {
+		return false
+	}
+	quoted := make(map[string]bool)
+	for _, id := range ids {
+		for line := range strings.SplitSeq(inlineText(tools.evidence[id].item.Excerpt), "\n") {
+			for sentence := range strings.SplitAfterSeq(line, "。") {
+				s, complete := strings.CutSuffix(sentence, "。")
+				if complete && slices.Contains(clientsIn(s), client) {
+					quoted[manualSentence(s)] = true
+				}
+			}
+		}
+	}
+	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return r == '。' || r == '\n' }) {
+		for _, name := range clientsIn(sentence) {
+			if name != client && !quoted[manualSentence(sentence)] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // A product manual may describe how the same input is used at two
@@ -135,6 +178,88 @@ func (tools *turnTools) loginScope(text string, ids []string) bool {
 	return true
 }
 
+func (tools *turnTools) retainClientPage(q retrieval.Query, page clientkb.Page, start int, origin string, begin time.Time) retrieval.Evidence {
+	client := page.Product
+	key := "client:" + client + ":" + page.ID
+	// Isolate each client from other clients and version-specific gateway
+	// excerpts. Only this page can support an operational explanation.
+	e := retrieval.Evidence{
+		ID:         clientPageID(q, key, start),
+		SourceType: "client", Title: client + " · " + page.Title, Excerpt: page.Text,
+		ReviewStatus: "client_guidance", ApplicableTo: "client:" + client, Readable: true,
+	}
+	tools.recordDocuments(origin, "client_read", "ok", begin, []retrieval.Evidence{e}, 0, 0)
+	if text, from, to, part := page.OriginalSpan(); part == start && e.Excerpt == text[from:to] {
+		e.OriginalSpan = &retrieval.OriginalSpan{
+			Source: key + "\x00" + q.Version, Text: text, Start: from, End: to, Part: part,
+		}
+	}
+	tools.mu.Lock()
+	tools.retainOriginal(q, &e)
+	tools.mu.Unlock()
+	return e
+}
+
+var clientTopic = regexp.MustCompile(`(?:^|[，。！?,!？；;\s])(?:请|麻烦)?(?:帮忙|帮我)?(?:查阅|查询|查|核对|找)(?:一下)?客户端(?:知识库|手册|资料)(?:里|中)?的?\s*[“「"]([^”」"\r\n]{2,64})[”」"]`)
+
+// A request for a specific term in a client manual can be resolved before
+// drafting. A hit alone never grants a citation. Check the exact words in
+// the redacted original under the same publication and client selection.
+func (tools *turnTools) preloadClientTopic(ctx context.Context, p *modelInput) {
+	s := tools.service
+	if s.cfg.ClientKnowledge == nil || s.cfg.Knowledge == nil || !tools.singleCurrentNSAG() ||
+		p.Previous != nil || len(p.Manual)+len(p.Missing) > 0 || tools.skipRecovery(*p) ||
+		strings.Contains(tools.message, "工单") || ticketMention.MatchString(tools.message) {
+		return
+	}
+	matches := clientTopic.FindAllStringSubmatch(tools.message, 2)
+	if len(matches) != 1 {
+		return
+	}
+	client := singleClient(tools.clientContext())
+	topic := strings.TrimSpace(matches[0][1])
+	if client == "" || topic == "" || privacy.Text(topic) != topic || !s.publicationCurrent(ctx) {
+		return
+	}
+	q := tools.knowledgeQuery(tools.site[0], "answer", "")
+	if _, err := s.cfg.Knowledge.GitReferences(q); err != nil {
+		return
+	}
+	start := time.Now()
+	hits, err := s.cfg.ClientKnowledge.Search(ctx, client, topic, 8)
+	if err != nil {
+		tools.documentsRead("client_search", "unavailable", start, nil, 0, 0)
+		return
+	}
+	var candidates []clientkb.Hit
+	for _, h := range hits {
+		if clientGuidance(h) && h.Product == client && h.MatchStart > 0 && strings.Contains(h.Excerpt, topic) {
+			candidates = append(candidates, h)
+		}
+	}
+	if len(candidates) != 1 {
+		tools.documentsRead("client_search", "no_unique_match", start, nil, len(hits), 0)
+		return
+	}
+	h := candidates[0]
+	tools.documentsRead("client_search", "guidance_found", start, nil, len(hits), 0)
+	key := "client:" + client + ":" + h.ID
+	if h.MatchStart > 1 {
+		id := clientPageID(q, key, h.MatchStart)
+		tools.service.observe(tools.turn, time.Time{}, Diagnostic{Origin: "host", Stage: "client_match", Outcome: "later_page", Sources: []string{sourceHash(retrieval.Evidence{ID: id})}})
+	}
+	start = time.Now()
+	page, err := s.cfg.ClientKnowledge.Read(ctx, client, h.ID, h.MatchStart)
+	if err != nil || page.Product != client || page.ID != h.ID || !clientGuidance(page.Hit) ||
+		!strings.Contains(privacy.Text(page.Text), topic) || s.current(ctx, tools.turn) != nil || !s.publicationCurrent(ctx) {
+		tools.documentsRead("client_read", "unavailable", start, nil, 0, 0)
+		return
+	}
+	e := tools.retainClientPage(q, page, h.MatchStart, "host", start)
+	tools.clientLookup = true
+	p.Manual = []manualSection{{ID: e.ID, Title: e.Title, Text: e.Excerpt}}
+}
+
 // Clients are associated materials of the selected NSAG publication. A
 // gateway version never establishes a client's build or compatibility.
 func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -177,10 +302,21 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 			}
 		}
 		tools.mcpDocumentsRead("client_search", outcome, begin, nil, len(hits), 0)
+		// Record the suggested later pages separately. A matching digest
+		// cannot issue a citation or count as an opened page.
+		suggested := Diagnostic{Origin: "mcp", Stage: "client_match", Outcome: "later_page"}
 		tools.mu.Lock()
-		defer tools.mu.Unlock()
 		for _, h := range hits {
-			tools.allowDocument(q, "client:"+h.Product+":"+h.ID)
+			key := "client:" + h.Product + ":" + h.ID
+			tools.allowDocument(q, key)
+			if h.MatchStart > 1 && clientGuidance(h) && len(suggested.Sources) < 8 {
+				id := clientPageID(q, key, h.MatchStart)
+				suggested.Sources = append(suggested.Sources, sourceHash(retrieval.Evidence{ID: id}))
+			}
+		}
+		tools.mu.Unlock()
+		if len(suggested.Sources) > 0 {
+			tools.service.observe(tools.turn, time.Time{}, suggested)
 		}
 		return toolJSON(hits)
 	}
@@ -213,22 +349,7 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 		result["previous_start"] = start - 1
 	}
 	if clientGuidance(page.Hit) && page.Text != "" {
-		// Isolate each client from other clients and version-specific gateway
-		// excerpts. Only this page can support an operational explanation.
-		e := retrieval.Evidence{
-			ID:         fmt.Sprintf("%s:%d:%s:%s:%s", key, start, q.ObjectRef, q.VersionRole, q.Version),
-			SourceType: "client", Title: client + " · " + page.Title, Excerpt: page.Text,
-			ReviewStatus: "client_guidance", ApplicableTo: "client:" + client, Readable: true,
-		}
-		tools.mcpDocumentsRead("client_read", "ok", begin, []retrieval.Evidence{e}, 0, 0)
-		if text, from, to, part := page.OriginalSpan(); part == start && e.Excerpt == text[from:to] {
-			e.OriginalSpan = &retrieval.OriginalSpan{
-				Source: key + "\x00" + q.Version, Text: text, Start: from, End: to, Part: part,
-			}
-		}
-		tools.mu.Lock()
-		tools.retainOriginal(q, &e)
-		tools.mu.Unlock()
+		e := tools.retainClientPage(q, page, start, "mcp", begin)
 		result["evidence_id"] = e.ID
 		result["reference_only"] = false
 	} else {

@@ -370,6 +370,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			p.RepairHint += "将原文中“可用于”等用途说明改写为进场前的核对项。按所选模式和原文列出两端接口、地址与创建前提，交代同步方向、接管验证和回退安排。缺依据的项目明确待确认。"
 		}
 	}
+	if first.item.SourceType == "client" && (reason == "client_scope" || reason == "unsupported_block" || reason == "reserved" || reason == "unverified_claim") {
+		p.RepairHint = "只回答用户指定的客户端，保留其产品身份。底层实现不能替换产品名称，不能推断发行方。网关版本不能推导客户端版本。根据原文解释术语，列出需要分别核对的字段。省略其他客户端名称。如确需提及，须逐字引用原文中同时包含两者和限定条件的完整句子。省略版本数值、兼容性结论、命令和反引号。正文不写来源和编号，编号只填入 evidence_ids。"
+	}
 	if tools.beforeStandbyJoin() {
 		// The follow-up needs a scope check, not a second installation plan.
 		if reason == "unverified_claim" {
@@ -852,6 +855,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	if !tools.loginScope(plain, item.EvidenceIDs) {
 		return "", "login_scope"
 	}
+	if !tools.clientAnswerScope(plain, item.EvidenceIDs) {
+		return "", "client_scope"
+	}
 	if first.product == "nsag" && tools.menuLocationOnly() && proposesMenuChange(plain) {
 		return "", "menu_change"
 	}
@@ -958,7 +964,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 			}
 		}
 	}
-	if !checkedBlocks(text, inputs, reviewed) || tools.probe != unspecified && !verifiedProbeCommands(text, markdown) {
+	if !checkedBlocks(text, inputs, reviewed) || (tools.probe != unspecified || first.item.SourceType == "client") && !verifiedProbeCommands(text, markdown) {
 		return "", "unsupported_block"
 	}
 	values := concreteValue.FindAllString(inputs+"\n"+reviewed, -1)

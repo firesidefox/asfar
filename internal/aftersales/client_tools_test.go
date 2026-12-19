@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +33,12 @@ func (testClientKB) Search(_ context.Context, product, query string, _ int) ([]c
 	case "连接 ERR_DEMO_36":
 		hits[0].MatchStart = 3
 		hits[1].MatchStart = 3
+	case "客户端连接状态", "错误页面":
+		hits[0].MatchStart, hits[0].Excerpt = 3, query
+	case "多个页面":
+		hits[0].MatchStart, hits[0].Excerpt = 3, query
+		hits[1] = hits[0]
+		hits[1].ID = "second"
 	}
 	return hits, nil
 }
@@ -132,6 +139,48 @@ func TestClientGuidanceRequiresScopedRead(t *testing.T) {
 	deliver(t, s, "sent")
 }
 
+func TestClientAnswerMustFitOpenedClient(t *testing.T) {
+	for _, tc := range []struct {
+		subject, label string
+		valid          bool
+	}{
+		{"SSLClient", "OneConnect", false},
+		{"SSLClient", "One Connect", false},
+		{"SSL Client", "SSLProxy", false},
+		{"SSLClient", "SSLClient 和 OneConnect", false},
+		{"SSLClient", "SSL Client", true},
+		{"SSLClient", "现场核对", true},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			c := scopedClient(t)
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				if in.Repair {
+					return codex.Result{}, codex.ErrResult
+				}
+				search := toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": "连接"})
+				require.Contains(t, search, "manual")
+				var doc struct {
+					ID string `json:"evidence_id"`
+				}
+				raw := toolResult(t, in, "read_client_document", map[string]any{"product_id": "nsag", "client": "sslclient", "id": "manual"})
+				require.NoError(t, json.Unmarshal([]byte(raw), &doc))
+				require.NotEmpty(t, doc.ID)
+				r := guide(doc.ID)
+				r.AnswerItems[0].Text = "**" + tc.label + "：先检查客户端的实际连接状态。**"
+				return r, nil
+			})
+			s := open(t, c)
+			receive(t, s, message("m", "one", "NSAG 7.0.29.2 "+tc.subject+" 如何检查连接？", 100))
+			process(t, s)
+			reply := deliver(t, s, "sent")
+			require.Equal(t, tc.valid, strings.Contains(reply.Text, tc.label+"：先检查客户端"), reply.Text)
+			if tc.valid {
+				require.Contains(t, reply.Text, "客户端现场检查")
+			}
+		})
+	}
+}
+
 func TestClientReferenceIDCannotAuthorizeAnswer(t *testing.T) {
 	c := scopedClient(t)
 	rejections := verificationLog(&c)
@@ -156,8 +205,115 @@ func TestClientReferenceIDCannotAuthorizeAnswer(t *testing.T) {
 	require.NotContains(t, reply.Text, "hint")
 }
 
+func TestExplicitClientTopicUsesOnlyExactOriginal(t *testing.T) {
+	const report = "NSAG 7.0.29.2 SSLClient 请查客户端知识库里的“客户端连接状态”"
+	for _, tc := range []struct {
+		subject string
+		want    bool
+	}{
+		{report, true},
+		{strings.Replace(report, "客户端连接状态", "错误页面", 1), false},
+		{strings.Replace(report, "客户端连接状态", "多个页面", 1), false},
+		{strings.Replace(report, "客户端连接状态", "仅历史", 1), false},
+		{strings.Replace(report, "7.0.29.2", "7.0.28.2", 1), false},
+		{strings.Replace(report, "请查", "不用查", 1), false},
+		{report + "，再对比 SSLProxy", false},
+		{report + "，请转研", false},
+		{report + "，看工单 #321", false},
+	} {
+		t.Run(tc.subject, func(t *testing.T) {
+			c := scopedClient(t)
+			var stages []string
+			c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "client_read" {
+					stages = append(stages, d.Origin+"/"+d.Outcome)
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				var p struct {
+					Manual []struct {
+						ID   string `json:"evidence_id"`
+						Text string `json:"passage"`
+					}
+				}
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				if !tc.want {
+					require.Empty(t, p.Manual)
+					return ask("purpose", "请提供具体现场现象。"), nil
+				}
+				require.Len(t, p.Manual, 1)
+				require.NotEmpty(t, p.Manual[0].ID)
+				require.Equal(t, "检查客户端连接状态。", p.Manual[0].Text)
+				r := guide(p.Manual[0].ID)
+				r.AnswerItems[0].Text = "**检查客户端连接状态。**"
+				return r, nil
+			})
+			s := open(t, c)
+			receive(t, s, message("q", "one", tc.subject, 100))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			if tc.want {
+				require.Equal(t, []string{"host/ok"}, stages)
+				require.Contains(t, d.Text, "sslclient · 客户端现场检查")
+			} else if strings.Contains(tc.subject, "错误页面") {
+				require.Equal(t, []string{"host/unavailable"}, stages)
+			} else {
+				require.Empty(t, stages)
+			}
+		})
+	}
+}
+
+func TestClientRepairKeepsClientPageAndOmitsMenuInstructions(t *testing.T) {
+	for _, bad := range []string{"请执行 `ip rule`。", "\n\n```text\nip rule\n```", "来源：现场。", "客户端版本为 7.0.29.2。"} {
+		t.Run(bad, func(t *testing.T) {
+			c := scopedClient(t)
+			c.Timeout = time.Minute
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				var p struct {
+					Manual []struct {
+						ID   string `json:"evidence_id"`
+						Text string `json:"passage"`
+					}
+					Hint string `json:"repair_hint"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				require.Len(t, p.Manual, 1)
+				require.Equal(t, "检查客户端连接状态。", p.Manual[0].Text)
+				r := guide(p.Manual[0].ID)
+				r.AnswerItems[0].Text = "**检查客户端连接状态。**"
+				if in.Repair {
+					require.Contains(t, p.Hint, "客户端")
+					require.Contains(t, p.Hint, "网关版本")
+					require.NotContains(t, p.Hint, "菜单路径")
+				} else {
+					r.AnswerItems[0].Text += " " + bad
+				}
+				return r, nil
+			})
+			s := open(t, c)
+			receive(t, s, message("q", "one", "NSAG 7.0.29.2 SSLClient 请查客户端手册里的“客户端连接状态”", 100))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			require.Contains(t, d.Text, "检查客户端连接状态。")
+			require.NotContains(t, d.Text, bad)
+		})
+	}
+}
+
 func TestClientMatchedPageRequiresScopedRead(t *testing.T) {
 	c := scopedClient(t)
+	var recommended, opened, selected []string
+	c.Observe = func(d a.Diagnostic) {
+		switch d.Stage + "/" + d.Outcome {
+		case "client_match/later_page":
+			recommended = append(recommended, d.Sources...)
+		case "client_read/ok":
+			opened = append(opened, d.Sources...)
+		case "guidance/accepted":
+			selected = append(selected, d.Sources...)
+		}
+	}
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		args := map[string]any{"product_id": "nsag", "client": "sslclient", "id": "manual", "start": 3}
 		read := func() string { return toolResult(t, in, "read_client_document", args) }
@@ -209,6 +365,83 @@ func TestClientMatchedPageRequiresScopedRead(t *testing.T) {
 	receive(t, s, message("q", "one", "NSAG 7.0.29.2 SSLClient 连接 ERR_DEMO_36 如何检查？", 100))
 	process(t, s)
 	require.True(t, deliver(t, s, "sent").Composed)
+	require.Len(t, recommended, 1, "skip the lead even though it also matched page three")
+	require.Equal(t, recommended, selected)
+	require.Equal(t, recommended[0], opened[0])
+	require.Equal(t, opened[0], opened[1])
+	require.NotEqual(t, opened[0], opened[2])
+	require.NotEqual(t, opened[0], opened[3])
+}
+
+// Exercise the actual publication, page boundaries, citation and delivery.
+// The runtime double is given only the question and the MCP responses.
+func TestPublishedNSAGClientPages(t *testing.T) {
+	path := os.Getenv("WEKNORA_CLIENTKB_TEST_DB")
+	if path == "" {
+		t.Skip("set WEKNORA_CLIENTKB_TEST_DB to inspect client pages")
+	}
+	pilot := publishedPilot(t)
+	kb, err := clientkb.Open(path)
+	require.NoError(t, err)
+	defer kb.Close()
+	const matrix = "网关版本与客户端版本分别记录"
+	for _, tc := range []struct{ client, topic string }{
+		{"OneConnect", matrix}, {"SSLClient", matrix}, {"SSLProxy", matrix}, {"SCP", matrix}, {"TBSG", matrix},
+		{"OneConnect", "整理双方版本、入口、时间、状态及服务端证据缺口"},
+	} {
+		t.Run(tc.client, func(t *testing.T) {
+			c := pilot(t)
+			c.ClientKnowledge = kb
+			var suggested, opened, accepted []string
+			c.Observe = func(d a.Diagnostic) {
+				switch d.Stage + "/" + d.Outcome {
+				case "client_match/later_page":
+					suggested = append(suggested, d.Sources...)
+				case "client_read/ok":
+					opened = append(opened, d.Sources...)
+				case "guidance/accepted":
+					accepted = append(accepted, d.Sources...)
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				require.False(t, in.Repair)
+				var hits []clientkb.Hit
+				result := toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": tc.topic + " " + tc.client})
+				require.NoError(t, json.Unmarshal([]byte(result), &hits))
+				i := slices.IndexFunc(hits, func(h clientkb.Hit) bool {
+					return h.Answerable && h.MatchStart > 1 && strings.Contains(h.Excerpt, tc.topic)
+				})
+				require.GreaterOrEqual(t, i, 0)
+				h := hits[i]
+				require.Equal(t, strings.ToLower(tc.client), h.Product)
+				var page struct {
+					ID   string `json:"evidence_id"`
+					Page clientkb.Page
+				}
+				raw := toolResult(t, in, "read_client_document", map[string]any{
+					"product_id": "nsag", "client": h.Product, "id": h.ID, "start": h.MatchStart,
+				})
+				require.NoError(t, json.Unmarshal([]byte(raw), &page))
+				require.NotEmpty(t, page.ID)
+				require.True(t, strings.Contains(page.Page.Text, tc.topic))
+				t.Logf("match_start=%d", h.MatchStart)
+				r := guide(page.ID)
+				r.AnswerItems[0].Text = "**" + tc.topic + "。**"
+				return r, nil
+			})
+			s := open(t, c)
+			receive(t, s, message("q", "one", "NSAG 7.0.29.2 对接 "+tc.client+" 客户端，现场需要记录哪些信息？", c.Clock().UnixMilli()))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			require.True(t, d.Composed)
+			require.Contains(t, d.Text, tc.topic)
+			require.Contains(t, d.Text, "〔nsag · "+strings.ToLower(tc.client)+" · ")
+			require.Len(t, opened, 1)
+			require.Contains(t, suggested, opened[0])
+			require.Equal(t, opened, accepted)
+			require.Empty(t, d.AtUserIDs)
+		})
+	}
 }
 
 func TestClientRecoveryRequiresOneOpenedSource(t *testing.T) {
@@ -364,6 +597,9 @@ func TestClientSearchUsesNamedClientBeforeRanking(t *testing.T) {
 	s := open(t, c)
 	for _, tc := range []struct{ subject, client string }{
 		{"OneConnect", "oneconnect"},
+		{"One Connect", "oneconnect"},
+		{"SSL Proxy", "sslproxy"},
+		{"更正，不是 SSL Client，是 One Connect。", "oneconnect"},
 		{"SSLProxy（sslproxy）", "sslproxy"},
 		{"SCP", "scp"},
 		{"TBSG", "tbsg"},

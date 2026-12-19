@@ -82,7 +82,7 @@ python3 -B "$DIR/registered_cases.py" --suite field-regression --suite synthetic
 python3 -B "$DIR/registered_cases.py" --suite field-regression --suite synthetic-regression --verify "$OUT"
 ```
 
-## 使用已发布原文复验菜单、主备探测和转研
+## 使用已发布原文复验菜单、主备探测、转研和客户端
 
 在仓库根目录设置 `WEKNORA_B10_SQLITE` 为本机已发布知识所在 SQLite 文件的绝对路径，`WEKNORA_B10_TENANT` 为对应的租户编号。运行以下检查。
 
@@ -94,6 +94,14 @@ go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGProbeProviderFailu
 未指定数据库时测试会跳过。运行时须核对发布指纹和四个子项的结果。测试只读加载当前发布，取合成题中的提问，分别执行菜单五轮、独立的 403 补问、转研原文重发三轮和改写转研请求三轮。菜单回复必须依据当轮原文，任何模型调用都会令测试失败。两组转研各自模拟模型决策和一名值班人，检查每组在登记、进度查询及重复提问后是否只有一次通知。测试会话和回执只写入临时数据库。全程不调用外部模型或钉钉，不计入实群成绩。
 
 第二条命令使用主备探测现场原问，模拟模型用量上限及服务不可用。先核对首轮原文和最终引用，再补充后端已发响应，最后更正回包属于备机。测试要求每轮都保留模型失败记录，连续两轮只根据已送达的上下文和现场反馈核对报文。两次合成补问不改变原题轮数。
+
+复验客户端时，另设 `WEKNORA_CLIENTKB_TEST_DB` 为已脱敏客户端快照的绝对路径。
+
+```sh
+go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGClientPages$' ./internal/aftersales
+```
+
+这项检查使用真实检索、原文读取和引用校验，由测试代码调用 MCP 工具并提交草稿。五款客户端各查一份发行矩阵，OneConnect 另查一份对接说明。逐项核对 `match_start` 指向的后续页、实际打开的正文和最终引用。六条记录包含同一矩阵的不同产品副本，不能用于计算模型独立答对率。
 
 ## 回放与判分隔离
 
@@ -174,6 +182,8 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 `management_procedure/matched` 表示服务实际读到了同一章节的管理台接入和验收原文。`citations.management_procedure` 记录展示、初稿选用和定稿采信的段落数。与普通原文阅读重合的段落在 `in_read` 中只计一次。关联缺失、歧义、读取失败或章节不完整时，报告保留对应原因，不把导航摘要计入已读原文。
 
 `client` 将有结果的客户端检索、只作参考的资料和可答正文分开统计。`citations.in_client_read` 是已读客户端正文与最终引用的交集。发生隔离修订时，`selected` 统计交给修订的正式段落，`in_selection` 统计其中最终引用的段落。初答和修订的结构问题分别在 `model_result`、`repair_result` 下记录固定类别，`unknown` 表示没有更细的错误信息。
+
+客户端检索推荐第 2 页及之后的正文时，`citations.client_later_page` 记录模型经 MCP 工具查阅的情况，`citations.host_client_later_page` 记录服务预读的情况。两项分别按页摘要去重。`shown` 统计推荐页，`opened` 要求同一路径在推荐之后成功读取该页，`accepted` 还要求最终答复引用了这页。参考线索、打开其他页或修订失败都不能算作有效引用。
 
 回退按轮次分成三类。同一轮多次检索和阅读只计一次，已读原文优先。
 

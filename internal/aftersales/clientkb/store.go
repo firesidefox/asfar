@@ -66,7 +66,39 @@ var (
 	unavailable  = errors.New("客户端知识不可用或超出范围")
 	idPattern    = regexp.MustCompile("^[a-f0-9]{24}$")
 	tokenPattern = regexp.MustCompile(`\p{Han}+|[a-z0-9][a-z0-9_.-]*`)
+	spacedName   = regexp.MustCompile(`(?i)\b(?:one[ \t]+connect|ssl[ \t]+(?:client|proxy))\b`)
+	exclusion    = regexp.MustCompile(`不是|并非|不要|排除|除外|除了`)
 )
+
+// CompactNames accepts the display spelling of a client without splitting
+// identifiers such as SSLClient_Status or matching across separate lines.
+func CompactNames(text string) string {
+	return spacedName.ReplaceAllStringFunc(text, func(s string) string {
+		return strings.Join(strings.Fields(s), "")
+	})
+}
+
+// The selected client already restricts the rows. Scoring its name again can
+// bury the topic and place the suggested page at the product introduction.
+func scopedQuery(product, q string) string {
+	q = CompactNames(q)
+	if product == "" || !strings.Contains(q, product) || exclusion.MatchString(q) {
+		return q
+	}
+	comparison := false
+	topic := tokenPattern.ReplaceAllStringFunc(q, func(token string) string {
+		if token == product {
+			return " "
+		}
+		comparison = comparison || validProduct(token)
+		return token
+	})
+	topic = strings.Trim(topic, " \t\r\n:：,，")
+	if comparison || len(queryTerms(topic)) == 0 {
+		return q
+	}
+	return strings.Join(strings.Fields(topic), " ")
+}
 
 func validProduct(p string) bool {
 	switch p {
@@ -178,16 +210,7 @@ func (s *Store) Search(ctx context.Context, product, query string, limit int) ([
 	if product != "" && !validProduct(product) || limit < 1 || limit > 20 || len(query) > 1024 || !utf8.ValidString(query) {
 		return nil, unavailable
 	}
-	q := strings.ToLower(strings.TrimSpace(query))
-	// In a scoped search, a repeated client label can outrank the actual
-	// fault and direct the reader to the page introducing the client.
-	// Preserve identifiers, comparisons, and client-only queries.
-	if rest, ok := strings.CutPrefix(q, product); product != "" && ok && tokenPattern.FindString(q) == product {
-		rest = strings.TrimSpace(strings.TrimLeft(rest, ":："))
-		if topic := queryTerms(rest); len(topic) > 0 && !slices.ContainsFunc(topic, validProduct) {
-			q = rest
-		}
-	}
+	q := scopedQuery(product, strings.ToLower(strings.TrimSpace(query)))
 	terms := queryTerms(q)
 	if len(terms) == 0 {
 		return nil, unavailable

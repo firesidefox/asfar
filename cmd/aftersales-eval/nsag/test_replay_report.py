@@ -190,6 +190,11 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(audit.outcome(row).get("validation"),
                          ["client_login_scope/not_opened", "client_login_scope/ambiguous", "client_login_scope/product_scope"])
 
+    def test_client_answer_scope_is_not_a_login_or_tool_failure(self):
+        row = self.row(0, "fallback")
+        row["trace"][:0] = [dict(stage="guidance", outcome="client_scope")]
+        self.assertIn("guidance/client_scope", audit.outcome(row)["validation"])
+
     def test_site_confirmation_is_distinct_from_generated_guidance(self):
         event = dict(stage="deployment_review", outcome="site_confirmation")
         row = self.row(0, "recorded")
@@ -586,6 +591,32 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(state["client"], {"searches": 1, "reference_pages": 1, "guidance_pages": 1})
         self.assertEqual(state["citations"], {"draft": 2, "accepted": 2, "in_search": 0,
                                               "in_read": 1, "in_client_read": 1})
+
+    def test_client_later_page_requires_a_matching_read_after_search(self):
+        page, other = "a"*16, "b"*16
+        row = self.row(0)
+        row["trace"][0]["sources"] = [page]
+        read = dict(stage="client_read", outcome="ok", origin="mcp", sources=[page])
+        row["trace"][:0] = [read, dict(stage="client_match", outcome="later_page", origin="mcp",
+                                     sources=[page, other]),
+                             dict(read, outcome="reference_only"), dict(read, sources=[other])]
+        self.assertEqual(audit.outcome(row)["citations"]["client_later_page"],
+                         {"shown": 2, "opened": 1, "accepted": 0})
+        row["trace"][4:4] = [read, read]
+        self.assertEqual(audit.outcome(row)["citations"]["client_later_page"],
+                         {"shown": 2, "opened": 2, "accepted": 1})
+
+    def test_host_preload_and_tool_reads_have_independent_attribution(self):
+        page, other = "a"*16, "b"*16
+        row = self.row(0)
+        row["trace"][0]["sources"] = [page]
+        hit = dict(stage="client_match", outcome="later_page", origin="host", sources=[page, other])
+        read = dict(stage="client_read", outcome="ok", origin="host", sources=[other])
+        row["trace"][:0] = [hit, read, dict(hit, origin="mcp", sources=[page]),
+                            dict(read, origin="mcp", sources=[page])]
+        citations = audit.outcome(row)["citations"]
+        self.assertEqual(citations["host_client_later_page"], {"shown": 2, "opened": 1, "accepted": 0})
+        self.assertEqual(citations["client_later_page"], {"shown": 1, "opened": 1, "accepted": 1})
 
     def test_repair_selection_is_distinct_from_the_draft_and_final_citations(self):
         first, second = "1"*16, "2"*16

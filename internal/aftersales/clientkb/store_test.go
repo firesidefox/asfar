@@ -75,15 +75,19 @@ func TestScopedClientSearchFindsTheTopicAndReadsItsPage(t *testing.T) {
 	store, err := clientkb.Open(fixture(t))
 	require.NoError(t, err)
 	defer store.Close()
-	hits, err := store.Search(t.Context(), "oneconnect", "OneConnect Android", 1)
-	require.NoError(t, err)
-	require.Len(t, hits, 1)
-	hit := hits[0]
-	require.Equal(t, "移动端说明", hit.Title)
-	require.Equal(t, 2, hit.MatchStart)
-	page, err := store.Read(t.Context(), hit.Product, hit.ID, hit.MatchStart)
-	require.NoError(t, err)
-	require.Contains(t, page.Text, "Android 安装方式。")
+	for _, query := range []string{"OneConnect Android", "Android OneConnect", "Android 的 OneConnect", "Android One Connect", "OneConnect Android OneConnect"} {
+		t.Run(query, func(t *testing.T) {
+			hits, err := store.Search(t.Context(), "oneconnect", query, 1)
+			require.NoError(t, err)
+			require.Len(t, hits, 1)
+			hit := hits[0]
+			require.Equal(t, "移动端说明", hit.Title)
+			require.Equal(t, 2, hit.MatchStart)
+			page, err := store.Read(t.Context(), hit.Product, hit.ID, hit.MatchStart)
+			require.NoError(t, err)
+			require.Contains(t, page.Text, "Android 安装方式。")
+		})
+	}
 }
 
 func TestScopedClientSearchRespectsOriginalSubject(t *testing.T) {
@@ -102,6 +106,10 @@ func TestScopedClientSearchRespectsOriginalSubject(t *testing.T) {
 		{"oneconnect", "OneConnect_Android", 0},
 		{"oneconnect", "OneConnect-Android", 0},
 		{"oneconnect", "OneConnect ERR_MISSING", 0},
+		{"oneconnect", "ERR_MISSING OneConnect", 0},
+		{"oneconnect", "Android 错误码 OneConnect_Android", 1},
+		{"oneconnect", "SSLClient OneConnect", 2},
+		{"oneconnect", "不是 OneConnect", 2},
 		{"oneconnect", "ONECONNECT：Android", 1},
 	} {
 		hits, err := store.Search(t.Context(), tc.scope, tc.query, 8)
@@ -221,7 +229,7 @@ func TestOfflineClientSnapshot(t *testing.T) {
 	for client, term := range map[string]string{"oneconnect": "Android", "sslproxy": "状态", "scp": "握手"} {
 		t.Run(client+"-topic", func(t *testing.T) {
 			var baseline []clientkb.Hit
-			for _, q := range []string{term, client + " " + term} {
+			for _, q := range []string{term, client + " " + term, term + " " + client} {
 				hits, err := store.Search(t.Context(), client, q, 8)
 				require.NoError(t, err)
 				var pages []int
