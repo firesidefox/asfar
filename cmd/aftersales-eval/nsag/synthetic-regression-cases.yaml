@@ -29,3 +29,5 @@ case_files:
 - cases/library/SYN-20261219-HA-NETWORK-PLAN-001.yaml
 - cases/library/SYN-20261220-HA-CORRECTION-001.yaml
 - cases/library/SYN-20261220-ONECONNECT-DIRECT-001.yaml
+- cases/library/SYN-20261220-PORT-ROLE-001.yaml
+- cases/library/SYN-20261220-SOURCE-SCOPE-001.yaml

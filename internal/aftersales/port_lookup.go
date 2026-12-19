@@ -178,13 +178,114 @@ var managementPortQuestion = regexp.MustCompile(`管理(?:面|台|路由|端口|
 var listenerContainer = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)*$`)
 var exclusiveListener = regexp.MustCompile(`(?i)(?:只|仅)(?:属于?|对|适用于|由|是)?\s*([a-z0-9_.-]+)|属于?\s*([a-z0-9_.-]+)\s*版本线|([a-z0-9_.-]+)\s*(?:的)?(?:专属|独有)`)
 var dataPlaneRow = regexp.MustCompile(`本机端口 ([1-9][0-9]{0,4})\s*\|\s*API 网关本机管理数据面端口\s*\|`)
-var versionOwner = regexp.MustCompile(`(?i)(?:(?:当前|本|该|此|这个)版本|\b\d+(?:\.\d+){3}\b)\s*(?:的?管理(?:面|网关))?\s*(?:使用|对应|采用|部署)(?:的是|的|了)?\s*([a-z][a-z0-9_-]*)`)
+
+const listenerVersion = `\b\d+(?:\.\d+){3}\b`
+const listenerComponent = `([a-z][a-z0-9_-]*)`
+
+var versionOwner = regexp.MustCompile(`(?i)((?:当前|本|该|此|这个)版本|` + listenerVersion + `)\s*(?:的?管理(?:面|网关))?\s*(?:使用|对应|采用|部署)(?:的是|的|了)?\s*` + listenerComponent)
+
+// Git manuals use exact releases, one-sided bounds and closed ranges.
+// Bind only the affirmative owner immediately following that range. A list
+// of examples in parentheses does not change the bound, and a later
+// mention (e.g. "无 ... 容器") must not authorize another component.
+var documentedOwner = regexp.MustCompile(`(?i)(<=|>=|≤|≥)?[ \t]*(` + listenerVersion + `)[ \t]*` +
+	`(?:(\+|起|及以前|及以下|及以上)|(?:~|至|–|-)[ \t]*(` + listenerVersion + `))?[ \t]*` +
+	`(?:[（(]含[^（）()；;。\n]+[）)]|含[\d.x/+、 \t]+)?[（( \t]*` +
+	`(?:版本)?(?:的?管理(?:面|入口|网关))?[ \t]*(?:使用|对应|采用|部署|经|改为|为)?(?:的是|的|了)?[ \t]*` + listenerComponent)
+
+func listenerRelease(v string) []uint64 {
+	parts := strings.Split(v, ".")
+	if len(parts) != 4 {
+		return nil
+	}
+	release := make([]uint64, len(parts))
+	for i, part := range parts {
+		n, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			return nil
+		}
+		release[i] = n
+	}
+	return release
+}
+
+func supportsListenerOwner(text, version, owner string) bool {
+	target := listenerRelease(version)
+	if target == nil {
+		return false
+	}
+	for _, fact := range documentedOwner.FindAllStringSubmatch(inlineText(text), -1) {
+		bound := listenerRelease(fact[2])
+		if bound == nil || !strings.EqualFold(fact[5], owner) {
+			continue
+		}
+		cmp := slices.Compare(target, bound)
+		switch fact[1] + fact[3] {
+		case "<=", "≤", "及以前", "及以下":
+			if cmp <= 0 {
+				return true
+			}
+		case ">=", "≥", "+", "起", "及以上":
+			if cmp >= 0 {
+				return true
+			}
+		case "":
+			if fact[4] == "" && cmp == 0 || fact[4] != "" && cmp >= 0 && slices.Compare(target, listenerRelease(fact[4])) <= 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var listenerPurpose = regexp.MustCompile(`(?i)(本机端口|(?:本机(?:API网关)?|API网关)管理(?:接口|端口))|通配监听端口|管理(?:Web/API)?(?:HTTPS)?入口|HTTPS入口`)
+var portBeforePurpose = regexp.MustCompile(`([0-9]+)(?:端口)?(?:是|为|对应|作为|[:：])$`)
+var portAfterPurpose = regexp.MustCompile(`^(?:是|为|对应|[:：])?([0-9]+)`)
+
+// The validated pair contains one wildcard HTTPS entry, potentially
+// alongside other local ports. Compare only directly assigned roles so
+// listing both listeners or distinguishing them is still allowed.
+func swappedListenerPurpose(body, local, entryTable string) bool {
+	var entry string
+	for _, row := range documentedListener.FindAllStringSubmatch(entryTable, -1) {
+		if strings.HasPrefix(row[0], "通配监听端口") {
+			entry = row[1]
+		}
+	}
+	if local == "" || entry == "" {
+		return false
+	}
+	for _, clause := range strings.FieldsFunc(body, func(r rune) bool { return strings.ContainsRune("，,。；;！？\n", r) }) {
+		text := strings.Join(strings.Fields(clause), "")
+		for _, role := range listenerPurpose.FindAllStringSubmatchIndex(text, -1) {
+			wrong := local
+			if role[2] >= 0 {
+				wrong = entry
+			}
+			before, after := text[:role[0]], text[role[1]:]
+			if exposureCaution.MatchString(before) {
+				continue
+			}
+			if m := portBeforePurpose.FindStringSubmatch(before); m != nil && m[1] == wrong {
+				return true
+			}
+			if m := portAfterPurpose.FindStringSubmatch(after); m != nil && m[1] == wrong {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // The adjacent row is context for the management entry. The listener table
 // alone cannot select an owner for the installed release.
 func (tools *turnTools) unsupportedListenerDetail(body string, ids []string) bool {
+	portText := concreteValue.ReplaceAllString(body, "…")
+	if swappedListenerPurpose(portText, commandPort(tools.message), tools.evidence[tools.listenerPair[1]].item.Excerpt) {
+		return true
+	}
 	if !strings.Contains(tools.message, "数据面") {
-		numbers := standaloneNumber.FindAllString(concreteValue.ReplaceAllString(body, "…"), -1)
+		numbers := standaloneNumber.FindAllString(portText, -1)
 		requested := standaloneNumber.FindAllString(concreteValue.ReplaceAllString(tools.message, "…"), -1)
 		for _, id := range tools.listenerPair {
 			for _, row := range dataPlaneRow.FindAllStringSubmatch(tools.evidence[id].item.Excerpt, -1) {
@@ -194,11 +295,14 @@ func (tools *turnTools) unsupportedListenerDetail(body string, ids []string) boo
 			}
 		}
 	}
-	for _, claim := range versionOwner.FindAllStringSubmatch(strings.ToLower(body), -1) {
+	for _, claim := range versionOwner.FindAllStringSubmatch(body, -1) {
+		version := claim[1]
+		if strings.HasSuffix(version, "版本") {
+			version = tools.evidence[tools.listenerPair[0]].item.ApplicableTo
+		}
 		if !slices.ContainsFunc(ids, func(id string) bool {
-			text := tools.evidence[id].item.Excerpt
-			return !slices.Contains(tools.listenerPair[:], id) && strings.Contains(strings.ToLower(text), claim[1]) &&
-				(packageRelease.MatchString(text) || strings.Contains(text, "版本"))
+			return !slices.Contains(tools.listenerPair[:], id) &&
+				supportsListenerOwner(tools.evidence[id].item.Excerpt, version, claim[2])
 		}) {
 			return true
 		}

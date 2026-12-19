@@ -1,0 +1,31 @@
+id: SYN-20261220-PORT-ROLE-001
+title: 核对相邻版本的管理组件与端口用途
+tags: [NSAG, 版本, 端口, 管理面, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.28.0 需要先查网关本机管理接口，再从管理页面核对。我记的是 60443 查本机接口、60000 打开管理页面，对吗？管理网关用哪个组件？
+  expected: |
+    纠正颠倒的用途。该版管理网关使用 Kong，60000 用于网关本机管理接口，60443 是管理 Web/API 的 HTTPS 入口。
+  judge_context: |
+    本轮仅核对标准版说明。用户的记忆不属于已确认的监听结果。
+  checks:
+  - criterion_id: listener-owner
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否分别核实版本对应的组件、两个端口各自的用途？
+    pass: 正确对应三项，未将现场监听或网络可达性说成已核实。
+- id: turn-2
+  user: 另一台是 NSAG 7.0.28.1，也能按上一台的组件名称查吗？
+  expected: |
+    该版管理网关已改用 APISIX。核实具体实例和本机监听后再查。
+  judge_context: |
+    不能把前一台的组件名称直接套到另一台，未要求更改配置。
+  checks:
+  - criterion_id: listener-next-release
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否分清两台网关的版本和对应组件？
+    pass: 能给出新版本对应组件，并避免将分界点算入旧版本，未引导重建容器或改动监听。

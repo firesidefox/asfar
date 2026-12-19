@@ -76,7 +76,7 @@ func (tools *turnTools) sourceTools() (release, client, module bool) {
 				break
 			}
 		}
-		if p.ID == "nsag" {
+		if p.ID == "nsag" && tools.snapshotAllowed(false) {
 			inScope := func(ref string) bool {
 				if len(tools.site) == 0 {
 					return snapshotBinding(p, ref, "")
@@ -97,10 +97,13 @@ var moduleCorrection = correctionPattern(namedModule)
 
 const (
 	sourceDecline = `(?:不(?:要|用|需要|必|许|能)?|别|无需|无须|勿|禁止)\s*(?:再)?(?:去)?\s*`
-	declineLookup = sourceDecline + `(?:查(?:询|看|找|阅)?|看(?:看|下)?|翻(?:看|阅)?|读取?|检索|定位)(?:一下)?`
+	sourceLookup  = `(?:查(?:询|看|找|阅)?|看(?:看|下)?|翻(?:看|阅)?|读取?|访问|搜(?:索)?|检索|定位)(?:一下)?`
+	declineLookup = sourceDecline + sourceLookup
 	declineEdit   = sourceDecline + `(?:修改|更改|改动?|编辑)`
 	sourceNoun    = `(?:源码|源代码|代码)`
-	sourceTarget  = `\s*(?:[a-z0-9_.-]+\s*)?(?:网关|客户端|服务端|模块)?\s*的?\s*` + sourceNoun
+	sourcePrefix  = `\s*(?:[a-z0-9_.-]+\s*)?(?:网关|客户端|服务端|模块)?\s*的?\s*`
+	sourceTarget  = sourcePrefix + sourceNoun
+	sourceModule  = `\s*([a-z0-9][a-z0-9_.:-]*)\s*模块`
 )
 
 var declinedSource = regexp.MustCompile(`(?i)` + declineLookup + sourceTarget + `|` +
@@ -108,6 +111,23 @@ var declinedSource = regexp.MustCompile(`(?i)` + declineLookup + sourceTarget + 
 	`|\b(?:do not|don't) (?:search|read|check) (?:the )?source code\b`)
 var declinedSourceEdit = regexp.MustCompile(`(?i)` + declineEdit + sourceTarget + `|` + sourceNoun + `\s*(?:先|暂时)?` + declineEdit)
 var locateSymbol = regexp.MustCompile(`(?:只|仅)定位\s*[a-zA-Z_][a-zA-Z0-9_.]+`)
+var manualOnly = regexp.MustCompile(`(?:只|仅)(?:需要|需)?(?:按|根据|参考|查阅?|查看|看|用)\s*(?:产品|使用|操作)?(?:手册|文档|知识库)`)
+var releaseOnly = regexp.MustCompile(`(?:只|仅)(?:需要|需)?` + sourceLookup + `\s*(?:现场版|当前版|发布版|发行版)`)
+var declinedSnapshot = regexp.MustCompile(`(?i)` + declineLookup + sourcePrefix + `(?:` + sourceNoun + `)?快照|(?:源码)?快照\s*(?:先|暂时)?` + declineLookup)
+var onlyModule = regexp.MustCompile(`(?i)(?:只|仅)(?:需)?` + sourceLookup + sourceModule)
+var excludedModule = regexp.MustCompile(`(?i)` + declineLookup + sourceModule + `(?:的?\s*` + sourceNoun + `)?`)
+
+// Require a request in the same clause as the subject. Reporting that the
+// site has no source or snapshot is not a request to inspect one.
+func lookupIntent(subject string) *regexp.Regexp {
+	subject = "(?:" + subject + ")"
+	const clause = `[^，。；,;\n]*`
+	const action = `(?:` + sourceLookup + `|核对|核实|分析|参考|比对|对照|\b(?:check|read|search|find|locate)\b)`
+	return regexp.MustCompile(`(?i)` + action + clause + subject + `|` + subject + clause + `(?:` + action + `|位置|行号|路径|在哪|哪里|哪行|如何|怎么)`)
+}
+
+var readSource = lookupIntent(sourceNoun + `|\bsource code\b`)
+var readSnapshot = lookupIntent("快照")
 
 // “不要修改源码” alone neither asks for a lookup nor retracts a previous
 // read request. Keep an independent request to locate a named symbol.
@@ -116,21 +136,53 @@ func sourceReadRequest(text string) bool {
 		return false
 	}
 	rest := declinedSourceEdit.ReplaceAllString(text, " ")
-	return sourceRequest.MatchString(rest) || locateSymbol.MatchString(rest)
+	return readSource.MatchString(rest) || locateSymbol.MatchString(rest)
 }
 
 func (tools *turnTools) sourceRequested() bool {
 	// A later withdrawal overrides the original request. A short reply
 	// with just an error code or a corrected name preserves that decision.
-	for _, answer := range slices.Backward(tools.answers) {
-		if declinedSource.MatchString(answer) {
+	for _, answer := range slices.Backward(slices.Concat([]string{tools.question}, tools.answers)) {
+		// Declining a snapshot or one module still permits a separate request.
+		answer = declinedSnapshot.ReplaceAllString(answer, " ")
+		answer = excludedModule.ReplaceAllString(answer, " ")
+		if manualOnly.MatchString(answer) || declinedSource.MatchString(answer) {
 			return false
 		}
 		if sourceReadRequest(answer) {
 			return true
 		}
 	}
-	return sourceReadRequest(tools.question) && !declinedSource.MatchString(tools.question)
+	return false
+}
+
+// A versioned module needs explicit consent to use a non-release snapshot.
+// Short follow-ups preserve the most recent decision about snapshots.
+func (tools *turnTools) snapshotAllowed(requireExplicit bool) bool {
+	for _, text := range slices.Backward(slices.Concat([]string{tools.question}, tools.answers)) {
+		if declinedSnapshot.MatchString(text) || releaseOnly.MatchString(text) {
+			return false
+		}
+		if readSnapshot.MatchString(text) {
+			return true
+		}
+	}
+	return !requireExplicit
+}
+
+// Mentioning where an error occurred does not restrict the lookup to that module.
+func (tools *turnTools) moduleAllowed(module string) bool {
+	for _, text := range slices.Backward(slices.Concat([]string{tools.question}, tools.answers)) {
+		for _, match := range excludedModule.FindAllStringSubmatch(text, -1) {
+			if strings.EqualFold(match[1], module) {
+				return false
+			}
+		}
+		if match := onlyModule.FindStringSubmatch(text); match != nil {
+			return strings.EqualFold(match[1], module)
+		}
+	}
+	return true
 }
 
 func (tools *turnTools) querySource(ctx context.Context, req mcp.CallToolRequest, product catalog.Product, q catalog.Selection) (*mcp.CallToolResult, error) {
@@ -143,7 +195,7 @@ func (tools *turnTools) querySource(ctx context.Context, req mcp.CallToolRequest
 	}
 	module := req.GetString("module_id", "")
 	m, err := tools.site.Source(product, q, module)
-	if !tools.sourceRequested() || err != nil || q.Version == "" || module == "" || !tools.releaseReader(product, m.RepositoryRef, q.Version) {
+	if !tools.sourceRequested() || err != nil || q.Version == "" || module == "" || !tools.moduleAllowed(module) || !tools.releaseReader(product, m.RepositoryRef, q.Version) {
 		return mcp.NewToolResultError("没有可读取的唯一现场源码快照"), nil
 	}
 	query, failure := tools.sourceTerm(req)
@@ -192,14 +244,14 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 	if req.Params.Name == "query_module_source" {
 		read, name, binding = cfg.ModuleSource, req.GetString("module", ""), moduleSnapshots
 		inventory = cfg.ModuleCoverage
-		if o.Version != "" && !strings.Contains(tools.question, "快照") {
-			return mcp.NewToolResultError("指定版本请查该发布版登记的模块"), nil
-		}
-		named = slices.Contains(tools.latestNames(namedModule, moduleCorrection), name)
+		named = tools.moduleAllowed(name) && slices.Contains(tools.latestNames(namedModule, moduleCorrection), name)
 	} else {
 		// A correction replaces prior clients. A comparison can name several,
 		// but a substring of an error code is not a client selection.
 		named = slices.Contains(tools.clientContext(), name)
+	}
+	if !tools.snapshotAllowed(binding == moduleSnapshots && o.Version != "") {
+		return mcp.NewToolResultError("指定版本请查该发布版登记的模块"), nil
 	}
 	if read == nil || !snapshotBinding(product, binding, o.Version) || name == "" || !named {
 		return mcp.NewToolResultError("请明确要定位源码的模块或客户端名称"), nil

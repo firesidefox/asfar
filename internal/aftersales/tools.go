@@ -50,6 +50,7 @@ type turnTools struct {
 	libraryReady   bool
 	history        []Issue
 	issueNotices   map[string]string
+	issueReply     string // latest scoped lookup, including a miss without a citation handle
 	evidence       map[string]citation
 	evidenceRefs   map[string]string
 	accessSteps    [2]string         // route and verification from a single scoped chapter

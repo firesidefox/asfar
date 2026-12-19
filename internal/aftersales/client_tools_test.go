@@ -558,7 +558,7 @@ func TestClientSourceRequiresInScopeProductPublication(t *testing.T) {
 }
 
 func TestConfiguredSourcesRequireTheMatchingProductBinding(t *testing.T) {
-	for _, tc := range []string{"not-configured", "disabled", "disabled-product", "other-product", "unrelated-repository", "wrong-version", "no-reader", "ordinary"} {
+	for _, tc := range []string{"not-configured", "disabled", "disabled-product", "other-product", "unrelated-repository", "wrong-version", "no-reader", "ordinary", "release-only"} {
 		t.Run(tc, func(t *testing.T) {
 			c := scopedClientSources(t)
 			p := &c.Products[0]
@@ -566,6 +566,8 @@ func TestConfiguredSourcesRequireTheMatchingProductBinding(t *testing.T) {
 			switch tc {
 			case "ordinary":
 				question = "NSAG 7.0.29.2，SSLClient 连接 VPN 时出现 ERR_RUN"
+			case "release-only":
+				question = "NSAG 7.0.29.2，SSLClient 连接 VPN 报 ERR_RUN，只看现场版本对应的源码。"
 			case "disabled-product":
 				p.Enabled = false
 			case "not-configured":

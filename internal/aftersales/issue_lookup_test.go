@@ -130,13 +130,90 @@ func TestNSAGIssueLookupNoMatch(t *testing.T) {
 			s := open(t, c)
 			receive(t, s, message("ticket", "one", tc.message, 100))
 			process(t, s)
-			if tc.name == "empty" {
-				require.Equal(t, []string{"issue_lookup/no_match"}, events)
-			} else {
-				require.Empty(t, events)
+			if tc.name == "empty" || tc.name == "failed" {
+				var want []string
+				if tc.name == "empty" {
+					want = append(want, "issue_lookup/no_match")
+				}
+				require.Equal(t, append(want, "issue_reply/notice"), events)
+				text := deliver(t, s, "sent").Text
+				require.Contains(t, text, tc.want)
+				require.Contains(t, text, "故障时间？")
+				return
 			}
+			require.Empty(t, events)
 		})
 	}
+}
+
+func TestNSAGIssueClarificationCannotClaimReadOrResolution(t *testing.T) {
+	for _, tc := range []struct {
+		state, details, question string
+		citeFirst                bool
+	}{
+		{"forbidden", "当前查询身份没有核验实时工单状态的权限。", "已读取工单 #321 附件 a.log，请回复现场是否已重启？", false},
+		{"index_only", "未读取工单正文、附件或实时状态。", "工单 #321 已关闭，请问还需要排查吗？", false},
+		{"no_match", "当前可查范围未匹配该工单", "工单 #321 不存在，请核对工单号？", false},
+		{"failed", "未能完整查询工单", "当前无权限，请联系管理员？", false},
+		{"read", "指定文本附件暂不可用，未取得内容。", "附件已经读过，请问问题解决了吗？", true},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			c := setup(t)
+			c.Products, c.ComposeGuidance = pair(t), true
+			c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}}}
+			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+				require.True(t, q.Explicit && q.ReadBody)
+				require.Equal(t, "a.log", q.Attachment)
+				if tc.state == "no_match" {
+					return nil, nil
+				}
+				if tc.state == "failed" {
+					return nil, context.DeadlineExceeded
+				}
+				return []a.Issue{{ID: q.ID, Summary: "索引快照", Details: tc.details, StatusState: tc.state, AttachmentState: "unavailable"}}, nil
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				raw := toolResult(t, in, "get_issue", map[string]any{"product_id": "nsag", "issue_id": "nsag-redmine/321"})
+				r := ask("purpose", tc.question)
+				if tc.citeFirst {
+					var ticket struct {
+						EvidenceID string `json:"evidence_id"`
+					}
+					require.NoError(t, json.Unmarshal([]byte(raw), &ticket))
+					r.AnswerItems = append(guide(ticket.EvidenceID).AnswerItems, r.AnswerItems...)
+				}
+				return r, nil
+			})
+			s := open(t, c)
+			receive(t, s, message("ticket", "one", "NSAG 工单 #321 请查看正文和附件 a.log", 100))
+			process(t, s)
+			text := deliver(t, s, "sent").Text
+			require.Contains(t, text, "#321")
+			require.Equal(t, 1, strings.Count(text, tc.details), text)
+			require.NotContains(t, text, tc.question)
+		})
+	}
+}
+
+func TestNSAGIssueNoticeWaitsForProductScope(t *testing.T) {
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}}}
+	c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+		require.True(t, q.Explicit)
+		return []a.Issue{{ID: q.ID, Summary: "索引快照（非实时）", Details: "未核实现场状态。", StatusState: "index_only"}}, nil
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		raw := toolResult(t, in, "get_issue", map[string]any{"product_id": "nsag", "issue_id": "nsag-redmine/321"})
+		require.Contains(t, raw, "evidence_id")
+		return ask("version", "请提供现场版本。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("ticket", "one", "NSAG 工单 #321，现场要怎么排查？", 100))
+	process(t, s)
+	text := deliver(t, s, "sent").Text
+	require.NotContains(t, text, "索引快照")
+	require.Contains(t, text, "版本")
 }
 
 func TestNSAGIssueDiagnosticsRespectRequestedScope(t *testing.T) {

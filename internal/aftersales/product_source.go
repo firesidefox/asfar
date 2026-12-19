@@ -38,7 +38,7 @@ func (tools *turnTools) readProductSource(ctx context.Context, product catalog.P
 // The same checks govern tool discovery, the product card and actual access.
 // Resolve alone can return an empty observation for an unmentioned product.
 func (tools *turnTools) sourceRepositories(product catalog.Product) []catalog.Resource {
-	if !product.Enabled || tools.service.cfg.ProductSource == nil || !tools.sourceRequested() {
+	if !product.Enabled || tools.service.cfg.ProductSource == nil || !tools.sourceRequested() || !tools.snapshotAllowed(false) {
 		return nil
 	}
 	o, err := tools.site.Resolve(catalog.Selection{ProductID: product.ID})

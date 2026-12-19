@@ -87,6 +87,77 @@ func TestCommandPortLookupOpensAdjacentManagementListener(t *testing.T) {
 	require.Contains(t, accepted, opened[0])
 }
 
+func TestCommandPortBindsClaimsToCitedRowsAndReleaseRanges(t *testing.T) {
+	c, local, component, entry := commandListenerConfig(t)
+	component.Content = "controlplane 控制组件由版本决定。所有 API 在 `7.0.30.1+`（含 `7.0.31.x`）经 NEW 转发，" +
+		"`7.0.29.3 ~ 7.0.29.10`（NEW），`<=7.0.29.2` 含 `7.0.9.x`/`7.0.27.x` 经 OLD，无 NEW 容器。"
+	component.Original = component.Content
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{
+		{KBID: "kb", Scope: retrieval.Scope{All: true}, Items: []retrieval.Item{component, local, entry}},
+	}}})
+	require.NoError(t, err)
+	var text string
+	var rejected []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Outcome == "port_inference" {
+			rejected = append(rejected, d.Stage)
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var ids []string
+		if in.Repair {
+			ids = []string{"ev_1", "ev_2", "ev_3"}
+		} else {
+			var hits struct {
+				retrieval.Result
+				Listener *retrieval.Evidence `json:"management_listener"`
+			}
+			raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "controlplane"})
+			require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+			require.NotNil(t, hits.Listener)
+			ids = []string{hits.Evidence[1].ID, hits.Evidence[0].ID, hits.Listener.ID}
+		}
+		r := guide(ids[0])
+		r.AnswerItems[0].EvidenceIDs = ids
+		r.AnswerItems[0].Text = "**控制组件由版本决定。** " + text
+		return r, nil
+	})
+	s := open(t, c)
+	const ports = "本机端口 54123 是 API 网关管理端口，54234 是管理 Web/API HTTPS 入口。"
+	for _, tc := range []struct {
+		name, version, claim string
+		accepted             bool
+	}{
+		{"older", "7.0.9.1", "当前版本使用 Old。" + ports, true},
+		{"upper-bound", "7.0.29.2", "7.0.29.2 使用 Old。" + ports, true},
+		{"lower-bound", "7.0.29.3", "7.0.29.3 使用 new。" + ports, true},
+		{"closed-range", "7.0.29.10", "当前版本使用 new。" + ports, true},
+		{"gap", "7.0.30.0", "当前版本使用 new。" + ports, false},
+		{"later", "7.0.31.1", "当前版本使用 new。" + ports, true},
+		{"wrong-current", "7.0.9.1", "当前版本使用 NEW。" + ports, false},
+		{"wrong-version", "7.0.29.2", "7.0.29.2 使用 NEW。" + ports, false},
+		{"wrong-later", "7.0.29.3", "7.0.29.3 使用 OLD。" + ports, false},
+		{"swapped", "7.0.29.2", "54123 是管理 Web/API HTTPS 入口，54234 是本机 API 网关管理端口。", false},
+		{"wrong-entry", "7.0.29.2", "管理 Web/API HTTPS 入口为 54123，本机端口是 54234。", false},
+		{"wrong-local", "7.0.29.2", "本机管理接口是 54234，请核对 54123。", false},
+		{"single-reversed", "7.0.29.2", "54234 是本机 API 网关管理端口，请核对 54123。", false},
+		{"negative", "7.0.29.2", "54123 不是管理 Web/API HTTPS 入口，管理 Web/API HTTPS 入口为 54234。", true},
+		{"compare", "7.0.29.2", "请对照本机管理端口 54123 与管理 Web/API HTTPS 入口 54234。", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, rejected = tc.claim, nil
+			receive(t, s, message(tc.name, tc.name, "NSAG "+tc.version+" 执行 docker exec demo 和 54123 端口查管理面路由，提示没有容器。", 100))
+			process(t, s)
+			reply := deliver(t, s, "sent")
+			require.Equal(t, tc.accepted, reply.Composed, reply.Text)
+			if !tc.accepted {
+				require.Equal(t, []string{"guidance", "repair"}, rejected)
+			}
+		})
+	}
+}
+
 func TestCommandPortRepairUsesAdjacentListenerOnlyWithItsLocalRow(t *testing.T) {
 	for _, mode := range []string{"missing-entry", "already-cited", "component-only", "unsafe-repair", "login-health", "extra-listener", "login-repair"} {
 		t.Run(mode, func(t *testing.T) {

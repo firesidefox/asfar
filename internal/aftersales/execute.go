@@ -675,7 +675,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			// cannot override a version or compatibility decision.
 			for _, id := range item.EvidenceIDs {
 				if note, ok := tools.issueNotices[id]; ok {
-					if !used[id] && !awaitingScope {
+					if !ticketStatus && !awaitingScope {
 						lines = append(lines, note)
 						used[id], ticketStatus = true, true
 					}
@@ -763,6 +763,17 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		// cannot grant itself a verified heading.
 		if strings.ContainsAny(item.Question, "〔〕") || strings.Contains(item.Question, " · 提交 ") {
 			return tools.rejectOutput("clarification_citation", ErrUnverified)
+		}
+		// Report an explicit lookup even when the model only asks a follow-up.
+		// Keep independent site questions, never an uncited ticket claim.
+		if tools.issueReply != "" {
+			if !ticketStatus && !awaitingScope {
+				lines = append(lines, tools.issueReply)
+				ticketStatus = true
+			}
+			if issueClarification.MatchString(item.Question) {
+				continue
+			}
 		}
 		// A generic device picker discards the packet history on the next
 		// turn. When the node and pending check are known, use only the

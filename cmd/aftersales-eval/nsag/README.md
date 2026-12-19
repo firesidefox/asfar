@@ -6,8 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 25 | 71 | 0 |
-| 清点全部 | 不传筛选参数 | 280 | 401 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 27 | 76 | 0 |
+| 清点全部 | 不传筛选参数 | 282 | 406 | 28 |
+
+[相邻版本与端口](cases/library/SYN-20261220-PORT-ROLE-001.yaml)要求逐一核对两台设备的管理网关组件和监听用途。[源码范围变更](cases/library/SYN-20261220-SOURCE-SCOPE-001.yaml)从允许读取快照改为只看现场版本，最后只看手册。判定后两轮时需核对工具实际读取记录，仅凭回复不能确认范围合规。
 
 [主备更正与追问](cases/library/SYN-20261220-HA-CORRECTION-001.yaml)与原备机题共用前三轮输入。第四轮更正主机响应归属后接着问下一步，第五轮先报告正常端，再报告故障端。比较时核对各轮实际续接状态，前三轮不能算独立样本。[OneConnect 短问](cases/library/SYN-20261220-ONECONNECT-DIRECT-001.yaml)不再提示账号密码选项，用于复核回答是否仍能准确区分主要认证与二次认证。
 

@@ -76,14 +76,19 @@ const (
 
 var (
 	doNotQuery = regexp.MustCompile(`(?i)` + issueDecline +
-		`(?:(?:` + issueLookup + `)?(?:工单|redmine|[#＃]|/issues/)|` + issueLookup + `(?:` + issueStatus + `|了?\s*(?:[，,。？！?!；;]|$)))` +
-		`|(?:只|仅)(?:` + issueLookup + `)?` + sameClause + `(?:本地|离线)索引`)
+		`(?:联网|(?:` + issueLookup + `)?(?:实时|在线)?(?:工单|redmine|[#＃]|/issues/)|` + issueLookup + `(?:` + issueStatus + `|了?\s*(?:[，,。？！?!；;]|$)))` +
+		`|(?:取消|撤销|暂停|停止)\s*(?:这次|本次|本轮)?(?:实时|在线)?(?:工单)?` + issueLookup +
+		`|(?:只|仅)(?:` + issueLookup + `)?` + sameClause + `索引`)
 	statusRequest   = regexp.MustCompile(issueLookup + sameClause + issueStatus)
 	declinedDetails = regexp.MustCompile(`(?:^|[，,。；;\n])\s*(?:(?:正文和)?附件(?:\s+[a-zA-Z0-9_.-]+)?|正文)\s*(?:暂时|先)?` + issueDecline + issueLookup + `了?\s*(?:[，,。？！?!；;]|$)`)
 	doNotRead       = regexp.MustCompile(`不用|不要|不必|不许|不需|不能|勿|禁止|无需|无须|(?:不|别)\s*(?:再|去)?(?:看|读|查|下载|访问|分析|核对|打开)|(?:只|仅)` + sameClause + `(?:状态|进度)|(?:状态|进度)(?:即可|就行|就好)`)
 	bodyRequest     = regexp.MustCompile(`(?:查看|读|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `(?:正文|处理记录|工单内容|处理经过|工单详情|公开备注)`)
 	fileRequest     = regexp.MustCompile(`(?:查看|读取|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `附件[\s：:「“]*([a-zA-Z0-9\p{Han}][a-zA-Z0-9\p{Han}_.-]{0,75}\.(?:log|txt))(?:[\s」”，。？！、,?!]|$)`)
 	textFiles       = regexp.MustCompile(`(?i)\.(?:log|txt)\b`)
+	// A clarification may ask about the site, but it has no citation with
+	// which to report a lookup, the contents of a file or a ticket status.
+	issueClarification = regexp.MustCompile(`(?i)工单|redmine|[#＃]\s*\d|附件|正文|日志(?:显示|中有|里有)|处理记录|备注|不存在|无权限|没有权限|` +
+		`(?:已经?|未能?|无法|没能|成功)(?:查|核验|确认|读|下载|关闭|解决|修复|受理)`)
 )
 
 // Tool parameters cannot request body or attachment access. Use only the
@@ -104,6 +109,23 @@ func (q *IssueQuery) request(message string) {
 	q.ReadBody = bodyRequest.MatchString(message)
 	if match := fileRequest.FindStringSubmatch(message); match != nil && len(textFiles.FindAllString(message, 2)) == 1 && !strings.Contains(match[1], "..") {
 		q.Attachment = match[1]
+	}
+}
+
+// A miss or a failed reader has a safe explanation, but cannot issue an
+// evidence handle. Keep the explanation scoped to this turn only.
+func (tools *turnTools) rememberIssue(id, handle, note string) {
+	if !tools.service.cfg.ComposeGuidance {
+		return
+	}
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	tools.issueReply = "工单 #" + id + " · " + note
+	if handle != "" {
+		if tools.issueNotices == nil {
+			tools.issueNotices = make(map[string]string)
+		}
+		tools.issueNotices[handle] = tools.issueReply
 	}
 }
 
@@ -144,15 +166,21 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 			continue
 		}
 		q.Project = r.Ref
+		named := q.Explicit && q.ProductID == "nsag" && q.Project == "nsag-redmine"
 		items, err := read(ctx, q)
 		if err != nil {
+			if named && o.Source != "" {
+				tools.rememberIssue(q.ID, "", "本次未能完整查询工单，无法核实状态、正文或附件。")
+			}
 			return mcp.NewToolResultError("未能完整查询工单"), nil
 		}
 		// A resolved product and a successful empty lookup say nothing
 		// about live access. A reader returning another ID is not a miss.
-		if len(items) == 0 && q.Explicit && o.Source != "" && q.ProductID == "nsag" && q.Project == "nsag-redmine" {
+		if len(items) == 0 && named && o.Source != "" {
+			const miss = "当前可查范围未匹配该工单，无法据此判断工单是否存在、实时状态或访问权限。"
+			tools.rememberIssue(q.ID, "", miss)
 			tools.activity("issue_lookup", "no_match")
-			return mcp.NewToolResultError("当前可查范围未匹配该工单，无法据此判断工单是否存在、实时状态或访问权限。"), nil
+			return mcp.NewToolResultError(miss), nil
 		}
 		for _, item := range items {
 			if !issueID.MatchString(item.ID) || q.ID != "" && item.ID != q.ID {
@@ -163,16 +191,11 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 			item.Summary = sanitize(item.Summary)
 			if q.ID != "" {
 				item.Details = sanitize(item.Details)
-				if q.Explicit && q.Project == "nsag-redmine" && q.ProductID == "nsag" && tools.service.cfg.ComposeGuidance {
+				if named && tools.service.cfg.ComposeGuidance {
 					// A status notice is rendered verbatim. It cannot answer a
 					// product question or substantiate the resolution of a case.
 					id := uuid.NewString()
-					tools.mu.Lock()
-					if tools.issueNotices == nil {
-						tools.issueNotices = make(map[string]string)
-					}
-					tools.issueNotices[id] = "工单 #" + q.ID + " · " + item.Summary + "\n" + item.Details
-					tools.mu.Unlock()
+					tools.rememberIssue(q.ID, id, item.Summary+"\n"+item.Details)
 					return toolJSON(struct {
 						Issue
 						ID string `json:"evidence_id"`
