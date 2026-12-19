@@ -1,9 +1,12 @@
 export default {
   support: {
+    deliveryAttention: '送信異常',
+    deliveryExpiredHint: '元のグループで対応するか、質問者に新しいメッセージの送信を依頼してください。',
+    deliveryRosterHint: '再送を承認する前に、元の当番日の担当者とメンション可能なメンバーを確認してください。',
+    deliveryLimitHint: '再送を承認する前に、メッセージとメンション人数の上限を確認してください。',
     tickets: 'サポートチケット',
     settings: 'サービス設定',
     publication: 'ボットとナレッジソース',
-    backToTickets: 'チケット一覧に戻る',
     directImages: '画像をモデルに直接送信する',
     directImagesHint: 'オンにすると、安全性の確認を通過した画像をモデルに送信します。画像入力に対応したモデルが必要です。オフにすると、ローカル OCR で読み取ったテキストのみを送信します。読み取れない場合、ボットが質問者にテキストの入力を求めます。',
     agentModel: 'サポートモデル',
@@ -93,6 +96,7 @@ export default {
       invalid_webhook: '返信先が無効',
       message_limit: 'メッセージまたは人数が上限超過',
       image_unsupported: 'このチャンネルでは画像付きの返信を送信できません',
+      image_upload_failed: '画像のアップロードに失敗したため、返信は送信されませんでした',
       publication_changed: '公開資料が変更されました',
       cancelled: '処理取消済み',
       receipt_unknown: '受理状況の確認が必要',

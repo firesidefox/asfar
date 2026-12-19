@@ -1,9 +1,12 @@
 export default {
   support: {
+    deliveryAttention: '傳送異常',
+    deliveryExpiredHint: '請在原群組人工處理，或請提問人重新發起訊息。',
+    deliveryRosterHint: '請核對原值班日的排班和可提及人員，再批准補發。',
+    deliveryLimitHint: '請檢查訊息及提及人數限制，再批准補發。',
     tickets: '售後工單',
     settings: '服務設定',
     publication: '機器人與知識來源',
-    backToTickets: '返回工單清單',
     directImages: '直接傳送圖片給模型',
     directImagesHint: '開啟後，通過安全檢查的圖片會傳送給模型，需使用支援視覺的模型。關閉後，僅傳送本機 OCR 辨識的文字。若無法辨識，機器人會請提問者補充文字。',
     agentModel: '售後模型',
@@ -93,6 +96,7 @@ export default {
       invalid_webhook: '原群組回覆位址無效',
       message_limit: '訊息或提及人數超限',
       image_unsupported: '此頻道不支援在回覆中附加圖片',
+      image_upload_failed: '配圖上傳失敗，未傳送回覆',
       publication_changed: '資料已變更，請重新核驗',
       cancelled: '任務已取消',
       receipt_unknown: '待核對頻道回執',

@@ -11,6 +11,10 @@
       <t-button theme="default" variant="outline" shape="square" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="load(page)">
         <t-icon name="refresh" />
       </t-button>
+      <t-button :theme="draft.delivery_status === 'attention' ? 'primary' : 'default'" variant="outline"
+        :aria-pressed="draft.delivery_status === 'attention'" @click="setFilter('delivery_status', draft.delivery_status === 'attention' ? '' : 'attention')">
+        <template #icon><t-icon name="error-circle" /></template>{{ t('support.deliveryAttention') }}
+      </t-button>
       <t-popup trigger="click" placement="bottom-end">
         <t-button theme="default" variant="outline" :title="labels.displayMode" :aria-label="labels.displaySettings">
           <template #icon><t-icon name="setting" /></template>{{ labels.displaySettings }}
@@ -28,7 +32,6 @@
           </div>
         </template>
       </t-popup>
-      <slot name="actions" />
     </div>
   </div>
   <div class="ticket-filters">
@@ -75,6 +78,7 @@
             <button class="ticket-link" @click="open(row.id, hitKey(row.search_hits?.[0]))"><TicketHighlight :text="title(row)" :query="resultQuery" /></button>
             <div class="row-meta"><span class="ticket-id"><TicketHighlight :text="resultQuery && !row.search_hit_count && ticketIDMatches(row.id) ? row.id : row.id.slice(0, 8)" :query="resultQuery" /></span>
               <span v-if="row.search_hit_count" class="match-count">{{ labels.matches(row.search_hit_count) }}</span>
+              <t-tag v-if="row.delivery_attention" theme="warning" size="small" variant="light">{{ t('support.deliveryAttention') }}</t-tag>
             </div>
             <div v-if="row.search_hits?.length" class="search-hits">
               <button v-for="hit in row.search_hits" :key="hitKey(hit)" class="search-hit" @click="open(row.id, hitKey(hit))">
@@ -106,12 +110,16 @@
     <template #header>
       <div class="ticket-drawer-header">
         <span>{{ labels.detail }}</span>
-        <div v-if="detail && detailQuery" class="hit-navigation" role="group" :aria-label="labels.hitNavigation">
-          <span class="hit-position" aria-live="polite">{{ labels.hitPosition(currentHitIndex + 1, detailHitKeys.length) }}</span>
-          <t-button theme="default" variant="outline" size="small" shape="square" :disabled="currentHitIndex <= 0"
-            :title="labels.previousHit" :aria-label="labels.previousHit" @click="navigateHit(-1)"><t-icon name="chevron-up" /></t-button>
-          <t-button theme="default" variant="outline" size="small" shape="square" :disabled="currentHitIndex < 0 || currentHitIndex >= detailHitKeys.length - 1"
-            :title="labels.nextHit" :aria-label="labels.nextHit" @click="navigateHit(1)"><t-icon name="chevron-down" /></t-button>
+        <div class="hit-navigation" role="group" :aria-label="labels.hitNavigation">
+          <template v-if="detail && detailQuery">
+            <span class="hit-position" aria-live="polite">{{ labels.hitPosition(currentHitIndex + 1, detailHitKeys.length) }}</span>
+            <t-button theme="default" variant="outline" size="small" shape="square" :disabled="currentHitIndex <= 0"
+              :title="labels.previousHit" :aria-label="labels.previousHit" @click="navigateHit(-1)"><t-icon name="chevron-up" /></t-button>
+            <t-button theme="default" variant="outline" size="small" shape="square" :disabled="currentHitIndex < 0 || currentHitIndex >= detailHitKeys.length - 1"
+              :title="labels.nextHit" :aria-label="labels.nextHit" @click="navigateHit(1)"><t-icon name="chevron-down" /></t-button>
+          </template>
+          <t-button theme="default" variant="outline" size="small" shape="square" :disabled="detailLoading || saving"
+            :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="refreshTicket"><t-icon name="refresh" /></t-button>
         </div>
       </div>
     </template>
@@ -133,6 +141,9 @@
             <t-tag :theme="transferTheme(detail.transfer_status)" variant="light">{{ transferLabel(detail.transfer_status) }}</t-tag>
             <t-tag :theme="detail.resolved_ms ? 'success' : 'warning'" variant="light">{{ detail.resolved_ms ? labels.resolved : labels.open }}</t-tag>
             <small v-if="detail.resolved_ms" class="muted">{{ format(detail.resolved_ms) }}</small>
+            <t-button v-if="detail.delivery_attention" theme="warning" variant="outline" size="small" @click="focusDeliveryAttention">
+              <template #icon><t-icon name="error-circle" /></template>{{ t('support.deliveryAttention') }}
+            </t-button>
           </div>
           <t-button :theme="detail.resolved_ms ? 'default' : 'primary'" variant="outline" :loading="saving"
             :disabled="detail.turns.some(turn => ['queued', 'running'].includes(turn.status))" @click="resolveTicket(!detail.resolved_ms)">
@@ -160,10 +171,10 @@
                 </div>
               </div>
             </div>
-            <div v-if="!turn.replies.length" class="message-meta muted">{{ labels.bot }} · {{ statusLabel(turn.status) }}</div>
+            <div v-if="!turn.replies.length && !turnDeliveryRows(turn).length" class="message-meta muted">{{ labels.bot }} · {{ statusLabel(turn.status) }}</div>
             <div v-for="reply in turn.replies" :key="`${reply.task_id}-${reply.attempt_no}`" class="reply" :data-message-key="replyKey(turn.id, reply.task_id, reply.attempt_no)" :class="{ 'search-target': activeHitKey === replyKey(turn.id, reply.task_id, reply.attempt_no) }">
               <div class="message-meta"><strong>{{ labels.bot }}</strong><time v-if="reply.handed_ms">{{ format(reply.handed_ms) }}</time>
-                <t-tag theme="default" variant="light" size="small">{{ statusLabel(reply.status) }}</t-tag>
+                <t-tag :theme="replyStatusTheme(replyStatus(reply))" variant="light" size="small">{{ statusLabel(replyStatus(reply)) }}</t-tag>
                 <span v-if="reply.late_status" class="muted">{{ t('support.late', { result: statusLabel(reply.late_status) }) }}</span>
               </div>
               <div class="message reply-message"><div v-if="reply.available" class="message-text"><TicketHighlight :text="reply.text" :query="detailQuery" /></div><span v-else class="muted">{{ labels.noReplyContent }}</span></div>
@@ -174,13 +185,14 @@
               </div>
               <div class="message reply-message"><div class="message-text"><TicketHighlight :text="reply.text" :query="detailQuery" /></div></div>
             </div>
+            <DeliveryLog v-if="turnDeliveryRows(turn).length" :rows="turnDeliveryRows(turn)" :roster="roster"
+              :people="people" :dirty="dirty" :busy="detailLoading || saving" @changed="refreshTicket" />
           </article>
         </div>
       </section>
-      <section class="ticket-content">
+      <section v-if="unrepresentedTransfers.length" class="ticket-content">
         <h4>{{ labels.transfer }}</h4>
-        <p v-if="!detail.transfers.length" class="muted">{{ labels.noTransfer }}</p>
-        <article v-for="item in detail.transfers" :key="item.id" class="transfer-row">
+        <article v-for="item in unrepresentedTransfers" :key="item.id" class="transfer-row">
           <div class="message-meta"><strong>{{ item.product_id.toUpperCase() }}</strong>
             <t-tag theme="default" variant="light" size="small">{{ statusLabel(item.status) }}</t-tag>
             <t-tag v-if="item.resolved_ms" theme="success" variant="light" size="small">{{ labels.resolved }}</t-tag>
@@ -203,14 +215,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getTicket, getTicketImage, listTickets, setTicketResolution, type Roster, type SupportTicket, type TicketDetail, type TicketFilters, type TicketOptions, type TicketSearchHit } from '@/api/support'
+import { getTicket, getTicketImage, listTickets, setTicketResolution, type DirectoryPerson, type Roster, type SupportTicket, type TicketDetail, type TicketFilters, type TicketOptions, type TicketReply, type TicketSearchHit, type TicketTurn } from '@/api/support'
 import EmptyState from '@/components/EmptyState.vue'
+import DeliveryLog from './DeliveryLog.vue'
 import TicketHighlight from './TicketHighlight.vue'
 import { ticketHighlight } from './ticketHighlight'
 
-const props = defineProps<{ roster: Roster; active?: boolean }>()
+const props = defineProps<{ roster: Roster; dirty?: boolean; people?: DirectoryPerson[] }>()
 const { locale, t, te } = useI18n()
 const labels = computed(() => locale.value.startsWith('zh') ? {
   title: '售后工单', records: '条', empty: '暂无售后工单', question: '问题', sender: '提问人', department: '所属部门', group: '来源群', updated: '最近更新', created: '发起时间',
@@ -237,7 +250,7 @@ const labels = computed(() => locale.value.startsWith('zh') ? {
   displaySettings: 'Display settings', hitNavigation: 'Search match navigation', hitPosition: (current: number, total: number) => `Match ${current} / ${total}`,
   previousHit: 'Previous matching message', nextHit: 'Next matching message',
 })
-const draft = reactive<TicketFilters>({ q: '', user_id: '', department: '', chat_id: '', product_id: '', transfer_status: '', resolution_status: '' })
+const draft = reactive<TicketFilters>({ q: '', user_id: '', department: '', chat_id: '', product_id: '', transfer_status: '', resolution_status: '', delivery_status: '' })
 const dateRange = ref<string[]>([])
 const applied = ref<TicketFilters>({})
 const options = ref<TicketOptions>({ senders: [], departments: [], groups: [], products: [] })
@@ -263,6 +276,8 @@ const loading = ref(false)
 const error = ref('')
 const selected = ref('')
 const detail = ref<TicketDetail>()
+const deliveries = computed(() => detail.value?.deliveries ?? [])
+const unrepresentedTransfers = computed(() => (detail.value?.transfers ?? []).filter(item => !deliveries.value.some(row => row.id === item.id)))
 const detailQuery = ref('')
 const activeHitKey = ref('')
 const detailHitKeys = computed(() => {
@@ -297,7 +312,7 @@ function title(row: SupportTicket) { return row.available ? row.question || labe
 function sender(row: SupportTicket) { return row.sender_name || `${labels.value.unknownSender} · ${row.user_id.slice(0, 8)}` }
 function senderDepartment(row: SupportTicket) { return row.sender_departments?.join('、') ?? '' }
 function groupName(row: SupportTicket) { return row.group_name || props.roster.groups.find(group => group.chat_id === row.chat_id)?.name || row.chat_id }
-function staffName(id: string) { return props.roster.staff.find(staff => staff.staff_id === id)?.name || id }
+function staffName(id: string) { return props.people?.find(person => person.staff_id === id)?.name || props.roster.staff.find(staff => staff.staff_id === id)?.name || id }
 function productName(id: string) { return options.value.products.find(product => product.id === id)?.name || id.toUpperCase() }
 function setConversationMode(mode: ConversationMode) {
   conversationMode.value = mode
@@ -323,6 +338,19 @@ function ticketIDMatches(id: string) {
 }
 function tIfExists(key: string, fallback: string) { return te(key) ? t(key) : fallback }
 function statusLabel(status: string) { return tIfExists(`support.status.${status}`, status) }
+function turnDeliveryRows(turn: TicketTurn) {
+  return deliveries.value.filter(row => row.turn_id === turn.id && (row.kind !== 'reply' || row.status !== 'sent' ||
+    !turn.replies.some(reply => reply.task_id === row.id && reply.attempt_no === row.attempt_no)))
+}
+function replyStatus(reply: TicketReply) {
+  const task = deliveries.value.find(row => row.id === reply.task_id && row.attempt_no === reply.attempt_no)
+  return task && task.status !== 'pending' ? task.status : reply.status
+}
+function replyStatusTheme(status: string) {
+  if (status === 'sent') return 'success'
+  if (status === 'unknown') return 'warning'
+  return status === 'failed' || status === 'blocked' ? 'danger' : 'default'
+}
 function transferLabel(status: SupportTicket['transfer_status']) {
   return { none: labels.value.noTransfer, pending: labels.value.transferring, sent: labels.value.transferred, attention: labels.value.attention, resolved: labels.value.transferResolved }[status]
 }
@@ -343,7 +371,7 @@ function setDates(value: unknown) {
 }
 function clearSearch() { draft.q = ''; return applyFilters() }
 function resetFilters() {
-  Object.assign(draft, { q: '', user_id: '', department: '', chat_id: '', product_id: '', transfer_status: '', resolution_status: '' })
+  Object.assign(draft, { q: '', user_id: '', department: '', chat_id: '', product_id: '', transfer_status: '', resolution_status: '', delivery_status: '' })
   dateRange.value = []
   return applyFilters()
 }
@@ -384,6 +412,9 @@ async function focusHit(key: string) {
 function navigateHit(direction: number) {
   const key = detailHitKeys.value[currentHitIndex.value + direction]
   if (key) return focusHit(key)
+}
+function focusDeliveryAttention() {
+  conversationThread.value?.querySelector('[data-delivery-attention]')?.scrollIntoView({ block: 'center', inline: 'nearest' })
 }
 async function open(id: string, requestedKey = '', query = resultQuery.value) {
   closeImage()
@@ -429,6 +460,24 @@ async function resolveTicket(resolved: boolean) {
     saving.value = false
   }
 }
+async function refreshTicket() {
+  const id = selected.value
+  if (!id || detailLoading.value) return
+  const request = ++detailRequest
+  detailLoading.value = true
+  detailError.value = ''
+  try {
+    const updated = await getTicket(props.roster.channel_id, id)
+    if (request !== detailRequest) return
+    detail.value = updated
+    if (activeHitKey.value && !detailHitKeys.value.includes(activeHitKey.value)) activeHitKey.value = detailHitKeys.value[0] ?? ''
+  } catch (e) {
+    if (request === detailRequest) detailError.value = (e as Error).message || t('common.operationFailed')
+  } finally {
+    if (request === detailRequest) detailLoading.value = false
+  }
+  if (request === detailRequest) await load(page.value)
+}
 function closeImage() {
   ++imageRequest
   preview.value = ''
@@ -452,8 +501,6 @@ async function showImage(turn: string, number: number) {
   }
 }
 onBeforeUnmount(() => { ++listRequest; close() })
-// Refresh delivery-dependent statuses after returning from the log, retaining the current query and page.
-watch(() => props.active, active => { if (active) void load(page.value) })
 load(1)
 </script>
 

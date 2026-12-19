@@ -23,6 +23,7 @@ type ticketFilter struct {
 	userID, chatID, productID string
 	department                string
 	transfer, resolution      string
+	delivery                  string
 	startMS, endMS            int64
 }
 
@@ -30,7 +31,7 @@ func ticketFilterFromQuery(c *gin.Context) (ticketFilter, error) {
 	f := ticketFilter{
 		userID: c.Query("user_id"), chatID: c.Query("chat_id"), productID: c.Query("product_id"),
 		department: strings.TrimSpace(c.Query("department")),
-		transfer:   c.Query("transfer_status"), resolution: c.Query("resolution_status"),
+		transfer:   c.Query("transfer_status"), resolution: c.Query("resolution_status"), delivery: c.Query("delivery_status"),
 	}
 	query := strings.TrimSpace(c.Query("q"))
 	if utf8.RuneCountInString(query) > 256 || len(f.userID) > 128 || len(f.chatID) > 128 || len(f.productID) > 128 || utf8.RuneCountInString(f.department) > 200 {
@@ -38,7 +39,8 @@ func ticketFilterFromQuery(c *gin.Context) (ticketFilter, error) {
 	}
 	f.terms = strings.Fields(strings.ToLower(query))
 	if !slices.Contains([]string{"", "none", "pending", "sent", "resolved", "attention"}, f.transfer) ||
-		!slices.Contains([]string{"", "open", "resolved"}, f.resolution) {
+		!slices.Contains([]string{"", "open", "resolved"}, f.resolution) ||
+		!slices.Contains([]string{"", "attention"}, f.delivery) {
 		return f, ErrInput
 	}
 	zone, err := time.LoadLocation("Asia/Shanghai")
@@ -227,6 +229,7 @@ func (m *ticketMatch) matches(f ticketFilter) bool {
 	if f.userID != "" && f.userID != h.UserID || f.chatID != "" && f.chatID != h.ChatID ||
 		f.department != "" && !slices.Contains(h.SenderDepartments, f.department) ||
 		f.transfer != "" && f.transfer != h.TransferStatus || f.resolution == "resolved" && h.ResolvedMS == 0 ||
+		f.delivery == "attention" && !h.DeliveryAttention ||
 		f.resolution == "open" && h.ResolvedMS != 0 || f.startMS != 0 && h.CreatedMS < f.startMS ||
 		f.endMS != 0 && h.CreatedMS >= f.endMS {
 		return false

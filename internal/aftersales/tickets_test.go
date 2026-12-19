@@ -147,6 +147,46 @@ func TestTicketTransferStatusTracksExistingResolution(t *testing.T) {
 	require.Contains(t, string(p.call(t, "GET", path, nil, 200)), `"resolved_ms":0`)
 }
 
+func TestTicketDeliveryActionsAreScopedToTheTicket(t *testing.T) {
+	p := operationPilot(t)
+	seedAttempt(t, p, "unknown", "receipt_unknown")
+	db := p.c.DB
+	require.NoError(t, db.Exec("UPDATE support_turns SET ticket_id=id WHERE id='turn'").Error)
+	require.NoError(t, db.Exec("UPDATE support_delivery_tasks SET kind='reply' WHERE id='event'").Error)
+	a.RegisterTickets(p.r.Group("/support"), db, p.c.Key)
+	path := "/tickets/turn?channel_id=channel"
+	var detail struct {
+		DeliveryAttention bool `json:"delivery_attention"`
+		Deliveries        []struct {
+			ID           string `json:"id"`
+			Status       string `json:"status"`
+			CanReconcile bool   `json:"can_reconcile"`
+			CanRetry     bool   `json:"can_retry"`
+		} `json:"deliveries"`
+	}
+	raw := p.call(t, "GET", path, nil, 200)
+	require.NotContains(t, string(raw), "hidden-message")
+	require.NoError(t, json.Unmarshal(raw, &detail))
+	require.True(t, detail.DeliveryAttention)
+	require.Len(t, detail.Deliveries, 1)
+	require.Equal(t, "event", detail.Deliveries[0].ID)
+	require.True(t, detail.Deliveries[0].CanReconcile)
+	require.False(t, detail.Deliveries[0].CanRetry)
+	p.call(t, "POST", actionPath, action("retry"), 409)
+	p.call(t, "POST", actionPath, action("failed"), 200)
+	require.NoError(t, json.Unmarshal(p.call(t, "GET", path, nil, 200), &detail))
+	require.Equal(t, "review_failed", detail.Deliveries[0].Status)
+	require.False(t, detail.Deliveries[0].CanRetry)
+	// The worker applies the reviewed outcome before a resend becomes eligible.
+	require.NoError(t, db.Exec("UPDATE support_delivery_tasks SET status='failed' WHERE id='event'").Error)
+	require.NoError(t, json.Unmarshal(p.call(t, "GET", path, nil, 200), &detail))
+	require.True(t, detail.Deliveries[0].CanRetry)
+	p.call(t, "POST", actionPath, action("retry"), 200)
+	require.NoError(t, json.Unmarshal(p.call(t, "GET", path, nil, 200), &detail))
+	require.Equal(t, "pending", detail.Deliveries[0].Status)
+	require.False(t, detail.DeliveryAttention)
+}
+
 func TestTicketSenderMatchesOrganizationDirectory(t *testing.T) {
 	p := operationPilot(t)
 	p.c.ArchiveKey = bytes.Repeat([]byte{5}, 32)
@@ -257,6 +297,7 @@ func TestTicketSearchFiltersWholeHistoryBeforePagination(t *testing.T) {
 	insert("old", "old", "state-a", "room-a", 1, first, map[string]any{"sender_name": "张三", "group_name": "实施群", "text": "NSAG 登录失败"})
 	insert("follow", "old", "state-a", "room-a", 2, first+1000, map[string]any{"text": "补充现场版本", "sender_departments": []string{"实施部"}, "related_messages": []map[string]any{{"source_message_id": "quote", "sender_name": "研发", "text": "研判结果唯一标记", "created_ms": first + 2000}}})
 	require.NoError(t, db.Exec(`INSERT INTO support_delivery_tasks(id,turn_id,kind,target,status,attempt_no) VALUES ('event','follow','escalation','nsag','sent',1)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO support_delivery_tasks(id,turn_id,kind,target,status,attempt_no,reason) VALUES ('ordinary-unknown','follow','reply','ordinary','unknown',1,'receipt_unknown')`).Error)
 	reply, err := utils.EncryptAESGCMAlways("TLS Handshake 检查结果", p.c.Key)
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(`INSERT INTO support_delivery_attempts(task_id,attempt_no,decision_revision,status,started_ms,archive_reply_cipher) VALUES ('event',1,1,'sent',1,?)`, reply).Error)
@@ -310,6 +351,20 @@ func TestTicketSearchFiltersWholeHistoryBeforePagination(t *testing.T) {
 		require.Len(t, result["options"].(map[string]any)["senders"], 2)
 	}
 	require.EqualValues(t, 0, query("&department=实施部&user_id=bob")["total"])
+	attention := query("&delivery_status=attention&department=实施部&user_id=alice")
+	require.EqualValues(t, 1, attention["total"])
+	require.Equal(t, "old", attention["items"].([]any)[0].(map[string]any)["id"])
+	require.Equal(t, true, attention["items"].([]any)[0].(map[string]any)["delivery_attention"])
+	require.EqualValues(t, 0, query("&delivery_status=attention&user_id=bob")["total"])
+	var oldDetail struct {
+		Deliveries []struct {
+			ID string `json:"id"`
+		} `json:"deliveries"`
+	}
+	require.NoError(t, json.Unmarshal(p.call(t, "GET", "/tickets/old?channel_id=channel", nil, 200), &oldDetail))
+	require.Len(t, oldDetail.Deliveries, 2)
+	require.Equal(t, "event", oldDetail.Deliveries[0].ID)
+	require.Equal(t, "ordinary-unknown", oldDetail.Deliveries[1].ID)
 	secondPage := query("&department=交付部&user_id=bob&page=2")
 	require.EqualValues(t, 22, secondPage["total"])
 	require.Len(t, secondPage["items"], 2)
@@ -341,7 +396,7 @@ func TestTicketSearchFiltersWholeHistoryBeforePagination(t *testing.T) {
 	require.EqualValues(t, 1, query("&product_id=__unknown__")["total"])
 	require.EqualValues(t, 2, query("&product_id=nsag")["total"])
 	require.EqualValues(t, 22, query("&start_date=2026-12-18&end_date=2026-12-18")["total"])
-	for _, invalid := range []string{"&start_date=invalid", "&start_date=2026-12-19&end_date=2026-12-18", "&transfer_status=bad"} {
+	for _, invalid := range []string{"&start_date=invalid", "&start_date=2026-12-19&end_date=2026-12-18", "&transfer_status=bad", "&delivery_status=bad"} {
 		p.call(t, "GET", "/tickets?channel_id=channel"+invalid, nil, 400)
 	}
 	// Search cannot retrieve another tenant's archive even with a known keyword.

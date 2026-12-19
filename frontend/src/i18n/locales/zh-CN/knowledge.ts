@@ -1,9 +1,12 @@
 export default {
   support: {
+    deliveryAttention: '投递异常',
+    deliveryExpiredHint: '请在原群人工处理，或请提问人重新发起消息。',
+    deliveryRosterHint: '请核对原值班日的排班和可提及人员，再批准补发。',
+    deliveryLimitHint: '请检查消息及提及人数限制，再批准补发。',
     tickets: '售后工单',
     settings: '服务设置',
     publication: '机器人与知识来源',
-    backToTickets: '返回工单列表',
     directImages: '直接发送图片给模型',
     directImagesHint: '开启后，经安全检查的图片会发送给模型，需使用支持视觉的模型。关闭后，只发送本机 OCR 识别的文字。若无法识别，机器人会请提问人补充文字。',
     agentModel: '售后模型',
@@ -93,6 +96,7 @@ export default {
       invalid_webhook: '原群回复地址无效',
       message_limit: '消息或提及人数超限',
       image_unsupported: '当前渠道不支持发送配图',
+      image_upload_failed: '配图上传失败，未发送回复',
       publication_changed: '资料已变更，请重新核验',
       cancelled: '任务已取消',
       receipt_unknown: '待核对渠道回执',

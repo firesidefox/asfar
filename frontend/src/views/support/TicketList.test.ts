@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ref } from 'vue'
 import { fixture, flush } from '../../test-utils/vueFixture.ts'
-import type { Roster, TicketDetail, TicketFilters, TicketReply, TicketTurn } from '@/api/support'
+import type { Delivery, Roster, TicketDetail, TicketFilters, TicketReply, TicketTurn } from '@/api/support'
 
 const roster: Roster = { revision: 1, channel_id: 'channel', channels: [], staff: [], groups: [], shifts: [] }
 function ticket(id: string): TicketDetail {
@@ -134,4 +134,36 @@ test('hit navigation includes every matching message in conversation order and p
   vm.close()
   assert.equal(vm.activeHitKey, '')
   assert.equal(vm.detailQuery, '')
+})
+
+test('delivery attention combines with search and only outstanding or escalation tasks get inline cards', async t => {
+  const sent: TicketReply = { task_id: 'normal', kind: 'reply', attempt_no: 1, status: 'sent', late_status: '', handed_ms: 1, finished_ms: 2, text: 'TLS 正文', available: true }
+  const uncertain: TicketReply = { ...sent, task_id: 'uncertain', status: 'unknown' }
+  const turn: TicketTurn = { id: 'turn', text: 'TLS 问题', available: true, created_ms: 1, status: 'sent', failure_code: '',
+    sender_name: '张三', group_name: '售后群', image_count: 0, images: [], replies: [sent, uncertain] }
+  const delivery = (id: string, kind: Delivery['kind'], status: string) => ({ id, kind, status, attempt_no: 1, turn_id: turn.id } as Delivery)
+  const row: TicketDetail = { ...ticket('match'), delivery_attention: true, turns: [turn],
+    deliveries: [delivery('normal', 'reply', 'sent'), delivery('uncertain', 'reply', 'unknown'), delivery('escalation', 'escalation', 'blocked')] }
+  const list = t.mock.fn(async (_channel: string, _page: number, _filters: TicketFilters) => ({ items: [row], total: 1, page_size: 20 }))
+  const { vm } = fixture(t).component(new URL('./TicketList.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => ({ locale: ref('zh-CN'), t: (key: string) => key, te: () => true }) },
+    '@/api/support': { listTickets: list, getTicket: async () => row },
+  }, { roster })
+  await flush()
+  vm.draft.q = 'TLS'
+  await vm.setFilter('department', '实施部')
+  await vm.setFilter('delivery_status', 'attention')
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].delivery_status, 'attention')
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].department, '实施部')
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].q, 'TLS')
+  await vm.open(row.id, vm.replyKey(turn.id, uncertain.task_id, 1))
+  assert.deepEqual(Array.from(vm.turnDeliveryRows(turn).map((task: Delivery) => task.id)), ['uncertain', 'escalation'])
+  assert.equal(vm.replyStatus(uncertain), 'unknown')
+  row.deliveries![1] = delivery('uncertain', 'reply', 'sent')
+  await vm.refreshTicket()
+  assert.equal(vm.replyStatus(uncertain), 'sent')
+  assert.equal(vm.activeHitKey, 'turn:reply:uncertain:1')
+  assert.deepEqual(Array.from(vm.turnDeliveryRows(turn).map((task: Delivery) => task.id)), ['escalation'])
+  await vm.resetFilters()
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].delivery_status, '')
 })

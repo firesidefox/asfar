@@ -152,6 +152,7 @@ type ticketHead struct {
 	TurnCount         int         `json:"turn_count"`
 	TransferCount     int         `json:"transfer_count"`
 	TransferStatus    string      `json:"transfer_status"`
+	DeliveryAttention bool        `json:"delivery_attention"`
 	ProductIDs        []string    `json:"product_ids" gorm:"-"`
 	SearchHits        []ticketHit `json:"search_hits,omitempty" gorm:"-"`
 	SearchHitCount    int         `json:"search_hit_count,omitempty" gorm:"-"`
@@ -234,14 +235,15 @@ func ticketHeads(db *gorm.DB, tenant uint64, channel, id string, limit, offset i
 	if id != "" {
 		q = q.Where("t.ticket_id=?", id)
 	}
-	grouped := q.Select("t.ticket_id AS id,MIN(t.seq) AS first_seq,MIN(t.created_ms) AS created_ms,MAX(t.created_ms) AS updated_ms,COUNT(*) AS turn_count").
+	grouped := q.Select(`t.ticket_id AS id,MIN(t.seq) AS first_seq,MIN(t.created_ms) AS created_ms,MAX(t.created_ms) AS updated_ms,COUNT(*) AS turn_count,
+ MAX(CASE WHEN EXISTS (SELECT 1 FROM support_delivery_tasks d WHERE d.turn_id=t.id AND d.kind IN ('reply','escalation') AND d.status IN ('blocked','failed','unknown')) THEN 1 ELSE 0 END) AS delivery_attention`).
 		Group("t.ticket_id").Order("MAX(t.created_ms) DESC,t.ticket_id").Limit(limit).Offset(offset)
 	rows := []ticketHead{}
 	err := db.Table("(?) h", grouped).
 		Joins("JOIN support_turns t ON t.ticket_id=h.id AND t.seq=h.first_seq AND t.tenant_id=? AND t.channel_id=?", tenant, channel).
 		Joins("JOIN support_session_state s ON s.id=t.state_id AND s.tenant_id=t.tenant_id AND s.channel_id=t.channel_id").
 		Joins("LEFT JOIN support_ticket_resolutions r ON r.ticket_id=h.id AND r.tenant_id=t.tenant_id AND r.channel_id=t.channel_id").
-		Select(`h.id,h.created_ms,h.updated_ms,h.turn_count,s.user_id,t.chat_id,t.archive_input_cipher AS input_cipher,
+		Select(`h.id,h.created_ms,h.updated_ms,h.turn_count,h.delivery_attention,s.user_id,t.chat_id,t.archive_input_cipher AS input_cipher,
  COALESCE(r.resolved_ms,0) AS resolved_ms,COALESCE(r.actor,'') AS resolved_by,(r.ticket_id IS NOT NULL) AS has_resolution`).
 		Order("h.updated_ms DESC,h.id").Scan(&rows).Error
 	if err != nil {
@@ -309,8 +311,9 @@ type ticketReply struct {
 
 type ticketDetail struct {
 	ticketHead
-	Turns     []ticketTurn     `json:"turns"`
-	Transfers []ticketTransfer `json:"transfers"`
+	Turns      []ticketTurn     `json:"turns"`
+	Transfers  []ticketTransfer `json:"transfers"`
+	Deliveries []deliveryRow    `json:"deliveries"`
 }
 
 func ticketDetails(db *gorm.DB, tenant uint64, channel, id string, key []byte) (ticketDetail, error) {
@@ -354,6 +357,10 @@ func ticketDetails(db *gorm.DB, tenant uint64, channel, id string, key []byte) (
 		}
 	}
 	detail.Transfers, err = ticketTransfers(db, tenant, channel, id)
+	if err != nil {
+		return detail, err
+	}
+	detail.Deliveries, err = deliveryRows(db, tenant, channel, "", id)
 	if err != nil {
 		return detail, err
 	}

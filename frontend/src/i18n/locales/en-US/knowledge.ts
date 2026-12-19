@@ -1,9 +1,12 @@
 export default {
   support: {
+    deliveryAttention: 'Delivery issues',
+    deliveryExpiredHint: 'Handle this in the original group or ask the requester to send a new message.',
+    deliveryRosterHint: 'Check the roster and mentionable staff for the original duty date before approving a retry.',
+    deliveryLimitHint: 'Check the message and mention limits before approving a retry.',
     tickets: 'Support tickets',
     settings: 'Service settings',
     publication: 'Bot and knowledge sources',
-    backToTickets: 'Back to tickets',
     directImages: 'Send images directly to the model',
     directImagesHint: 'When on, images that pass safety checks go to the model. This requires a vision model. When off, only text extracted by local OCR is sent. If recognition fails, the bot asks the sender to provide the text.',
     agentModel: 'Support model',
@@ -93,6 +96,7 @@ export default {
       invalid_webhook: 'Invalid reply address',
       message_limit: 'Message or mention limit exceeded',
       image_unsupported: 'This channel cannot send images with replies',
+      image_upload_failed: 'Image upload failed. The reply was not sent.',
       publication_changed: 'Published material changed',
       cancelled: 'Task cancelled',
       receipt_unknown: 'Check the channel receipt',

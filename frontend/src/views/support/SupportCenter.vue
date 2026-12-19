@@ -31,26 +31,7 @@
       </nav>
       <t-alert v-if="saveError" theme="error" :message="saveError" class="alert" />
       <section ref="content" class="content">
-        <template v-if="activeSection === 'tickets'">
-          <div v-show="tab === 'tickets'">
-            <TicketList :key="data.channel_id" :roster="data" :active="tab === 'tickets'">
-              <template #actions>
-                <t-button theme="default" variant="outline" @click="tab = 'deliveries'">
-                  <template #icon><t-icon name="history" /></template>{{ t('support.deliveries') }}
-                </t-button>
-              </template>
-            </TicketList>
-          </div>
-          <template v-if="tab === 'deliveries'">
-            <div class="delivery-heading">
-              <t-button theme="default" variant="text" @click="tab = 'tickets'">
-                <template #icon><t-icon name="chevron-left" /></template>{{ t('support.backToTickets') }}
-              </t-button>
-              <h3>{{ t('support.deliveries') }}</h3>
-            </div>
-            <DeliveryLog :roster="data" :dirty="dirty" />
-          </template>
-        </template>
+        <TicketList v-if="tab === 'tickets'" :key="data.channel_id" :roster="data" :dirty="dirty" :people="people" />
         <template v-else-if="tab === 'schedule'">
           <t-alert v-if="!people.length"
             :theme="syncBusy ? 'info' : 'warning'" :message="syncBusy ? t('common.loading') : (syncError || t('support.emptyDirectory'))" class="section-alert">
@@ -120,7 +101,6 @@ import EmptyState from '@/components/EmptyState.vue'
 import OrganizationDirectory from './OrganizationDirectory.vue'
 import GroupEditor from './GroupEditor.vue'
 import ScheduleCalendar from './ScheduleCalendar.vue'
-import DeliveryLog from './DeliveryLog.vue'
 import TicketList from './TicketList.vue'
 import AgentModel from './AgentModel.vue'
 import PublicationStatus from './PublicationStatus.vue'
@@ -139,9 +119,9 @@ const settingsSections = [
 ] as const
 type Section = typeof sections[number]['key']
 type SettingsSection = typeof settingsSections[number]['key']
-const tab = ref<'tickets' | 'deliveries' | 'schedule' | SettingsSection>('tickets')
+const tab = ref<'tickets' | 'schedule' | SettingsSection>('tickets')
 const activeSection = computed<Section>(() => {
-  if (tab.value === 'tickets' || tab.value === 'deliveries') return 'tickets'
+  if (tab.value === 'tickets') return 'tickets'
   return tab.value === 'schedule' ? 'schedule' : 'settings'
 })
 function openSection(section: Section) {
@@ -277,8 +257,7 @@ p, .meta, .muted { color: var(--td-text-color-secondary); }
   button { padding: 12px 10px; border-bottom: 2px solid transparent; border-radius: 5px 5px 0 0; }
   button.selected { border-bottom-color: var(--td-brand-color); }
 }
-.delivery-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 6px; }
-.delivery-heading h3, .settings-panel h3 { font-size: var(--app-text-xl); font-weight: 600; margin: 0; }
+.settings-panel h3 { font-size: var(--app-text-xl); font-weight: 600; margin: 0; }
 .settings-layout { display: grid; grid-template-columns: 204px minmax(0, 1fr); align-items: start; gap: 24px; padding: 4px 0; }
 .settings-nav { flex-direction: column; align-items: stretch; gap: 4px; padding: 4px 12px 4px 0; border-right: 1px solid var(--td-component-stroke);
   button { padding: 11px 10px; border-radius: var(--app-radius-md); white-space: normal; }

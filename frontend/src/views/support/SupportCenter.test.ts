@@ -43,12 +43,11 @@ function schedule(t: TestContext, draft: Roster, testFixture = fixture(t), peopl
   }).vm
 }
 
-test('tickets open first, delivery records belong to tickets, and settings share the roster draft', async t => {
+test('tickets open first and settings share the roster draft', async t => {
   const { vm } = setup(t)
   await flush()
   assert.deepEqual(Array.from(vm.sections.map((section: { key: string }) => section.key)), ['tickets', 'schedule', 'settings'])
   assert.equal(vm.tab, 'tickets')
-  vm.tab = 'deliveries'
   assert.equal(vm.activeSection, 'tickets')
   vm.openSection('schedule')
   assert.equal(vm.tab, 'schedule')
@@ -186,20 +185,19 @@ function deliveries(t: TestContext) {
     id: 'job', status: 'unknown', event_id: 'ev', chat_id: 'room', kind: 'escalation',
     attempt_no: 3, can_retry: true, can_reconcile: true, can_resolve: false,
   } as Delivery
-  const listDeliveries = t.mock.fn(async () => [row])
   const act = t.mock.fn(async (_id: string, _decision: Decision) => {})
+  const changed = t.mock.fn(() => {})
   const { vm } = fixture(t).component(new URL('./DeliveryLog.vue', import.meta.url), {
     'vue-i18n': i18n,
     'tdesign-vue-next': { MessagePlugin: { success() {} } },
-    '@/api/support': { listDeliveries, deliveryAction: act },
-  }, { roster: roster(), dirty: false })
-  return { vm, act, listDeliveries }
+    '@/api/support': { deliveryAction: act },
+  }, { roster: roster(), rows: [row], dirty: false, onChanged: changed })
+  return { vm, act, changed, row }
 }
 
 test('unknown receipts only accept investigation results with the original attempt and evidence', async t => {
-  const { vm, act, listDeliveries } = deliveries(t)
+  const { vm, act, changed, row } = deliveries(t)
   await flush()
-  const row = vm.rows[0]
   assert.deepEqual(Array.from(vm.allowed(row)), ['sent', 'failed'])
   vm.open(row, 'retry')
   assert.equal(vm.pending, undefined)
@@ -213,13 +211,12 @@ test('unknown receipts only accept investigation results with the original attem
   assert.deepEqual({ ...act.mock.calls[0].arguments[1] }, {
     action: 'sent', channel_id: 'one', attempt_no: 3, reason: '已在群核实',
   })
-  assert.equal(listDeliveries.mock.callCount(), 2)
+  assert.equal(changed.mock.callCount(), 1)
 })
 
 test('retry requires an explicit second confirmation and never claims acceptance', async t => {
-  const { vm, act } = deliveries(t)
+  const { vm, act, row } = deliveries(t)
   await flush()
-  const row = vm.rows[0]
   row.status = 'failed'
   vm.open(row, 'retry')
   vm.reason = '已核实排班'
@@ -229,13 +226,12 @@ test('retry requires an explicit second confirmation and never claims acceptance
   await vm.submit()
   assert.equal(act.mock.callCount(), 1)
   assert.equal(act.mock.calls[0].arguments[1].action, 'retry')
-  assert.equal(vm.rows[0].status, 'failed')
+  assert.equal(row.status, 'failed')
 })
 
 test('late receipt evidence rules out contradictory reconciliation decisions', async t => {
-  const { vm } = deliveries(t)
+  const { vm, row } = deliveries(t)
   await flush()
-  const row = vm.rows[0]
   row.late_status = 'failed'
   assert.deepEqual(Array.from(vm.allowed(row)), ['failed'])
   vm.open(row, 'sent')
@@ -243,9 +239,8 @@ test('late receipt evidence rules out contradictory reconciliation decisions', a
 })
 
 test('reopening an uncommitted registration requires confirmation and does not request a resend', async t => {
-  const { vm, act } = deliveries(t)
+  const { vm, act, row } = deliveries(t)
   await flush()
-  const row = vm.rows[0]
   Object.assign(row, { kind: 'registration', status: 'blocked', can_reopen: true, can_retry: false, attempt_no: 0, decision_revision: 4 })
   assert.deepEqual(Array.from(vm.allowed(row)), ['reopen'])
   vm.open(row, 'reopen')
@@ -347,9 +342,8 @@ test('copying last week skips occupied dates and disabled people, with explicit 
 })
 
 test('only explicitly corrected escalation retries request the latest roster', async t => {
-  const { vm, act } = deliveries(t)
+  const { vm, act, row } = deliveries(t)
   await flush()
-  const row = vm.rows[0]
   Object.assign(row, { status: 'failed', staff_ids: ['a', 'b'] })
   vm.open(row, 'retry')
   assert.equal(vm.canRefreshRoster, true)
@@ -370,9 +364,9 @@ test('only explicitly corrected escalation retries request the latest roster', a
 })
 
 test('switching to ordinary replies or empty rosters clears the previous correction', async t => {
-  const { vm, act } = deliveries(t)
+  const { vm, act, row: original } = deliveries(t)
   await flush()
-  const row = { ...vm.rows[0], status: 'blocked', staff_ids: ['a'] }
+  const row = { ...original, status: 'blocked', staff_ids: ['a'] }
   for (const next of [{ ...row, id: 'reply', kind: 'reply' }, { ...row, id: 'empty', staff_ids: [] }]) {
     vm.open(row, 'retry')
     vm.refreshRoster = true

@@ -1,9 +1,12 @@
 export default {
   support: {
+    deliveryAttention: '전송 이상',
+    deliveryExpiredHint: '원래 그룹에서 직접 처리하거나 요청자에게 새 메시지를 보내 달라고 요청하세요.',
+    deliveryRosterHint: '재전송을 승인하기 전에 기존 당직일의 담당자와 멘션 가능한 인원을 확인하세요.',
+    deliveryLimitHint: '재전송을 승인하기 전에 메시지 및 멘션 한도를 확인하세요.',
     tickets: '지원 티켓',
     settings: '서비스 설정',
     publication: '봇 및 지식 출처',
-    backToTickets: '티켓 목록으로 돌아가기',
     directImages: '모델에 이미지 직접 보내기',
     directImagesHint: '켜면 안전 검사를 통과한 이미지를 모델에 전송합니다. 이미지 입력을 지원하는 모델이 필요합니다. 끄면 로컬 OCR로 인식한 텍스트만 전송합니다. 인식에 실패하면 봇이 질문자에게 텍스트를 요청합니다.',
     agentModel: '지원 모델',
@@ -93,6 +96,7 @@ export default {
       invalid_webhook: '잘못된 답변 주소',
       message_limit: '메시지 또는 멘션 인원 제한 초과',
       image_unsupported: '이 채널에서는 답변에 이미지를 첨부할 수 없습니다',
+      image_upload_failed: '이미지 업로드에 실패하여 답변을 전송하지 못했습니다',
       publication_changed: '게시 자료 변경됨',
       cancelled: '작업 취소됨',
       receipt_unknown: '채널 결과 확인 필요',

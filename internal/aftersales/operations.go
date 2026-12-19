@@ -32,7 +32,7 @@ func RegisterDeliveries(group *gin.RouterGroup, db *gorm.DB) {
 			operationResult(c, nil, ErrInput)
 			return
 		}
-		rows, err := deliveryRows(db.WithContext(c.Request.Context()), tenant, channel, "")
+		rows, err := deliveryRows(db.WithContext(c.Request.Context()), tenant, channel, "", "")
 		operationResult(c, rows, err)
 	})
 	group.POST("/deliveries/:id/action", func(c *gin.Context) {
@@ -92,7 +92,7 @@ func operationScope(db *gorm.DB, tenant uint64, channel string) *gorm.DB {
 		Where("t.tenant_id=? AND t.channel_id=? AND t.platform='dingtalk' AND t.kind='question' AND d.kind IN ('reply','escalation')", tenant, channel)
 }
 
-func deliveryRows(db *gorm.DB, tenant uint64, channel, id string) ([]deliveryRow, error) {
+func deliveryRows(db *gorm.DB, tenant uint64, channel, id, ticketID string) ([]deliveryRow, error) {
 	q := operationScope(db, tenant, channel).
 		Joins("JOIN im_channels c ON c.id=t.channel_id AND c.tenant_id=t.tenant_id AND c.scenario='after_sales' AND c.platform=t.platform AND c.deleted_at IS NULL").
 		Joins("JOIN support_session_state s ON s.id=t.state_id AND s.tenant_id=t.tenant_id AND s.channel_id=t.channel_id AND s.chat_id=t.chat_id").
@@ -113,8 +113,13 @@ func deliveryRows(db *gorm.DB, tenant uint64, channel, id string) ([]deliveryRow
 	if id != "" {
 		q = q.Where("d.id=?", id)
 	}
+	if ticketID != "" {
+		q = q.Where("t.ticket_id=? AND t.status<>'ignored'", ticketID)
+	} else {
+		q = q.Limit(200)
+	}
 	rows := []deliveryRow{}
-	if err := q.Order("t.created_ms DESC,t.seq DESC,d.id").Limit(200).Scan(&rows).Error; err != nil {
+	if err := q.Order("t.created_ms DESC,t.seq DESC,d.id").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	groupErrors := map[string]error{}
@@ -151,7 +156,10 @@ func deliveryRows(db *gorm.DB, tenant uint64, channel, id string) ([]deliveryRow
 		row.CanReconcile = row.Status == "unknown"
 		row.CanResolve = row.Kind == "escalation" && row.Status == "sent" && row.ResolvedAt == 0
 		row.CanReopen = row.AtHead && row.Kind == "registration" && row.Status == "blocked" && (row.Reason == "invalid_decision" || row.Reason == "execution_failed")
-		failed := row.Status == "failed" || row.Status == "blocked" && (row.Reason == "roster_unavailable" || row.Reason == "message_limit")
+		// A failed media upload precedes the group webhook. Only an explicit
+		// approval can return the original task to the delivery worker.
+		failed := row.Status == "failed" || row.Status == "blocked" &&
+			(row.Reason == "roster_unavailable" || row.Reason == "message_limit" || row.Reason == "image_upload_failed")
 		row.CanRetry = failed && !row.Accepted && row.HasPayload && (row.Kind == "reply" || row.Kind == "escalation" && row.Eligible > 0)
 	}
 	return rows, nil
@@ -204,7 +212,7 @@ func approveDelivery(db *gorm.DB, tenant uint64, actor, id string, a operation) 
 		if d.AttemptNo != *a.AttemptNo || a.DecisionRevision != nil && *a.DecisionRevision != d.DecisionRevision {
 			return ErrStale
 		}
-		rows, err := deliveryRows(tx, tenant, a.ChannelID, id)
+		rows, err := deliveryRows(tx, tenant, a.ChannelID, id, "")
 		if err != nil {
 			return err
 		}

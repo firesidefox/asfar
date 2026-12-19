@@ -137,6 +137,7 @@ export interface SupportTicket {
   turn_count: number
   transfer_count: number
   transfer_status: 'none' | 'pending' | 'sent' | 'resolved' | 'attention'
+  delivery_attention?: boolean
   product_ids: string[]
   search_hits?: TicketSearchHit[]
   search_hit_count?: number
@@ -196,6 +197,7 @@ export interface TicketTransfer {
 export interface TicketDetail extends SupportTicket {
   turns: TicketTurn[]
   transfers: TicketTransfer[]
+  deliveries?: Delivery[]
 }
 
 export interface TicketOption { id: string; name: string; departments?: string[] }
@@ -209,6 +211,7 @@ export interface TicketFilters {
   start_date?: string
   end_date?: string
   transfer_status?: string
+  delivery_status?: string
   resolution_status?: string
 }
 export interface TicketPage { items: SupportTicket[]; total: number; page_size: number; options: TicketOptions }
