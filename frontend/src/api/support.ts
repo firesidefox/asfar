@@ -164,6 +164,7 @@ export interface TicketReply {
   finished_ms: number
   text: string
   available: boolean
+  images?: number[]
 }
 
 export interface TicketTurn {
@@ -230,4 +231,8 @@ export async function setTicketResolution(channel: string, id: string, resolved:
 
 export function getTicketImage(channel: string, id: string, turn: string, number: number) {
   return getDown(`${api}/tickets/${encodeURIComponent(id)}/turns/${encodeURIComponent(turn)}/images/${number}?channel_id=${encodeURIComponent(channel)}`)
+}
+
+export function getTicketReplyImage(channel: string, id: string, turn: string, task: string, attempt: number, number: number) {
+  return getDown(`${api}/tickets/${encodeURIComponent(id)}/turns/${encodeURIComponent(turn)}/replies/${encodeURIComponent(task)}/${attempt}/images/${number}?channel_id=${encodeURIComponent(channel)}`)
 }

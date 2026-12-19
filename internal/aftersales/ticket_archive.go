@@ -58,6 +58,15 @@ type ticketImage struct {
 
 func (ticketImage) TableName() string { return "support_ticket_images" }
 
+type ticketReplyImage struct {
+	TaskID     string `gorm:"primaryKey"`
+	AttemptNo  int64  `gorm:"primaryKey"`
+	Number     int    `gorm:"primaryKey"`
+	DataCipher string
+}
+
+func (ticketReplyImage) TableName() string { return "support_ticket_reply_images" }
+
 func archiveLabel(value string) string {
 	value = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -212,5 +221,21 @@ func (s *Service) archiveDelivery(tx *gorm.DB, d *dispatch, msg Delivery) error 
 	if err != nil {
 		return err
 	}
-	return changed(d.attempt(tx).Update("archive_reply_cipher", cipher))
+	if err := changed(d.attempt(tx).Update("archive_reply_cipher", cipher)); err != nil {
+		return err
+	}
+	if len(msg.Images) == 0 {
+		return nil
+	}
+	// The images have already been validated and prepared for this handoff.
+	// Persist the bytes, independently of the provider's transient media IDs.
+	images := make([]ticketReplyImage, 0, len(msg.Images))
+	for i, data := range msg.Images {
+		cipher, err := utils.EncryptAESGCMAlways(string(data), s.cfg.ArchiveKey)
+		if err != nil {
+			return err
+		}
+		images = append(images, ticketReplyImage{TaskID: d.ID, AttemptNo: d.AttemptNo, Number: i + 1, DataCipher: cipher})
+	}
+	return tx.Create(&images).Error
 }

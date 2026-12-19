@@ -196,7 +196,17 @@
                 <t-tag :theme="replyStatusTheme(replyStatus(reply))" variant="light" size="small">{{ statusLabel(replyStatus(reply)) }}</t-tag>
                 <span v-if="reply.late_status" class="muted">{{ t('support.late', { result: statusLabel(reply.late_status) }) }}</span>
               </div>
-              <div class="message reply-message"><div v-if="reply.available" class="message-text"><TicketHighlight :text="reply.text" :query="detailQuery" /></div><span v-else class="muted">{{ labels.noReplyContent }}</span></div>
+              <div class="message reply-message">
+                <div v-if="reply.available" class="message-text"><TicketHighlight :text="reply.text" :query="detailQuery" /></div>
+                <span v-else class="muted">{{ labels.noReplyContent }}</span>
+                <div v-if="reply.images?.length" class="screenshots">
+                  <div v-for="number in reply.images" :key="number">
+                    <TicketScreenshot :key="`${detail.id}:${reply.task_id}:${reply.attempt_no}:${number}`" :channel-id="roster.channel_id"
+                      :ticket-id="detail.id" :turn-id="turn.id" :task-id="reply.task_id" :attempt-no="reply.attempt_no" :number="number"
+                      :label="`${labels.replyImage} ${number}`" @preview="showImage" />
+                  </div>
+                </div>
+              </div>
             </div>
             <div v-for="reply in turn.related_messages" :key="reply.source_message_id" class="reply" :data-message-key="groupReplyKey(turn.id, reply.source_message_id)" :class="{ 'search-target': activeHitKey === groupReplyKey(turn.id, reply.source_message_id) }">
               <div class="message-meta"><strong>{{ reply.sender_name }}</strong><time>{{ format(reply.created_ms) }}</time>
@@ -248,7 +258,7 @@ const { locale, t, te } = useI18n()
 const labels = computed(() => locale.value.startsWith('zh') ? {
   title: '售后工单', records: '条', empty: '暂无售后工单', question: '问题', sender: '提问人', department: '所属部门', group: '来源群', updated: '最近更新', created: '发起时间',
   turns: '轮对话', transfer: '转研状态', resolution: '解决状态', resolved: '已解决', open: '待解决', detail: '工单详情', conversation: '完整对话',
-  historyMissing: '历史正文未归档', imageQuestion: '图片提问', noReplyContent: '本次投递暂无可查看的正文', screenshot: '截图', unavailable: '未取得', bot: '售后机器人',
+  historyMissing: '历史正文未归档', imageQuestion: '图片提问', noReplyContent: '本次投递暂无可查看的正文', screenshot: '截图', replyImage: '回复图片', unavailable: '未取得', bot: '售后机器人',
   engineer: '值班研发', noTransfer: '未转研', transferring: '转研处理中', transferred: '已通知研发', attention: '转研需核查', transferResolved: '转研已解决',
   markResolved: '标记已解决', reopen: '重新打开', unknownSender: '未知提问人', groupReply: '群内回复',
   search: '查询', searchPlaceholder: '搜索问题、完整对话或工单号', reset: '重置', all: '全部', product: '产品', unknownProduct: '未识别产品',
@@ -261,7 +271,7 @@ const labels = computed(() => locale.value.startsWith('zh') ? {
 } : {
   title: 'Support tickets', records: 'tickets', empty: 'No support tickets', question: 'Question', sender: 'Requester', department: 'Department', group: 'Source group', updated: 'Updated', created: 'Created',
   turns: 'Turns', transfer: 'Escalation', resolution: 'Resolution', resolved: 'Resolved', open: 'Open', detail: 'Ticket details', conversation: 'Conversation',
-  historyMissing: 'Historical content unavailable', imageQuestion: 'Image question', noReplyContent: 'No archived content for this delivery', screenshot: 'Screenshot', unavailable: 'Unavailable', bot: 'Support bot',
+  historyMissing: 'Historical content unavailable', imageQuestion: 'Image question', noReplyContent: 'No archived content for this delivery', screenshot: 'Screenshot', replyImage: 'Reply image', unavailable: 'Unavailable', bot: 'Support bot',
   engineer: 'On-call engineers', noTransfer: 'Not escalated', transferring: 'Escalation pending', transferred: 'Engineers notified', attention: 'Needs review', transferResolved: 'Escalation resolved',
   markResolved: 'Mark resolved', reopen: 'Reopen', unknownSender: 'Unknown requester', groupReply: 'Group reply',
   search: 'Search', searchPlaceholder: 'Search questions, conversations or ticket number', reset: 'Reset', all: 'All', product: 'Product', unknownProduct: 'Unidentified product',

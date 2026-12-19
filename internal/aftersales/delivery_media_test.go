@@ -1,14 +1,18 @@
 package aftersales_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,6 +25,7 @@ func TestPublishedImageHandoff(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newPilot(t)
+			p.c.ArchiveKey = bytes.Repeat([]byte{4}, 32)
 			p.c.ProductDB, p.c.CorpID = nil, ""
 			p.c.Knowledge = fixture(t)
 			p.c.ReplyImages = []a.PublishedImage{
@@ -69,7 +74,7 @@ func TestPublishedImageHandoff(t *testing.T) {
 			if tc.name == "expired" {
 				m.WebhookExpiry = p.now.Add(15 * time.Second).UnixMilli()
 			}
-			receive(t, s, m)
+			ticketID := receive(t, s, m).TurnID
 			process(t, s)
 			if tc.name == "stale" {
 				p.now = p.now.Add(time.Minute)
@@ -86,6 +91,61 @@ func TestPublishedImageHandoff(t *testing.T) {
 			require.True(t, ok)
 			require.Equal(t, tc.name != "stale", uploads == 1)
 			require.Equal(t, tc.name == "sent", sends == 1)
+			var archived int64
+			require.NoError(t, p.c.DB.Table("support_ticket_reply_images").Count(&archived).Error)
+			if tc.name == "sent" {
+				require.EqualValues(t, 2, archived)
+				var transient string
+				require.NoError(t, p.c.DB.Table("support_turns").Where("id=?", ticketID).Pluck("result_cipher", &transient).Error)
+				require.Empty(t, transient, "the image archive must survive runtime cleanup")
+				var ciphertexts []string
+				require.NoError(t, p.c.DB.Table("support_ticket_reply_images").Order("number").Pluck("data_cipher", &ciphertexts).Error)
+				for _, ciphertext := range ciphertexts {
+					require.True(t, strings.HasPrefix(ciphertext, "enc:v1:"))
+				}
+				a.RegisterTickets(p.r.Group("/support"), p.c.DB, p.c.ArchiveKey)
+				var detail struct {
+					Turns []struct {
+						ID      string `json:"id"`
+						Replies []struct {
+							TaskID    string `json:"task_id"`
+							AttemptNo int64  `json:"attempt_no"`
+							Images    []int  `json:"images"`
+						} `json:"replies"`
+					} `json:"turns"`
+				}
+				body := p.call(t, "GET", "/tickets/"+ticketID+"?channel_id=channel", nil, 200)
+				require.NotContains(t, string(body), "@secret-")
+				require.NotContains(t, string(body), "enc:v1:")
+				require.NoError(t, json.Unmarshal(body, &detail))
+				require.Len(t, detail.Turns, 1)
+				require.Len(t, detail.Turns[0].Replies, 1)
+				reply := detail.Turns[0].Replies[0]
+				require.EqualValues(t, 1, reply.AttemptNo)
+				require.Equal(t, []int{1, 2}, reply.Images)
+				base := "/support/tickets/" + ticketID + "/turns/" + ticketID + "/replies/" + reply.TaskID
+				fetch := func(tenant uint64, path string, status int) *httptest.ResponseRecorder {
+					req := httptest.NewRequest("GET", path, nil)
+					w := httptest.NewRecorder()
+					p.r.ServeHTTP(w, req.WithContext(context.WithValue(t.Context(), types.TenantIDContextKey, tenant)))
+					require.Equal(t, status, w.Code)
+					require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+					return w
+				}
+				first := base + "/1/images/1?channel_id=channel"
+				w := fetch(1, first, 200)
+				require.Equal(t, "image/png", w.Header().Get("Content-Type"))
+				require.Equal(t, pngData(t, 4), w.Body.Bytes())
+				require.Equal(t, pngData(t, 3), fetch(1, base+"/1/images/2?channel_id=channel", 200).Body.Bytes())
+				fetch(1, base+"/2/images/1?channel_id=channel", 404)
+				fetch(1, base+"/1/images/3?channel_id=channel", 404)
+				fetch(1, base+"/1/images/5?channel_id=channel", 400)
+				fetch(1, strings.Replace(first, "/turns/"+ticketID, "/turns/wrong", 1), 404)
+				fetch(1, strings.Replace(first, "channel_id=channel", "channel_id=other", 1), 404)
+				fetch(2, first, 404)
+			} else {
+				require.Zero(t, archived, "pre-handoff failures must not archive images as attempted replies")
+			}
 			if tc.name == "clear" {
 				require.Contains(t, deliver(t, s, "sent").Text, "已清空")
 			}

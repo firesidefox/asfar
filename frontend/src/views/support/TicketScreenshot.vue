@@ -14,9 +14,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getTicketImage } from '@/api/support'
+import { getTicketImage, getTicketReplyImage } from '@/api/support'
 
-const props = defineProps<{ channelId: string; ticketId: string; turnId: string; number: number; label: string }>()
+const props = defineProps<{ channelId: string; ticketId: string; turnId: string; number: number; label: string; taskId?: string; attemptNo?: number }>()
 const emit = defineEmits<{ preview: [url: string, label: string] }>()
 const { t } = useI18n()
 const url = ref('')
@@ -32,7 +32,9 @@ async function load() {
   const current = ++request
   loading.value = true
   try {
-    const blob = await getTicketImage(props.channelId, props.ticketId, props.turnId, props.number)
+    const blob = props.taskId !== undefined && props.attemptNo !== undefined
+      ? await getTicketReplyImage(props.channelId, props.ticketId, props.turnId, props.taskId, props.attemptNo, props.number)
+      : await getTicketImage(props.channelId, props.ticketId, props.turnId, props.number)
     if (current !== request) return
     imageFailed()
     url.value = URL.createObjectURL(blob)

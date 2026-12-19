@@ -68,6 +68,35 @@ func RegisterTickets(group *gin.RouterGroup, db *gorm.DB, key []byte) {
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Data(http.StatusOK, "image/png", []byte(data))
 	})
+	group.GET("/tickets/:id/turns/:turn/replies/:task/:attempt/images/:number", func(c *gin.Context) {
+		tenant, channel, ok := ticketRequest(c)
+		if !ok {
+			return
+		}
+		attempt, attemptErr := strconv.ParseInt(c.Param("attempt"), 10, 64)
+		number, numberErr := strconv.Atoi(c.Param("number"))
+		if attemptErr != nil || attempt < 1 || numberErr != nil || number < 1 || number > 4 {
+			ticketResult(c, nil, ErrInput)
+			return
+		}
+		var row ticketReplyImage
+		err := ticketScope(db.WithContext(c.Request.Context()), tenant, channel).
+			Joins("JOIN support_delivery_tasks d ON d.turn_id=t.id JOIN support_delivery_attempts a ON a.task_id=d.id").
+			Joins("JOIN support_ticket_reply_images i ON i.task_id=a.task_id AND i.attempt_no=a.attempt_no").
+			Where("t.ticket_id=? AND t.id=? AND a.task_id=? AND a.attempt_no=? AND i.number=? AND a.handed_ms>0", c.Param("id"), c.Param("turn"), c.Param("task"), attempt, number).
+			Select("i.*").Take(&row).Error
+		if err != nil {
+			ticketResult(c, nil, err)
+			return
+		}
+		data, err := decryptArchive(row.DataCipher, key)
+		if err != nil {
+			ticketResult(c, nil, err)
+			return
+		}
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Data(http.StatusOK, "image/png", []byte(data))
+	})
 	group.POST("/tickets/:id/resolution", func(c *gin.Context) {
 		tenant, channel, ok := ticketRequest(c)
 		if !ok {
@@ -307,6 +336,7 @@ type ticketReply struct {
 	Cipher     string `json:"-"`
 	Text       string `json:"text"`
 	Available  bool   `json:"available"`
+	Images     []int  `json:"images" gorm:"-"`
 }
 
 type ticketDetail struct {
@@ -331,6 +361,26 @@ func ticketDetails(db *gorm.DB, tenant uint64, channel, id string, key []byte) (
 	if err != nil {
 		return detail, err
 	}
+	// Read only the image numbers in the detail response. The encrypted image
+	// data is retrieved individually through the tenant-scoped image endpoint.
+	var images []ticketReplyImage
+	err = ticketScope(db, tenant, channel).
+		Joins("JOIN support_delivery_tasks d ON d.turn_id=t.id JOIN support_delivery_attempts a ON a.task_id=d.id").
+		Joins("JOIN support_ticket_reply_images i ON i.task_id=a.task_id AND i.attempt_no=a.attempt_no").
+		Where("t.ticket_id=? AND a.handed_ms>0", id).
+		Select("i.task_id,i.attempt_no,i.number").Order("i.number").Scan(&images).Error
+	if err != nil {
+		return detail, err
+	}
+	type attemptKey struct {
+		taskID string
+		number int64
+	}
+	byAttempt := make(map[attemptKey][]int)
+	for _, image := range images {
+		key := attemptKey{image.TaskID, image.AttemptNo}
+		byAttempt[key] = append(byAttempt[key], image.Number)
+	}
 	for i := range detail.Turns {
 		t := &detail.Turns[i]
 		t.archivedInput, err = readArchivedInput(t.InputCipher, key)
@@ -350,6 +400,7 @@ func ticketDetails(db *gorm.DB, tenant uint64, channel, id string, key []byte) (
 		for j := range t.Replies {
 			r := &t.Replies[j]
 			r.Available = r.Cipher != ""
+			r.Images = append([]int{}, byAttempt[attemptKey{r.TaskID, r.AttemptNo}]...)
 			r.Text, err = decryptArchive(r.Cipher, key)
 			if err != nil {
 				return detail, err
