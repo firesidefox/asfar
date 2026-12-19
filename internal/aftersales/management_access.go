@@ -26,7 +26,7 @@ var (
 	keyTiming      = regexp.MustCompile(`打开页面前|进入登录页前`)
 	keyStage       = regexp.MustCompile(`(?i)^(?:是|在|到了|进入)?(?:登录页(?:面)?|打开页面前|进入登录页前|建连时|(?:TLS\s*)?握手时)(?:签名时)?(?:才|就|需要|要|会|弹出|用\s*UKey\s*){0,4}(?:签名|` + selectCertificate + `|证书选择框|用\s*UKey)[。.]?$`)
 	scopeAnswer    = regexp.MustCompile(`^(?:只|是|从|在|仅|允许|给)*(?:外地|远程|异地|公网|内网|本地)(?:实施人员?|用户|临时|维护|运维|访问|接入|的|，|,| )*(?:本机|本台|这台|另一台|对端)的?` + managementPage + `[。.]?$`)
-	accessInvite   = regexp.MustCompile(`(?:^|[，,：:\s])(?:请(?:先)?(?:确认|补充|说明|回复|区分|观察)|需先确认|先回复)`)
+	accessInvite   = regexp.MustCompile(`(?:^|[，,：:\s])(?:并?请(?:先)?(?:确认|补充|说明|回复|区分|观察)|需先确认|先回复)`)
 	accessJoin     = regexp.MustCompile(`[；;][ \t]*同时确认`)
 	scopeRequest   = regexp.MustCompile(`^(?:[^。；！？?\n]{0,24}目标设备[^。；！？?\n]{0,15}(?:网络|访问)范围|(?:用途|访问来源)(?:和|与|、)目标设备)`)
 	loginDenied    = regexp.MustCompile(`(?i)(?:不用|不使用|不是|没有|无需)\s*UKey`)
@@ -215,13 +215,16 @@ func (tools *turnTools) accessBeforeVersion(p modelInput, item codex.AnswerItem)
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
 	// A short answer to an access question supplies the scope or login
 	// stage without repeating the original request for a recommendation.
-	progress := accessProposal.MatchString(tools.question) && localConsole.MatchString(inputs) &&
+	progress := accessProposal.MatchString(tools.question) && remoteLocal.MatchString(inputs) &&
 		(accessScopeAnswer(tools.message) || keyStage.MatchString(tools.message))
 	if item.Kind != "clarify" || len(item.Options) != 0 || item.Field != "version" && item.Field != "product_version" ||
 		!needsAccessVersion(tools.site) || tools.probe != unspecified || !managementAccess.MatchString(tools.question) ||
 		!remoteMaintenance.MatchString(inputs) || !(accessAcceptance.MatchString(inputs) || accessChoice.MatchString(inputs) || progress) ||
-		proxySetupRequested.MatchString(inputs) ||
-		!p.versionSubject(item.Question, tools.site[0]) || tools.skipRecovery(p) {
+		proxySetupRequested.MatchString(inputs) || tools.skipRecovery(p) {
+		return item, false
+	}
+	if !p.versionSubject(item.Question, tools.site[0]) {
+		tools.activity("access_planning", "different_subject")
 		return item, false
 	}
 	for _, id := range tools.rankRecoveryCitations(true) {
@@ -232,7 +235,7 @@ func (tools *turnTools) accessBeforeVersion(p modelInput, item codex.AnswerItem)
 			continue
 		}
 		target := "远程运维"
-		if localConsole.MatchString(inputs) {
+		if remoteLocal.MatchString(inputs) {
 			target = "远程运维本机管理台，"
 		}
 		text := "**" + target + "优先评估 L3VPN 等受控管理通道。**\n\n限定访问来源、目标和维护时段，保留独立管理通道。接通后再验证管理员登录，做一次只读查询。维护结束后收回临时权限。"
@@ -242,15 +245,17 @@ func (tools *turnTools) accessBeforeVersion(p modelInput, item codex.AnswerItem)
 		if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(inputs, "")), "ukey") {
 			switch stage := lastKeyStage(inputs); {
 			case stage == "":
-				text += "\n\n请观察 UKey 是在登录页出现前要求选择证书，还是进入登录页后才使用？"
+				text += "\n\n" + keyStageAsk
 			case handshakeStage.MatchString(stage):
 				text += "\n\n请核实该管理入口是否在 TLS 握手时请求 UKey 客户端证书。保留原认证方式，不凭弹窗新增代理。"
 			default:
 				text += "\n\n请在登录页沿用原 UKey 操作核实管理员身份，不据此推断 TLS 握手要求。"
 			}
 		}
+		tools.activity("access_planning", "selected")
 		return codex.AnswerItem{Kind: "guidance", Text: text + "\n\n" + accessVersionAsk, EvidenceIDs: []string{id}}, true
 	}
+	tools.activity("access_planning", "no_eligible_direction")
 	return codex.AnswerItem{Kind: "clarify", Field: "version", Question: accessVersionAsk}, true
 }
 
@@ -273,6 +278,8 @@ func (prev conversation) accessVersionReply(answer string) bool {
 	body, _, _ := strings.Cut(prev.LastGuidance, "〔")
 	return strings.Count(accessVersionUnknown.ReplaceAllString(body, ""), "版本") == 1 && accessVersionPrompt.MatchString(inlineText(body))
 }
+
+const keyStageAsk = "请观察 UKey 是在登录页出现前要求选择证书，还是进入登录页后才使用？"
 
 // A general direction can be given before the site is known. Ask for the
 // missing access conditions first, then the version for a specific procedure.
@@ -297,6 +304,15 @@ func (tools *turnTools) requestAccessFacts(text, inputs, reviewed string) string
 		if len(ask) > 0 {
 			return text + "\n\n" + strings.Join(ask, "")
 		}
+	}
+	// A reminder that UKey does not imply mutual TLS is not itself a
+	// question. Make the missing observation explicit before the next turn.
+	if (accessProposal.MatchString(inputs) || accessChoice.MatchString(inputs)) &&
+		remoteLocal.MatchString(inputs) && !accessAcceptance.MatchString(inputs) && !proxySetupRequested.MatchString(inputs) &&
+		!reportedKeyStage(inputs) && !proxyHandshakeReport.MatchString(inputs) && strings.Contains(text, "L3VPN") &&
+		strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(inputs, "")), "ukey") &&
+		!requestedAccessFacts(text).stage {
+		return text + "\n\n" + keyStageAsk
 	}
 	if !remoteMaintenance.MatchString(inputs) || !accessAcceptance.MatchString(inputs) ||
 		strings.Contains(accessVersionUnknown.ReplaceAllString(text, ""), "版本") {
@@ -368,6 +384,14 @@ func accessFeedback(original, reply, answer string) bool {
 	if !managementAccess.MatchString(original) {
 		return false
 	}
+	asked := requestedAccessFacts(reply)
+	return asked.scope && accessScopeAnswer(answer) || asked.method && accessMethod.MatchString(answer) ||
+		asked.stage && keyStage.MatchString(answer)
+}
+
+type accessQuestions struct{ scope, method, stage bool }
+
+func requestedAccessFacts(reply string) (asked accessQuestions) {
 	body, _, _ := strings.Cut(reply, "〔")
 	// “请说明……；同时确认……” is one request. A standalone “同时确认”
 	// or a statement in the following sentence is not an invitation.
@@ -382,24 +406,16 @@ func accessFeedback(original, reply, answer string) bool {
 			if target != "" && !strings.ContainsAny(sentence[:request[0]], "？?") {
 				sentence = target
 			}
-			if scopeRequest.MatchString(sentence) && accessScopeAnswer(answer) {
-				return true
-			}
+			asked.scope = asked.scope || scopeRequest.MatchString(sentence)
 		} else if !strings.ContainsAny(sentence, "？?") {
 			continue
 		}
 		if strings.Contains(strings.ToLower(sentence), "ukey") {
-			if keyStage.MatchString(answer) && keyOperation.MatchString(sentence) {
-				return true
-			}
-			if accessMethod.MatchString(answer) && (strings.Contains(sentence, "口令") || strings.Contains(sentence, "密码")) {
-				return true
-			}
+			asked.stage = asked.stage || keyOperation.MatchString(sentence)
+			asked.method = asked.method || strings.Contains(sentence, "口令") || strings.Contains(sentence, "密码")
 		}
-		if strings.Contains(sentence, "本机") && (strings.Contains(sentence, "另一台") || strings.Contains(sentence, "对端")) &&
-			accessScopeAnswer(answer) {
-			return true
-		}
+		asked.scope = asked.scope || strings.Contains(sentence, "本机") &&
+			(strings.Contains(sentence, "另一台") || strings.Contains(sentence, "对端"))
 	}
-	return false
+	return asked
 }

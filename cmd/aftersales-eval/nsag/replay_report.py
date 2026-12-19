@@ -42,6 +42,7 @@ VALIDATION = {
     "access_verification": REJECTIONS,
     "management_procedure": {"unavailable", "ambiguous", "no_link", "incomplete"},
     "management_direction": {"unavailable"},
+    "access_planning": {"different_subject", "no_eligible_direction"},
     "structure_repair": REPAIR_ERRORS | {"no_eligible_passages", "skipped", "valid_structure"},
     "citation_repair": REPAIR_ERRORS | {"no_eligible_passages", "skipped", "valid_structure"},
     "repair_citations": {"missing", "duplicate", "out_of_order", "outside_selection"},

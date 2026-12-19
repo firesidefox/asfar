@@ -46,7 +46,7 @@ var (
 	// The destination and the access network alone cannot establish a
 	// protocol requirement or make a reverse proxy the only access path.
 	intranetTarget    = `内网访问(?:另(?:一)?台|对端)(?:设备的?)?` + managementPage
-	localConsole      = regexp.MustCompile(`(?:本机|本台|这台)(?:的)?` + managementPage)
+	remoteLocal       = regexp.MustCompile(remoteMaintenance.String() + `\s*(?:NSAG\s*)?(?:本机|本台|这台)的?` + managementPage)
 	accessTarget      = regexp.MustCompile(`本机|本台|这台|远程运维|远程维护|另一台|对端`)
 	intranetInference = regexp.MustCompile(intranetTarget + `(?:就)?(?:属于|等于|意味着|是)(?:限定来源的)?(?:内网)?国密(?:访问|通道)|` +
 		intranetTarget + `(?:就)?(?:必须|只能)(?:用|通过|使用)?(?:反代|反向代理)|` +
@@ -62,7 +62,7 @@ var (
 	sitePort            = regexp.MustCompile(`(?i)(?:这台|本机|现场)(?:NSAG|网关|设备)?的?(?:HTTPS)?([0-9]{2,5})管理(?:页|端口|入口|台)`)
 	reportedPort        = regexp.MustCompile(`(?i)(?:HTTPS)?管理端口(?:是|为|[:：])?([0-9]{2,5})(?:[，,。；;\n]|$)`)
 	businessTest        = regexp.MustCompile(`(?:^|[。！？；，,、\n])(?:请|建议|还需|需要|并|同时|最后)*(?:实测|验证|测试)(?:一次)?业务访问`)
-	gmExclusive         = regexp.MustCompile(`(?:只有(?:限定来源的)?内网国密访问场景|确有国密访问需求时)[，,]?才评估(?:反代|反向代理)`)
+	gmExclusive         = regexp.MustCompile(`(?:只有(?:在|确认是)?(?:限定来源的)?内网国密访问(?:场景)?(?:下|后)?|确有国密访问需求时)[，,]?(?:才再?|再)评估(?:新增(?:一个)?)?(?:反代|反向代理)`)
 	keyTransport        = regexp.MustCompile(`(?i)UKey(?:证书)?登录[，,]?(?:应|建议)?优先(?:采用|评估|使用)TCP(?:反代|反向代理|透传)`)
 	handshakeStage      = regexp.MustCompile(`打开页面前|进入登录页前|握手时|建连时`)
 	proxySetupRequested = regexp.MustCompile(`(?i)(?:如何配置|怎么配|要配|新建|已确定使用)\s*TCP\s*(?:反代|反向代理)|TCP\s*(?:反代|反向代理).{0,8}(?:怎么配|如何配置|配置步骤)`)
@@ -98,7 +98,7 @@ func changesCertificateLogin(text string) bool {
 // A comparison can mention both devices and the right transport, but
 // assign it only to the peer. Do not impose a particular paragraph order.
 func peerOnlyRoute(inputs, plain string) bool {
-	if !remoteMaintenance.MatchString(inputs) || !localConsole.MatchString(inputs) || !accessChoice.MatchString(inputs) ||
+	if !remoteLocal.MatchString(inputs) || !accessChoice.MatchString(inputs) ||
 		!strings.Contains(inputs, "内网") || !strings.Contains(inputs, "另一台") && !strings.Contains(inputs, "对端") {
 		return false
 	}

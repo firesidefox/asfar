@@ -325,7 +325,9 @@ func TestManagementScopeBeforeVersion(t *testing.T) {
 		{"打开页面前就要选证书。", "握手"},
 		{"登录页才用 UKey。", "登录页"},
 	} {
-		tools := turnTools{question: original, message: scope, answers: []string{scope},
+		var events []Diagnostic
+		service := &Service{cfg: Config{Observe: func(d Diagnostic) { events = append(events, d) }}}
+		tools := turnTools{service: service, question: original, message: scope, answers: []string{scope},
 			site:     catalog.Observations{{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current", Source: "first"}},
 			evidence: map[string]citation{}}
 		if test.reply != "" {
@@ -359,6 +361,10 @@ func TestManagementScopeBeforeVersion(t *testing.T) {
 		tools.evidence["route"] = c
 		answer, _ = tools.accessBeforeVersion(modelInput{}, item)
 		require.NotEqual(t, "guidance", answer.Kind)
+		require.Len(t, events, 4)
+		for i, reason := range []string{"selected", "different_subject", "different_subject", "no_eligible_direction"} {
+			require.Equal(t, Diagnostic{Stage: "access_planning", Outcome: reason, Turn: events[0].Turn}, events[i])
+		}
 	}
 }
 
@@ -377,6 +383,15 @@ func TestManagementAccessAskOnlyMissingScope(t *testing.T) {
 	require.Equal(t, partial+"\n\n目标是本机还是另一台管理台？管理员用 UKey 还是用口令？", tools.requestAccessFacts(partial, first, passage))
 	require.Equal(t, text, tools.requestAccessFacts(text, first, "内网反代案例"))
 	require.Equal(t, text, tools.requestAccessFacts(text, first+"\n外地临时维护本机管理台，用 UKey 登录。", passage))
+	const advice = "**外地临时维护本机管理台时，优先评估 L3VPN 这类受控管理通道。** 用 UKey 完成管理员登录。"
+	inputs := first + "\n外地临时维护本机管理台，用 UKey 登录。"
+	withStage := tools.requestAccessFacts(advice, inputs, passage)
+	require.True(t, accessFeedback(first, withStage, "打开页面前就要选证书。"))
+	require.Equal(t, withStage, tools.requestAccessFacts(withStage, inputs, passage))
+	for _, extra := range []string{"\n打开页面前就要选证书。", "\n登录页才用 UKey。", "\n已确定使用 TCP 反代。"} {
+		require.Equal(t, advice, tools.requestAccessFacts(advice, inputs+extra, passage))
+	}
+	require.Equal(t, advice, tools.requestAccessFacts(advice, first+"\n内网访问另一台管理台，用 UKey 登录。", passage))
 	tools.question = "管理页面反代出现证书告警，怎么办？"
 	require.Equal(t, text, tools.requestAccessFacts(text, tools.question, passage))
 }

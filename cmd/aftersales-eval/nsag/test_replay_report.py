@@ -128,6 +128,11 @@ class ReplayReportTest(unittest.TestCase):
                       "unconfirmed_port", "unpublished_resource", "unrequested_proxy", "route_target"]
         row["trace"][:0] = [dict(stage="management_check", outcome=v) for v in categories + ["draft-private"]]
         self.assertEqual(audit.outcome(row)["validation"], ["management_check/" + v for v in categories])
+        row = self.row(0, "fallback")
+        row["trace"][:0] = [dict(stage="access_planning", outcome=v) for v in
+                           ("selected", "different_subject", "unknown", "no_eligible_direction")]
+        self.assertEqual(audit.outcome(row)["validation"],
+                         ["access_planning/different_subject", "access_planning/no_eligible_direction"])
 
     def test_access_verification_counts_only_accepted_originals_after_rejected_repair(self):
         route, other, check = "1"*16, "2"*16, "3"*16
