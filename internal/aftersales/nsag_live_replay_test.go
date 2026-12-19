@@ -301,6 +301,43 @@ func nsagHandoffs(t *testing.T, db *gorm.DB, turnID string) []nsagHandoff {
 	return states
 }
 
+// This optional proof is for a single open matter in an isolated session.
+// Inspect the committed receipt, including other attempts and registrations.
+// Multi-matter traces retain their ordinary diagnostics without this proof.
+func nsagReceiptProof(t *testing.T, db *gorm.DB, d a.Delivery, matters []nsagHandoff) []string {
+	t.Helper()
+	if len(matters) != 1 || d.TurnID == "" {
+		return nil
+	}
+	m := matters[0]
+	if m.Current {
+		if m.State != "registered" || d.ProductID != "nsag" || !slices.Equal(d.AtUserIDs, []string{"a"}) ||
+			!strings.Contains(d.Text, "关联记录　"+m.EventID) {
+			return nil
+		}
+	} else if m.State != "existing_open" || d.ProductID != "" || len(d.AtUserIDs) != 0 ||
+		!strings.Contains(d.Text, "〔"+m.EventID+"〕") {
+		return nil
+	}
+	var single bool
+	require.NoError(t, db.Raw(`SELECT count(*)=1 AND count(CASE WHEN
+ d.id=? AND d.status='sent' AND d.resolved_ms=0 AND d.target='nsag' AND d.attempt_no=1
+ AND m.status='sent' AND m.decision_cipher<>'' AND m.execution_epoch=d.decision_revision AND m.case_id=t.ticket_id
+ AND a.status='sent' AND a.late_status='' AND a.handed_ms>0 AND a.attempt_no=1 AND a.decision_revision=d.decision_revision
+ AND a.staff_json='["a"]' AND a.staff_json=d.staff_json
+ AND a.message_id=d.message_id AND d.message_id='out-' || origin.source_message_id THEN 1 END)=1
+ FROM support_turns t JOIN support_turns origin ON origin.state_id=t.state_id AND origin.session_epoch=t.session_epoch
+ JOIN support_delivery_tasks d ON d.turn_id=origin.id AND d.kind='escalation'
+ LEFT JOIN support_delivery_attempts a ON a.task_id=d.id
+ LEFT JOIN support_matters m ON m.event_id=d.id
+ WHERE t.id=?`, m.EventID, d.TurnID).Scan(&single).Error)
+	if !single {
+		return nil
+	}
+	key := sha256.Sum256([]byte("nsag-handoff:" + m.EventID))
+	return []string{fmt.Sprintf("%x", key[:8])}
+}
+
 func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 	t.Helper()
 	var trace []a.Diagnostic
@@ -392,7 +429,11 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 			pos := slices.IndexFunc(events, func(e a.Diagnostic) bool { return e.Stage == "execute" })
 			require.NotEqual(t, -1, pos)
 			for _, state := range states {
-				events = slices.Insert(events, pos, a.Diagnostic{Turn: events[pos].Turn, Stage: "simulated_handoff", Outcome: state})
+				item := a.Diagnostic{Turn: events[pos].Turn, Stage: "simulated_handoff", Outcome: state}
+				if state == "notified" || state == "existing_open" {
+					item.Sources = nsagReceiptProof(t, c.DB, d, matters)
+				}
+				events = slices.Insert(events, pos, item)
 				pos++
 			}
 		}

@@ -468,6 +468,17 @@ def outcome(row):
     if "notified" in handoff and (handoff.count("notified") != 1 or handoff[-1] != "notified"
             or "registered" not in handoff or result["output"] != "escalation" or receipt != "sent"):
         raise ValueError("模拟转研通知与登记、执行结果或回执不一致")
+    # A host decision can succeed after the provider failed. Never infer
+    # this from the reply or attribute the successful delivery to the model.
+    direct = [e for e in events if e["stage"] == "direct_handoff"]
+    if (len(direct) == 1 and direct[0].get("origin") == "host"
+            and direct[0]["outcome"] in ("provider_usage_limit", "provider_unavailable")
+            and [v for k, v in stages if k == "runtime"] == ["failed"]
+            and stages.index(("runtime", "failed")) < events.index(direct[0])):
+        result["provider_failure"] = direct[0]["outcome"]
+        if (result["output"] == "escalation" and handoff == ["registered", "notified"]
+                and events.index(direct[0]) < stages.index(("simulated_handoff", "registered"))):
+            result["direct_handoff"] = "host"
     if result["output"] == "fallback":
         result["fallback_evidence"] = fallback_evidence(events)
     checks = [f"{k}/{v}" for k, v in stages if v in VALIDATION.get(k, ())]
@@ -502,6 +513,30 @@ def outcome(row):
     return result
 
 
+def handoff_chain(row, result, prior):
+    """Check the private receipt digest against the displayed event. Never publish either."""
+    events = [e for e in row["trace"] if e["stage"] == "simulated_handoff"]
+    if not events:
+        return None
+    result["handoff_chain"] = "unconfirmed"
+    first = row["turn_index"] == 1
+    expected = ["registered", "notified"] if first else ["existing_open"]
+    if (result["delivery"] != "sent" or result["output"] != ("escalation" if first else "recorded")
+            or [e["outcome"] for e in events] != expected):
+        return None
+    numbers = re.findall(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", row["simulated_reply"])
+    if len(numbers) != 1:
+        return None
+    label = "关联记录　" + numbers[0] if first else f"〔{numbers[0]}〕"
+    if label not in row["simulated_reply"]:
+        return None
+    digest = sha256(("nsag-handoff:" + numbers[0]).encode()).hexdigest()[:16]
+    if events[-1].get("sources") != [digest] or (not first and digest != prior):
+        return None
+    result["handoff_chain"] = "single_notification" if first else "same_event"
+    return digest
+
+
 def read_run(path, refs, number):
     try:
         raw = path.read_bytes()
@@ -509,7 +544,7 @@ def read_run(path, refs, number):
         raise ValueError(f"第 {number} 份文件不可读") from None
     positions = {tuple(ref[k] for k in KEYS): i for i, ref in enumerate(refs)}
     results, replies, snapshot, previous = {}, {}, None, -1
-    mode = None
+    mode = prior = None
     for n, line in enumerate(raw.splitlines(), 1):
         try:
             row = json.loads(line, object_pairs_hook=unique)
@@ -521,8 +556,12 @@ def read_run(path, refs, number):
             i = positions[tuple(row[k] for k in KEYS)]
             if i <= previous or snapshot not in (None, row["snapshot"]):
                 raise ValueError
+            if (i != previous + 1 or previous < 0 or row["turn_index"] != refs[previous]["turn_index"] + 1
+                    or any(row[k] != refs[previous][k] for k in ("suite", "case_id"))):
+                prior = None
             previous, snapshot = i, row["snapshot"]
             results[i] = outcome(row)
+            prior = handoff_chain(row, results[i], prior)
             if "image_count" in refs[i]:
                 mode = image_mode(snapshot)
                 if mode == "direct" and any(e["stage"] == "image_ocr" for e in row["trace"]):
@@ -592,7 +631,8 @@ def report(refs, files):
     for i, ref in enumerate(refs):
         states = [result.get(i, MISSING) for _, result, _ in records]
         variants = {replies[i] for _, _, replies in records if i in replies}
-        statuses = {(s["delivery"], s["output"], s.get("accepted_by")) for s in states}
+        statuses = {(s["delivery"], s["output"], s.get("accepted_by"), s.get("handoff_chain"),
+                     s.get("direct_handoff"), s.get("provider_failure")) for s in states}
         turns.append(dict(ref, runs=states, status_changed=len(statuses) > 1,
                           composition_changes=composition_changes(states), reply_variants=len(variants)))
         if ref["turn_index"] > 1:

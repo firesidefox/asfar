@@ -1,5 +1,6 @@
 import contextlib
 from datetime import date
+from hashlib import sha256
 import io
 import json
 from pathlib import Path
@@ -125,6 +126,67 @@ class ReplayReportTest(unittest.TestCase):
             row = self.row(0, "recorded")
             row["trace"].insert(0, dict(stage="simulated_handoff", outcome=state))
             self.assertEqual(audit.outcome(row)["checks"]["simulated_handoff"], {state: 1})
+
+    def test_single_notification_proof_follows_only_one_contiguous_event(self):
+        refs = [dict(self.refs[0], turn_index=i, turn_id=f"turn-{i}") for i in range(1, 4)]
+        event = "abcd1234-1234-1234-1234-123456abcdef"
+        other = "eeee1234-1234-1234-1234-123456abcdef"
+
+        def row(i, number=event, notify=False):
+            entry = dict(self.row(0, "escalation" if notify else "recorded"), **refs[i])
+            entry["simulated_reply"] = "关联记录　" + number if notify else f"已受理〔{number}〕"
+            key = sha256(("nsag-handoff:" + number).encode()).hexdigest()[:16]
+            trace = [dict(stage="simulated_handoff", outcome="notified" if notify else "existing_open",
+                          sources=[key])]
+            if notify:
+                trace.insert(0, dict(stage="simulated_handoff", outcome="registered"))
+            entry["trace"][:0] = trace
+            return entry
+
+        first, second, third = row(0, notify=True), row(1), row(2)
+        clean = self.write([first, second, third])
+        report = audit.report(refs, [clean])
+        self.assertEqual([t["runs"][0]["handoff_chain"] for t in report["turns"]],
+                         ["single_notification", "same_event", "same_event"])
+        public = json.dumps(report)
+        self.assertNotIn(event, public)
+        self.assertNotIn(first["trace"][1]["sources"][0], public)
+        legacy = row(1)
+        del legacy["trace"][0]["sources"]
+        conflict = row(0, notify=True)
+        conflict["trace"].insert(1, dict(stage="simulated_handoff", outcome="blocked"))
+        for rows in ([first, second, row(2, other)], [first, second, row(2, notify=True)],
+                     [first, second, dict(third, simulated_reply=f"已受理〔{other}〕")],
+                     [first, second, dict(third, simulated_reply="未核对 " + event)],
+                     [first, legacy, third], [first, third], [second, third], [conflict, second, third],
+                     [first, dict(second, trace=second["trace"][:-1]), third]):
+            with self.subTest(count=len(rows)):
+                report = audit.report(refs, [clean, self.write(rows, "bad")])
+                self.assertEqual(report["turns"][2]["runs"][1]["handoff_chain"], "unconfirmed")
+                self.assertTrue(report["turns"][2]["status_changed"])
+        adjacent = [first, dict(second, case_id="another"), dict(third, case_id="another")]
+        split = [{k: row[k] for k in audit.KEYS} for row in adjacent]
+        report = audit.report(split, [self.write(adjacent)])
+        self.assertEqual(report["turns"][2]["runs"][0]["handoff_chain"], "unconfirmed")
+
+    def test_direct_handoff_retains_provider_failure_without_counting_it_as_model_work(self):
+        for cause in ("provider_usage_limit", "provider_unavailable"):
+            row = self.row(0, "escalation")
+            runtime = dict(stage="runtime", outcome="failed")
+            host = dict(stage="direct_handoff", origin="host", outcome=cause)
+            row["trace"][:0] = [dict(stage="simulated_handoff", outcome=s)
+                                for s in ("registered", "notified")]
+            result = audit.outcome(dict(row, trace=[runtime, host, *row["trace"]]))
+            self.assertEqual(result["provider_failure"], cause)
+            self.assertEqual(result["output"], "escalation")
+            self.assertEqual(result["direct_handoff"], "host")
+            rejected = dict(row, trace=[runtime, *row["trace"][:2], host, *row["trace"][2:]])
+            self.assertNotIn("direct_handoff", audit.outcome(rejected))
+            for pre in ([host], [host, runtime], [runtime, host, host], [runtime, dict(host, origin="mcp")],
+                        [dict(runtime, outcome="ok"), host], [runtime, dict(host, outcome="private")]):
+                result = audit.outcome(dict(row, trace=[*pre, *row["trace"]]))
+                self.assertNotIn("direct_handoff", result)
+                self.assertNotIn("private", json.dumps(result))
 
     def test_source_and_ticket_operations_are_not_delivery_or_verification(self):
         row = self.row(0, "recorded")

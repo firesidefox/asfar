@@ -683,11 +683,17 @@ func TestNSAGReplayHandoffAndProgress(t *testing.T) {
 		require.Contains(t, row.Snapshot, "pilot")
 		require.Contains(t, row.Text, event)
 		var states []string
+		var proof []string
 		for _, e := range row.Trace {
 			if e.Stage == "simulated_handoff" {
 				states = append(states, e.Outcome)
+				if e.Outcome == "notified" || e.Outcome == "existing_open" {
+					proof = e.Sources
+				}
 			}
 		}
+		digest := sha256.Sum256([]byte("nsag-handoff:" + event))
+		require.Equal(t, []string{fmt.Sprintf("%x", digest[:8])}, proof)
 		if i == 0 {
 			require.Equal(t, []string{"registered", "notified"}, states)
 			require.Contains(t, row.Text, "登录后又回到登录页")
@@ -701,6 +707,26 @@ func TestNSAGReplayHandoffAndProgress(t *testing.T) {
 	var notifications int64
 	require.NoError(t, c.DB.Table("support_delivery_tasks").Where("kind='escalation' AND status='sent'").Count(&notifications).Error)
 	require.EqualValues(t, 1, notifications)
+
+	// A matching label cannot prove a unique, confirmed delivery on its own.
+	var first string
+	require.NoError(t, c.DB.Table("support_delivery_tasks").Select("turn_id").Where("id=?", event).Scan(&first).Error)
+	d := a.Delivery{TurnID: first, ProductID: "nsag", AtUserIDs: []string{"a"}, Text: "关联记录　" + event}
+	matters := []nsagHandoff{{Current: true, EventID: event, State: "registered"}}
+	require.NotEmpty(t, nsagReceiptProof(t, c.DB, d, matters))
+	for _, alter := range []string{
+		"UPDATE support_matters SET decision_cipher='' WHERE event_id=?",
+		"UPDATE support_delivery_attempts SET status='unknown' WHERE task_id=?",
+		"UPDATE support_delivery_attempts SET staff_json='[\"a\",\"b\"]' WHERE task_id=?",
+		"UPDATE support_delivery_attempts SET message_id='other' WHERE task_id=?",
+		"INSERT INTO support_delivery_attempts(task_id,attempt_no,decision_revision,status,started_ms) VALUES(?,2,1,'sent',1)",
+	} {
+		tx := c.DB.Begin()
+		require.NoError(t, tx.Error)
+		require.NoError(t, tx.Exec(alter, event).Error)
+		require.Empty(t, nsagReceiptProof(t, tx, d, matters))
+		require.NoError(t, tx.Rollback().Error)
+	}
 }
 
 func TestNSAGReplayHandoffOnlyCountsDisplayedProgress(t *testing.T) {
