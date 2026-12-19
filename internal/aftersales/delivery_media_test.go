@@ -11,10 +11,72 @@ import (
 	"time"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPublishedImageHintFollowsDeliveredGuidance(t *testing.T) {
+	const heading = "**请在系统诊断页导出诊断日志。** 先核对菜单位置。"
+	const hint = "请逐项对照下图示位置。"
+	const steps = "\n\n请逐项对照下图示位置，并核对诊断日志的导出时间。请查看你发来的截图。"
+	const source = "〔nsag · 诊断日志〕"
+	c := setup(t)
+	c.ComposeGuidance = true
+	now := time.UnixMilli(1000)
+	c.Clock = func() time.Time { return now }
+	all := retrieval.Scope{All: true}
+	doc := retrieval.Item{ID: "log", DocumentID: "logs", Title: "诊断日志", GitPath: "logs.md",
+		Content: heading + steps, Original: heading + steps, Revision: "1", Approved: true, Scope: all}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "kb", Scope: all, Items: []retrieval.Item{doc}}}}})
+	require.NoError(t, err)
+	c.ReplyImages = []a.PublishedImage{{ID: "menu", ProductID: "nsag", SourceRef: "kb/log", Revision: "1",
+		Expires: now.Add(time.Minute), Data: pngData(t, 1)}}
+	c.Image = func(context.Context, string) ([]byte, error) { return pngData(t, 2), nil }
+	var selected bool
+	calls := 0
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = heading + hint + steps
+		if selected {
+			r.Images = []string{"menu"}
+		}
+		return r, nil
+	})
+	s := open(t, c)
+	for _, user := range []string{"text", "attachment", "screenshot"} {
+		selected = user == "attachment"
+		m := message("first-"+user, user, "NSAG 7.0.29.2 诊断日志怎么导出？", 900)
+		if user == "screenshot" {
+			m.Images = []ingress.Image{{Number: 1, Code: "screen"}}
+		}
+		receive(t, s, m)
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.True(t, d.Composed, d.Text)
+		want := heading + hint + steps + source
+		if user == "text" {
+			want = heading + steps + source
+		}
+		require.Equal(t, want, d.Text, user)
+		if selected {
+			require.Equal(t, [][]byte{pngData(t, 1)}, d.Images)
+		} else {
+			require.Empty(t, d.Images)
+		}
+		receive(t, s, message("again-"+user, user, "再发一次", 1100))
+		process(t, s)
+		repeat := deliver(t, s, "sent")
+		require.Equal(t, d.Text, repeat.Text)
+		require.Equal(t, d.Images, repeat.Images)
+	}
+	require.Equal(t, 3, calls)
+}
 
 func TestPublishedImageHandoff(t *testing.T) {
 	for _, tc := range []struct{ name, reason string }{

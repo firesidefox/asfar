@@ -33,7 +33,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 	var err error
 	items := []retrieval.Item{
 		{ID: "location", DocumentID: "where", Title: "菜单位置.md", Content: general, GitPath: "where.md", Original: general, Approved: true, Scope: all, Revision: "a"},
-		{ID: "visibility", DocumentID: "visibility", Title: "菜单权限矩阵.md", Content: row, GitPath: "visibility.md", Original: row, Approved: true, Scope: all, Revision: "a"},
+		{ID: "visibility", DocumentID: "visibility", Title: "菜单权限矩阵.md", Content: row, GitPath: "visibility.md", GitPart: 1, Original: row, Approved: true, Scope: all, Revision: "a"},
 		{ID: "method", DocumentID: "history", Title: "版本取证.md", Content: method, GitPath: "history.md", Original: method, Approved: true, Scope: all, Revision: "a"},
 		{ID: "checked", DocumentID: "checked", Title: "现场版本核实.md", Content: checkedMethod, GitPath: "checked.md", Original: checkedMethod, Approved: true, Scope: all, Revision: "a"},
 		{ID: "switch", DocumentID: "switch", Title: "版本专用.md", Content: specific, GitPath: "switch.md", Original: specific, Approved: true, Scope: catalog.Scope{Include: []string{"7.0.29.2"}}, Revision: "a"},
@@ -80,6 +80,18 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 			} `json:"previous_case"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		if mode == "readonly-menu" && turn == 4 {
+			t.Fatal("recheck the one reported switch against the current publication before asking for a new draft")
+		}
+		if turn == 5 {
+			require.NotNil(t, p.Previous)
+			require.Equal(t, original, p.Previous.Original)
+			require.Contains(t, p.Previous.Answers, report)
+			require.Contains(t, p.LastReply, "已开启")
+			require.Len(t, p.Site, 1)
+			require.Equal(t, "7.0.29.2", p.Site[0].Version)
+			return ask("affected_object", "请确认是页面跳转还是具体请求返回 403。"), nil
+		}
 		var hits retrieval.Result
 		// No version argument comes from the model.
 		product := "nsag"
@@ -338,6 +350,10 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 					for _, rejected := range []string{"修改权限", "支持启用", "保存", "发布", "实际状态", "若已开启", "customFunctions"} {
 						require.NotContains(t, d.Text, rejected)
 					}
+					turn = 5
+					receive(t, s, message(tc.name+"e", tc.name, "刚才在同一登录会话里打开网络诊断，看到了 403。能确定是权限问题吗？我需要回传什么？", 1400))
+					process(t, s)
+					require.Contains(t, deliver(t, s, "sent").Text, "具体请求")
 				}
 			}
 		})

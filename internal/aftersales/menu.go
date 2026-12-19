@@ -247,18 +247,72 @@ func (tools *turnTools) menuCheck(ids []string) string {
 
 // Use the user's observation only for the one switch named in the
 // delivered reply. A default in the matrix is never an observed state.
-func (tools *turnTools) enabledMenuCheck(p modelInput, ids []string) string {
+func (tools *turnTools) enabledMenuReport(p modelInput) (string, []string) {
 	if p.Previous == nil || len(p.Previous.Facts) == 0 || p.LastReply == "" || len(p.Images) != 0 || !tools.singleCurrentNSAG() ||
 		tools.site[0].VersionStatus != "confirmed" || tools.site[0].Version == "" {
-		return ""
+		return "", nil
 	}
 	name, state := menuSwitchReport(tools.question, p.LastReply, strings.TrimSpace(tools.message))
 	body, _, _ := strings.Cut(p.LastReply, "〔")
 	labels := switchLabels(inlineText(body))
 	if !switchEnabled.MatchString(state) || len(labels) != 1 || !sysMenuReport(p.Previous.Facts[len(p.Previous.Facts)-1], name) {
+		return "", nil
+	}
+	return name, labels[0]
+}
+
+func (tools *turnTools) enabledMenuCheck(p modelInput, ids []string) string {
+	name, label := tools.enabledMenuReport(p)
+	return tools.menuVisibilityCheck(ids, name, label)
+}
+
+// The user has supplied the one field requested by the last reply. Check
+// its row again in this turn's publication before soliciting a new draft.
+// Keep failed lookups out of the subsequent model's citation pool.
+func (tools *turnTools) confirmMenuSwitch(ctx context.Context, p modelInput) string {
+	name, label := tools.enabledMenuReport(p)
+	s := tools.service
+	if name == "" || s.cfg.Knowledge == nil || !s.publicationCurrent(ctx) {
 		return ""
 	}
-	return tools.menuVisibilityCheck(ids, name, labels[0])
+	q := tools.knowledgeQuery(tools.site[0], "answer", "启用"+label[1]+" "+label[2])
+	start := time.Now()
+	result, err := s.cfg.Knowledge.Search(ctx, q)
+	if err != nil || result.Status != "ok" || result.Verification != "clear" {
+		return ""
+	}
+	tools.documentsRead("retrieval", "ok", start, result.Evidence, len(result.Leads), 0)
+	var hit retrieval.Evidence
+	for _, candidate := range result.Evidence {
+		if !approvedNSAGDocument(q.ProductID, &candidate) || candidate.ApplicableTo != q.Version {
+			continue
+		}
+		for _, line := range strings.Split(inlineText(candidate.Excerpt), "\n") {
+			if row := matchingMenuRow(line, name); row != nil {
+				if hit.ID != "" || menuQualifier.MatchString(line) || row[1] != label[2] || row[2] != "启用"+label[1] {
+					return ""
+				}
+				hit = candidate
+			}
+		}
+	}
+	if hit.ID == "" || hit.MatchStart < 1 {
+		return ""
+	}
+	start = time.Now()
+	page, err := s.cfg.Knowledge.ReadGitDocument(ctx, q, hit.DocumentID, hit.MatchStart)
+	if err != nil || len(page.Passages) == 0 || s.current(ctx, tools.turn) != nil || !s.publicationCurrent(ctx) {
+		return ""
+	}
+	original := page.Passages[0]
+	if original.ID != hit.ID || !approvedNSAGDocument(q.ProductID, &original) {
+		return ""
+	}
+	tools.documentsRead("read_document", "ok", start, page.Passages[:1], 0, 0)
+	check := turnTools{service: s, turn: tools.turn, question: tools.question, message: tools.message,
+		answers: tools.answers, site: tools.site, evidence: make(map[string]citation)}
+	check.retainOriginal(q, &original)
+	return check.menuVisibilityCheck([]string{original.ID}, name, label)
 }
 
 // Retain one unambiguous visibility row from the cited NSAG console

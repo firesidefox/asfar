@@ -382,6 +382,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				next.ProbeRequest, next.AcceptedSeq = prompt, t.Seq
 				return output{Body: prompt, Next: &next, Snapshot: s.cfg.Snapshot}, nil
 			}
+			if prior.LastComposed && !m.Quoted && len(next.Pictures)+len(p.Missing) == 0 && !requestsHandoff(m) {
+				if body := tools.confirmMenuSwitch(ctx, p); body != "" {
+					next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
+					return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+				}
+			}
 		}
 		p.ProbeTarget = tools.probe.hint(observations)
 		tools.attachGuide(&p)
@@ -743,17 +749,6 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if s.cfg.CorpID != "" && unsupportedNotice.MatchString(out.Body) {
 		return tools.rejectOutput("unsupported_notice", ErrUnverified)
 	}
-	if next.Question == nil && len(p.Missing) == 0 && len(used) > 0 && !located && !ticketStatus && !suppressed && len(tools.facts) == 0 && (!withheld || out.Composed) {
-		next.LastGuidance = out.Body
-		next.LastLinkIndex = out.LinkIndex
-		next.LastComposed = out.Composed
-		if out.Composed && len(p.Images)+len(m.QuotedImages) == 0 {
-			if id := tools.menuProduct(); p.Previous == nil || id == prior.MenuProduct {
-				next.MenuProduct = id
-			}
-		}
-		next.AcceptedSeq = t.Seq
-	}
 	for _, id := range res.Images {
 		if awaitingScope {
 			break
@@ -770,9 +765,25 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			continue
 		}
 		out.Images = append(out.Images, im)
-		if next.LastGuidance != "" {
+	}
+	// A repair can drop the requested illustration. Save exactly the text
+	// and images that survived review so a repeat sends the same answer.
+	if out.Composed && len(out.Images)+len(p.Images)+len(m.QuotedImages) == 0 {
+		out.Body = withoutImageHint(out.Body)
+	}
+	if next.Question == nil && len(p.Missing) == 0 && len(used) > 0 && !located && !ticketStatus && !suppressed && len(tools.facts) == 0 && (!withheld || out.Composed) {
+		next.LastGuidance = out.Body
+		next.LastLinkIndex = out.LinkIndex
+		next.LastComposed = out.Composed
+		for _, im := range out.Images {
 			next.LastImageIDs = append(next.LastImageIDs, im.ID)
 		}
+		if out.Composed && len(p.Images)+len(m.QuotedImages) == 0 {
+			if id := tools.menuProduct(); p.Previous == nil || id == prior.MenuProduct {
+				next.MenuProduct = id
+			}
+		}
+		next.AcceptedSeq = t.Seq
 	}
 	return out, nil
 }

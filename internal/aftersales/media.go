@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -148,6 +149,22 @@ func missingNotice(missing []int) string {
 		labels = append(labels, strconv.Itoa(n))
 	}
 	return "未能处理原图 " + strings.Join(labels, "、") + "，请用文字补充报错和关键字段，或单独补发脱敏截图。"
+}
+
+var imageHint = regexp.MustCompile(`(?m)(^|[。！？])[ \t]*(?:请(?:逐项)?对照下图(?:示位置)?|见下图)。`)
+
+// Only standalone pointers in prose are expendable. Preserve instructions,
+// fenced examples and the independently verified citation suffix.
+func withoutImageHint(body string) string {
+	text, _, _ := strings.Cut(body, "〔")
+	if !strings.Contains(text, "下图") {
+		return body
+	}
+	parts := strings.Split(text, "```")
+	for i := 0; i < len(parts); i += 2 {
+		parts[i] = imageHint.ReplaceAllString(parts[i], "$1")
+	}
+	return strings.TrimSpace(strings.Join(parts, "```")) + body[len(text):]
 }
 
 func (im PublishedImage) matches(c citation, now time.Time) bool {
