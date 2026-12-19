@@ -210,7 +210,7 @@ func TestMixedProbeRetainsVersionAndNarrowsOnlyAfterDelivery(t *testing.T) {
 }
 
 func TestComposedProbeFollowsObservationsAndCorrection(t *testing.T) {
-	for _, mode := range []string{"guidance", "rejected clarification", "capture clarification", "ingress clarification", "malformed comparison"} {
+	for _, mode := range []string{"guidance", "rejected clarification", "capture clarification", "ingress clarification", "malformed comparison", "correction with next step", "paired ingress"} {
 		t.Run(mode, func(t *testing.T) { checkProbeObservations(t, mode) })
 	}
 }
@@ -227,8 +227,14 @@ func checkProbeObservations(t *testing.T, mode string) {
 	if mode == "ingress clarification" {
 		received = "后端收到了主机的请求。主机实际入口未见回包，能说明后端没发包吗？"
 	}
+	if mode == "paired ingress" {
+		received = "后端收到了主机的请求。备机入口看到了回包，主机入口未见回包。"
+	}
 	const replied = "后端确认已发出响应，主机没有收到回包。"
-	const corrected = "之前看到的响应是备机的。"
+	corrected := "之前看到的响应是备机的。"
+	if mode == "correction with next step" {
+		corrected += "下一步怎么查？"
+	}
 	const compared = "我在后端看了两台的 ping 请求，主机和备机的 ICMP 标识和序号都不同。怎么确认后端有没有回主机？"
 	const across = "我想对照后端出口和主机入口的同一条回包，如果中间有地址转换，两边的源地址和目的地址该怎么比？"
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
@@ -252,7 +258,7 @@ func checkProbeObservations(t *testing.T, mode string) {
 			case received:
 				require.Empty(t, p.Previous.Answers)
 				require.Contains(t, p.Target, "是否发出响应")
-				if mode == "ingress clarification" {
+				if mode == "ingress clarification" || mode == "paired ingress" {
 					require.Contains(t, in.Prompt, `"response_not_seen_at":"主机入口"`)
 					require.NotContains(t, in.Prompt, `"backend_sent_response"`)
 				}
@@ -272,6 +278,7 @@ func checkProbeObservations(t *testing.T, mode string) {
 				require.NotContains(t, p.Target, "是否发出响应")
 			case corrected:
 				require.Equal(t, []string{received, replied}, p.Previous.Answers)
+				require.NotContains(t, in.Prompt, `"backend_sent_response"`)
 				require.Contains(t, p.Target, "之前的回包属于备机")
 				require.Contains(t, p.Target, "是否发出响应")
 				require.NotContains(t, p.Target, "沿途")

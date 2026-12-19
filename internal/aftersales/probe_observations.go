@@ -101,7 +101,17 @@ func captureFor(node, text string, pattern *regexp.Regexp) bool {
 }
 
 func gatewayObservation(node, text string) string {
-	if m := gatewayCapture.FindStringSubmatch(text); m != nil && m[1] == node {
+	m := gatewayCapture.FindStringSubmatch(text)
+	if m != nil && m[1] != node {
+		// The comparison node may come first. Require the immediately
+		// following clause to name its own gateway, entry and outcome.
+		_, next, _ := strings.Cut(text, m[0])
+		m = gatewayCapture.FindStringSubmatch(next)
+		if m == nil || !strings.HasPrefix(next, m[0]) {
+			return ""
+		}
+	}
+	if m != nil && m[1] == node {
 		if m[2] != "" {
 			return ingressMiss
 		}
@@ -128,7 +138,9 @@ var (
 	peerWarning     = regexp.MustCompile(`(?:不能|不要|不可|不得|无法)(?:仅|只)?(?:因为?|凭|根据)(?:两台|主备|两端)?$`)
 	peerConclusion  = regexp.MustCompile(`^[，,]?\s*(?:就|即|便|则|就能|即可|足以|可以|可)(?:判定|视为|证明|解释|说明|认定)?(?:是|为)?(?:主机|备机|本机|网络|网关|配置|路由)?(?:有故障|故障|异常|有问题|不通|错误)`)
 	copyPeer        = regexp.MustCompile(`(?:按|参照|照搬|套用)(?:主机|备机|对端)(?:的|同项|配置|设置|路由){0,3}(?:补齐|修改|调整|配置|设置)(?:主机|备机|本机|网卡|路由|地址|参数|设置)|(?:主机|备机|对端)的?(?:网络)?(?:配置|路由|设置|地址)(?:直接)?(?:复制|同步|照搬)到(?:主机|备机|本机)`)
-	replyAssertion  = regexp.MustCompile(`(?:^|[。；;\n])\s*(?:后端|目标端|服务器)(?:确认)?(?:已经?收到.{0,10}?请求[，,])?(?:确认)?已经?(?:向|给)?(主机|备机)?(?:发出|发送|返回)了?(?:应答|回包|响应)(?:[。；;，,\n]|$)`)
+	// A reported transmission must be established for the failed node.
+	// Keep requirements and conditionals ("确认…后", "如果…") out of these statements.
+	replyAssertion = regexp.MustCompile(`(?:^|[。；;\n])\s*(?:目前|现在|当前)?(已经?确认|已经?核实)?(?:后端|目标端|服务器)(?:确认)?(?:已经?收到.{0,10}?请求[，,])?(?:确认)?(已经?)?(?:向|给)?(主机|备机)?(?:发出|发送|返回)(了?)(?:应答|回包|响应)(?:[。；;，,\n]|$)`)
 )
 
 // A result belongs to its own clause. Do not propagate a normal neighbor
@@ -219,9 +231,10 @@ func (o probeObservations) unsupportedClaim(text string) string {
 			}
 		}
 	}
-	if (o.RequestSeen || o.Ingress == ingressMiss) && !o.ReplySent {
+	if (o.Node != "发起端" || o.RequestSeen || o.Ingress == ingressMiss) && !o.ReplySent {
 		for _, claim := range replyAssertion.FindAllStringSubmatch(text, -1) {
-			if claim[1] == "" || claim[1] == o.Node {
+			asserted := claim[1] != "" || claim[2] != "" || claim[4] != ""
+			if asserted && (claim[3] == "" || claim[3] == o.Node) {
 				return "probe_capture"
 			}
 		}
@@ -285,6 +298,10 @@ func observeProbe(question string) probeObservations {
 			return strings.ContainsRune("，,。；;", r)
 		}) {
 			obs.recordChecks(clause)
+			// A miss on the healthy node is not a miss on this probe.
+			if m := gatewayCapture.FindStringSubmatch(clause); m != nil && m[1] != node {
+				continue
+			}
 			if strings.Contains(clause, "后端") && (strings.Contains(clause, "抓包") || strings.Contains(clause, "采集") || captureMiss.MatchString(clause)) {
 				point = "后端采集点"
 			} else if strings.Contains(clause, node+"入口") {

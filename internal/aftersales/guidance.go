@@ -1,6 +1,7 @@
 package aftersales
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -269,7 +270,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			return checked, 0, nil
 		}
 	}
-	body, reason := tools.publishedGuidance(item)
+	body, reason := tools.draftGuidance(item)
 	// A model can cite the interface table yet leave out the mode-specific
 	// roles or the chapter. Independently verify a complete plan from the
 	// current original before asking for a rewrite with the same omissions.
@@ -306,6 +307,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	}
 	if req.Repair {
 		return tools.checkedAfterRepair(p, item, reason), 0, nil
+	}
+	if (reason == "login_scope" || reason == "unverified_claim") && loginInput(cmp.Or(tools.message, tools.question)) != "" {
+		if checked := tools.clientLoginCheck(p, item, reason); checked != "" {
+			return checked, 0, nil
+		}
 	}
 	switch reason {
 	case "menu_route":
@@ -413,7 +419,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if checked := tools.menuFollowup(p, item.EvidenceIDs); checked != "" {
 		return checked, 0, nil
 	}
-	body, reason = tools.publishedGuidance(item)
+	body, reason = tools.draftGuidance(item)
 	if body != "" {
 		reason = "accepted"
 	}

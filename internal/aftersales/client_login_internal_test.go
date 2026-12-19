@@ -38,6 +38,41 @@ func TestClientLoginCheck(t *testing.T) {
 	require.Equal(t, "client_login", last.Stage)
 	require.Equal(t, "accepted", last.Outcome)
 	require.Equal(t, []string{"hash1"}, last.Sources)
+	t.Run("a quoted sentence cannot excuse unconditional login advice", func(t *testing.T) {
+		for _, answer := range []string{
+			"**新版 OneConnect 短信验证码登录时必须先输入账号密码。** 再输入手机号和短信验证码。具体起始版本按目标平台实际发布包核实。",
+			"**新版 OneConnect 用手机号加短信验证码直接登录。** 不用先输入账号密码。具体起始版本按目标平台实际发布包核实。",
+			"**新版 OneConnect 登录时必须先输入账号密码。** " + roles + "具体起始版本按目标平台实际发布包核实。",
+			"**新版 OneConnect 登录顺序。** " + roles + "前者先输入账号密码，后者直接登录。按目标平台实际发布包核实。",
+			"**新版 OneConnect 可以直接登录。**",
+			"**新版 OneConnect 必须先完成原认证。**",
+			"**新版 OneConnect 先用证书登录。** 再扫码登录。",
+		} {
+			draft := item
+			draft.Text = answer
+			for _, repair := range []bool{true, false} {
+				body, _, images := tools.composePublished(t.Context(), p, codex.Input{Repair: repair}, []codex.AnswerItem{draft})
+				require.Equal(t, got, body, "%s %s/%s", answer, events[len(events)-1].Stage, events[len(events)-1].Outcome)
+				require.Empty(t, images)
+				require.Equal(t, "client_login", events[len(events)-1].Stage)
+			}
+			unread := original
+			unread.original = false
+			tools.evidence["hit"] = unread
+			draft.EvidenceIDs = []string{"hit"}
+			body, _, _ := tools.composePublished(t.Context(), p, codex.Input{Repair: true}, []codex.AnswerItem{draft})
+			require.Empty(t, body)
+		}
+	})
+	t.Run("other client guidance with a different login procedure", func(t *testing.T) {
+		c := original
+		c.item.Excerpt = "SSLClient 请填写邮箱和邮件验证码后直接登录。"
+		tt := turnTools{question: "SSLClient 能用邮箱和邮件验证码直接登录吗？", evidence: map[string]citation{"other": c}}
+		d := codex.AnswerItem{Kind: "guidance", Text: "**SSLClient 请填写邮箱和邮件验证码后直接登录。**", EvidenceIDs: []string{"other"}}
+		body, failure := tt.draftGuidance(d)
+		require.Empty(t, failure)
+		require.Contains(t, body, d.Text)
+	})
 	t.Run("search and read of the same approved part", func(t *testing.T) {
 		base := original.item
 		base.ID, base.DocumentID, base.MatchStart = "part", "manual", 21
@@ -123,6 +158,22 @@ func TestClientLoginCheck(t *testing.T) {
 			d.EvidenceIDs = ids
 			require.Empty(t, tools.clientLoginCheck(p, d, failure))
 		}
+		t.Run("verified adjacent originals cited backwards", func(t *testing.T) {
+			defer func() { tools.evidence["first"], tools.evidence["second"] = first, second }()
+			x, y := first, second
+			body := x.item.Excerpt + y.item.Excerpt
+			split := len(x.item.Excerpt)
+			x.item.OriginalSpan = &retrieval.OriginalSpan{Text: body, Source: "kb/doc", Part: 21, End: split}
+			y.item.OriginalSpan = &retrieval.OriginalSpan{Text: body, Source: "kb/doc", Part: 22, Start: split, End: len(body)}
+			tools.evidence["first"], tools.evidence["second"] = x, y
+			d := draft
+			d.EvidenceIDs = []string{"second", "first"}
+			require.Contains(t, tools.clientLoginCheck(p, d, failure), "单独核对对应发布包")
+			require.Equal(t, []string{"hash1", "hash2"}, events[len(events)-1].Sources)
+			require.Equal(t, []string{"second", "first"}, d.EvidenceIDs)
+			y.item.OriginalSpan.Start++
+			require.Empty(t, tools.clientLoginCheck(p, d, failure))
+		})
 		for i, mutate := range []func(*citation){
 			func(c *citation) { c.original = false },
 			func(c *citation) { c.role = "target" },
@@ -143,7 +194,12 @@ func TestClientLoginCheck(t *testing.T) {
 			require.Empty(t, tools.clientLoginCheck(p, draft, failure), i)
 		}
 	})
-	for _, q := range []string{"请问 OneConnect 能否通过手机号+短信验证码直接登录？", "OneConnect 短信验证码是主认证还是二次认证？"} {
+	for _, q := range []string{
+		"请问 OneConnect 能否通过手机号+短信验证码直接登录？", "OneConnect 短信验证码是主认证还是二次认证？",
+		"OneConnect 能直接用手机号和短信验证码登录吗？",
+		"OneConnect 可以只用手机号+短信验证码登录吗？",
+		"OneConnect 短信验证码能直接登录吗？",
+	} {
 		tools.question, tools.message = q, q
 		require.Equal(t, got, tools.clientLoginCheck(p, item, reason), q)
 	}
@@ -197,6 +253,11 @@ func TestClientLoginCheck(t *testing.T) {
 		"OneConnect 能用邮箱加短信验证码直接登录吗？",
 		"OneConnect 短信验证码直接登录失败怎么排查？",
 		"OneConnect 短信验证码登录入口在哪里？",
+		"OneConnect 目标版本能直接用手机号和短信验证码登录吗？",
+		"OneConnect 安卓版短信验证码能直接登录吗？",
+		"OneConnect 可以只用邮箱+短信验证码登录吗？",
+		"OneConnect 能直接用手机号和短信验证码登录吗？现场报超时。",
+		"OneConnect 可以只用短信验证码登录吗？",
 	} {
 		tools.question, tools.message = q, q
 		require.Empty(t, tools.clientLoginCheck(p, item, reason), q)

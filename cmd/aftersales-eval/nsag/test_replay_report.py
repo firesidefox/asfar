@@ -823,6 +823,61 @@ class ReplayReportTest(unittest.TestCase):
             self.assertTrue(turn["status_changed"])
             self.assertEqual(turn["composition_changes"], [])
 
+    def test_context_comparison_preserves_composition_and_independent_status_metrics(self):
+        def run(suffix, context, kind):
+            follow = self.row(1, kind)
+            follow["trace"].insert(0, dict(stage="reply_context", outcome=context))
+            return self.write([self.row(0), follow], suffix)
+
+        files = [run("a", "independent", "fallback"), run("b", "continued", "composed"),
+                 run("c", "continued", "composed"), run("d", "corrected", "composed")]
+        first, second = audit.report(self.refs[:2], files)["turns"]
+        self.assertNotIn("reply_context", first["runs"][0])
+        self.assertNotIn("context_comparisons", first)
+        self.assertEqual(second["composition_changes"],
+                         [dict(before_run=1, after_run=2, before="fallback", after="composed")])
+        self.assertEqual(second["context_comparisons"], [
+            dict(before_run=1, after_run=2, before="independent", after="continued", comparison="different"),
+            dict(before_run=2, after_run=3, before="continued", after="continued", comparison="same"),
+            dict(before_run=3, after_run=4, before="continued", after="corrected", comparison="different"),
+        ])
+        second = audit.report(self.refs[:2], files[2:])["turns"][1]
+        self.assertFalse(second["status_changed"])
+        self.assertEqual(second["composition_changes"], [])
+        self.assertEqual(second["context_comparisons"][0]["comparison"], "different")
+
+    def test_context_does_not_bridge_missing_runs_or_guess_from_legacy_records(self):
+        old, explicit = self.row(1, "fallback"), self.row(1)
+        explicit["trace"].insert(0, dict(stage="reply_context", outcome="continued"))
+        files = [self.write([old]), self.write([explicit], "b"), self.write([], "c"),
+                 self.write([explicit], "d"), self.write([old], "e"), self.write([old], "f")]
+        second = audit.report(self.refs[:2], files)["turns"][1]
+        self.assertEqual(second["runs"][0]["reply_context"], "unknown")
+        self.assertEqual(second["runs"][2], audit.MISSING)
+        self.assertEqual(second["context_comparisons"], [
+            dict(before_run=1, after_run=2, before="unknown", after="continued", comparison="unknown"),
+            dict(before_run=4, after_run=5, before="continued", after="unknown", comparison="unknown"),
+            dict(before_run=5, after_run=6, before="unknown", after="unknown", comparison="unknown"),
+        ])
+
+    def test_verified_quote_is_not_proof_of_continuation(self):
+        quoted = dict(stage="quote_context", outcome="verified")
+        fresh = dict(stage="reply_context", outcome="independent")
+        resumed = dict(stage="reply_context", outcome="continued")
+        invalid = dict(stage="reply_context", outcome="private-reason")
+        files = []
+        for i, events in enumerate(([quoted], [quoted], [quoted, fresh], [quoted, resumed],
+                                    [invalid], [quoted, invalid], [fresh, resumed], [resumed, resumed])):
+            row = self.row(1)
+            row["trace"][:0] = events
+            files.append(self.write([row], str(i)))
+        second = audit.report(self.refs[:2], files)["turns"][1]
+        self.assertEqual([run["reply_context"] for run in second["runs"]],
+                         ["quoted", "quoted", "independent", "continued", "unknown", "unknown", "unknown", "unknown"])
+        self.assertEqual([c["comparison"] for c in second["context_comparisons"]],
+                         ["unknown", "unknown", "different", "unknown", "unknown", "unknown", "unknown"])
+        self.assertNotIn("private-", json.dumps(second))
+
     def test_scope_redirect_is_not_a_composed_answer_or_evidence_fallback(self):
         row = self.row(0, "recorded")
         row["trace"].insert(0, dict(stage="product_scope", outcome="redirect"))

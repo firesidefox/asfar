@@ -100,7 +100,11 @@ func TestQuotedShortReplyRequiresCurrentReceipt(t *testing.T) {
 	c.Clock = func() time.Time { return time.UnixMilli(1000) }
 	var calls []codex.Input
 	var quoteEvents []a.Diagnostic
+	var replies []string
 	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "reply_context" {
+			replies = append(replies, d.Outcome)
+		}
 		if d.Stage == "quote_context" {
 			quoteEvents = append(quoteEvents, d)
 		}
@@ -120,10 +124,11 @@ func TestQuotedShortReplyRequiresCurrentReceipt(t *testing.T) {
 		{"transfer", "", "bot-reply", "请转研发", "missing_receipt"},
 		{"expired", "bot-reply", "bot-reply", "今天上午十点", "stale"},
 		{"confirmed", "bot-reply", "bot-reply", "今天上午十点", "verified"},
+		{"new-topic", "bot-reply", "bot-reply", "另一个问题，NSAG 代理发布后要怎么验证？", "verified"},
 		{"independent", "", "bot-reply", "NSAG 管理端页面能否作为反向代理资源发布出去？", "missing_receipt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls, quoteEvents = nil, nil
+			calls, quoteEvents, replies = nil, nil, nil
 			receive(t, s, message("q-"+tc.name, tc.name, "NSAG 代理出现异常", 900))
 			process(t, s)
 			ok, err := s.Deliver(context.Background(), func(_ context.Context, d a.Delivery) a.Confirmation {
@@ -146,13 +151,16 @@ func TestQuotedShortReplyRequiresCurrentReceipt(t *testing.T) {
 			case "confirmed":
 				require.Len(t, calls, 2)
 				require.Contains(t, calls[1].Prompt, "previous_case")
-			case "independent":
+				require.Equal(t, []string{"independent", "continued"}, replies)
+			case "independent", "new-topic":
+				require.Equal(t, []string{"independent", "independent"}, replies)
 				require.Len(t, calls, 2)
 				require.NotContains(t, calls[1].Prompt, "previous_case")
 				require.NotContains(t, calls[1].Prompt, "不可信引文")
 			default:
 				require.Len(t, calls, 1)
 				require.Contains(t, d.Text, "原问题和补充信息")
+				require.Equal(t, []string{"independent"}, replies)
 			}
 			require.Len(t, quoteEvents, 1)
 			require.Equal(t, a.Diagnostic{Turn: quoteEvents[0].Turn, Stage: "quote_context", Outcome: tc.outcome}, quoteEvents[0])
@@ -179,6 +187,8 @@ func TestPendingQuestionNeedsMatchingDelivery(t *testing.T) {
 		{"unknown", "unknown", "今天上午十点", "", 1100, false},
 		{"rejected", "failed", "今天上午十点", "", 1100, false},
 		{"old", "sent", "今天上午十点", "", 950, false},
+		{"boundary", "sent", "今天上午十点", "", 1000 + (10 * time.Minute).Milliseconds(), true},
+		{"expired", "sent", "今天上午十点", "", 1001 + (10 * time.Minute).Milliseconds(), false},
 		{"ambiguous", "sent", "功能用不了", "", 1100, false},
 		{"other", "sent", "今天上午十点", "out-q-ok", 1100, false},
 	} {

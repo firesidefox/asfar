@@ -677,6 +677,13 @@ func TestCompatibilityCannotBeReplacedWithFAQ(t *testing.T) {
 func TestUpgradePrefixAndCorrectionKeepOtherRoles(t *testing.T) {
 	c := setup(t)
 	c.Products = pair(t)
+	c.ComposeGuidance = true
+	var replies []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "reply_context" {
+			replies = append(replies, d.Outcome)
+		}
+	}
 	c.Clock = func() time.Time { return time.UnixMilli(1000) }
 	step := 0
 	c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
@@ -705,6 +712,7 @@ func TestUpgradePrefixAndCorrectionKeepOtherRoles(t *testing.T) {
 	receive(t, s, message("correct", "alice", "刚才 NSAG 目标版本说错了，是 7.0.28", 1100))
 	process(t, s)
 	require.Contains(t, deliver(t, s, "sent").Text, "必须信任根证书")
+	require.Equal(t, []string{"independent", "corrected"}, replies)
 }
 
 func TestIssueToolsRespectObjectAndProject(t *testing.T) {

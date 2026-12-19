@@ -307,9 +307,6 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		next.Site = next.Site.Merge(rows)
 	}
 	if p.Previous != nil {
-		if s.cfg.ComposeGuidance && !m.Quoted {
-			s.observe(t, time.Time{}, Diagnostic{Stage: "reply_context", Outcome: "continued"})
-		}
 		next.CaseID, next.Original = prior.CaseID, prior.Original
 		answer := m.Text
 		if field := p.standbyField(answer); field != "" && siteNode.MatchString(strings.TrimSpace(answer)) {
@@ -403,6 +400,17 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	request.ComposeGuidance = s.cfg.ComposeGuidance
 	var observations string
 	if request.ComposeGuidance {
+		// A verified quote only proves the reference. Record the actual
+		// choice after image checks and history selection. A renewal or
+		// handbook transcript alone is not an independent new question.
+		switch {
+		case p.Previous != nil:
+			tools.activity("reply_context", "continued")
+		case p.PreviousUsage != "":
+			tools.activity("reply_context", "corrected")
+		case len(p.Matters) == 0 && len(p.Recent) == 0 && next.CaseID == t.ID:
+			tools.activity("reply_context", "independent")
+		}
 		observations = tools.question + "\n" + strings.Join(tools.answers, "\n")
 		textOnly := !request.Handbook && len(m.Images)+len(m.QuotedImages) == 0
 		menuReport := textOnly && !m.Quoted && len(next.Pictures)+len(p.Missing) == 0 && !requestsHandoff(m)

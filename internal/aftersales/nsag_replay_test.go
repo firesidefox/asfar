@@ -234,6 +234,7 @@ func TestNSAGReplaySessions(t *testing.T) {
 	for i, line := range lines {
 		var result struct {
 			Case  string `json:"case_id"`
+			Trace []a.Diagnostic
 			Reply string `json:"simulated_reply"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(line), &result))
@@ -242,6 +243,17 @@ func TestNSAGReplaySessions(t *testing.T) {
 		require.Contains(t, line, "private-ref")
 		require.Contains(t, line, "replay-deadline-v2")
 		require.Contains(t, line, `"stage":"delivery"`)
+		want := "independent"
+		if i == 1 {
+			want = "continued"
+		}
+		var observed []string
+		for _, event := range result.Trace {
+			if event.Stage == "reply_context" {
+				observed = append(observed, event.Outcome)
+			}
+		}
+		require.Equal(t, []string{want}, observed)
 	}
 	for _, bad := range []string{
 		"", strings.Replace(input, "field-regression", "baseline", 1),

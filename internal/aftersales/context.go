@@ -96,8 +96,7 @@ type modelInput struct {
 // messages, never trusted observations, selected options or tool credentials.
 // Only a confirmed reply saves next in this sender's session.
 func (p *modelInput) remember(m ingress.Message, prior conversation, next *conversation) {
-	if m.CreatedAt > prior.AskedAt && m.CreatedAt-prior.AskedAt <= (10*time.Minute).Milliseconds() &&
-		(!m.Quoted || m.ReplyToBot && m.QuotedID != "" && m.QuotedID == prior.ReplyID) {
+	if prior.recentReply(m) {
 		p.Recent = prior.Recent
 	}
 	next.Recent = append(slices.Clone(p.Recent), m.Text)
@@ -740,23 +739,17 @@ func (p *modelInput) answersAccessClarification(m ingress.Message, prev conversa
 }
 
 func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
-	if m.CreatedAt <= prev.AskedAt || len(prev.Facts) >= 8 || newTopic.MatchString(m.Text) {
-		return nil
-	}
-	if m.Quoted && (!m.ReplyToBot || m.QuotedID == "" || m.QuotedID != prev.ReplyID) {
+	// A short text answer can restore a product, a version and an SDK
+	// thread just as an image selection can. Apply the same reply window.
+	if !prev.recentReply(m) || len(prev.Facts) >= 8 || newTopic.MatchString(m.Text) {
 		return nil
 	}
 	text := strings.TrimSpace(m.Text)
 	out := &previousCase{Original: prev.Original, Question: prev.Question, Facts: prev.Facts}
 	if prev.Question == nil {
-		if prev.LastGuidance != "" && len(m.Images) == 0 && m.CreatedAt-prev.AskedAt <= (10*time.Minute).Milliseconds() && stepFeedback.MatchString(text) {
+		if prev.LastGuidance != "" && len(m.Images) == 0 && stepFeedback.MatchString(text) {
 			return out
 		}
-		return nil
-	}
-	// Apply the same reply window to a requested screenshot and to any
-	// clarification that would restore earlier pictures, including by label.
-	if len(prev.Pictures)+len(m.Images) > 0 && !prev.recentReply(m) {
 		return nil
 	}
 	if len(m.Images) > 0 {
@@ -798,7 +791,7 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 		return out
 	}
 	if (prev.Question.Field == "purpose" || prev.Question.Field == "affected_object") &&
-		prev.recentReply(m) && len(m.QuotedImages) == 0 && len(prev.Site) <= 1 && len(p.Site) == 0 &&
+		len(m.QuotedImages) == 0 && len(prev.Site) <= 1 && len(p.Site) == 0 &&
 		!releaseUpdate.MatchString(text) && !requestsHandoff(m) && siteFeedback(prev.Original, prev.Question.Question, text) {
 		return out
 	}

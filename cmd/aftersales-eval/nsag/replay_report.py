@@ -14,6 +14,7 @@ from replay import SUITES, SUPPLEMENTAL
 KEYS = ("suite", "case_id", "turn_id", "turn_index", "input_fingerprint")
 FIELDS = {*KEYS, "snapshot", "simulated_reply", "composed", "execution_failed", "trace"}
 MISSING = {"delivery": "missing", "output": "missing"}
+REPLY_CONTEXTS = {"continued", "independent", "corrected"}
 # Never copy an unrecognized event or free-form model error into the report.
 PROBE_REJECTIONS = {"target_mismatch", "probe_change", "probe_neighbor", "probe_protocol", "probe_inference", "probe_capture", "probe_basis", "probe_origin"}
 REJECTIONS = frozenset("""
@@ -326,6 +327,14 @@ def outcome(row):
     if receipt not in ("sent", "unknown", "missing"):
         receipt = "failed"
     result = {"delivery": receipt}
+    if row["turn_index"] > 1:
+        # A verified quote identifies a reply, not whether it was used.
+        context = [v for k, v in stages if k == "reply_context"]
+        result["reply_context"] = "unknown"
+        if len(context) == 1 and context[0] in REPLY_CONTEXTS:
+            result["reply_context"] = context[0]
+        elif not context and [v for k, v in stages if k == "quote_context"] == ["verified"]:
+            result["reply_context"] = "quoted"
     for stage in ("deployment_lookup", "interface_lookup", "probe_network_lookup", "probe_capture_lookup"):
         lookups = [v for k, v in stages if k == stage]
         if len(lookups) == 1 and lookups[0] in ("matched", "unavailable", "ambiguous", "no_exact_row"):
@@ -458,6 +467,21 @@ def composition_changes(states):
     return changes
 
 
+def context_comparisons(states):
+    # Compare the observed decision independently of delivery and composition.
+    # Identical modes do not establish identical prior answers or facts.
+    comparisons = []
+    for n, (a, b) in enumerate(zip(states, states[1:]), 1):
+        if "reply_context" not in a or "reply_context" not in b:
+            continue
+        before, after = a["reply_context"], b["reply_context"]
+        comparison = "unknown"
+        if before in REPLY_CONTEXTS and after in REPLY_CONTEXTS:
+            comparison = "same" if before == after else "different"
+        comparisons.append(dict(before_run=n, after_run=n + 1, before=before, after=after, comparison=comparison))
+    return comparisons
+
+
 def report(refs, files):
     records = [read_run(path, refs, n) for n, path in enumerate(files, 1)]
     runs = [run for run, _, _ in records]
@@ -469,6 +493,8 @@ def report(refs, files):
         statuses = {(s["delivery"], s["output"], s.get("accepted_by")) for s in states}
         turns.append(dict(ref, runs=states, status_changed=len(statuses) > 1,
                           composition_changes=composition_changes(states), reply_variants=len(variants)))
+        if ref["turn_index"] > 1:
+            turns[-1]["context_comparisons"] = context_comparisons(states)
     return dict(mode="isolated_replay", semantic="unscored", runs=runs, turns=turns,
                 snapshot_changed=len(snapshots) > 1)
 

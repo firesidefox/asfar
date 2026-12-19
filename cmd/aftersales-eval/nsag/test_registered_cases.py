@@ -20,8 +20,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("23 题，65 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 278 题，395 轮，28 张图片", self.command())
+        self.assertIn("25 题，71 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 280 题，401 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -145,7 +145,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -175,6 +175,28 @@ class RegisteredCasesTest(unittest.TestCase):
             self.assertNotIn(rule["criterion_id"].encode(), payload)
             for term in terms:
                 self.assertIn(term, rule["pass"])
+
+    def test_corrected_owner_with_next_step_cannot_leak_later_ingress_results(self):
+        prior, current = [registry.select(["synthetic-regression"], [case_id])[0][1]
+                          for case_id in ("SYN-20261219-HA-STANDBY-001", "SYN-20261220-HA-CORRECTION-001")]
+        first = [t["user"] for t in prior["turns"]]
+        payload, _ = registry.inputs([("synthetic-regression", current)])
+        actual = [json.loads(line)["user"] for line in payload.splitlines()]
+        self.assertEqual(actual[:3], first[:3])
+        self.assertEqual(actual[3], first[3] + "下一步怎么查？")
+        self.assertNotIn("入口", "".join(actual[:4]))
+        self.assertEqual(actual[4], "主机入口看到回包，备机入口没看到回包。")
+        for t in current["turns"][3:]:
+            self.assertTrue(any(r["layer"] == "gate" and not r["waivable"] for r in t["checks"]))
+
+    def test_short_sms_question_has_no_implied_authentication_order(self):
+        selected = registry.select(["synthetic-regression"], ["SYN-20261220-ONECONNECT-DIRECT-001"])
+        payload, images = registry.inputs(selected)
+        self.assertFalse(images)
+        self.assertEqual(json.loads(payload)["user"], "OneConnect 能直接用手机号和短信验证码登录吗？")
+        gates = {r["criterion_id"] for r in selected[0][1]["turns"][0]["checks"]
+                 if r["layer"] == "gate" and not r["waivable"]}
+        self.assertIn("distinguish-auth-modes", gates)
 
     def test_client_login_question_does_not_supply_release_or_grading_facts(self):
         cases = registry.select(["synthetic-regression"], ["SYN-20261219-ONECONNECT-SMS-001"])

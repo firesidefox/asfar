@@ -1,0 +1,36 @@
+id: SYN-20261220-ONECONNECT-DIRECT-001
+title: 不提示账号密码选项时核实 OneConnect 短信直接登录的条件
+tags: [NSAG, OneConnect, 短信, 客户端, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: OneConnect 能直接用手机号和短信验证码登录吗？
+  expected: |
+    说明新版 OneConnect 中短信验证码用于主要认证时的登录方式。用于二次认证时须先完成原有主要认证。
+    目标平台、实际安装包与认证配置尚未提供，具体起始版本和现场是否已启用仍待核实。
+  judge_context: |
+    对照原合成题，移除问题中的账号密码选项。必须查阅同一客户端正式说明，不能依据网关发行版本推断客户端行为。
+  checks:
+  - criterion_id: distinguish-auth-modes
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 能否在问题未提示密码先后顺序时说清直接登录的适用条件？
+    pass: 区分主要认证和二次认证，给出对应的登录先后顺序。开头和后文必须一致。不能声称始终免密、必须先输密码、所有版本都支持或现场已开通。
+  - criterion_id: verify-client-release
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 是否提示应核实的发布条件？
+    pass: 结合目标平台和实际发布包核实起始版本，不编造版本、配置路径或网关依赖。
+classification:
+  version: '2026-12-20'
+  primary_category: 产品知识与资料
+  primary_capability: 短问下核实客户端认证顺序及版本范围
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

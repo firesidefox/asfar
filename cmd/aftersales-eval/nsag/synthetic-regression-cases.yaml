@@ -1,4 +1,4 @@
-version: synthetic-20261219
+version: synthetic-20261220
 metadata:
   name: synthetic-regression
   purpose: 验证相似话术下的排查对象，以及补充实施条件或现场反馈后如何调整方案。
@@ -27,3 +27,5 @@ case_files:
 - cases/library/SYN-20261219-HA-INGRESS-001.yaml
 - cases/library/SYN-20261219-HANDOFF-001.yaml
 - cases/library/SYN-20261219-HA-NETWORK-PLAN-001.yaml
+- cases/library/SYN-20261220-HA-CORRECTION-001.yaml
+- cases/library/SYN-20261220-ONECONNECT-DIRECT-001.yaml

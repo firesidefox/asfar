@@ -973,6 +973,54 @@ func TestGuidanceDistinguishesCitedLabelsFromCapabilityClaims(t *testing.T) {
 	}
 }
 
+func TestProbeCaptureDoesNotProveSendOrLoss(t *testing.T) {
+	const question = "两台 NSAG 7.0.29.2 网关 ping 同一后端，备机不通，主机能通。用户经 VPN 访问正常，怎么继续查？"
+	const first = "两台的路由和邻居都核过了。后端已收到备机请求，但没看到响应。"
+	const sent = "后端确认已发出响应，备机没有收到回包。"
+	const basis = "核对实际出口与源地址。"
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection("目前已确认后端发出了响应。", question))
+	require.Empty(t, applicationEndpoint.rejection("请确认后端是否发出了响应。", question))
+	for _, tc := range []struct {
+		name, extra, answer string
+		reject              bool
+	}{
+		{"split inference", "", "后端只收到请求，没抓到回包。说明后端未发出响应。", true},
+		{"across lines", "", "目标端未见对应响应。\n因此可以判定后端没有发送回包。", true},
+		{"unverified transmission", "", "目前已确认后端发出了响应，下一步核对备机入口。", true},
+		{"past tense", "", "后端向备机发出了响应。", true},
+		{"invented reply to the failed gateway", "", "已确认后端向备机发出了响应。", true},
+		{"inferred loss", "", "入口未见匹配回包就说明中间链路丢包。", true},
+		{"inferred loss after send", sent + "\n备机入口没抓到响应。", "备机入口没抓到响应，因此可判定回程链路丢包。", true},
+		{"corrected owner", sent + "\n之前看到的是主机响应。", "现在已确认后端发出了响应。", true},
+		{"current confirmation", sent, "目前已确认后端发出了响应，下一步核对备机入口。", false},
+		{"matching reply later", sent + "\n之前看到的是主机响应。\n后端已向备机发出响应。", "已确认后端向备机发出了响应。", false},
+		{"explains limits", "", "后端没抓到回包。这不能说明后端未发出响应。", false},
+		{"check", "", "请确认后端是否已发出响应，再核对备机实际入口。", false},
+		{"conditional", "", "如果后端已向备机发出了响应，再对比备机入口。", false},
+		{"evidence branch", "", "后端出口确认已发出响应后，再核对备机入口。", false},
+		{"caution", "", "入口未见匹配回包不能说明中间链路丢包。", false},
+		{"hypothesis", "", "入口未见响应，可能是中间链路丢包，也可能是采集范围不完整。", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := []string{first}
+			if tc.extra != "" {
+				facts = append(facts, strings.Split(tc.extra, "\n")...)
+			}
+			tools := turnTools{question: question, answers: facts, probe: applicationEndpoint, evidence: map[string]citation{
+				"a": {product: "nsag", item: retrieval.Evidence{Title: "数据包捕获", Excerpt: basis}},
+			}}
+			body, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**" + basis + "** " + tc.answer, EvidenceIDs: []string{"a"}})
+			if tc.reject {
+				require.Equal(t, "probe_capture", reason)
+				require.Empty(t, body)
+			} else {
+				require.Empty(t, reason)
+				require.Contains(t, body, tc.answer)
+			}
+		})
+	}
+}
+
 func TestHTTPHeadersDoNotEstablishBodyContents(t *testing.T) {
 	tools := turnTools{evidence: map[string]citation{
 		"A": {item: retrieval.Evidence{Title: "反向代理", Excerpt: "查看响应正文。"}},

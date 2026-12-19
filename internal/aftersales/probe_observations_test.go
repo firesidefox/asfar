@@ -168,6 +168,69 @@ func TestGatewayIngressReportWithAQuestionKeepsOnlyItsOwnProbe(t *testing.T) {
 	}
 }
 
+func TestReplyCorrectionWithNextStep(t *testing.T) {
+	prev := conversation{Original: pairedEchoQuestion, LastGuidance: "请核对主机入口。", AskedAt: 100,
+		Facts: []string{"后端已收到主机的请求。", "后端确认已发出响应。"}}
+	history := prev.Original + "\n" + strings.Join(prev.Facts, "\n") + "\n"
+	for _, text := range []string{
+		"之前看到的响应是备机的。下一步怎么查？",
+		"更正一下，刚才的回包属于备机，下一步呢？",
+		"之前看到的是备机响应，下一步怎么排查？",
+	} {
+		p := modelInput{}
+		require.NotNil(t, p.continueGuidance(ingress.Message{Text: text, CreatedAt: 110}, prev), text)
+		o := observeProbe(history + text)
+		require.True(t, o.RequestSeen, text)
+		require.False(t, o.ReplySent, text)
+		require.Equal(t, "备机", o.OtherReply, text)
+		require.Equal(t, "probe_capture", applicationEndpoint.rejection("备机已收到响应。", history+text), text)
+	}
+	for _, text := range []string{
+		"之前看到的是备机响应吗？下一步怎么查？",
+		"如果之前看到的是备机响应，下一步怎么查？",
+		"之前看到的不是备机响应，下一步怎么查？",
+		"另一个后端，之前看到的是备机响应，下一步怎么查？",
+		"另一次探测，之前看到的是备机响应。下一步怎么查？",
+		"另一个后端也这样吗？更正一下，之前看到的是备机响应。",
+		"之前看到的是备机响应。另一台网关下一步怎么查？",
+		"之前看到的是备机响应。下一步怎么查 TCP 握手？",
+	} {
+		p := modelInput{}
+		require.Nil(t, p.continueGuidance(ingress.Message{Text: text, CreatedAt: 110}, prev), text)
+		require.True(t, observeProbe(history+text).ReplySent, text)
+	}
+}
+
+func TestBothGatewayIngressReportsKeepFailedNodeInEitherOrder(t *testing.T) {
+	for _, pair := range [][2]string{{"主机", "备机"}, {"备机", "主机"}} {
+		node, peer := pair[0], pair[1]
+		first := "两台 NSAG 网关 ping 同一后端，" + node + "不通，" + peer + "能通。"
+		prev := conversation{Original: first, LastGuidance: "请核对" + node + "入口。", AskedAt: 100}
+		for _, tc := range []struct{ current, other, ingress, missed string }{
+			{node + "入口没看到回包", peer + "入口看到了回包", ingressMiss, node + "入口"},
+			{node + "入口已抓到匹配的回包", peer + "入口未见回包", ingressHit, ""},
+		} {
+			for _, text := range []string{tc.current + "，" + tc.other + "。", tc.other + "，" + tc.current + "。"} {
+				p := modelInput{}
+				require.NotNil(t, p.continueGuidance(ingress.Message{Text: text, CreatedAt: 110}, prev), text)
+				o := observeProbe(first + "\n" + text)
+				require.Equal(t, tc.ingress, o.Ingress, text)
+				require.Equal(t, tc.missed, o.MissedAt, text)
+				require.False(t, o.ReplySent, text)
+				require.Equal(t, "probe_capture", applicationEndpoint.rejection(text, first), text)
+			}
+		}
+		for _, text := range []string{
+			peer + "入口看到回包，" + node + "入口没看到回包吗？",
+			peer + "入口看到回包，如果" + node + "入口没看到回包呢？",
+			peer + "入口看到回包，另一个后端，" + node + "入口没看到回包。",
+		} {
+			p := modelInput{}
+			require.Nil(t, p.continueGuidance(ingress.Message{Text: text, CreatedAt: 110}, prev), text)
+		}
+	}
+}
+
 func TestGatewayIngressMissSurvivesBackendConfirmationInEitherOrder(t *testing.T) {
 	for _, node := range []string{"主机", "备机"} {
 		opening := "两台 NSAG 网关 ping 同一后端，" + node + "不通。"
@@ -205,6 +268,26 @@ func TestGatewayIngressMissMovesPastConfirmedSend(t *testing.T) {
 		} {
 			require.Empty(t, applicationEndpoint.rejection(ok, after), ok)
 		}
+	}
+}
+
+func TestIngressMissAfterCorrectionAdvancesTheCheck(t *testing.T) {
+	for _, node := range []string{"主机", "备机"} {
+		other := "主机"
+		if node == other {
+			other = "备机"
+		}
+		start := "两台 NSAG 网关 ping 同一后端，" + node + "不通，" + other + "能通。\n后端已收到" + node + "请求。\n后端确认已发出响应。\n之前看到的是" + other + "响应。下一步怎么查？"
+		history := start + "\n" + other + "入口看到回包，" + node + "入口没看到回包。"
+		before := applicationEndpoint.fallback(start)
+		require.Contains(t, before, echoPairing)
+		got := applicationEndpoint.fallback(history)
+		for _, term := range []string{node + "入口未见回包", "后端出口是否发出响应", "实际回程入口", "过滤条件", "相邻观测点", "两端先开始采集", node + "单独", "ICMP 标识和序号"} {
+			require.Contains(t, got, term)
+		}
+		require.NotContains(t, got, echoPairing)
+		require.NotContains(t, got, "是否收到"+node+"的请求")
+		require.Empty(t, applicationEndpoint.rejection(got, history))
 	}
 }
 

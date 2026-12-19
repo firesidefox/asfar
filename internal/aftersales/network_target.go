@@ -115,7 +115,17 @@ const endpointEnd = `(?:[，,。；;\n]|$)`
 const replyPacketEnd = `(?:对应的?)?\s*(?:ICMP\s*)?(?:响应包?|应答|回包)` + endpointEnd
 const correctionPrefix = `(?:^|[，,：:。；;])\s*(?:之前|刚才|先前|上次)(?:看到|抓到|说|记录)?的`
 
+// A request for the next check may follow a complete correction. Keep
+// both clauses anchored so questions about ownership and other probes
+// cannot retract a confirmed result.
+var correctionWithNextStep = regexp.MustCompile(`^(?:更正(?:一下)?[，,：:]\s*)?([^，,：:。；;？?\n]+)[，,。；;]\s*(?:请问)?(?:下一步|接下来)(?:(?:怎么|如何)(?:查|排查|做)|查(?:哪里|哪儿|什么))?呢?[？?。]?$`)
+
 func correctedReplyOwner(text string) string {
+	if m := correctionWithNextStep.FindStringSubmatch(text); m != nil {
+		text = m[1]
+	} else if strings.ContainsAny(text, "？?") {
+		return ""
+	}
 	for _, pattern := range []*regexp.Regexp{reassignedReply, reassignedOwner} {
 		if m := pattern.FindStringSubmatch(text); m != nil {
 			return m[1]
@@ -361,7 +371,7 @@ func currentProbe(original string, answers []string) probeTarget {
 // replies with the result alone, without a phrase such as “查到了”.
 func probeResult(target probeTarget, text string) bool {
 	if strings.ContainsAny(text, "？?") {
-		return false
+		return target == applicationEndpoint && correctedReplyOwner(text) != ""
 	}
 	switch target {
 	case bothLinks:
@@ -485,18 +495,27 @@ func wrongCapturePoint(text, question string) bool {
 	return false
 }
 
-// A check of capture settings can intervene between the observation and
-// the conclusion. Assess the whole sentence before adding any guidance.
-var noSendConclusion = regexp.MustCompile(`(?:判断|断定|判定|认定|确定|说明|证明|表示)(?:为|是)?(?:(?:后端|服务器|目标端)侧?)?也?(?:未|没(?:有)?)(?:发出|发包|发送|回包|回复)`)
+// Missing one capture proves neither non-transmission nor a loss on
+// the path. A conclusion may immediately follow the observation on its
+// own line. Don't carry that context into a separate diagnostic step.
+var captureConclusion = regexp.MustCompile(`(?:判断|断定|判定|认定|确定|说明|证明|表示|表明)(?:为|是)?(?:` +
+	`(?:(?:后端|服务器|目标端)侧?)?也?(?:未|没(?:有)?)(?:发出|发包|发送|回包|回复)|` +
+	`(?:中间|回程|返回|中间的)?(?:网络|链路|路径)(?:上|发生了?|存在|出现了?)?丢包)`)
+var continuedVerdict = regexp.MustCompile(`^\s*(?:这|因此|所以|由此|据此)?(?:就|可以|可|能|即可)?$`)
 
-func infersNoSend(text string) bool {
+func infersCaptureOutcome(text string) bool {
+	previousMiss := false
 	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;！？?\n", r) }) {
-		for _, m := range noSendConclusion.FindAllStringIndex(sentence, -1) {
+		for _, m := range captureConclusion.FindAllStringIndex(sentence, -1) {
 			before := sentence[:m[0]]
-			if (captureMiss.MatchString(before) || strings.Contains(before, "无匹配")) && !uncertainVerdict.MatchString(before) {
+			if uncertainVerdict.MatchString(before) {
+				continue
+			}
+			if captureMiss.MatchString(before) || strings.Contains(before, "无匹配") || previousMiss && continuedVerdict.MatchString(before) {
 				return true
 			}
 		}
+		previousMiss = captureMiss.MatchString(sentence) && captureSubject.MatchString(sentence)
 	}
 	return false
 }
@@ -570,7 +589,7 @@ func (target probeTarget) rejection(text, question string) string {
 				return "probe_capture"
 			}
 		}
-		if captureVerdict.MatchString(text) || infersNoSend(text) || ingressVerdict.MatchString(text) || lateCapture.MatchString(text) || routeImpliesSend.MatchString(text) {
+		if captureVerdict.MatchString(text) || infersCaptureOutcome(text) || ingressVerdict.MatchString(text) || lateCapture.MatchString(text) || routeImpliesSend.MatchString(text) {
 			return "probe_capture"
 		}
 		if pairedProbe.MatchString(question) {
@@ -705,6 +724,12 @@ func nextPacketCheck(question string) (check string, replied bool) {
 	if echo {
 		if same, different := reportedEchoFields(question); same != 0 || different != 0 {
 			check += "不能只凭标识和序号判断归属。"
+		}
+		// With the ingress observation in hand, resolve the remaining
+		// transmission and coverage questions before tracing the return path.
+		if received && obs.Ingress == ingressMiss {
+			return check + "\n\n请按" + key + "核实后端出口是否发出响应，并复核" + node + "实际回程入口的采集接口、时段和过滤条件。" +
+				"只有确认发出且采集范围无误，才沿回程对照相邻观测点。如需复测，请两端先开始采集，再由" + node + "单独探测同一目标。", false
 		}
 		check += echoPairing
 	}
