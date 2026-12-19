@@ -34,11 +34,13 @@ VALIDATION = {
         escalation_unavailable image_limit unknown_fact fact_mismatch manual_release manual_restricted manual_citation
         document_as_evidence fact_as_evidence unknown_evidence evidence_format empty_evidence unsupported_item
         duplicate_clarification clarification_options clarification_restricted clarification_citation
-        unsupported_notice unapproved_image
+        unsupported_notice unapproved_image snapshot_not_current invalid_decision
     """.split()),
     "clarification": {"already_given", "instruction"},
-    "guidance": REJECTIONS,
+    "guidance": REJECTIONS | {"repair_failed"},
     "repair": REJECTIONS | REPAIR_ERRORS,
+    "access_verification": REJECTIONS,
+    "management_procedure": {"unavailable", "ambiguous", "no_link", "incomplete"},
     "structure_repair": REPAIR_ERRORS | {"no_eligible_passages", "skipped", "valid_structure"},
     "citation_repair": REPAIR_ERRORS | {"no_eligible_passages", "skipped", "valid_structure"},
     "repair_citations": {"missing", "duplicate", "out_of_order", "outside_selection"},
@@ -70,7 +72,9 @@ def unique(pairs):
     return row
 
 
-ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check")
+ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check", "access_verification")
+ORIGINAL_READS = {"read_document": "ok", "client_read": "ok", "deployment_rows": "matched",
+                  "management_procedure": "matched"}
 SKILLS = {
     sha256(f".agents/skills/{name}/SKILL.md".encode()).hexdigest()[:16]: name for name in (
         "nsag-client-support", "nsag-diagnostic-next-action", "nsag-management-surface-verification",
@@ -129,8 +133,7 @@ def reference_counts(events):
 def citation_counts(events, accepted_by):
     # A digest can occur in both a search excerpt and the original page.
     # Count only observed matches. Older traces lack the selection entirely.
-    groups = {stage: set() for stage in ("retrieval", "read_document", "client_read", "deployment_rows",
-                                         *ACCEPTANCE_STAGES)}
+    groups = {stage: set() for stage in ("retrieval", *ORIGINAL_READS, *ACCEPTANCE_STAGES)}
     selected = set()
     for event in events:
         stage = event["stage"]
@@ -139,9 +142,7 @@ def citation_counts(events, accepted_by):
             continue
         if stage not in groups or "sources" not in event:
             continue
-        if stage == "deployment_rows" and event["outcome"] != "matched":
-            continue
-        if stage in ("read_document", "client_read") and event["outcome"] != "ok":
+        if stage in ORIGINAL_READS and event["outcome"] != ORIGINAL_READS[stage]:
             continue
         if stage == "retrieval" and event["outcome"] not in ("ok", "partial"):
             continue
@@ -158,17 +159,18 @@ def citation_counts(events, accepted_by):
         counts["selected"] = len(selected)
         if final:
             counts["in_selection"] = len(selected & final)
-    highlighted = groups["deployment_rows"]
-    if highlighted:
-        counts["deployment"] = {"shown": len(highlighted), candidate: len(highlighted & draft)}
-        if final:
-            counts["deployment"]["accepted"] = len(highlighted & final)
+    for stage, key in (("deployment_rows", "deployment"), ("management_procedure", "management_procedure")):
+        shown = groups[stage]
+        if shown:
+            counts[key] = {"shown": len(shown), candidate: len(shown & draft)}
+            if final:
+                counts[key]["accepted"] = len(shown & final)
     if final:
-        # Highlighted rows are originals on this page, including those
-        # beyond the first twelve digests in the ordinary read event.
+        # A scoped procedure or highlighted row may also appear in a page.
+        originals = set().union(*(groups[stage] for stage in ORIGINAL_READS))
         client = groups["client_read"]
         counts.update(accepted=len(final), in_search=len(final & groups["retrieval"]),
-                      in_read=len(final & (groups["read_document"] | highlighted | client)))
+                      in_read=len(final & originals))
         if client:
             counts["in_client_read"] = len(final & client)
         if accepted_by != "guidance" and draft:
@@ -186,7 +188,7 @@ def fallback_evidence(events):
         size = event.get("evidence", 0)
         if not event.get("sources") and not (type(size) is int and size > 0):
             continue
-        if event["stage"] in ("read_document", "client_read") and event["outcome"] == "ok":
+        if ORIGINAL_READS.get(event["stage"]) == event["outcome"]:
             return "after_read"
         if event["stage"] == "retrieval" and event["outcome"] in ("ok", "partial"):
             stage = "after_search"

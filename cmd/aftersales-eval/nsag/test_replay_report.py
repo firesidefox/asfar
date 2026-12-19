@@ -123,6 +123,73 @@ class ReplayReportTest(unittest.TestCase):
         row["trace"][:0] = [dict(stage="management_check", outcome=v) for v in categories + ["draft-private"]]
         self.assertEqual(audit.outcome(row)["validation"], ["management_check/" + v for v in categories])
 
+    def test_access_verification_counts_only_accepted_originals_after_rejected_repair(self):
+        route, other, check = "1"*16, "2"*16, "3"*16
+        draft = [route, other, check]
+        row = self.row(0)
+        row["trace"][:1] = [
+            dict(stage="management_procedure", outcome="matched", sources=[route, check]),
+            dict(stage="retrieval", outcome="ok", sources=[route]),
+            dict(stage="read_document", outcome="ok", sources=[route, other]),
+            dict(stage="guidance", outcome="private_or_invalid", sources=draft),
+            dict(stage="repair_passages", outcome="selected", sources=draft),
+            dict(stage="repair", outcome="unverified_claim", sources=draft),
+            dict(stage="access_verification", outcome="accepted", sources=[route, check]),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["output"], "composed")
+        self.assertEqual(result["accepted_by"], "access_verification")
+        self.assertEqual(result["validation"], ["guidance/private_or_invalid", "repair/unverified_claim"])
+        self.assertEqual(result["citations"], {
+            "draft": 3, "selected": 3, "in_selection": 2, "accepted": 2, "dropped": 1, "in_read": 2, "in_search": 1,
+            "management_procedure": {"shown": 2, "draft": 2, "accepted": 2},
+        })
+        self.assertNotIn(check, json.dumps(result))
+        row["trace"][5]["outcome"] = "accepted"
+        self.assertEqual(audit.outcome(row)["output"], "unconfirmed")
+
+    def test_management_procedure_is_read_only_when_matched_and_not_proof_of_acceptance(self):
+        route, check = "a"*16, "b"*16
+        event = dict(stage="management_procedure", outcome="matched", sources=[route, check])
+        row = self.row(0)
+        row["trace"][0]["sources"] = [check]
+        row["trace"].insert(0, event)
+        self.assertEqual(audit.outcome(row)["citations"]["in_read"], 1)
+        fallback = self.row(0, "fallback")
+        fallback["trace"][:0] = [
+            event, dict(stage="retrieval", outcome="ok", sources=[route]),
+            dict(stage="access_verification", outcome="unverified_claim", sources=[route, check]),
+            dict(stage="access_verification", outcome="private-draft"),
+        ]
+        result = audit.outcome(fallback)
+        self.assertEqual(result["fallback_evidence"], "after_read")
+        self.assertNotIn("accepted", result["citations"]["management_procedure"])
+        self.assertEqual(result["validation"], ["access_verification/unverified_claim"])
+        event["sources"] = ["private-id"]
+        with self.assertRaises(ValueError):
+            audit.outcome(row)
+        event["sources"] = [route, check]
+        for status in ("unavailable", "ambiguous", "no_link", "incomplete", "private-value"):
+            event["outcome"] = status
+            self.assertEqual(audit.outcome(row)["citations"]["in_read"], 0)
+            result = audit.outcome(fallback)
+            self.assertEqual(result["fallback_evidence"], "after_search")
+            self.assertNotIn("private-", json.dumps(result))
+
+    def test_other_read_and_worker_diagnostics_use_named_events_only(self):
+        row = self.row(0, "fallback")
+        row["trace"][:0] = [
+            dict(stage="deployment_rows", outcome="matched", sources=["a"*16]),
+            dict(stage="guidance", outcome="repair_failed"),
+            dict(stage="verification", outcome="private-error"),
+            dict(stage="verification", outcome="invalid_decision"),
+            dict(stage="verification", outcome="snapshot_not_current"),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["fallback_evidence"], "after_read")
+        self.assertEqual(result["validation"], ["guidance/repair_failed", "verification/invalid_decision",
+                                                 "verification/snapshot_not_current"])
+
     def test_skill_attempts_keep_failure_codes_and_observed_order_only(self):
         row = self.row(0)
         search = dict(stage="retrieval", outcome="ok")

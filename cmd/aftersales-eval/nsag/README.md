@@ -110,11 +110,13 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 
 `management_check` 只记录首个被拦的管理接入建议类别，区分提前承诺发布、限定 TCP 为唯一方案、公网暴露、登录推断、从内网访问目标臆断协议或反代需求、发布范围不明及改变认证或导出私钥。日志不保存模型草稿。此前只有 `management_access` 的记录无法追溯到具体类别。
 
+`management_procedure/matched` 表示服务实际读到了同一章节的管理台接入和验收原文。`citations.management_procedure` 记录展示、初稿选用和定稿采信的段落数。与普通原文阅读重合的段落在 `in_read` 中只计一次。关联缺失、歧义、读取失败或章节不完整时，报告保留对应原因，不把导航摘要计入已读原文。
+
 `client` 将有结果的客户端检索、只作参考的资料和可答正文分开统计。`citations.in_client_read` 是已读客户端正文与最终引用的交集。发生隔离修订时，`selected` 统计交给修订的正式段落，`in_selection` 统计其中最终引用的段落。初答和修订的结构问题分别在 `model_result`、`repair_result` 下记录固定类别，`unknown` 表示没有更细的错误信息。
 
 回退按轮次分成三类。同一轮多次检索和阅读只计一次，已读原文优先。
 
-- `fallback_after_read` 表示成功读取了至少一段发布原文。
+- `fallback_after_read` 表示成功读取了至少一段发布原文，包括可引用的客户端正文、热备等部署模式匹配行和管理台接入验收原文。
 - `fallback_after_search` 表示检索返回了段落，未观察到成功的原文阅读。
 - `fallback_unconfirmed` 表示回放缺少上述证据。仅有导航线索或一次读取失败时也归入此类，不能推断资料缺失。
 
@@ -164,7 +166,7 @@ python3 -B -m unittest discover -s "$DIR" -p 'test_replay_report.py'
 报告按原套件分别计数。只用原题库的套件、题号、轮号、轮次和输入指纹匹配，禁止补猜缺失轮次。重复、乱序、混用快照、额外评分字段或指纹不一致会拒绝整份报告。JSON 中的运行编号按参数顺序排列，`file_sha256` 和 `snapshot_sha256` 可用于复核私有原件。另行记录代码提交和回放时间，原始答卷、诊断和评分材料保留在私有目录。
 
 - `sent` 只统计模拟发送端的回执。执行失败后发出固定提示也可能有回执。`failed` 统计执行或投递失败的轮次，与发送和合成计数可能交叠。
-- `composed` 同时要求本轮执行结果为合成、回放合成标志为真且有一条接受记录。`accepted_by` 区分初稿（`guidance`）、模型修订稿（`repair`）以及服务端核验原文后形成的版本查法（`version_check`）、菜单核对（`menu_check`）和部署准备答复（`deployment_check`）。仅继承旧答复的标志记为 `unconfirmed`。`fallback` 依据明确的退回事件，追问及普通记录单列。缺行记为 `missing`，诊断或回复不完整记为 `incomplete`。
+- `composed` 同时要求本轮执行结果为合成、回放合成标志为真且有一条接受记录。`accepted_by` 区分初稿（`guidance`）、模型修订稿（`repair`）以及服务端核验原文后形成的版本查法（`version_check`）、菜单核对（`menu_check`）、部署准备（`deployment_check`）和管理台接入验收（`access_verification`）。仅继承旧答复的标志记为 `unconfirmed`。`fallback` 依据明确的退回事件，追问及普通记录单列。缺行记为 `missing`，诊断或回复不完整记为 `incomplete`。
 - `status_changed` 标明同一轮的执行、合成路径或投递状态是否变化。`reply_variants` 统计不同非空回复的数量。若 `snapshot_changed` 为真，先区分模型或资料变化。所有轮次均为 `unscored`，需独立判分才能确认业务正确性。
 - `composition_changes` 逐轮比较相邻两次运行，只记录已模拟送达的成文答复与回退、执行失败或投递失败之间的双向变化。缺轮、回执未知、追问或结果无法确认时中断比较。
 - `citations.deployment` 按段落去重统计阅读工具突出展示的部署模式表格段落（`shown`）、初稿选择的段落（`draft`）和最终采信的段落（`accepted`）。服务端在本轮已读原文中独立核验时，定稿可采用初稿未选中的段落，这些引用归入 `deployment_check`，不计为模型修订成功。没有采信依据时省略末项。该计数覆盖原文分页中排在第 12 段以后的匹配行。不能据此认定答复解释了所有字段。
