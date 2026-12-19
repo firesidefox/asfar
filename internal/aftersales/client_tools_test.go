@@ -140,6 +140,11 @@ func TestClientSearchUsesNamedClientBeforeRanking(t *testing.T) {
 		{"TBSG", "tbsg"},
 		{"客户端", ""},
 		{"OneConnect 和 SSLClient", ""},
+		{"更正，不是 SSLClient，是 OneConnect，短信是主认证还是二次认证？", "oneconnect"},
+		{"更正，不是 SSLClient，是 OneConnect 吗？", ""},
+		{"如果不是 SSLClient，是 OneConnect，怎么比较？", ""},
+		{"更正，不是 SSLClient，是 OneConnect，再对比 SSLProxy", ""},
+		{"ERR_SCP_RUN", ""},
 	} {
 		want = tc.client
 		receive(t, s, message(tc.subject, tc.subject, "NSAG 7.0.29.2 "+tc.subject+" 怎么检查连接？", 100))
@@ -174,6 +179,8 @@ func TestClientCorrectionAppliesToSearchAndLoginGuidance(t *testing.T) {
 		{"a", "", "NSAG 7.0.29.2 OneConnect 登录怎么排查？", "oneconnect"},
 		{"b", "a", "更正，实际使用的是 SSLClient。", "sslclient"},
 		{"c", "b", "怎么验证？", "sslclient"},
+		{"d", "c", "更正，不是 SSLClient，是 OneConnect，短信是主认证还是二次认证？", "oneconnect"},
+		{"e", "d", "再说一下怎么验证。", "oneconnect"},
 	} {
 		now += 1000
 		client = step.want
@@ -219,6 +226,9 @@ func TestClientSourceFollowsLatestNamedClients(t *testing.T) {
 		{"b", "a", "更正，实际使用的是 OneConnect。", []string{"oneconnect"}},
 		{"c", "b", "登录时出现。", []string{"oneconnect"}},
 		{"d", "c", "再对比 OneConnect 和 SSLProxy。", []string{"oneconnect", "sslproxy"}},
+		{"e", "d", "更正，不是 SSLClient，是 OneConnect，短信是主认证还是二次认证？", []string{"oneconnect"}},
+		{"f", "e", "还是 ERR_SCP_RUN。", []string{"oneconnect"}},
+		{"g", "f", "不是 oneconnect, 是 SSLClient。", []string{"sslclient"}},
 	} {
 		now += 1000
 		want = step.clients

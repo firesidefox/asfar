@@ -204,6 +204,23 @@ func TestClientModeInstructionsKeepScopeOfOriginal(t *testing.T) {
 	}
 }
 
+func TestClientLoginScopeAfterExplicitCorrection(t *testing.T) {
+	const method = "短信验证码可作为主要认证，也可作为二次认证。"
+	const correction = "更正，不是 SSLClient，是 OneConnect，短信是主认证还是二次认证？"
+	tools := turnTools{question: "SSLClient 怎么登录？", evidence: map[string]citation{}}
+	for _, client := range []string{"OneConnect", "SSLClient"} {
+		tools.evidence[client] = citation{product: "nsag", role: "current", original: true, item: retrieval.Evidence{
+			SourceType: "document", ReviewStatus: "approved", Readable: true, Excerpt: client + " 登录。" + method,
+		}}
+	}
+	for _, followup := range []string{correction, "上面的短信问题呢？"} {
+		tools.answers = append(tools.answers, followup)
+		require.True(t, tools.loginScope("OneConnect 登录。"+method, []string{"OneConnect"}))
+		require.False(t, tools.loginScope("OneConnect 登录。"+method, []string{"SSLClient"}))
+		require.False(t, tools.loginScope("SSLClient 登录。"+method, []string{"SSLClient"}))
+	}
+}
+
 func TestClientModeReadDoesNotBorrowAnotherClientsScope(t *testing.T) {
 	const auth = "请在二次认证时检查提示。"
 	for _, mode := range []string{"oneconnect", "sslclient", "reference"} {

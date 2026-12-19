@@ -161,7 +161,7 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 	} else {
 		// A correction replaces prior clients. A comparison can name several,
 		// but a substring of an error code is not a client selection.
-		named = slices.Contains(namedClient.FindAllString(strings.ToLower(tools.clientContext()), -1), name)
+		named = slices.Contains(tools.clientContext(), name)
 	}
 	if read == nil || !snapshotBinding(product, binding, o.Version) || name == "" || !named {
 		return mcp.NewToolResultError("请明确要定位源码的模块或客户端名称"), nil

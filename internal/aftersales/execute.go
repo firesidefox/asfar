@@ -52,6 +52,46 @@ func dependentQuote(m ingress.Message) bool {
 		stepFeedback.MatchString(text) || stepQuestion.MatchString(text) || accessMethod.MatchString(text)
 }
 
+func (s *Service) repeatGuidance(ctx context.Context, t turn, m ingress.Message, prior conversation) (output, error) {
+	body := prior.LastGuidance
+	ticketID := prior.CaseID
+	adjacent := prior.AcceptedSeq == t.Seq-1
+	if !adjacent {
+		// An intervening failure may have saved a new case with
+		// the previous answer. Archive the repeat with its own ticket.
+		var accepted turn
+		db := s.cfg.DB.WithContext(ctx)
+		const scope = "state_id=? AND session_epoch=? AND binding_revision=? AND kind='question'"
+		if err := db.Select("ticket_id").Where(scope, t.StateID, t.SessionEpoch, t.BindingRevision).
+			Where("seq=?", prior.AcceptedSeq).Take(&accepted).Error; err != nil {
+			return output{}, err
+		}
+		ticketID = accepted.TicketID
+		var unknown int64
+		if err := db.Model(&turn{}).Where(scope, t.StateID, t.SessionEpoch, t.BindingRevision).
+			Where("seq>? AND seq<? AND status='unknown'", prior.AcceptedSeq, t.Seq).Count(&unknown).Error; err != nil {
+			return output{}, err
+		}
+		if unknown > 0 {
+			body = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。\n" + body
+		}
+	}
+	repeat := output{Body: body, Composed: prior.LastComposed, LinkIndex: prior.LastLinkIndex, Snapshot: s.cfg.Snapshot, TicketCaseID: ticketID}
+	for _, id := range prior.LastImageIDs {
+		i := slices.IndexFunc(s.cfg.ReplyImages, func(im PublishedImage) bool { return im.ID == id && im.Expires.After(s.cfg.Clock()) })
+		if i < 0 {
+			return output{Body: "上次答复的配图已失效，无法完整重发。请重新描述需要核对的步骤。", Snapshot: s.cfg.Snapshot, TicketCaseID: ticketID}, nil
+		}
+		repeat.Images = append(repeat.Images, s.cfg.ReplyImages[i])
+	}
+	// Renew only on a confirmed delivery, never across a gap.
+	if adjacent && prior.recentReply(m) {
+		prior.AcceptedSeq, prior.ThreadID = t.Seq, ""
+		repeat.Next = &prior
+	}
+	return repeat, nil
+}
+
 func (s *Service) execute(ctx context.Context, t turn, in input, prior conversation) (result output, runErr error) {
 	if err := s.checkAgent(ctx); err != nil {
 		return output{}, err
@@ -145,23 +185,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if prior.LastGuidance != "" && !m.Quoted && len(m.Images) == 0 && m.CreatedAt > prior.AskedAt {
 			switch strings.TrimSpace(m.Text) {
 			case "重复刚才的步骤", "重复一下", "再发一次":
-				var unknown int64
-				if err := s.cfg.DB.WithContext(ctx).Model(&turn{}).Where("state_id=? AND session_epoch=? AND binding_revision=? AND seq>? AND kind='question' AND status='unknown'", t.StateID, t.SessionEpoch, t.BindingRevision, prior.AcceptedSeq).Count(&unknown).Error; err != nil {
-					return output{}, err
-				}
-				body := prior.LastGuidance
-				if unknown > 0 {
-					body = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。\n" + body
-				}
-				repeat := output{Body: body, Composed: prior.LastComposed, LinkIndex: prior.LastLinkIndex, Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}
-				for _, id := range prior.LastImageIDs {
-					i := slices.IndexFunc(s.cfg.ReplyImages, func(im PublishedImage) bool { return im.ID == id && im.Expires.After(s.cfg.Clock()) })
-					if i < 0 {
-						return output{Body: "上次答复的配图已失效，无法完整重发。请重新描述需要核对的步骤。", Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
-					}
-					repeat.Images = append(repeat.Images, s.cfg.ReplyImages[i])
-				}
-				return repeat, nil
+				return s.repeatGuidance(ctx, t, m, prior)
 			}
 		}
 		// A failed delivery may leave an older extract available for repeat.

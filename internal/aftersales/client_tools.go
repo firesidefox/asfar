@@ -23,27 +23,42 @@ func clientGuidance(h clientkb.Hit) bool {
 	return h.Answerable && (h.Kind == "catalog" || h.Kind == "support")
 }
 
-var namedClient = regexp.MustCompile(`(?i)\b(?:OneConnect|SSLClient|SSLProxy|SCP|TBSG)\b`)
+const clientName = `(?i:\b(?:OneConnect|SSLClient|SSLProxy|SCP|TBSG)\b)`
+
+var namedClient = regexp.MustCompile(clientName)
+var clientCorrection = regexp.MustCompile(`(?:^|[，,。；;：:\n])\s*不是\s*` + clientName + `\s*[,，]\s*是\s*` + clientName + `\s*(?:[，,。；;！!：:\n]|$)`)
 var authRole = regexp.MustCompile(`主要认证|主认证|二次认证`)
+
+func clientsIn(text string) []string {
+	return namedClient.FindAllString(strings.ToLower(text), -1)
+}
 
 // A follow-up can identify or correct the client. Only use user messages
 // from the current case, never the assistant's suggestions or a tool query.
-func (tools *turnTools) clientContext() string {
+func (tools *turnTools) clientContext() []string {
+	subject := tools.question
 	for _, answer := range slices.Backward(tools.answers) {
 		if namedClient.MatchString(answer) {
-			return answer
+			subject = answer
+			break
 		}
 	}
-	return tools.question
+	names := clientsIn(subject)
+	// Narrow only a standalone correction. Keep comparisons and questions
+	// about possible alternatives in the original multi-client scope.
+	if len(names) == 2 && clientCorrection.MatchString(subject) {
+		return names[1:]
+	}
+	return names
 }
 
-func singleClient(text string) string {
+func singleClient(names []string) string {
 	var client string
-	for _, name := range namedClient.FindAllString(text, -1) {
-		if client != "" && !strings.EqualFold(client, name) {
+	for _, name := range names {
+		if client != "" && client != name {
 			return ""
 		}
-		client = strings.ToLower(name)
+		client = name
 	}
 	return client
 }
@@ -52,12 +67,15 @@ func singleClient(text string) string {
 // different login stages. Keep the entire sentence and its scope. This
 // check cannot authorize a version claim or promote a search hit.
 func (tools *turnTools) loginScope(text string, ids []string) bool {
+	if !authRole.MatchString(text) {
+		return true
+	}
 	subject := tools.clientContext()
-	if !authRole.MatchString(text) || !namedClient.MatchString(subject) {
+	if len(subject) == 0 {
 		return true
 	}
 	client := singleClient(subject)
-	if client == "" || singleClient(text) != client {
+	if client == "" || singleClient(clientsIn(text)) != client {
 		return false
 	}
 	sentences := func(s string) []string {
@@ -73,7 +91,7 @@ func (tools *turnTools) loginScope(text string, ids []string) bool {
 			continue
 		}
 		page := inlineText(c.item.Excerpt)
-		if singleClient(c.item.Title+" "+page) != client || !authRole.MatchString(page) {
+		if singleClient(clientsIn(c.item.Title+" "+page)) != client || !authRole.MatchString(page) {
 			continue
 		}
 		for _, term := range []string{"新版", "目标平台", "发布包"} {
