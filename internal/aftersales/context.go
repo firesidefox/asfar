@@ -146,6 +146,7 @@ var (
 	ambiguousMenu      = regexp.MustCompile(`工单|附件|截图|样例|示例|计划|目标版本|主备|双机|[两多几]台|#\d+|\d+\.\d+`)
 	menuVersionField   = regexp.MustCompile(`(?i)((?:当前|本机|现场)?(?:后台|设备)(?:输出|返回)(?:里|中)?[：:\s]*)?["\x60]?upgradeVersion["\x60]?\s*(?:是|为|[=:：])\s*["\x60]?v?(\d+(?:\.\d+){1,6})["\x60]?`)
 	menuVersionRequest = regexp.MustCompile(`(?i)(?:补充|提供|回传|发来|贴出|告知)[^，,。；;！？\n]{0,32}\bupgradeVersion\b`)
+	menuHistoryAnswer  = regexp.MustCompile(`^(?:[「“]?升级后的版本[」”]?\s*(?:是|为|[:：=])?\s*)?[vV]?(\d+(?:\.\d+){3})[。.]?$`)
 	menuFeedback       = regexp.MustCompile(`^(?:我?(?:确认)?登录的?(?:是|为)\s*([\w.-]+)[，,。；;\s]+)?(?:展开[“「"]?[\p{Han}\w ]{1,24}[”」"]?后[，,\s]*)?` +
 		`(?:还是|仍然?|依旧|依然)(?:没(?:有)?看到|看不到|找不到)[“「"]?([\p{Han}\w]{2,24})[”」"]?$`)
 )
@@ -189,12 +190,6 @@ func (tools *turnTools) menuScope() (string, string) {
 }
 
 func (p *modelInput) observeMenuVersion(m ingress.Message, prev conversation, field []string) bool {
-	id := prev.MenuProduct
-	if id == "" || !prev.LastComposed || strings.Count(field[2], ".") != 3 ||
-		len(p.Site) != 0 || len(m.Images)+len(m.QuotedImages) != 0 || p.MessageRef == "" ||
-		deviceLabel.MatchString(prev.Original) || ambiguousMenu.MatchString(prev.Original) {
-		return false
-	}
 	// The field can precede or follow the symptom. Only an explicit request
 	// for this field permits an otherwise unqualified reply. No version is
 	// ever read out of the last answer, its citations or the display label.
@@ -208,6 +203,16 @@ func (p *modelInput) observeMenuVersion(m ingress.Message, prev conversation, fi
 		if match == nil || !strings.Contains(prev.Original, match[2]) {
 			return false
 		}
+	}
+	return p.bindMenuVersion(m, prev, field[2])
+}
+
+func (p *modelInput) bindMenuVersion(m ingress.Message, prev conversation, version string) bool {
+	id := prev.MenuProduct
+	if id == "" || !prev.LastComposed || strings.Count(version, ".") != 3 ||
+		len(p.Site) != 0 || len(m.Images)+len(m.QuotedImages) != 0 || p.MessageRef == "" ||
+		deviceLabel.MatchString(prev.Original) || ambiguousMenu.MatchString(prev.Original) {
+		return false
 	}
 	// Some bare product names do not create an observation. A second
 	// product still rules out carrying this menu's identity forward.
@@ -226,7 +231,7 @@ func (p *modelInput) observeMenuVersion(m ingress.Message, prev conversation, fi
 	if !active {
 		return false
 	}
-	p.Site = catalog.Observations{{ProductID: id, ObjectRef: id + "-1", Role: "current", Version: field[2], Source: p.MessageRef, At: m.CreatedAt}}
+	p.Site = catalog.Observations{{ProductID: id, ObjectRef: id + "-1", Role: "current", Version: version, Source: p.MessageRef, At: m.CreatedAt}}
 	return true
 }
 
@@ -326,7 +331,18 @@ func siteFeedback(original, reply, answer string) bool {
 func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *previousCase {
 	if prev.Question != nil || (prev.LastGuidance == "" && prev.ProbeRequest == "") || len(prev.Facts) >= 8 || requestsHandoff(m) ||
 		!prev.recentReply(m) ||
-		newTopic.MatchString(m.Text) || releaseUpdate.MatchString(m.Text) || p.differentProduct(prev.Site, p.Site, m.Text) {
+		newTopic.MatchString(m.Text) || p.differentProduct(prev.Site, p.Site, m.Text) {
+		return nil
+	}
+	if prev.MenuProduct == "nsag" && missingMenu.MatchString(strings.ReplaceAll(prev.Original, " ", "")) {
+		body, _, _ := strings.Cut(prev.LastGuidance, "〔")
+		if answer := menuHistoryAnswer.FindStringSubmatch(strings.TrimSpace(m.Text)); answer != nil &&
+			strings.HasSuffix(strings.TrimSpace(body), menuBaseCheck) && catalog.NSAGIndexRef(answer[1]) != "" &&
+			p.bindMenuVersion(m, prev, answer[1]) {
+			return &previousCase{Original: prev.Original, Facts: prev.Facts}
+		}
+	}
+	if releaseUpdate.MatchString(m.Text) {
 		return nil
 	}
 	if prev.accessVersionReply(m.Text) {

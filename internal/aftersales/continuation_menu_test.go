@@ -88,7 +88,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		}
 		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": product, "query": "网络诊断入口"})
 		require.NoError(t, json.Unmarshal([]byte(raw), &hits), raw)
-		if mode == "checked-display" && turn == 2 {
+		if (strings.HasPrefix(mode, "checked-display") || mode == "patch-display") && turn == 2 {
 			raw = toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "升级包完整名称"})
 			var available retrieval.Result
 			require.NoError(t, json.Unmarshal([]byte(raw), &available))
@@ -96,6 +96,9 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 				if e.DocumentID == "checked" {
 					r := guide(e.ID)
 					r.AnswerItems[0].Text = "**伪造菜单 → 新入口。** 右上角展示值可修改，核对升级历史。"
+					if mode != "checked-display" {
+						r.AnswerItems[0].Text = "**右上角展示值可修改，不是版本证据。** 请核对升级历史，回传成功记录、升级后的版本和升级包完整名称。"
+					}
 					return r, nil
 				}
 			}
@@ -205,6 +208,14 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		{"confirmed", original, report, true},
 		{"repair-display", original, report, true},
 		{"checked-display", original, report, true},
+		{"checked-display-bare", original, "7.0.29.2", true},
+		{"checked-display-field", original, "升级后的版本是 7.0.29.2。", true},
+		{"checked-display-unrelated", original, "升级目标版本是 7.0.29.2。", false},
+		{"checked-display-address", original, "10.1.2.3", false},
+		{"checked-display-secondary", original, "备机升级后的版本是 7.0.29.2。", false},
+		{"checked-display-undelivered", original, "7.0.29.2", false},
+		{"bare-unrequested", original, "7.0.29.2", false},
+		{"patch-display", "需要确认补丁是否已经成功安装，升级历史在哪里？", "7.0.29.2", false},
 		{"checked-menu", original, report, true},
 		{"direct", original, report, true},
 		{"reversed", original, "我确认登录的是 sys，还是没看到网络诊断，后台输出里 upgradeVersion=7.0.29.2。", true},
@@ -239,7 +250,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 				}
 				m := message(tc.name+string(rune('a'+i)), tc.name, question, int64(1000+i*100))
 				status := "sent"
-				if turn == 2 && mode == "undelivered" {
+				if turn == 2 && (mode == "undelivered" || mode == "checked-display-undelivered") {
 					status = "unknown"
 				}
 				if turn == 3 && mode == "expired" {
@@ -270,9 +281,14 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 					require.NotContains(t, d.Text, "已关闭")
 					continue
 				}
-				if mode == "checked-display" && turn == 2 {
-					require.Contains(t, d.Text, "最近")
+				if mode == "patch-display" && turn == 2 {
 					require.Contains(t, d.Text, "升级包完整名称")
+					require.NotContains(t, d.Text, "只回传")
+				}
+				if strings.HasPrefix(mode, "checked-display") && turn == 2 {
+					require.Contains(t, d.Text, "最近")
+					require.Contains(t, d.Text, "升级后的版本")
+					require.NotContains(t, d.Text, "升级包")
 					require.Contains(t, d.Text, "现场版本核实.md")
 					require.NotContains(t, d.Text, "伪造")
 				}

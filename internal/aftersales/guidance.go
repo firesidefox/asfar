@@ -236,13 +236,19 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if checked, index := tools.deploymentCheck(item, reason); checked != "" {
 		return checked, index
 	}
+	// A display label after a menu lookup calls for one field, even if
+	// the model's otherwise valid answer requests the full installation chain.
+	if body == "" {
+		tools.citations("guidance", reason, time.Time{}, item.EvidenceIDs)
+	}
+	if body == "" || tools.simpleMenuDisplay() {
+		if checked := tools.versionCheck(item.EvidenceIDs); checked != "" {
+			return checked, 0
+		}
+	}
 	if body != "" {
 		tools.citations("guidance", "accepted", time.Time{}, item.EvidenceIDs)
 		return body, tools.replyLink(item.EvidenceIDs, item.Text)
-	}
-	tools.citations("guidance", reason, time.Time{}, item.EvidenceIDs)
-	if body := tools.versionCheck(item.EvidenceIDs); body != "" {
-		return body, 0
 	}
 	if body := tools.menuCheck(item.EvidenceIDs); body != "" {
 		return body, 0
@@ -329,9 +335,14 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	return body, tools.replyLink(res.AnswerItems[0].EvidenceIDs, res.AnswerItems[0].Text)
 }
 
-// The only new information is a short screen label. If the rejected draft
-// already cited the approved procedure, keep just its read-only request.
-// Do not re-use the draft, invent a menu, or infer an installed release.
+const menuBaseCheck = "请在这台设备的升级历史里找到最近一次成功的产品升级记录，只回传「升级后的版本」。"
+
+func (tools *turnTools) simpleMenuDisplay() bool {
+	return tools.displayProduct == "nsag" && missingMenu.MatchString(strings.ReplaceAll(tools.question, " ", ""))
+}
+
+// A screen label is not an installed release. Only use the procedure
+// already cited in this turn. Menu location does not require patch history.
 func (tools *turnTools) versionCheck(ids []string) string {
 	if tools.displayProduct == "" || tools.menuProduct() != tools.displayProduct || !displayReply.MatchString(strings.TrimSpace(tools.message)) {
 		return ""
@@ -344,11 +355,18 @@ func (tools *turnTools) versionCheck(ids []string) string {
 		passage := inlineText(e.Excerpt)
 		if !strings.Contains(passage, "右上角") || !strings.Contains(passage, "展示值可修改，不是版本证据") ||
 			!strings.Contains(passage, "升级历史") || !strings.Contains(passage, "成功记录") ||
-			!strings.Contains(passage, "升级后的版本") || !strings.Contains(passage, "升级包完整名称") {
+			!strings.Contains(passage, "升级后的版本") {
 			continue
 		}
+		request := menuBaseCheck
+		if !tools.simpleMenuDisplay() {
+			if !strings.Contains(passage, "升级包完整名称") {
+				continue
+			}
+			request = "请在这台设备的升级历史里找到最近一次成功记录，回传「升级后的版本」和升级包完整名称，先用来核对菜单所属的版本范围。"
+		}
 		check := codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{id},
-			Text: "**右上角是展示值，单凭它不能确认完整安装版本。**\n\n请在这台设备的升级历史里找到最近一次成功记录，回传「升级后的版本」和升级包完整名称，先用来核对菜单所属的版本范围。"}
+			Text: "**右上角是展示值，单凭它不能确认完整安装版本。**\n\n" + request}
 		if body, _ := tools.publishedGuidance(check); body != "" {
 			tools.citations("version_check", "accepted", time.Time{}, check.EvidenceIDs)
 			return body
