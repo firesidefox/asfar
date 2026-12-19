@@ -108,7 +108,7 @@ func (prev conversation) menuSwitchReply(text string) bool {
 		return false
 	}
 	_, state := menuSwitchReport(prev.Original, prev.LastGuidance, text)
-	return state != ""
+	return state != "" || reportedMenuDenial(prev.Original, prev.LastGuidance, prev.Facts, text)
 }
 
 // The same field and label may be displayed in either order. Keep the
@@ -248,6 +248,22 @@ func (tools *turnTools) menuCheck(ids []string) string {
 	return tools.menuVisibilityCheck(ids, tools.missingMenuName(), nil)
 }
 
+// Keep the same switch label and key for an accepted draft and a repair.
+// A short answer to either must resolve to the same menu on the same device.
+func (tools *turnTools) menuFollowup(p modelInput, ids []string) string {
+	if p.Previous == nil || len(p.Images) != 0 || tools.message == tools.question ||
+		!tools.singleCurrentNSAG() || tools.site[0].VersionStatus != "confirmed" || tools.site[0].Version == "" {
+		return ""
+	}
+	if strings.Contains(tools.message, "回传") {
+		return tools.menuDenialCheck(p, ids)
+	}
+	if checked := tools.enabledMenuCheck(p, ids); checked != "" {
+		return checked
+	}
+	return tools.menuCheck(ids)
+}
+
 // Use the user's observation only for the one switch named in the
 // delivered reply. A default in the matrix is never an observed state.
 func (tools *turnTools) enabledMenuReport(p modelInput) (string, []string) {
@@ -270,17 +286,25 @@ func (tools *turnTools) enabledMenuCheck(p modelInput, ids []string) string {
 }
 
 var observedForbidden = regexp.MustCompile(`(?:看到|显示|出现|报错|提示)(?:了|的是|为)?\s*403\b`)
+var otherMenuScenario = regexp.MustCompile(`如果|假如|假设|要是|是否|另一台|其他设备|没|并非|未|不再`)
+
+// A short follow-up may mention only the menu and its visible status.
+// Neither an HTTP status alone nor a hypothetical opens a previous case.
+func reportedMenuDenial(original, reply string, facts []string, text string) bool {
+	if len(facts) == 0 || deviceLabel.MatchString(text) || !observedForbidden.MatchString(text) {
+		return false
+	}
+	before, _, _ := strings.Cut(text, "403")
+	name, state := menuSwitchReport(original, reply, facts[len(facts)-1])
+	return name != "" && switchEnabled.MatchString(state) && strings.Contains(before, name) && !otherMenuScenario.MatchString(before)
+}
 
 // A visible error page and an HTTP response are different observations.
 // Recover only the question about that distinction, never a cause or a
 // permission change. The route must be in the selected original itself.
 func (tools *turnTools) menuDenialCheck(p modelInput, ids []string) string {
-	if !observedForbidden.MatchString(tools.message) || p.Previous == nil || len(p.Previous.Facts) == 0 ||
-		len(p.Images) != 0 || tools.skipRecovery(p) || !tools.singleCurrentNSAG() {
-		return ""
-	}
-	name, state := menuSwitchReport(tools.question, p.LastReply, p.Previous.Facts[len(p.Previous.Facts)-1])
-	if name == "" || !switchEnabled.MatchString(state) || !strings.Contains(tools.message, name) {
+	if p.Previous == nil || len(p.Images) != 0 || tools.skipRecovery(p) || !tools.singleCurrentNSAG() ||
+		!reportedMenuDenial(tools.question, p.LastReply, p.Previous.Facts, tools.message) {
 		return ""
 	}
 	o := tools.site[0]

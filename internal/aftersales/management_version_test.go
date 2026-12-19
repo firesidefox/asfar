@@ -296,6 +296,8 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 				if initial == choose {
 					require.Contains(t, d.Text, "L3VPN")
 					require.Contains(t, d.Text, "UKey")
+					require.Contains(t, d.Text, "登录页出现前")
+					require.NotContains(t, d.Text, "版本号")
 					local, peer, ok := strings.Cut(d.Text, "内网访问另一台管理台")
 					require.True(t, ok, d.Text)
 					require.Contains(t, local, "用原 UKey 实测管理员登录")

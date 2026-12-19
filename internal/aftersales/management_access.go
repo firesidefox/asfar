@@ -39,6 +39,7 @@ var (
 var (
 	installedAccessRelease = regexp.MustCompile(`(?i)^(?:这台\s*)?(NSAG)\s*当前(?:安装|运行)的(?:完整)?版本号?\s*(?:是|为|[：:])?\s*v?(\d+(?:\.\d+){3})。?$`)
 	accessAcceptance       = regexp.MustCompile(`开通后|接入后|如何验|怎么验|怎样验|验收|回程|回退`)
+	accessProcedure        = regexp.MustCompile(`(?:如何|怎么|怎样|请|要|准备)(?:具体)?(?:开通|配置|操作)|(?:开通|配置|操作)(?:步骤|方法|流程)`)
 	unpublishedResource    = regexp.MustCompile(`(?:尚未|还没(?:有)?|未)(?:发布|上线)(?:任何)?(?:业务)?资源`)
 	accessProposal         = regexp.MustCompile(`(?:能否|能不能|可不可以|是否|可以).{0,20}(?:反代|反向代理|发布)`)
 	accessChoice           = regexp.MustCompile(`(?:优先|首选|如何选|怎么选|哪种).{0,16}(?:接入|访问方式|运维通道)|(?:接入方式|访问方式|运维通道)(?:应该|应|要)?(?:如何|怎么|怎样)选`)
@@ -248,8 +249,7 @@ func (tools *turnTools) accessIntake(p modelInput, selected []string) string {
 	keyScope := accessScopeAnswer(tools.message) && strings.Contains(strings.ToLower(tools.message), "ukey")
 	// For a comparison, use only a selected recommendation paired with
 	// the selected certificate boundary. A route alone cannot answer both.
-	compare := accessComparison(tools.message) && localKeyLogin.MatchString(tools.message) && len(selected) >= 2 &&
-		!accessIncident.MatchString(tools.message) && !accessAcceptance.MatchString(tools.message)
+	compare := len(selected) >= 2 && keyAccessComparison(tools.message) && !accessAcceptance.MatchString(tools.message)
 	if !first && !((keyScope || keyStage.MatchString(tools.message) || compare) && tools.planningAccess(p)) {
 		return ""
 	}
@@ -312,6 +312,10 @@ func (tools *turnTools) accessBeforeVersion(p modelInput, items []codex.AnswerIt
 var beforeAccessChange = regexp.MustCompile(`(?:先|前.{0,6})(?:要|需|应)?(?:查|核对|确认|检查|核实)`)
 var accessIncident = regexp.MustCompile(`故障|异常|报错|失败|无法|不通|超时|打不开|登录不了|连不上`)
 var localKeyLogin = regexp.MustCompile(`(?i)` + remoteLocal.String() + `[，,。\s]*(?:管理员)?(?:使用|用)\s*UKey\s*登录(?:[，,。；;！？?\s]|$)`)
+
+func keyAccessComparison(message string) bool {
+	return accessComparison(message) && localKeyLogin.MatchString(message) && !accessIncident.MatchString(message)
+}
 
 // A preflight question about an existing intranet path needs a baseline,
 // not a recommendation to deploy a remote access channel.
@@ -414,7 +418,9 @@ func (tools *turnTools) accessDirection(selected []string, lastReply string) (co
 			switch stage := lastKeyStage(inputs); {
 			case stage == "":
 				text += "\n\n" + keyStageAsk
-				if accessScopeAnswer(tools.message) && !accessAcceptance.MatchString(inputs) {
+				// For a choice of routes, clarify UKey timing before asking for a release.
+				compareOnly := keyAccessComparison(tools.message) && !accessProcedure.MatchString(inputs)
+				if (accessScopeAnswer(tools.message) || compareOnly) && !accessAcceptance.MatchString(inputs) {
 					return codex.AnswerItem{Kind: "guidance", Text: text, EvidenceIDs: ids}, true
 				}
 			case handshakeStage.MatchString(stage):

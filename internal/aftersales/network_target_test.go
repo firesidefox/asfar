@@ -215,6 +215,44 @@ func TestProbeKeepsRepliesWithTheirOwnRequest(t *testing.T) {
 	}
 }
 
+func TestProbeReplyOwnershipDoesNotProveReceipt(t *testing.T) {
+	for _, tc := range []struct{ failed, owner, correction string }{
+		{"主机", "备机", "之前看到的响应是备机的。"},
+		{"备机", "主机", "之前看到的是主机响应。"},
+	} {
+		t.Run(tc.owner, func(t *testing.T) {
+			history := "两台网关 ping 同一后端，" + tc.failed + "不通，" + tc.owner + "能通。\n后端已收到" + tc.failed +
+				"请求，但没看到响应。\n后端确认已发出响应，" + tc.failed + "没有收到回包。\n"
+			q := history + tc.correction
+			for _, text := range []string{
+				"之前的回包属于" + tc.owner + "，不能说明另一次请求已有响应。",
+				"不能证明" + tc.owner + "已收到响应。",
+				"如果" + tc.owner + "收到了回包，再核实入口。",
+				tc.owner + "收到响应后，再对照抓包时间。",
+				tc.owner + "已收到响应吗？",
+				"请核对" + tc.owner + "是否收到了回包。",
+				applicationEndpoint.fallback(q),
+			} {
+				require.Empty(t, applicationEndpoint.rejection(text, q), text)
+			}
+			claim := inlineText("**" + tc.owner + "之前收到的回包，不能证明" + tc.failed + "这次请求已有响应。**")
+			for _, report := range []string{
+				history + tc.owner + "入口抓包确认已收到响应。" + tc.correction,
+				history + tc.owner + "收到了回包。\n" + tc.correction,
+				q + "\n" + tc.owner + "已收到对应回包。",
+				history + "如果，" + tc.correction,
+			} {
+				require.Empty(t, applicationEndpoint.rejection(claim, report), report)
+			}
+			for _, text := range []string{claim, tc.owner + "已收到响应。", tc.owner + "收到了回包。"} {
+				require.Equal(t, "probe_capture", applicationEndpoint.rejection(text, q), text)
+			}
+			hypothesis := history + "如果" + tc.owner + "收到了回包，我该看哪里？\n" + tc.correction
+			require.Equal(t, "probe_capture", applicationEndpoint.rejection(claim, hypothesis))
+		})
+	}
+}
+
 func TestProbeDoesNotRepeatCompleteReplyCheck(t *testing.T) {
 	const q = "两台网关 ping 同一后端，主机不通，备机能通。\n后端收到了主机的请求，但没看到响应。"
 	for _, body := range []string{

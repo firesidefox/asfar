@@ -290,7 +290,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			return checked, 0, nil
 		}
 	}
-	if checked := tools.enabledMenuCheck(p, item.EvidenceIDs); checked != "" {
+	if checked := tools.menuFollowup(p, item.EvidenceIDs); checked != "" {
 		return checked, 0, nil
 	}
 	if body != "" {
@@ -397,7 +397,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return "", 0, nil
 	}
 	item = res.AnswerItems[0]
-	if checked := tools.enabledMenuCheck(p, item.EvidenceIDs); checked != "" {
+	if checked := tools.menuFollowup(p, item.EvidenceIDs); checked != "" {
 		return checked, 0, nil
 	}
 	body, reason = tools.publishedGuidance(item)

@@ -47,6 +47,8 @@ var (
 	failedProbeNode   = regexp.MustCompile(`(?i)(?:^|[，,。；;\s])(?:只有|仅|但(?:是)?)?(主机|备机)\s*(?:(?:无法|不能)\s*ping|(?:(?:ping|探测|检测)\s*(?:同一(?:个)?)?(?:后端|目标)?\s*)?(?:不通|超时|不可达|丢包|失败))`)
 	reassignedReply   = regexp.MustCompile(correctionPrefix + `(?:响应包?|应答|回包)(?:其实|实际)?(?:是|来自|属于)(主机|备机|另一次探测)的?[。！!]?$`)
 	reassignedOwner   = regexp.MustCompile(correctionPrefix + `(?:其实|实际)?是(主机|备机|另一次探测)的?(?:响应包?|应答|回包)[。！!]?$`)
+	receiptClaim      = regexp.MustCompile(`(?i)(?:^|[。；;\n])\s*(主机|备机)(?:侧|入口)?(?:之前|此前|先前|刚才)?(?:已经?接?收到[了的]?|接?收到[了的])` + replyPacketEnd)
+	receiptReport     = regexp.MustCompile(`(?i)(?:^|[，,。；;\n])\s*(?:在|抓包确认|已经?确认)?(主机|备机)(?:侧|入口|这边)?(?:抓包确认|确认|之前|此前|先前|刚才)?(?:已经?|确实)?(?:接?收到|看到|抓到)了?的?` + replyPacketEnd)
 	uncertainPacket   = regexp.MustCompile(`^\s*(?:假如|如果|假设|可能是|不确定|怀疑|是否)`)
 	differentProbe    = regexp.MustCompile(`另一次(?:探测|检测|测试)|另一个(?:后端|目标)`)
 	checkReceipt      = regexp.MustCompile(`(?:目标|后端|服务器).{0,12}(?:是否|有没有|有无|能否).{0,6}(?:收到|接收|看到)`)
@@ -100,6 +102,7 @@ func absentClientProbe(message string) bool {
 // and traffic from the working standby must not advance the diagnosis.
 const endpointPrefix = `(?i)(?:^|[，,。；;\n])\s*(?:后端(?:服务器)?|目标端|目标主机)(?:确认|抓包确认)?(?:已经?|确实)?`
 const endpointEnd = `(?:[，,。；;\n]|$)`
+const replyPacketEnd = `(?:对应的?)?\s*(?:ICMP\s*)?(?:响应包?|应答|回包)` + endpointEnd
 const correctionPrefix = `(?:^|[，,：:。；;])\s*(?:之前|刚才|先前|上次)(?:看到|抓到|说|记录)?的`
 
 func correctedReplyOwner(text string) string {
@@ -109,6 +112,22 @@ func correctedReplyOwner(text string) string {
 		}
 	}
 	return ""
+}
+
+// A correction identifies which request a reply belongs to. It does not
+// establish where the reply was observed. Only guard the correction turn.
+func unconfirmedReplyReceipt(question string) string {
+	last := strings.TrimSpace(question[strings.LastIndexByte(question, '\n')+1:])
+	owner := correctedReplyOwner(last)
+	if (owner != "主机" && owner != "备机") || uncertainPacket.MatchString(last) {
+		return ""
+	}
+	for _, report := range receiptReport.FindAllStringSubmatch(question, -1) {
+		if report[1] == owner {
+			return ""
+		}
+	}
+	return owner
 }
 
 const echoHint = "本次 ping 用 ICMP 标识符、序号、地址和时间关联请求与响应，不要求端口、握手或应用层日志。"
@@ -316,6 +335,13 @@ func (target probeTarget) rejection(text, question string) string {
 			return "probe_capture"
 		}
 		if pairedProbe.MatchString(question) {
+			if owner := unconfirmedReplyReceipt(question); owner != "" {
+				for _, claim := range receiptClaim.FindAllStringSubmatch(text, -1) {
+					if claim[1] == owner {
+						return "probe_capture"
+					}
+				}
+			}
 			for _, action := range []*regexp.Regexp{captureUpload, captureTicket, captureContainer} {
 				if captureAction(text, action) && !captureAction(question, action) {
 					return "probe_capture"
@@ -436,6 +462,9 @@ func (target probeTarget) hint(question string) string {
 		return ""
 	}
 	if (target == applicationEndpoint || target == bothLinks) && pairedProbe.MatchString(question) {
+		if owner := unconfirmedReplyReceipt(question); owner != "" {
+			hint += "仅凭回包归属，不能断言" + owner + "已收到回包。"
+		}
 		hint += "只需回传脱敏的对照结果。现场未提出时不要要求上传抓包文件、创建工单或进入容器。入口未见响应，先核对采集范围，不据此判定断点。"
 	}
 	if echoOnly(question) {

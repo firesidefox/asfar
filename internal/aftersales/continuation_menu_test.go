@@ -351,7 +351,11 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 						require.NotContains(t, d.Text, rejected)
 					}
 					turn = 5
-					receive(t, s, message(tc.name+"e", tc.name, "刚才在同一登录会话里打开网络诊断，看到了 403。能确定是权限问题吗？我需要回传什么？", 1400))
+					denial := "刚才在同一登录会话里打开网络诊断，看到了 403。能确定是权限问题吗？我需要回传什么？"
+					if tc.name == "readonly-menu-field" {
+						denial = "刚才打开网络诊断，看到了 403。能确定是权限问题吗？"
+					}
+					receive(t, s, message(tc.name+"e", tc.name, denial, 1400))
 					process(t, s)
 					require.Contains(t, deliver(t, s, "sent").Text, "具体请求")
 				}

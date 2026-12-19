@@ -69,6 +69,33 @@ func TestEnabledMenuCheckNeedsReportedRoleSwitchAndCurrentEvidence(t *testing.T)
 	require.Empty(t, check(prior, delivered, feedback))
 }
 
+func TestMenuConfirmationKeepsTheVerifiedFieldInAcceptedGuidance(t *testing.T) {
+	const version = "7.0.29.2"
+	const report = "后台输出里 upgradeVersion 是 7.0.29.2。我确认登录的是 sys，还是没看到链路检测。"
+	p := modelInput{Previous: &previousCase{Original: lookupQuestion}}
+	tools := turnTools{service: &Service{}, question: lookupQuestion, message: report, answers: []string{report},
+		site: catalog.Observations{{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current", Version: version, VersionStatus: "confirmed"}},
+		evidence: map[string]citation{"x": {product: "nsag", object: "nsag-1", role: "current", original: true,
+			item: retrieval.Evidence{Title: "菜单权限矩阵.md", SourceType: "document", ReviewStatus: "approved", Readable: true, ApplicableTo: version, Excerpt: lookupRow}}}}
+	for _, draft := range []string{
+		"**标准入口是「维护 → 链路检测」。** 请只读核对“启用链路检测”。",
+		"**标准入口是「维护 → 链路检测」。** 请核对“启用链路检测”开关（dms/linkTest）。",
+	} {
+		item := codex.AnswerItem{Kind: "guidance", Text: draft, EvidenceIDs: []string{"x"}}
+		accepted, _ := tools.publishedGuidance(item)
+		require.NotEmpty(t, accepted)
+		body, _, _ := tools.composePublished(t.Context(), p, codex.Input{}, []codex.AnswerItem{item})
+		require.Contains(t, body, "已确认用 sys 登录")
+		require.Contains(t, body, "启用链路检测”（linkTest）")
+		require.NotContains(t, body, "dms/linkTest")
+	}
+	tools.message = report + "另外想知道如何设置超时。"
+	require.Empty(t, tools.menuFollowup(p, []string{"x"}))
+	tools.message = report
+	tools.site[0].VersionStatus = "conflict"
+	require.Empty(t, tools.menuFollowup(p, []string{"x"}))
+}
+
 func TestMenuDenialAfterAnEnabledSwitchNeedsTheCurrentRoute(t *testing.T) {
 	const version = "7.0.29.2"
 	const report = "刚才在同一登录会话里打开链路检测，看到了 403。能确定是权限问题吗？我需要回传什么？"
@@ -94,12 +121,14 @@ func TestMenuDenialAfterAnEnabledSwitchNeedsTheCurrentRoute(t *testing.T) {
 			{Kind: "guidance", EvidenceIDs: []string{"x"}, Text: "**请修改权限。**"},
 		})
 		require.Equal(t, body, first)
+		require.Equal(t, body, tools.menuFollowup(p, []string{"x"}), "a request for evidence needs the same neutral check after a rewrite")
 		for _, want := range []string{"不能", "页面跳转", "请求", "脱敏", "时间", "状态码", "菜单权限矩阵.md"} {
 			require.Contains(t, body, want)
 		}
 		require.NotContains(t, body, "未核实入口")
 	}
-	for _, msg := range []string{"打开其他菜单看到了 403。", "打开链路检测看到了 4030。", "链路检测返回了 500。", "链路检测看到了 403，转研发。"} {
+	for _, msg := range []string{"打开其他菜单看到了 403。", "打开链路检测看到了 4030。", "链路检测返回了 500。", "链路检测看到了 403，转研发。",
+		"打开链路检测没有看到 403，看到了 500。", "如果打开链路检测看到 403 怎么办？", "另一台网关打开链路检测看到 403。"} {
 		require.Empty(t, check(c, msg))
 	}
 	for _, mutate := range []func(*citation){

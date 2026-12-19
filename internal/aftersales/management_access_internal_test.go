@@ -33,6 +33,7 @@ func TestManagementAccessComparisonIntakeRequiresBothSelectedOriginals(t *testin
 		require.Contains(t, body, part)
 	}
 	require.NotContains(t, body, "其他资料")
+	require.NotContains(t, body, "版本号", "ask only for UKey timing when comparing access methods")
 	require.Len(t, events, 1)
 	require.Equal(t, "access_intake", events[0].Stage)
 	require.Equal(t, []string{"route", "auth"}, events[0].Sources)
@@ -51,6 +52,20 @@ func TestManagementAccessComparisonIntakeRequiresBothSelectedOriginals(t *testin
 		require.Empty(t, tools.accessIntake(p, ids))
 	}
 	tools.evidence["auth"] = auth
+	for _, extra := range []string{"如何开通？", "开通后如何验收？", "请给出具体配置步骤。"} {
+		tools.message = follow + extra
+		tools.answers = []string{tools.message}
+		item, ok := tools.accessDirection(ids, p.LastReply)
+		require.True(t, ok, extra)
+		require.Contains(t, item.Text, accessVersionAsk, extra)
+	}
+	tools.message = "登录页才用 UKey。"
+	tools.answers = []string{follow, tools.message}
+	item, ok := tools.accessDirection(ids, body)
+	require.True(t, ok)
+	require.Contains(t, item.Text, accessVersionAsk)
+	require.NotContains(t, item.Text, keyStageAsk)
+	tools.message, tools.answers = follow, []string{follow}
 	tools.site[0].Version = "7.0.29.2"
 	require.Empty(t, tools.accessIntake(p, ids))
 }
