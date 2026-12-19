@@ -8,15 +8,94 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
+
+// Exercise the published NSAG knowledge with the real service and only the
+// user turns from the fixtures. The model, directory and receipts are local
+// doubles. The source database never receives test turns or notifications.
+func TestPublishedNSAGMenuAndHandoff(t *testing.T) {
+	file := os.Getenv("WEKNORA_B10_SQLITE")
+	if file == "" {
+		t.Skip("set WEKNORA_B10_SQLITE and WEKNORA_B10_TENANT to inspect a local publication")
+	}
+	tenant, err := strconv.ParseUint(os.Getenv("WEKNORA_B10_TENANT"), 10, 64)
+	require.NoError(t, err)
+	require.Positive(t, tenant)
+	bundle, err := publication.Load(t.Context(), openNSAGReplayDB(t, file), tenant, "D")
+	require.NoError(t, err)
+	t.Logf("publication=%.12s", bundle.ID)
+	pilot := func(t *testing.T) a.Config {
+		c := nsagPilotConfig(t)
+		c.Knowledge, c.Products, c.Snapshot = bundle.Engine, bundle.Products, bundle.ID
+		c.Groups = map[string][]string{"room": {"nsag"}}
+		c.ComposeGuidance = true
+		return c
+	}
+	questions := func(t *testing.T, topic string) []string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("../../cmd/aftersales-eval/nsag/cases/library", "SYN-20261219-"+topic+"-001.yaml"))
+		require.NoError(t, err)
+		var fixture struct{ Turns []struct{ User string } }
+		require.NoError(t, yaml.Unmarshal(raw, &fixture))
+		var turns []string
+		for _, row := range fixture.Turns {
+			require.NotEmpty(t, row.User)
+			turns = append(turns, row.User)
+		}
+		return turns
+	}
+	denial := []string{"不能确定", "页面跳转", "具体请求", "脱敏路径", "请求方法", "状态码", "发生时间"}
+	for _, tc := range []struct {
+		topic string
+		want  [][]string
+	}{
+		{"MENU-SWITCH", [][]string{
+			{"sys", "网络配置 → 网络诊断", "启用网络诊断工具"},
+			{"展示值", "不能确认完整安装版本", "升级历史", "升级后的版本"},
+			{"7.0.29.2", "sys", "网络配置 → 网络诊断", "启用网络诊断工具", "读取失败"},
+			{"你反馈", "已开启", "菜单权限", "实际显示", "脱敏"},
+			denial,
+		}},
+		{"MENU-DENIAL", [][]string{denial}},
+	} {
+		t.Run(tc.topic, func(t *testing.T) {
+			c := pilot(t)
+			c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+				t.Error("expected a direct check against the published original")
+				return codex.Result{}, codex.ErrResult
+			})
+			s := open(t, c)
+			turns := questions(t, tc.topic)
+			require.Len(t, turns, len(tc.want))
+			for i, text := range turns {
+				t.Logf("turn %d", i+1)
+				receive(t, s, message(strconv.Itoa(i), "me", text, c.Clock().UnixMilli()+1))
+				process(t, s)
+				d := deliver(t, s, "sent")
+				require.Empty(t, d.AtUserIDs)
+				require.Contains(t, d.Text, "〔nsag · ")
+				for _, marker := range tc.want[i] {
+					require.Contains(t, d.Text, marker)
+				}
+				none(t, s)
+			}
+		})
+	}
+	t.Run("HANDOFF", func(t *testing.T) {
+		checkHandoffAvailableSteps(t, pilot(t), questions(t, "HANDOFF"))
+	})
+}
 
 func TestNSAGReplayMiniMax(t *testing.T) {
 	for _, bad := range []struct {

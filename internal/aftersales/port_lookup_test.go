@@ -414,3 +414,73 @@ func TestCommandPortLookupKeepsComponentAndOnlyBoundRow(t *testing.T) {
 		require.Contains(t, reply.Text, "mapping.md")
 	}
 }
+
+func TestCommandWithoutPortKeepsApplicableBoundaryBeforeCompaction(t *testing.T) {
+	c, _, _, _ := commandListenerConfig(t)
+	const boundary = "适用版本线：7.0.30.1+（NextGW），<=7.0.29.2 使用 OldGW 容器，无 NextGW 容器。"
+	const msg = "NSAG 7.0.29.2 上 docker exec nextgw 报错，提示不存在，怎么检查？"
+	part := func(id string, n int, raw string) retrieval.Item {
+		return retrieval.Item{ID: id, DocumentID: "manual", Title: "运行说明", GitPath: "guide.md", GitPart: n, Content: raw, Original: raw, Scope: retrieval.Scope{All: true}, Revision: id, Approved: true}
+	}
+	// A more relevant-looking command and an overlapping excerpt are not
+	// the applicable release row. The exact row must survive deduplication.
+	wrong := part("b", 2, "该段只有测试部署的命令。")
+	wrong.Content = boundary + "\n" + wrong.Original
+	other := part("c", 3, strings.ReplaceAll(boundary, "NextGW", "NextGW2"))
+	other.Content += "\nNextGW 故障现象。"
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{
+		{KBID: "kb", Scope: retrieval.Scope{All: true}, Items: []retrieval.Item{part("a", 1, "nextgw 容器诊断 "+msg), wrong, other, part("d", 4, boundary)}},
+	}}})
+	require.NoError(t, err)
+	var want, wrongOwner bool
+	claim := func(id string) codex.Result {
+		r := guide(id)
+		r.AnswerItems[0].Text = "**7.0.29.2 使用 OldGW。** 请核对容器状态。"
+		if wrongOwner {
+			r.AnswerItems[0].Text = strings.ReplaceAll(r.AnswerItems[0].Text, "OldGW", "NextGW")
+		}
+		return r
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			return claim("ev_1"), nil
+		}
+		var hits retrieval.Result
+		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "nextgw 容器诊断"})
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		require.Len(t, hits.Evidence, 1)
+		h := hits.Evidence[0]
+		if want {
+			require.Equal(t, 4, h.MatchStart)
+			require.Contains(t, h.Excerpt, boundary)
+			page := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": h.DocumentID, "start": h.MatchStart})
+			require.Contains(t, page, "OldGW")
+			return claim(h.ID), nil
+		} else {
+			require.Equal(t, 1, h.MatchStart)
+		}
+		return ask("time", "请提供报错时间。"), nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		name, message string
+		boundary      bool
+	}{
+		{"release", msg, true},
+		{"wrong-owner", msg, true},
+		{"other-runtime", strings.Replace(msg, "docker", "podman", 1), true},
+		{"unconfirmed", strings.Replace(msg, "7.0.29.2", "", 1), false},
+		{"unknown-version", strings.Replace(msg, "7.0.29.2", "7.0.29.8", 1), false},
+		{"other-component", strings.Replace(msg, "nextgw", "proxy", 1), false},
+		{"other-command", "NSAG 7.0.29.2 执行 docker logs nextgw 报错。", false},
+		{"multiple", msg + " kubectl exec proxy 报错。", false},
+		{"independent-error", "NSAG 7.0.29.2 docker exec nextgw 正常。另一个命令报错。", false},
+	} {
+		want, wrongOwner = tc.boundary, tc.name == "wrong-owner"
+		receive(t, s, message(tc.name, tc.name, tc.message, 100))
+		process(t, s)
+		reply := deliver(t, s, "sent")
+		require.Equal(t, want && !wrongOwner, reply.Composed, tc.name)
+	}
+}

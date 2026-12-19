@@ -491,6 +491,18 @@ func bindReplaySources(c *a.Config, root string, tenant uint64) error {
 	return c.BindReleaseSource(optional("sources"), tenant)
 }
 
+func openNSAGReplayDB(t *testing.T, file string) *gorm.DB {
+	t.Helper()
+	require.True(t, filepath.IsAbs(file))
+	u := url.URL{Scheme: "file", Path: file, RawQuery: "mode=ro&_query_only=1&_busy_timeout=5000"}
+	db, err := gorm.Open(sqlite.Open(u.String()), &gorm.Config{Logger: logger.Discard})
+	require.NoError(t, err)
+	conn, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return db
+}
+
 func TestLiveNSAGReplay(t *testing.T) {
 	if *nsagLive == "" && *nsagMiniMax == "" && *nsagLocal == "" {
 		t.Skip("select a live provider with replay.py or visual_cases.py")
@@ -521,12 +533,7 @@ func TestLiveNSAGReplay(t *testing.T) {
 	require.Positive(t, settings.Tenant)
 
 	// Read a single publication. Only setup(t)'s disposable DB sees any writes.
-	u := url.URL{Scheme: "file", Path: filepath.Join(root, "state/weknora.sqlite"), RawQuery: "mode=ro&_query_only=1&_busy_timeout=5000"}
-	db, err := gorm.Open(sqlite.Open(u.String()), &gorm.Config{Logger: logger.Discard})
-	require.NoError(t, err)
-	conn, err := db.DB()
-	require.NoError(t, err)
-	defer conn.Close()
+	db := openNSAGReplayDB(t, filepath.Join(root, "state/weknora.sqlite"))
 	if model.Provider != "" {
 		var channel struct {
 			ID string `json:"channel_id"`

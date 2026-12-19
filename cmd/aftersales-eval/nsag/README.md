@@ -80,6 +80,16 @@ python3 -B "$DIR/registered_cases.py" --suite field-regression --suite synthetic
 python3 -B "$DIR/registered_cases.py" --suite field-regression --suite synthetic-regression --verify "$OUT"
 ```
 
+## 使用已发布原文复验菜单和转研
+
+在仓库根目录设置 `WEKNORA_B10_SQLITE` 为本机已发布知识所在 SQLite 文件的绝对路径，`WEKNORA_B10_TENANT` 为对应的租户编号。运行以下检查。
+
+```sh
+go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGMenuAndHandoff$' ./internal/aftersales
+```
+
+未指定数据库时测试会跳过。运行时须核对发布指纹和三个子项的结果。测试只读加载当前发布，取合成题中的提问，分别执行菜单五轮、独立的 403 补问和转研三轮。菜单回复必须依据当轮原文，任何模型调用都会令测试失败。转研模拟模型决策和一个值班人，检查登记、进度查询及重复提问是否只产生一次通知。测试会话和回执只写入临时数据库。全程不调用外部模型或钉钉，不计入实群成绩。
+
 ## 回放与判分隔离
 
 1. `--export` 按套件清单、题目清单、原始轮次的顺序逐轮输出 JSONL。每行只含 `suite`、`case_id`、`turn_id`、`turn_index`、`input_fingerprint`、`user`、`images`。图片按原顺序用 SHA-256 标识，原图存入相邻的 `<输出文件名>.assets/`，文件名即摘要。文本题的图片列表为空。保留导出文件和图片在本机私有目录。

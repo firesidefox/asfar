@@ -119,6 +119,74 @@ func (tools *turnTools) recoveryPort(first citation) string {
 	return commandPort(tools.message)
 }
 
+var containerExec = regexp.MustCompile(`(?i)\b(?:docker|podman|kubectl)[ \t]+exec[ \t]+` + listenerComponent + `(?:[^a-z0-9_.-]|$)`)
+
+// A mention of a container is not a version boundary. Require a single
+// release line that assigns it elsewhere and identifies the current owner.
+func commandBoundary(text, version, component string) bool {
+	for line := range strings.SplitSeq(text, "\n") {
+		if !strings.Contains(line, "适用版本线") {
+			continue
+		}
+		var named, current bool
+		for _, fact := range documentedOwner.FindAllStringSubmatch(inlineText(line), -1) {
+			if strings.EqualFold(fact[5], component) {
+				named = true
+			} else if supportsListenerOwner(line, version, fact[5]) {
+				current = true
+			}
+		}
+		if named && current && !supportsListenerOwner(line, version, component) {
+			return true
+		}
+	}
+	return false
+}
+
+func (tools *turnTools) failedContainer() string {
+	if !tools.singleCurrentNSAG() || tools.site[0].VersionStatus != "confirmed" ||
+		listenerRelease(tools.site[0].Version) == nil || strings.Contains(tools.message, "端口") {
+		return ""
+	}
+	cmd := containerExec.FindAllStringSubmatch(tools.message, 2)
+	if len(cmd) != 1 || !strings.Contains(commandFailure.FindString(tools.message), cmd[0][0]) {
+		return ""
+	}
+	return cmd[0][1]
+}
+
+func (tools *turnTools) includeCommandBoundary(ctx context.Context, q retrieval.Query, r *retrieval.Result) {
+	component := tools.failedContainer()
+	if component == "" {
+		return
+	}
+	o := tools.site[0]
+	if q.ProductID != o.ProductID || q.ObjectRef != o.ObjectRef || q.Version != o.Version {
+		return
+	}
+	tools.includePassage(ctx, q, r, component+" 适用版本线", "command_version_lookup", func(hits []retrieval.Evidence) *retrieval.Evidence {
+		for i := range hits {
+			h := &hits[i]
+			if !approvedNSAGDocument(q.ProductID, h) || h.ApplicableTo != q.Version || h.MatchStart < 1 || h.DocumentID == "" || !commandBoundary(h.Excerpt, q.Version, component) {
+				continue
+			}
+			// Search excerpts can include text from a previous passage. Verify
+			// the matching original but retain only the ordinary search grant.
+			begin := time.Now()
+			page, err := tools.service.cfg.Knowledge.ReadGitDocument(ctx, q, h.DocumentID, h.MatchStart)
+			if err != nil || len(page.Passages) == 0 {
+				continue
+			}
+			part := page.Passages[0]
+			if part.ID == h.ID && part.MatchStart == h.MatchStart && commandBoundary(part.Excerpt, q.Version, component) {
+				tools.documentsRead("command_version", "matched", begin, page.Passages[:1], 0, 0)
+				return h
+			}
+		}
+		return nil
+	})
+}
+
 // A command and its listener may have different version histories. Preserve
 // the scoped component search and surface the exact table row before Git
 // excerpts are compacted. This grants no new scope and forces no citation.
@@ -129,6 +197,7 @@ func (tools *turnTools) includeCommandPort(ctx context.Context, q retrieval.Quer
 	}
 	port := commandPort(tools.message)
 	if port == "" {
+		tools.includeCommandBoundary(ctx, q, r)
 		return nil
 	}
 	row := tools.includeRankedPassage(ctx, q, r, port, "port_lookup", func(hits []retrieval.Evidence) (*retrieval.Evidence, *retrieval.Evidence) {
@@ -295,10 +364,14 @@ func (tools *turnTools) unsupportedListenerDetail(body string, ids []string) boo
 			}
 		}
 	}
+	return tools.unsupportedVersionOwner(body, ids, tools.evidence[tools.listenerPair[0]].item.ApplicableTo)
+}
+
+func (tools *turnTools) unsupportedVersionOwner(body string, ids []string, current string) bool {
 	for _, claim := range versionOwner.FindAllStringSubmatch(body, -1) {
 		version := claim[1]
 		if strings.HasSuffix(version, "版本") {
-			version = tools.evidence[tools.listenerPair[0]].item.ApplicableTo
+			version = current
 		}
 		if !slices.ContainsFunc(ids, func(id string) bool {
 			return !slices.Contains(tools.listenerPair[:], id) &&

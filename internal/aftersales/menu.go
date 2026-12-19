@@ -373,16 +373,21 @@ func (tools *turnTools) menuDenialCheck(p modelInput, ids []string) string {
 // A configured group's sole product can scope the standard menu location,
 // never a device, release or switch value. A version report must refer to
 // that same menu and role before a version-specific lookup is allowed.
-func (tools *turnTools) groupMenu(p modelInput) string {
+func (tools *turnTools) groupMenu(p modelInput) (name string, display bool) {
 	if !tools.service.cfg.ConfiguredGroupsOnly || len(p.Defaults) != 1 || p.Defaults[0] != "nsag" ||
 		tools.skipRecovery(p) || tools.probe != unspecified || !p.onlyProduct("nsag", tools.question) {
-		return ""
+		return "", false
+	}
+	// Only the first display-only reply to a delivered menu location.
+	// Look up how to verify the version without selecting one from the label.
+	if p.Previous != nil && len(p.Previous.Facts) == 0 && len(tools.site) == 0 && tools.simpleMenuDisplay() {
+		return "", true
 	}
 	if p.Previous == nil && len(tools.site) == 0 || p.Previous != nil && tools.singleCurrentNSAG() &&
 		tools.site[0].VersionStatus == "confirmed" && tools.site[0].Version != "" {
-		return tools.missingMenuName()
+		return tools.missingMenuName(), false
 	}
-	return ""
+	return "", false
 }
 
 // Verify a menu, switch or denial page against this turn's publication.
@@ -391,14 +396,17 @@ func (tools *turnTools) confirmMenuSwitch(ctx context.Context, p modelInput) str
 	name, label := tools.enabledMenuReport(p)
 	s := tools.service
 	denial := tools.pageDenialOnly(p)
+	var display bool
 	if name == "" && !denial {
-		name = tools.groupMenu(p)
+		name, display = tools.groupMenu(p)
 	}
-	if (name == "" && !denial) || s.cfg.Knowledge == nil || !s.publicationCurrent(ctx) {
+	if (name == "" && !denial && !display) || s.cfg.Knowledge == nil || !s.publicationCurrent(ctx) {
 		return ""
 	}
 	query := "no-permission /403 无权限 跳转"
-	if label != nil {
+	if display {
+		query = displayVersionQuery
+	} else if label != nil {
 		query = "启用" + label[1] + " " + label[2]
 	} else if !denial {
 		query = "启用" + name + " sys"
@@ -419,8 +427,8 @@ func (tools *turnTools) confirmMenuSwitch(ctx context.Context, p modelInput) str
 		if !approvedNSAGDocument(q.ProductID, &candidate) || candidate.ApplicableTo != cmp.Or(q.Version, "all") {
 			continue
 		}
-		if denial {
-			if hasDenialRoute(candidate.Excerpt) {
+		if denial || display {
+			if denial && hasDenialRoute(candidate.Excerpt) || display && displayVersionMethod(inlineText(candidate.Excerpt)) {
 				hit = candidate
 				break
 			}
@@ -449,8 +457,12 @@ func (tools *turnTools) confirmMenuSwitch(ctx context.Context, p modelInput) str
 	}
 	tools.documentsRead("read_document", "ok", start, page.Passages[:1], 0, 0)
 	check := turnTools{service: s, turn: tools.turn, question: tools.question, message: tools.message,
-		answers: tools.answers, site: tools.site, evidence: make(map[string]citation), consoleDenial: tools.consoleDenial}
+		answers: tools.answers, site: tools.site, evidence: make(map[string]citation), consoleDenial: tools.consoleDenial,
+		displayProduct: tools.displayProduct}
 	check.retainOriginal(q, &original)
+	if display {
+		return check.versionCheck([]string{original.ID})
+	}
 	if denial {
 		return check.menuDenialCheck(p, []string{original.ID})
 	}

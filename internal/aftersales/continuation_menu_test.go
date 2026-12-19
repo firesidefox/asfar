@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
@@ -14,23 +15,76 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestConfiguredGroupVerifiesMenuRowBeforeDraft(t *testing.T) {
+func configuredMenuPilot(t *testing.T, method string) a.Config {
+	t.Helper()
 	const row = "| 3 | linkTest | 启用链路检测 | false | sys「维护 → 链路检测」（/check/link） | 共有 |"
 	c := nsagPilotConfig(t)
 	c.ComposeGuidance = true
 	all := retrieval.Scope{All: true}
 	c.Products = pair(t)
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: all}}
+	items := []retrieval.Item{{
+		ID: "visibility", DocumentID: "matrix", Title: "菜单权限矩阵.md", Content: row, Original: row,
+		GitPath: "matrix.md", GitPart: 1, Revision: "r", Approved: true, Scope: all,
+	}}
+	if method != "" {
+		items = append(items, retrieval.Item{
+			ID: "version", DocumentID: "method", Title: "核实现场版本.md", Content: method, Original: method,
+			GitPath: "method.md", GitPart: 1, Revision: "r", Approved: true, Scope: all,
+		})
+	}
 	var err error
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
-		Bindings: []retrieval.Binding{{KBID: "kb", Scope: all, Items: []retrieval.Item{{
-			ID: "visibility", DocumentID: "matrix", Title: "菜单权限矩阵.md", Content: row, Original: row,
-			GitPath: "matrix.md", GitPart: 1, Revision: "r", Approved: true, Scope: all,
-		}}}}}})
+		Bindings: []retrieval.Binding{{KBID: "kb", Scope: all, Items: items}}}})
 	require.NoError(t, err)
 	c.Runtime = runtimeFunc(func(_ context.Context, _ codex.Input) (codex.Result, error) {
 		return ask("purpose", "请说明需要处理的问题。"), nil
 	})
+	return c
+}
+
+func TestConfiguredGroupDisplayLabelNeedsOriginalAndRecentMenu(t *testing.T) {
+	const method = "右上角展示值可修改，不是版本证据。核对升级历史的成功记录，查看升级后的版本。"
+	const display = "右上角显示的是 7.0。"
+	for _, tc := range []struct {
+		name, source, user, msg string
+		delay                   time.Duration
+		direct                  bool
+	}{
+		{"current", method, "me", display, time.Minute, true},
+		{"absent", "", "me", display, time.Minute, false},
+		{"incomplete", "右上角展示值可修改。升级历史中有成功记录。", "me", display, time.Minute, false},
+		{"different-user", method, "other", display, time.Minute, false},
+		{"expired", method, "me", display, 10*time.Minute + time.Millisecond, false},
+		{"different-device", method, "me", "另一台设备" + display, time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := configuredMenuPilot(t, tc.source)
+			now := c.Clock()
+			c.Clock = func() time.Time { return now }
+			s := open(t, c)
+			receive(t, s, message("intro", "me", "系统管理员登录后找不到链路检测", now.UnixMilli()))
+			process(t, s)
+			require.Contains(t, deliver(t, s, "sent").Text, "维护 → 链路检测")
+			now = now.Add(tc.delay)
+			receive(t, s, message("display", tc.user, tc.msg, now.UnixMilli()))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			if !tc.direct {
+				require.Contains(t, d.Text, "请说明需要处理的问题")
+				require.NotContains(t, d.Text, "核实现场版本.md")
+				return
+			}
+			require.Contains(t, d.Text, "不能确认完整安装版本")
+			require.Contains(t, d.Text, "升级后的版本")
+			require.Contains(t, d.Text, "核实现场版本.md")
+			require.NotContains(t, d.Text, "升级包")
+		})
+	}
+}
+
+func TestConfiguredGroupVerifiesMenuRowBeforeDraft(t *testing.T) {
+	c := configuredMenuPilot(t, "")
 	s := open(t, c)
 	for i, text := range []string{
 		"系统管理员登录后找不到链路检测",

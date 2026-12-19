@@ -17,6 +17,8 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
+const displayVersionQuery = "右上角 展示值 升级历史 成功记录"
+
 // A short display label can prompt a version check but cannot select a release.
 // Only supplement the last delivered menu's product, in the original scope.
 func (tools *turnTools) includeVersionMethod(ctx context.Context, q retrieval.Query, r *retrieval.Result) {
@@ -25,7 +27,7 @@ func (tools *turnTools) includeVersionMethod(ctx context.Context, q retrieval.Qu
 		tools.service.cfg.Handbook != nil || r.Status != "ok" || r.Verification != "clear" {
 		return
 	}
-	tools.includePassage(ctx, q, r, "右上角 展示值 升级历史 成功记录", "version_method_lookup", func(hits []retrieval.Evidence) *retrieval.Evidence {
+	tools.includePassage(ctx, q, r, displayVersionQuery, "version_method_lookup", func(hits []retrieval.Evidence) *retrieval.Evidence {
 		for i := range hits {
 			h := &hits[i]
 			if h.Readable && h.SourceType == "document" && h.ReviewStatus == "approved" &&

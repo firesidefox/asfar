@@ -201,9 +201,16 @@ func TestBlockedHandoffReportsNoNotificationAndReopensOriginalEvent(t *testing.T
 func TestHandoffRequestForAvailableStepsIsNotACapabilityClaim(t *testing.T) {
 	p := newPilot(t)
 	p.roster(t, map[string][]string{"nsag": {"a"}})
-	p.c.ComposeGuidance = true
+	const question = "NSAG 7.0.29.2 管理台登录后又回到登录页，换浏览器复测也一样。请转研发。"
+	checkHandoffAvailableSteps(t, p.c, []string{question, "转研进度？", question})
+}
+
+func checkHandoffAvailableSteps(t *testing.T, c a.Config, turns []string) {
+	t.Helper()
+	require.Len(t, turns, 3)
+	c.ComposeGuidance = true
 	var event string
-	p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		require.Empty(t, event)
 		reg := register(t, in, "nsag", "")
 		event = reg.EventID
@@ -213,12 +220,12 @@ func TestHandoffRequestForAvailableStepsIsNotACapabilityClaim(t *testing.T) {
 		d.Details[reg.MatterRef] = detail
 		return final(t, d), nil
 	})
-	s := open(t, p.c)
-	const question = "NSAG 7.0.29.2 管理台登录后又回到登录页，换浏览器复测也一样。请转研发。"
-	for i, text := range []string{question, "转研进度？", question} {
-		receive(t, s, message(strconv.Itoa(i), "me", text, p.now.UnixMilli()+int64(i)))
+	s := open(t, c)
+	for i, text := range turns {
+		receive(t, s, message(strconv.Itoa(i), "me", text, c.Clock().UnixMilli()+int64(i)))
 		process(t, s)
 		d := deliver(t, s, "sent")
+		require.NotEmpty(t, event)
 		require.Contains(t, d.Text, event)
 		if i == 0 {
 			require.Equal(t, []string{"a"}, d.AtUserIDs)

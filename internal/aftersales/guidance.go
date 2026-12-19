@@ -909,6 +909,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	if commandError && (routeVerdict.MatchString(plain) || strings.Contains(inputs, "容器") && installVerdict.MatchString(plain)) {
 		return "", "command_inference"
 	}
+	if commandError && tools.failedContainer() != "" && tools.unsupportedVersionOwner(plain, item.EvidenceIDs, tools.site[0].Version) {
+		return "", "command_inference"
+	}
 	if tools.commandOnlyFailure() {
 		if allRoutesHealthy.MatchString(plain) {
 			return "", "command_inference"
