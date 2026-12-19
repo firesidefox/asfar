@@ -360,7 +360,7 @@ func TestQueryRepositoryStaysOnTheObservedProduct(t *testing.T) {
 }
 
 func TestQueryRepositoryHiddenWithoutAnUnversionedBinding(t *testing.T) {
-	for _, tc := range []string{"ordinary", "no-snapshot", "current", "target", "ambiguous", "disabled", "no-reader", "restricted", "other-product"} {
+	for _, tc := range []string{"ordinary", "no-snapshot", "only-modules", "except-modules", "current", "target", "ambiguous", "disabled", "no-reader", "restricted", "other-product"} {
 		t.Run(tc, func(t *testing.T) {
 			c := setup(t)
 			c.Products = pair(t)
@@ -372,6 +372,10 @@ func TestQueryRepositoryHiddenWithoutAnUnversionedBinding(t *testing.T) {
 				question = "NSAG LoginCheck 返回失败"
 			case "no-snapshot":
 				question = "NSAG 源码中定位 LoginCheck，不查快照。"
+			case "only-modules":
+				question = "NSAG 只查 admin 和 gateway 模块的源码定位 LoginCheck。"
+			case "except-modules":
+				question = "NSAG 源码定位 LoginCheck，不查 web 和 worker 模块。"
 			case "current":
 				question = "NSAG 7.0.28 源码中定位 LoginCheck"
 			case "target":
@@ -493,15 +497,17 @@ func TestReleaseSourceHonorsExplicitModuleScope(t *testing.T) {
 	c.Products = pair(t)
 	p := &c.Products[0]
 	bindReleaseSource(p)
-	p.Resources = append(p.Resources, catalog.Resource{Kind: "repository", Ref: "gateway", Scope: catalog.Scope{All: true}})
-	p.Versions[0].Modules = append(p.Versions[0].Modules, catalog.Module{ModuleID: "gateway", RepositoryRef: "gateway", Ref: "release", CommitSHA: strings.Repeat("b", 40)})
+	for _, id := range []string{"gateway", "worker"} {
+		p.Resources = append(p.Resources, catalog.Resource{Kind: "repository", Ref: id, Scope: catalog.Scope{All: true}})
+		p.Versions[0].Modules = append(p.Versions[0].Modules, catalog.Module{ModuleID: id, RepositoryRef: id, Ref: "release", CommitSHA: strings.Repeat("b", 40)})
+	}
 	var reads []string
 	c.ReadSource = func(_ context.Context, m catalog.Module, _ string) ([]source.Location, error) {
 		reads = append(reads, m.ModuleID)
 		return []source.Location{{File: m.ModuleID + ".go", Line: 27}}, nil
 	}
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
-		for _, module := range []string{"admin", "gateway"} {
+		for _, module := range []string{"admin", "gateway", "worker"} {
 			raw := toolResult(t, in, "query_source", map[string]any{"product_id": "nsag", "version": "7.0.28", "module_id": module, "query": "LoginCheck"})
 			if raw != "error" {
 				require.Contains(t, raw, `"status":"matched"`)
@@ -516,8 +522,17 @@ func TestReleaseSourceHonorsExplicitModuleScope(t *testing.T) {
 	}{
 		{"both", "请只查 admin 模块源码中的 LoginCheck 位置，不要查 gateway 模块。", []string{"admin"}},
 		{"only", "仅查 GATEWAY 模块源码中的 LoginCheck。", []string{"gateway"}},
-		{"except", "请查源码定位 LoginCheck，不要查 gateway 模块。", []string{"admin"}},
-		{"open", "admin 模块报错，查源码定位 LoginCheck。", []string{"admin", "gateway"}},
+		{"except", "请查源码定位 LoginCheck，不要查 gateway 模块。", []string{"admin", "worker"}},
+		{"open", "admin 模块报错，查源码定位 LoginCheck。", []string{"admin", "gateway", "worker"}},
+		{"pair", "只查 admin、gateway 两个模块的源码定位 LoginCheck。", []string{"admin", "gateway"}},
+		{"context", "只查 admin 模块，gateway 模块报错，请在源码中定位 LoginCheck。", []string{"admin"}},
+		{"repeated", "仅看 admin 模块和 GATEWAY 模块的源码定位 LoginCheck。", []string{"admin", "gateway"}},
+		{"exclude-pair", "请查源码定位 LoginCheck，不要查 gateway 和 worker 模块。", []string{"admin"}},
+		{"exclude-repeated", "请查源码定位 LoginCheck，不要查 gateway 模块和 worker 模块。", []string{"admin"}},
+		{"except-last", "请查源码定位 LoginCheck，gateway、worker 模块先不要查。", []string{"admin"}},
+		{"overlap", "只查 admin 与 gateway 模块源码定位 LoginCheck，不查 gateway 模块。", []string{"admin"}},
+		{"version-pair", "只查 7.0.28 版本对应的 admin、gateway 模块源码定位 LoginCheck。", []string{"admin", "gateway"}},
+		{"ambiguous", "请只查刚才说的两个模块的源码定位 LoginCheck。", nil},
 	} {
 		reads = nil
 		receive(t, s, message(tc.id, tc.id, "NSAG 7.0.28，"+tc.text, 100))

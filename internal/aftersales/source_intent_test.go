@@ -60,6 +60,18 @@ func TestSourceSnapshotRespectsModuleAndQueryWithdrawal(t *testing.T) {
 		{"more", "narrow", "补充一下，还是 SPA 模块。", true, nil},
 		{"allow", "more", "现在可以查快照。", false, []string{"spa"}},
 		{"manualOnly", "allow", "只按手册排查。", true, nil},
+		{"pair", "", "NSAG 7.0.29.2，请查源码快照中的 dispatchLogin，只查询 SPA 模块和 PPS 模块。", false, []string{"spa", "pps"}},
+		{"same", "pair", "现场版本还是 7.0.29.2。", false, []string{"spa", "pps"}},
+		{"omit", "same", "这次不要查 PPS 模块。", false, []string{"spa"}},
+		{"specific", "omit", "只看当前 7.0.29.2 对应的源码。", true, nil},
+		{"extra", "specific", "仍然是 SPA 模块。", true, nil},
+		{"except", "", "NSAG 7.0.29.2，请查 SPA 模块源码快照中 dispatchLogin 的位置，不要查 VPN 和 PPS 模块。", false, []string{"spa"}},
+		{"installed", "except", "这次只看现场安装版本对应的源码。", true, nil},
+		{"again", "installed", "现在可以查 SPA 模块源码快照了。", false, []string{"spa"}},
+		{"pin", "again", "只查 7.0.29.2 版本对应的源码。", true, nil},
+		{"releaseOnly", "", "NSAG 7.0.29.2，请查 SPA 模块源码定位 dispatchLogin。", false, nil},
+		{"deny", "releaseOnly", "别查 VPN 和 PPS 模块的源码快照。", false, nil},
+		{"still", "deny", "仍然是 SPA 模块。", false, nil},
 	} {
 		now += 1000
 		reads, disabled = nil, step.disabled

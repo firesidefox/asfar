@@ -47,6 +47,9 @@ func (tools *turnTools) latestNames(name, correction *regexp.Regexp) []string {
 		if name == namedClient {
 			return clientsIn(text)
 		}
+		// Excluding one module narrows a previous comparison. It does
+		// not select that module in place of all previously named ones.
+		text = excludedModule.ReplaceAllString(text, " ")
 		return name.FindAllString(strings.ToLower(text), -1)
 	}
 	subject := tools.question

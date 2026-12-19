@@ -466,6 +466,8 @@ func TestClientSourceFollowsLatestNamedClients(t *testing.T) {
 		{"e", "d", "更正，不是 SSLClient，是 OneConnect，短信是主认证还是二次认证？", []string{"oneconnect"}},
 		{"f", "e", "还是 ERR_SCP_RUN。", []string{"oneconnect"}},
 		{"g", "f", "不是 oneconnect, 是 SSLClient。", []string{"sslclient"}},
+		{"module-only", "", "NSAG 7.0.29.2，OneConnect 报 ERR_SCP_RUN，只查 SPA 和 PPS 模块的源码快照。", nil},
+		{"client", "", "NSAG 7.0.29.2，SPA 模块相关，查 OneConnect 源码定位 ERR_SCP_RUN。", []string{"oneconnect"}},
 	} {
 		now += 1000
 		want = step.clients
