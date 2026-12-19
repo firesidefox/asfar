@@ -169,8 +169,42 @@ func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (
 	return toolJSON(reg)
 }
 
-// The short handoff confirms intent, not completion of steps suggested in a
-// previous answer. Only quote a short, safe question from this same group.
+func safeHandoffQuote(text string) bool {
+	return text != "" && utf8.RuneCountInString(text) <= 180 &&
+		!strings.ContainsAny(text, "\r\n@<>〔〕「」") && !strings.Contains(text, types.RedactedMemoryPlaceholder) &&
+		privacy.Text(text) == text && !privacy.HasPrivateAddress(text) &&
+		!unsupportedNotice.MatchString(text) && !claimText.MatchString(text)
+}
+
+var missingProbeReply = regexp.MustCompile(`^(?:但)?(?:主机|备机)?(?:没(?:有)?|未)(?:收到|看到|抓到)(?:响应|回包|应答)[。.]?$`)
+
+// Facts contains user replies, including choices and corrections. Never
+// search backwards past a correction or copy arbitrary text from a match.
+func (prev conversation) handoffReport() string {
+	if len(prev.Facts) == 0 || len(prev.Pictures) != 0 || !prev.handoffTarget() {
+		return ""
+	}
+	text := strings.TrimSpace(prev.Facts[len(prev.Facts)-1])
+	if !safeHandoffQuote(text) {
+		return ""
+	}
+	if stepFeedback.MatchString(text) ||
+		commandFailure.MatchString(prev.Original) && commandImpact.MatchString(text) ||
+		standbyLoad.MatchString(text) && deploymentLoad(prev.Original, text) {
+		return text
+	}
+	if diagnosticTarget(prev.Original) == applicationEndpoint {
+		for _, report := range []*regexp.Regexp{endpointReceived, endpointReplied, receiptReport, reassignedReply, reassignedOwner} {
+			match := report.FindString(text)
+			if match != "" && strings.HasPrefix(text, match) && (match == text || missingProbeReply.MatchString(text[len(match):])) {
+				return text
+			}
+		}
+	}
+	return ""
+}
+
+// A quoted user report never establishes a verified check.
 func (prev conversation) followupSummary(feedback string) string {
 	question := strings.TrimSpace(prev.Original)
 	var version string
@@ -186,11 +220,11 @@ func (prev conversation) followupSummary(feedback string) string {
 		}
 	}
 	summary := "提问人请求继续跟进上一轮问题。"
-	if question != "" && utf8.RuneCountInString(question) <= 180 &&
-		!strings.ContainsAny(question, "\r\n@<>〔〕「」") && !strings.Contains(question, types.RedactedMemoryPlaceholder) &&
-		privacy.Text(question) == question && !privacy.HasPrivateAddress(question) &&
-		!unsupportedNotice.MatchString(question) && !claimText.MatchString(question) {
+	if safeHandoffQuote(question) {
 		summary = "原提问「" + question + "」。"
+		if report := prev.handoffReport(); report != "" {
+			summary += "提问人补充「" + report + "」。"
+		}
 	}
 	if version != "" && !strings.Contains(summary, version) {
 		summary += "现场当前版本 " + version + "。"

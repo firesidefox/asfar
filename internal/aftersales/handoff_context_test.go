@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 
@@ -12,6 +13,14 @@ import (
 )
 
 func TestHandoffAfterDeliveredGuidanceReusesOneCase(t *testing.T) {
+	checkHandoff(t)
+}
+
+func TestHandoffKeepsOnlyLatestReportedResult(t *testing.T) {
+	checkHandoff(t, "按刚才的步骤操作后还是报错。", "刚才第 2 步做了，还是 502")
+}
+
+func checkHandoff(t *testing.T, updates ...string) {
 	p := newPilot(t)
 	p.roster(t, map[string][]string{"nsag": {"a"}})
 	p.c.ProductDB = nil
@@ -24,19 +33,23 @@ func TestHandoffAfterDeliveredGuidanceReusesOneCase(t *testing.T) {
 	calls := 0
 	p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		calls++
-		if calls == 1 {
+		if calls <= 1+len(updates) {
 			answer := guide(lookup(t, in).ID)
 			answer.AnswerItems[0].Text = "**请在系统诊断页导出诊断日志。**"
 			return answer, nil
 		}
-		require.Equal(t, 2, calls, "repeated handoff must only show the existing status")
+		require.Equal(t, 2+len(updates), calls, "repeated handoff must only show the existing status")
 		var input struct {
-			Site     catalog.Observations       `json:"observations"`
-			Previous *struct{ Original string } `json:"previous_case"`
+			Site     catalog.Observations `json:"observations"`
+			Previous *struct {
+				Original string
+				Answers  []string
+			} `json:"previous_case"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &input))
 		require.NotNil(t, input.Previous)
 		require.Equal(t, question, input.Previous.Original)
+		require.Equal(t, updates, input.Previous.Answers)
 		require.Len(t, input.Site, 1)
 		require.Equal(t, "7.0.29.2", input.Site[0].Version)
 		require.Empty(t, in.ThreadID)
@@ -58,10 +71,23 @@ func TestHandoffAfterDeliveredGuidanceReusesOneCase(t *testing.T) {
 	}
 	send("question", question)
 	require.Contains(t, deliver(t, s, "sent").Text, "诊断日志")
+	for i, update := range updates {
+		send("update"+strconv.Itoa(i), update)
+		require.Contains(t, deliver(t, s, "sent").Text, "诊断日志")
+	}
 	send("handoff", follow)
 	sent := deliver(t, s, "sent")
 	require.Equal(t, []string{"a"}, sent.AtUserIDs)
 	require.Contains(t, sent.Text, "NSAG 7.0.29.2 登录失败")
+	if n := len(updates); n > 0 {
+		require.Contains(t, sent.Text, "提问人补充「"+updates[n-1]+"」")
+		for _, old := range updates[:n-1] {
+			require.NotContains(t, sent.Text, old)
+		}
+	} else {
+		require.NotContains(t, sent.Text, "提问人补充")
+	}
+	require.NotContains(t, sent.Text, "系统诊断页")
 	require.Contains(t, sent.Text, "尚未解决")
 	require.Contains(t, sent.Text, "请检查策略")
 	require.NotContains(t, sent.Text, "导出日志后")
@@ -77,6 +103,6 @@ func TestHandoffAfterDeliveredGuidanceReusesOneCase(t *testing.T) {
 	require.Empty(t, same.AtUserIDs)
 	send("query", "NSAG 转研进度")
 	require.Equal(t, status.Text, deliver(t, s, "sent").Text)
-	require.Equal(t, 2, calls)
+	require.Equal(t, 2+len(updates), calls)
 	none(t, s)
 }
