@@ -30,6 +30,7 @@ var (
 	riskyOperation   = regexp.MustCompile(`(?i)重启|停机|停服|删除|清空|禁用|绕过|重置|卸载|格式化|强制|降级|恢复出厂|\b(?:sudo|curl|wget|powershell|systemctl|chmod|shutdown|reboot)\b`)
 	quotedTitle      = regexp.MustCompile(`《[^《》\n]+》`)
 	diagnosticIssue  = regexp.MustCompile(`(?:页面|内容|其他)兼容性?问题`)
+	resourceSymptom  = regexp.MustCompile(`(^|[。；\n])\s*(?:[0-9]+[.、]\s*)?(?:若|如果|当)(?:已连接但|连接后)(?:个别|部分)?资源不可用[，,]\s*(?:请)?(?:另查|核对|查看|检查|记录)`)
 	fieldCheck       = regexp.MustCompile(`(?:核对|确认|检查|验证|实测)(?:(?:用户|两端|对端|本机|业务|客户端)?能否(?:正常)?(?:访问|登录|打开|连通)|(?:业务|服务|链路)是否可用|(?:同一)?(?:终端|客户端)访问(?:该|同一|目标)资源能否(?:看到|获取)(?:业务|目标)内容)`)
 	portExclusion    = regexp.MustCompile(`(?:\b[0-9]{2,5}\b|端口)[^。；;！？\n]{0,40}(?:不适用|没有对应依据|不能用于|不再使用)|` +
 		`(?:不适用|不要检查|不用检查|无需检查)[^，,。；;！？\n]{0,18}\b[0-9]{2,5}\b\s*端口`)
@@ -59,6 +60,18 @@ func diagnosticContent(text string) string {
 // Titles and menu paths must be cited verbatim. Field names also need a
 // read-only action. The original reply still goes through all other checks.
 func (tools *turnTools) maskCitedLabels(text string, ids []string) string {
+	// A conditional check after connecting describes the observed symptom,
+	// not a claim about a release or the result of the business request.
+	if resourceSymptom.MatchString(text) {
+		for _, id := range ids {
+			c := tools.evidence[id]
+			if c.original && c.item.SourceType == "client" && c.item.ReviewStatus == "client_guidance" &&
+				strings.Contains(c.item.Excerpt, "资源不可用") {
+				text = resourceSymptom.ReplaceAllString(text, "${1}检查")
+				break
+			}
+		}
+	}
 	// Some document names contain the noun “支持边界”. Only the exact
 	// quoted name of an opened, cited original can identify such a label.
 	text = supportTitle.ReplaceAllStringFunc(text, func(label string) string {
@@ -235,6 +248,25 @@ func repairCitationError(ids, original []string) string {
 // Only an accepted draft can carry its selected illustrations. A service
 // checklist or follow-up must not inherit images from the rejected draft.
 func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req codex.Input, items []codex.AnswerItem) (string, int, []string) {
+	if tools.clientLookup && comparisonTopic(tools.message) != "" && !tools.skipRecovery(p) {
+		if clients := tools.clientContext(); len(clients) > 1 && slices.ContainsFunc(items, func(i codex.AnswerItem) bool {
+			return len(i.EvidenceIDs) > 0 && tools.evidence[i.EvidenceIDs[0]].item.SourceType == "client"
+		}) {
+			// Preserve a clarification or a separate fact already selected
+			// for delivery. A checklist must not silently replace either.
+			for _, item := range items {
+				if item.Kind != "guidance" || slices.ContainsFunc(item.EvidenceIDs, func(id string) bool {
+					return tools.evidence[id].item.SourceType != "client"
+				}) {
+					return "", 0, nil
+				}
+			}
+			if body := tools.clientComparison(items, clients, "guidance"); body != "" {
+				return body, 0, nil
+			}
+			return tools.clientChecklist(p, clients), 0, nil
+		}
+	}
 	// Split guidance has no single validated draft. Recompose once using
 	// only the original scoped citations. Never fold in questions or facts.
 	item := items[0]

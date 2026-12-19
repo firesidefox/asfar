@@ -523,7 +523,16 @@ func TestClientIdentityKeepsTheActualRequest(t *testing.T) {
 	const page = identity + "\n" + relation
 	const tagQuestion = "客户端交付包写的是 TBSG EDU。EDU 是版本号吗？"
 	const serverQuestion = "只凭网关报错能确定是 OneConnect 客户端吗？"
+	const recordQuestion = "交付包标注为 TBSG EDU，能否按 SSL Proxy 登记？"
 	for _, tc := range []struct{ question, source, want string }{
+		{recordQuestion, page, "不能改写为 SSLProxy"},
+		{recordQuestion + "请分别记录网关和客户端版本。", page, "保留 TBSG 身份"},
+		{recordQuestion, strings.Replace(page, "不能改写为", "能改写为", 1), ""},
+		{recordQuestion, strings.Replace(page, "不能改写为", "仅在试用时不能改写为", 1), ""},
+		{strings.Replace(recordQuestion, "SSL Proxy", "SSLClient", 1), page, ""},
+		{strings.Replace(recordQuestion, "TBSG EDU", "TBSG EDU2", 1), page, ""},
+		{recordQuestion + "如何安装？", page, ""},
+		{recordQuestion + "请转研发。", page, ""},
 		{tagQuestion, page, "保留 TBSG 身份"},
 		{"TBSG EDU 是版本号吗？", page, "保留 TBSG 身份"},
 		{"TBSG 客户端交付包不是 TBSG EDU。EDU 是版本号吗？", page, ""},
@@ -741,6 +750,39 @@ func TestClientRecoveryRequiresOneOpenedSource(t *testing.T) {
 	}
 }
 
+func TestClientComparisonLookup(t *testing.T) {
+	c := scopedClient(t)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		search := func(client, query string) string {
+			return toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": query, "client": client})
+		}
+		read := func(client string) string {
+			return toolResult(t, in, "read_client_document", map[string]any{"product_id": "nsag", "client": client, "id": "manual"})
+		}
+		for _, query := range []string{"连接", "错库"} {
+			require.Equal(t, "error", search("sslproxy", query))
+			require.Equal(t, "error", read("sslproxy"))
+		}
+		require.Equal(t, "error", search("", "错库"))
+		require.Equal(t, "error", read("sslclient"), "partial results must not grant access")
+		var hits []clientkb.Hit
+		require.NoError(t, json.Unmarshal([]byte(search("", "连接")), &hits))
+		require.Len(t, hits, 4)
+		require.Equal(t, "oneconnect", hits[0].Product)
+		require.Equal(t, "sslclient", hits[1].Product)
+		for _, client := range []string{"sslclient", "oneconnect"} {
+			require.Contains(t, read(client), "evidence_id")
+			require.Contains(t, search(client, "连接"), client)
+		}
+		require.Equal(t, "error", read("sslproxy"))
+		return ask("fault_time", "何时发生？"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("compare", "one", "NSAG 7.0.29.2 OneConnect、SSL Client 和 One Connect 怎么核对连接？", 100))
+	process(t, s)
+	deliver(t, s, "sent")
+}
+
 func TestClientSearchUsesNamedClientBeforeRanking(t *testing.T) {
 	c := scopedClient(t)
 	var want string
@@ -751,8 +793,8 @@ func TestClientSearchUsesNamedClientBeforeRanking(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
 		require.NotEmpty(t, hits)
 		if want == "" {
-			// With no unambiguous client, preserve discovery and explicit disambiguation.
-			require.Equal(t, "sslclient", hits[0].Product)
+			// Both discovery and a comparison allow looking up each candidate.
+			require.True(t, slices.ContainsFunc(hits, func(h clientkb.Hit) bool { return h.Product == "sslclient" }))
 			args["client"] = "oneconnect"
 			require.Contains(t, toolResult(t, in, "search_client_knowledge", args), "oneconnect")
 		} else {

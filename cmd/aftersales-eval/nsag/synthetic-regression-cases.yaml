@@ -38,3 +38,5 @@ case_files:
 - cases/library/SYN-20261220-HANDOFF-NOTIFY-001.yaml
 - cases/library/SYN-20261220-SOURCE-REPO-001.yaml
 - cases/library/SYN-20261220-HANDOFF-SHORT-001.yaml
+- cases/library/SYN-20261220-CLIENT-COMPARE-001.yaml
+- cases/library/SYN-20261220-CLIENT-IDENTITY-001.yaml

@@ -208,6 +208,25 @@ class ReplayReportTest(unittest.TestCase):
         row["trace"][:0] = [dict(stage="guidance", outcome="client_scope")]
         self.assertIn("guidance/client_scope", audit.outcome(row)["validation"])
 
+    def test_client_comparison_reports_validation_without_model_text(self):
+        row = self.row(0, "fallback")
+        reasons = ["incomplete", "client_scope", "evidence", "procedure", "identifier", "length"]
+        row["trace"][:0] = [dict(stage="client_comparison", outcome=reason)
+                            for reason in [*reasons, "private text"]]
+        self.assertEqual(audit.outcome(row)["validation"],
+                         ["client_comparison/" + reason for reason in reasons])
+
+    def test_client_checklist_is_not_model_guidance(self):
+        row = self.row(0)
+        pages = ["a"*16, "b"*16]
+        row["trace"][:1] = [dict(stage="client_read", outcome="ok", origin="host", sources=[p]) for p in pages]
+        row["trace"][2:2] = [dict(stage="client_comparison", outcome="incomplete"),
+                             dict(stage="client_checklist", outcome="accepted", sources=pages)]
+        result = audit.outcome(row)
+        self.assertEqual(result["accepted_by"], "client_checklist")
+        self.assertEqual(result["citations"]["in_client_read"], 2)
+        self.assertEqual(result["validation"], ["client_comparison/incomplete"])
+
     def test_site_confirmation_is_distinct_from_generated_guidance(self):
         event = dict(stage="deployment_review", outcome="site_confirmation")
         row = self.row(0, "recorded")

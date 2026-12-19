@@ -42,7 +42,13 @@ func clientsIn(text string) []string {
 }
 
 func (tools *turnTools) clientContext() []string {
-	return tools.latestNames(namedClient, clientCorrection)
+	var clients []string
+	for _, name := range tools.latestNames(namedClient, clientCorrection) {
+		if !slices.Contains(clients, name) {
+			clients = append(clients, name)
+		}
+	}
+	return clients
 }
 
 // A follow-up can identify or correct the client or module. Only use user
@@ -87,19 +93,33 @@ func singleClient(names []string) string {
 	return client
 }
 
+// Normalize only known display spellings, never qualifiers or model names.
+func clientSentence(text string) string {
+	return namedClient.ReplaceAllStringFunc(clientkb.CompactNames(manualSentence(text)), strings.ToLower)
+}
+
 // A shared matrix can name the underlying implementation and several
 // unrelated clients. Keep cross-client statements with their qualifiers.
 func (tools *turnTools) clientAnswerScope(text string, ids []string) bool {
 	first := tools.evidence[ids[0]].item
+	if delivered, _ := deliveryIdentity(tools.message); delivered != "" {
+		original := matrixExplanation("产品身份", tools.message, delivered, first.Excerpt)
+		return original != "" && text == inlineText(original) && len(ids) == 1 && tools.evidence[ids[0]].original &&
+			first.SourceType == "client" && first.ApplicableTo == "client:"+delivered && clientMatrixTitle.MatchString(first.Title)
+	}
 	if first.SourceType != "client" {
 		return true
 	}
 	client := strings.TrimPrefix(first.ApplicableTo, "client:")
-	if subject := singleClient(tools.clientContext()); subject != "" && subject != client {
+	scope := tools.clientContext()
+	if len(scope) != 0 && !slices.Contains(scope, client) {
 		return false
 	}
 	names := clientsIn(text)
-	if len(names) == 0 || singleClient(names) == client {
+	if len(names) == 0 {
+		return len(scope) <= 1
+	}
+	if singleClient(names) == client {
 		return true
 	}
 	if !slices.Contains(names, client) {
@@ -111,14 +131,14 @@ func (tools *turnTools) clientAnswerScope(text string, ids []string) bool {
 			for sentence := range strings.SplitAfterSeq(line, "。") {
 				s, complete := strings.CutSuffix(sentence, "。")
 				if complete && slices.Contains(clientsIn(s), client) {
-					quoted[manualSentence(s)] = true
+					quoted[clientSentence(s)] = true
 				}
 			}
 		}
 	}
 	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return r == '。' || r == '\n' }) {
 		for _, name := range clientsIn(sentence) {
-			if name != client && !quoted[manualSentence(sentence)] {
+			if name != client && !quoted[clientSentence(sentence)] {
 				return false
 			}
 		}
@@ -216,22 +236,41 @@ func (tools *turnTools) preloadClientTopic(ctx context.Context, p *modelInput) s
 	if len(matches) > 1 {
 		return ""
 	}
-	client := singleClient(tools.clientContext())
+	scope := tools.clientContext()
+	client := singleClient(scope)
 	matrix := matrixTopic(tools.message)
+	if delivered, _ := deliveryIdentity(tools.message); delivered != "" {
+		client, matrix = delivered, "产品身份"
+	}
 	topic := matrix
-	if len(matches) == 1 {
+	compare := len(scope) > 1 && client == "" && len(matches) == 0
+	if compare {
+		topic, matrix = comparisonTopic(tools.message), ""
+	} else if len(matches) == 1 {
 		topic = strings.TrimSpace(matches[0][1])
 		if !strings.Contains(topic, matrix) {
 			matrix = ""
 		}
 	}
-	if client == "" || topic == "" || privacy.Text(topic) != topic || !s.publicationCurrent(ctx) {
+	if !compare && client == "" || topic == "" || privacy.Text(topic) != topic || !s.publicationCurrent(ctx) {
 		return ""
 	}
 	q := tools.knowledgeQuery(tools.site[0], "answer", "")
 	if _, err := s.cfg.Knowledge.GitReferences(q); err != nil {
 		return ""
 	}
+	if compare {
+		p.ClientComparison = scope
+		for _, name := range scope {
+			tools.openClientTopic(ctx, p, q, name, topic, "", true)
+		}
+		return ""
+	}
+	return tools.openClientTopic(ctx, p, q, client, topic, matrix, false)
+}
+
+func (tools *turnTools) openClientTopic(ctx context.Context, p *modelInput, q retrieval.Query, client, topic, matrix string, compare bool) string {
+	s := tools.service
 	start := time.Now()
 	hits, err := s.cfg.ClientKnowledge.Search(ctx, client, topic, 8)
 	if err != nil {
@@ -240,14 +279,23 @@ func (tools *turnTools) preloadClientTopic(ctx context.Context, p *modelInput) s
 	}
 	var candidates []clientkb.Hit
 	for _, h := range hits {
+		if compare && h.Kind != "support" {
+			continue
+		}
 		if matrix != "" && (h.Kind != "catalog" || !clientMatrixTitle.MatchString(h.Title)) {
 			continue
 		}
 		if clientGuidance(h) && h.Product == client && h.MatchStart > 0 && strings.Contains(h.Excerpt, topic) {
 			candidates = append(candidates, h)
+			// For comparison only prefill a passage for the model. Prefer
+			// the full client-specific phrase over a generic status label.
+			if compare && strings.Contains(h.Excerpt, "客户端"+topic) {
+				candidates = []clientkb.Hit{h}
+				break
+			}
 		}
 	}
-	if len(candidates) != 1 {
+	if len(candidates) == 0 || !compare && len(candidates) != 1 {
 		tools.documentsRead("client_search", "no_unique_match", start, nil, len(hits), 0)
 		return ""
 	}
@@ -261,14 +309,14 @@ func (tools *turnTools) preloadClientTopic(ctx context.Context, p *modelInput) s
 	start = time.Now()
 	page, err := s.cfg.ClientKnowledge.Read(ctx, client, h.ID, h.MatchStart)
 	if err != nil || page.Product != client || page.ID != h.ID || !clientGuidance(page.Hit) ||
-		matrix != "" && (page.Kind != h.Kind || page.Title != h.Title) ||
+		(matrix != "" || compare) && (page.Kind != h.Kind || page.Title != h.Title) ||
 		!strings.Contains(privacy.Text(page.Text), topic) || s.current(ctx, tools.turn) != nil || !s.publicationCurrent(ctx) {
 		tools.documentsRead("client_read", "unavailable", start, nil, 0, 0)
 		return ""
 	}
 	e := tools.retainClientPage(q, page, h.MatchStart, "host", start)
 	tools.clientLookup = true
-	p.Manual = []manualSection{{ID: e.ID, Title: e.Title, Text: e.Excerpt}}
+	p.Manual = append(p.Manual, manualSection{ID: e.ID, Title: e.Title, Text: e.Excerpt})
 	if matrix == "" {
 		return ""
 	}
@@ -285,6 +333,38 @@ func (tools *turnTools) preloadClientTopic(ctx context.Context, p *modelInput) s
 	return body
 }
 
+// Rank each requested client before applying the shared result limit. An
+// unscoped search can otherwise crowd out one side of a comparison.
+func searchClientScope(ctx context.Context, kb ClientKnowledge, scope []string, query string) ([]clientkb.Hit, error) {
+	const limit = 8
+	if len(scope) == 0 {
+		scope = []string{""} // Discovery when the caller has not named any client.
+	}
+	var groups [][]clientkb.Hit
+	for _, client := range scope {
+		hits, err := kb.Search(ctx, client, query, limit)
+		if err != nil {
+			return nil, err
+		}
+		if client != "" && slices.ContainsFunc(hits, func(h clientkb.Hit) bool { return h.Product != client }) {
+			return nil, ErrUnverified
+		}
+		groups = append(groups, hits)
+	}
+	var hits []clientkb.Hit
+	for rank := range limit {
+		for _, group := range groups {
+			if rank < len(group) {
+				hits = append(hits, group[rank])
+				if len(hits) == limit {
+					return hits, nil
+				}
+			}
+		}
+	}
+	return hits, nil
+}
+
 // Clients are associated materials of the selected NSAG publication. A
 // gateway version never establishes a client's build or compatibility.
 func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -298,20 +378,21 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 		return mcp.NewToolResultError("当前范围没有关联客户端库"), nil
 	}
 	client := req.GetString("client", "")
+	scope := tools.clientContext()
+	if client != "" && len(scope) > 0 && !slices.Contains(scope, client) {
+		return mcp.NewToolResultError("请选择提问中明确的客户端"), nil
+	}
 	if req.Params.Name == "search_client_knowledge" {
-		if scope := singleClient(tools.clientContext()); scope != "" {
-			if client != "" && client != scope {
-				return mcp.NewToolResultError("请选择提问中明确的客户端"), nil
-			}
-			client = scope
+		if client != "" {
+			scope = []string{client}
 		}
 		query := privacy.Text(strings.TrimSpace(req.GetString("query", "")))
 		if query == "" || len(query) > 512 {
 			return mcp.NewToolResultError("请使用简短的客户端关键词"), nil
 		}
 		begin := time.Now()
-		hits, err := cfg.ClientKnowledge.Search(ctx, client, query, 8)
-		if err != nil || client != "" && slices.ContainsFunc(hits, func(h clientkb.Hit) bool { return h.Product != client }) {
+		hits, err := searchClientScope(ctx, cfg.ClientKnowledge, scope, query)
+		if err != nil {
 			tools.mcpActivity("client_search", "unavailable")
 			return mcp.NewToolResultError("无法检索当前客户端"), nil
 		}

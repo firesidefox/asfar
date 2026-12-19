@@ -6,8 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 34 | 90 | 0 |
-| 清点全部 | 不传筛选参数 | 289 | 420 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 36 | 92 | 0 |
+| 清点全部 | 不传筛选参数 | 291 | 422 | 28 |
+
+[两种客户端的连接状态](cases/library/SYN-20261220-CLIENT-COMPARE-001.yaml)要求分别核对 OneConnect 和 SSLClient 的原文与操作，检查每项建议能否追溯到对应客户端。[交付单中的 TBSG GCH 和标准 SSLProxy](cases/library/SYN-20261220-CLIENT-IDENTITY-001.yaml)要求保留交付产品身份和原文限定条件，分别记录网关和客户端版本。两题独立回放，检索结果、实际打开的原文和最终引用分开核对。
 
 [只说产品和通知请求](cases/library/SYN-20261220-HANDOFF-SHORT-001.yaml)与原转研题共用首问。第二轮不带编号、不引用消息，也不复述故障。第三轮核对状态。按登记、决议和实际投递记录核查三轮只通知过一位模拟收件人一次。回执未知、发送失败及登记受阻另在服务测试中核对。
 
@@ -99,7 +101,7 @@ go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGMenuAndHandoff$' .
 go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGProbeProviderFailure$' ./internal/aftersales
 ```
 
-未指定数据库时测试会跳过。运行时须核对发布指纹和四个子项的结果。测试只读加载当前发布，取合成题中的提问，分别执行菜单五轮、独立的 403 补问、转研原文重发三轮和改写转研请求三轮。菜单回复必须依据当轮原文，任何模型调用都会令测试失败。两组转研各自模拟模型决策和一名值班人，检查每组在登记、进度查询及重复提问后是否只有一次通知。测试会话和回执只写入临时数据库。全程不调用外部模型或钉钉，不计入实群成绩。
+未指定数据库时测试会跳过。运行时须核对发布指纹和七个子项的结果。第一条命令只读加载当前发布，按题面回放菜单五轮、独立的 403 补问、网络请求状态两轮，以及原文重发、改写、通知研发和短句四组三轮转研。菜单入口按当轮原文核实，补充网络请求状态后还会校验一条模拟草稿，防止直接归因后端拒绝。每组转研模拟模型决策和一名值班人，检查登记、进度查询及重复提问后是否只有一次通知。测试会话和回执只写入临时数据库。全程不调用外部模型或钉钉，不计入实群成绩。
 
 第二条命令使用主备探测现场原问，模拟模型用量上限及服务不可用。先核对首轮原文和最终引用，再补充后端已发响应，最后更正回包属于备机。测试要求每轮都保留模型失败记录，连续两轮只根据已送达的上下文和现场反馈核对报文。两次合成补问不改变原题轮数。
 
@@ -108,11 +110,14 @@ go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGProbeProviderFailu
 ```sh
 go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGClientPages$' ./internal/aftersales
 go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGClientIdentity$' ./internal/aftersales
+go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGClientComparisons$' ./internal/aftersales
 ```
 
 第一项使用真实检索、原文读取和引用校验，由测试代码调用 MCP 工具并提交草稿。五款客户端各查一份发行矩阵，OneConnect 另查一份对接说明。逐项核对 `match_start` 指向的后续页、实际打开的正文和最终引用。六条记录包含同一矩阵的不同产品副本，不能用于计算模型独立答对率。
 
 第二项使用上面的两条身份题原问和一条指定章节的对照问法。预期由服务直接读取当前产品发行矩阵的完整表述，调用模型会令测试失败。回放报告中 `accepted_by=client_identity` 表示服务通过原文核验后直接答复，`host_client_later_page` 对照推荐、打开与引用的页数。还需按题目标准核对产品名称和现场交付信息。题目中出现了产品名并不能证明现场已使用该产品。
+
+第三项复核两条多客户端题，共四次服务回放。连接状态题用模拟草稿验证各自的已读原文、引用顺序和合并后的唯一来源栏，另检查遗漏一端时从两份已打开的取证表提取清单，以及需要补充操作系统时保留追问。交付单身份题须从交付产品的发行矩阵核实候选名称，不能用候选产品相同的矩阵副本认定现场身份。报告按 `accepted_by` 区分通过校验的模型草稿 `guidance`、双端取证清单 `client_checklist` 和发行矩阵原文答复 `client_identity`。合成题计数和实群成绩不因同题多次回放而增加。
 
 ## 回放与判分隔离
 

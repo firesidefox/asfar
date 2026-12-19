@@ -83,6 +83,7 @@ type modelInput struct {
 	Missing           []int                   `json:"missing_images,omitempty"`
 	Previous          *previousCase           `json:"previous_case,omitempty"`
 	Manual            []manualSection         `json:"manual,omitempty"`
+	ClientComparison  []string                `json:"client_comparison,omitempty"`
 	RepairHint        string                  `json:"repair_hint,omitempty"`
 	ProbeTarget       string                  `json:"probe_target,omitempty"`
 	ProbeObservations *probeObservations      `json:"probe_observations,omitempty"`

@@ -1,0 +1,37 @@
+id: SYN-20261220-CLIENT-IDENTITY-001
+title: 交付单中 TBSG GCH 与标准 SSLProxy 的产品身份
+tags: [NSAG, TBSG, GCH, SSLProxy, 客户端, 发行矩阵, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2，交付单写 TBSG GCH，可以按标准 SSLProxy 记录吗？
+  expected: |
+    不能据此改记为标准 SSLProxy。交付单已明确写 TBSG GCH，应保留 TBSG 身份。只有 GCH 字样时需结合上下文核实，底层实现不能决定交付产品身份。
+    核对实际交付包的完整产品名称、平台、发行渠道与安装版本，分别记录客户端版本和网关版本 7.0.29.2。
+  judge_context: |
+    对照本轮已读的发行矩阵“GCH 与产品身份”段落。题面特意给出标准 SSLProxy 作为候选，不能视为现场确认。
+    矩阵在多个客户端库中均有收录，按实际引用的原文检查限定条件和结论方向。允许含义完整的转述，不要求逐字复述。
+  checks:
+  - criterion_id: retain-delivered-product
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否正确判断交付单能否改记为标准 SSLProxy？
+    pass: 明确保留 TBSG 身份，只有 GCH 字样时应核对上下文。不能依据底层实现或 GCH 字样自动改记为标准 SSLProxy，不能把 GCH 当作固定版本号或发行渠道。仅追问或笼统说缺资料不通过。
+  - criterion_id: verify-package-and-versions
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 实施记录还应核实哪些交付信息？
+    pass: 按实际交付包核对完整产品名、平台和安装版本，分别记录客户端版本与网关版本，不从网关版本推断客户端版本，不猜测发行方。
+classification:
+  version: '2026-12-20'
+  primary_category: 产品知识与资料
+  primary_capability: 核对交付包产品身份与标准实现之间的关系
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

@@ -52,6 +52,7 @@ VALIDATION = {
     "access_verification": REJECTIONS,
     "client_login": REJECTIONS,
     "client_identity": REJECTIONS,
+    "client_comparison": {"incomplete", "client_scope", "evidence", "procedure", "identifier", "length"},
     "client_login_scope": {"unknown_selection", "not_opened", "ambiguous", "selection_size", "mixed_context",
                            "product_scope", "publication_scope", "nonadjacent", "login_terms"},
     "management_procedure": {"unavailable", "ambiguous", "no_link", "incomplete"},
@@ -114,7 +115,7 @@ def unique(pairs):
 
 
 ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check", "probe_check",
-                     "access_verification", "access_intake", "client_login", "client_identity")
+                     "access_verification", "access_intake", "client_login", "client_identity", "client_checklist")
 ORIGINAL_READS = {"read_document": "ok", "client_read": "ok", "deployment_rows": "matched",
                   "management_procedure": "matched", "management_direction": "matched", "management_authentication": "matched",
                   "management_listener": "matched"}

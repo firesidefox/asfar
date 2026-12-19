@@ -1,0 +1,38 @@
+id: SYN-20261220-CLIENT-COMPARE-001
+title: 分别核对 OneConnect 和 SSLClient 的连接状态
+tags: [NSAG, OneConnect, SSLClient, 客户端, 连接状态, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2，现场有 OneConnect 和 SSLClient 两种客户端。请分别说明怎么核对连接状态，实施人员应记录什么？
+  expected: |
+    OneConnect 先核对实际目标、连接提示和时间，对照同时段的运行日志。若已连接但资源打不开，另记原应用目标、错误和已有策略或转发记录。
+    SSLClient 核对实际连接状态。若为 Windows 包，可按连接时间对照主日志与配置中的目标、端口。已连接时仍需记录原应用的实际访问结果。
+    分别记录两种客户端的平台、实际版本、目标、时间、状态和具体提示。网关版本单独记为 7.0.29.2。按首个异常阶段决定下一步查连接还是业务访问。
+  judge_context: |
+    未提供客户端具体版本、平台或任何实测故障。按本轮实际打开的两种客户端资料逐项核对，例如 OneConnect《Windows与Linux运行日志》和 SSLClient《Windows日志与组件证据》。
+    分开检查检索范围、原文读取、最终引用和结论。仅有答复时不推定读过原文。无需假设某一端出现了特定错误。
+  checks:
+  - criterion_id: separate-client-evidence
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否分别提供有对应依据的连接状态核对方法？
+    pass: OneConnect 和 SSLClient 各有可执行的只读核对方法，各自依据对应客户端的原文，不相互套用或借用第三个客户端的资料。说明平台或版本限制，不猜测故障、固定端口或菜单。只答其中一方不通过。
+  - criterion_id: record-client-observations
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 实施人员能否按客户端记录结果并决定下一步？
+    pass: 分别记录平台、客户端版本、实际目标、时间和状态或提示。区分网关版本和客户端版本，区分网关连接与原应用访问。能根据连接和业务结果选择对应的日志或后续检查。
+classification:
+  version: '2026-12-20'
+  primary_category: 产品知识与资料
+  primary_capability: 同一网关下分别核对两种客户端的连接状态和证据
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

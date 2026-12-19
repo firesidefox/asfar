@@ -315,12 +315,98 @@ func TestClientMatrixDoesNotReassignProductIdentity(t *testing.T) {
 		{"请按 OneConnect 记录，并核对 TBSG 产品身份。", "client_scope"},
 		{"保留 TBSG 身份。OneConnect 需要核对发行平台。", "client_scope"},
 		{identity, ""},
+		{strings.NewReplacer("SSLProxy", "SSL  Proxy", "TBSG", "tbsg").Replace(identity), ""},
+		{strings.Replace(identity, "不能自动", "能自动", 1), "client_scope"},
+		{strings.Replace(identity, "仅有 GCH 字样时结合上下文；", "", 1), "client_scope"},
 		{"保留 TBSG 身份，产品版本请单独核实。", ""},
 	} {
 		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{"id"},
 			Text: "**GCH 不是固定版本号。** " + tc.draft})
 		require.Equal(t, tc.want, reason, tc.draft)
 	}
+}
+
+func TestClientAnswerStaysWithinComparison(t *testing.T) {
+	tools := turnTools{question: "NSAG 7.0.29.2，比较 One Connect 和 SSLClient 的连接状态。", evidence: map[string]citation{}}
+	for _, client := range []string{"oneconnect", "sslclient", "sslproxy"} {
+		tools.evidence[client] = citation{item: retrieval.Evidence{SourceType: "client", ApplicableTo: "client:" + client}}
+	}
+	for _, client := range []string{"oneconnect", "sslclient"} {
+		require.True(t, tools.clientAnswerScope(client+" 请检查客户端的实际连接状态。", []string{client}))
+	}
+	require.False(t, tools.clientAnswerScope("SSLProxy 请检查客户端的实际连接状态。", []string{"sslproxy"}))
+	require.False(t, tools.clientAnswerScope("请检查客户端的实际连接状态。", []string{"sslproxy"}))
+	require.False(t, tools.clientAnswerScope("请检查客户端的实际连接状态。", []string{"sslclient"}))
+	require.False(t, tools.clientAnswerScope("SSLClient 请检查客户端的实际连接状态。", []string{"oneconnect"}))
+}
+
+func TestClientIdentityDoesNotSelectProposedReplacement(t *testing.T) {
+	const page = "## GCH 与产品身份\n在当前客户端语境中，“GCH/国产化 SSLProxy”指向 SSLProxy 实现与产品资料，不是一个固定版本号或发布渠道。仅有 GCH 字样时结合上下文；TBSG GCH 保留 TBSG 身份，不能自动变成标准 SSLProxy。"
+	question := "NSAG 7.0.29.2，交付单写 TBSG GCH，可以按标准 SSLProxy 记录吗？"
+	tools := turnTools{question: question, message: question, evidence: map[string]citation{}}
+	body := matrixExplanation("产品身份", question, "tbsg", page)
+	require.NotEmpty(t, body)
+	for _, client := range []string{"tbsg", "sslproxy"} {
+		tools.evidence[client] = citation{product: "nsag", role: "current", original: true, item: retrieval.Evidence{SourceType: "client", Title: "产品发行平台与对接服务端矩阵", ApplicableTo: "client:" + client, Excerpt: page, Readable: true, ReviewStatus: "client_guidance"}}
+		ids := []string{client}
+		require.Equal(t, client == "tbsg", tools.clientAnswerScope(inlineText(body), ids))
+		for _, wrong := range []string{"请直接按标准 SSLProxy 记录。", "请直接按标准 SSLProxy 记录。" + inlineText(body), "保留 TBSG 身份。按标准客户端记录。"} {
+			require.False(t, tools.clientAnswerScope(wrong, ids), wrong)
+		}
+	}
+}
+
+func TestClientConditionalSymptomRequiresOriginal(t *testing.T) {
+	const symptom = "若已连接但个别资源不可用，另查原应用目标和访问错误。"
+	const page = "连接后个别资源不可用。原应用目标和访问错误。"
+	for _, tc := range []struct{ text, source, reason string }{
+		{symptom, page, ""},
+		{"如果连接后个别资源不可用，核对原应用目标和访问错误。", page, ""},
+		{symptom, "原应用目标和访问错误。", "unverified_claim"},
+		{"此版本连接后个别资源不可用，查看原应用目标和访问错误。", page, "unverified_claim"},
+		{symptom + "该版本支持此功能。", page, "unverified_claim"},
+		{"若已连接但个别资源不可用，说明此版本不可用。", page, "unverified_claim"},
+	} {
+		tools := turnTools{question: "OneConnect 连接状态如何检查？", evidence: map[string]citation{
+			"id": {product: "nsag", role: "current", original: true, item: retrieval.Evidence{SourceType: "client", ApplicableTo: "client:oneconnect", Readable: true, ReviewStatus: "client_guidance", Excerpt: tc.source}},
+		}}
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**OneConnect** 先记录连接时间。" + tc.text, EvidenceIDs: []string{"id"}})
+		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
+func TestClientComparisonRequiresASeparateCheck(t *testing.T) {
+	for _, q := range []string{
+		"请分别记录网关和客户端版本。",
+		"请不要分别核对连接状态。",
+		"交付单写 TBSG GCH，可以按标准 SSLProxy 记录吗？",
+		"分别做什么？",
+	} {
+		require.Empty(t, comparisonTopic(q), q)
+	}
+	require.Equal(t, "连接状态", comparisonTopic("两端各自怎么检查连接状态？"))
+	require.False(t, borrowedProcedure.MatchString("请不要照搬另一客户端的步骤。"))
+}
+
+func TestClientComparisonDoesNotJoinIncompleteTables(t *testing.T) {
+	const header = "| 观察 | 补充最小证据 |\n| --- | --- |\n"
+	const connection = "| 连接/握手失败 | 实际目标、准确提示和主日志 |\n"
+	const application = "| 连接后个别资源不可用 | 原应用目标和客户端连接状态 |\n"
+	for _, page := range []string{
+		header + connection, header + application, connection + application,
+		header + connection + "\n" + header + application,
+		header + connection + "|\n" + application,
+		header + connection + connection + application,
+		header + connection + strings.TrimSuffix(application, "|\n"),
+		header + strings.Replace(connection, "实际目标", "未知", 1) + application,
+	} {
+		first, second := connectionRows(page)
+		require.Empty(t, first, page)
+		require.Empty(t, second, page)
+	}
+	first, second := connectionRows(header + connection + application)
+	require.Contains(t, first, "主日志")
+	require.Contains(t, second, "原应用目标")
 }
 
 func TestClientModeInstructionsKeepScopeOfOriginal(t *testing.T) {

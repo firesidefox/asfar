@@ -3,6 +3,8 @@ package aftersales
 import (
 	"regexp"
 	"strings"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/clientkb"
 )
 
 var (
@@ -13,7 +15,18 @@ var (
 	matrixFollowUp    = regexp.MustCompile(`(?:查(?:一下)?|核对)(?:客户端)?发行矩阵$|(?:核对|确认|提供|记录)(?:什么|哪些(?:信息|字段|材料)?)$|(?:实施)?记录(?:应该|应当)?(?:怎么|如何)写$`)
 	matrixContext     = regexp.MustCompile(`(?i)(?:\bNSAG\b\s*[0-9.]*|(?:网关|服务端)(?:报错|错误|异常)|(?:[A-Z][A-Z0-9_-]{1,23}))$`)
 	matrixAction      = regexp.MustCompile(`如何|怎么|能否|是否|请|需要|帮|查|修改|配置|升级|安装|重启|排障|排查|下载|支持|适配`)
+	renameQuestion    = regexp.MustCompile(`(?i)^(?:NSAG\s*[0-9.]*[，,。\s]*)?(?:现场)?交付(?:单|包)(?:里|中)?(?:写的|写|标的|标注)?(?:是|为)?\s*(` + namedClient.String() + `)\s+[a-z0-9_-]{2,24}\s*[，,。]\s*(?:可以|能否|能不能|可否)(?:直接)?按(?:标准)?\s*(` + namedClient.String() + `)\s*(?:记录|登记|填写)(?:吗)?[？?。]?(?:请分别记录网关和客户端版本。?)?$`)
 )
+
+// A proposed replacement in a delivery record isn't a second installation.
+// Only resolve the explicit, standalone question from the delivered product.
+func deliveryIdentity(message string) (string, string) {
+	names := renameQuestion.FindStringSubmatch(clientkb.CompactNames(strings.TrimSpace(message)))
+	if names == nil || strings.EqualFold(names[1], names[2]) {
+		return "", ""
+	}
+	return strings.ToLower(names[1]), strings.ToLower(names[2])
+}
 
 // A name in a question is a candidate, not evidence of the installed client.
 // Only answer an isolated identity question. Leave independent requests and
@@ -70,11 +83,18 @@ func matrixExplanation(topic, message, client, page string) string {
 				continue
 			}
 			label := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(client) + `\b\s*(?:客户端)?(?:交付单|交付包)?(?:里|中)?(?:写的|写|标的|标注)?(?:是|为)?\s*` + regexp.QuoteMeta(m[1]) + `\b`)
-			if !label.MatchString(message) {
+			if !label.MatchString(clientkb.CompactNames(message)) {
 				continue
 			}
 			identity := strings.ToLower("；" + client + " " + m[1] + " 保留 " + client + " 身份")
-			if conclusion != "" || !strings.Contains(strings.ToLower(m[5]), identity) {
+			condition := strings.ToLower(clientkb.CompactNames(m[5]))
+			if delivered, proposed := deliveryIdentity(message); delivered != "" {
+				_, boundary, found := strings.Cut(condition, identity)
+				if delivered != client || !found || (boundary != "，不能自动变成标准 "+proposed+"。" && boundary != "，不能改写为 "+proposed+"。") {
+					return ""
+				}
+			}
+			if conclusion != "" || !strings.Contains(condition, identity) {
 				return ""
 			}
 			conclusion = "**" + m[2] + m[1] + " " + m[4] + "。**\n\n" + m[5]

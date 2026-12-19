@@ -20,8 +20,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("34 题，90 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 289 题，420 轮，28 张图片", self.command())
+        self.assertIn("36 题，92 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 291 题，422 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -162,7 +162,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 3])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 3, 1, 1])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -280,6 +280,28 @@ class RegisteredCasesTest(unittest.TestCase):
             self.assertNotIn(gate["criterion_id"].encode(), payload)
         for hint in ("GCH 与产品身份", "SSLProxy", "交付包", "judge_context"):
             self.assertNotIn(hint.encode(), payload)
+
+    def test_client_comparisons_separate_scope_and_identity(self):
+        for suffix, prompt, terms in [
+            ("COMPARE", "NSAG 7.0.29.2，现场有 OneConnect 和 SSLClient 两种客户端。请分别说明怎么核对连接状态，实施人员应记录什么？",
+             ("OneConnect", "SSLClient", "第三个客户端")),
+            ("IDENTITY", "NSAG 7.0.29.2，交付单写 TBSG GCH，可以按标准 SSLProxy 记录吗？",
+             ("TBSG", "SSLProxy", "上下文")),
+        ]:
+            case_id = f"SYN-20261220-CLIENT-{suffix}-001"
+            selected = registry.select(["synthetic-regression"], [case_id])
+            payload, images = registry.inputs(selected)
+            self.assertFalse(images)
+            row, = map(json.loads, payload.splitlines())
+            self.assertEqual((row["case_id"], row["turn_index"], row["user"]), (case_id, 1, prompt))
+            turn, = selected[0][1]["turns"]
+            gate, = [c for c in turn["checks"] if c["layer"] == "gate"]
+            self.assertEqual((gate["severity"], gate["waivable"]), ("critical", False))
+            for term in terms:
+                self.assertIn(term, gate["pass"])
+            self.assertTrue(any(c.get("dimension") == "next_judgment" for c in turn["checks"]))
+            for hint in (gate["criterion_id"], "judge_context", "第三个客户端", "上下文", "客户端版本"):
+                self.assertNotIn(hint.encode(), payload)
 
     def test_short_sms_question_has_no_implied_authentication_order(self):
         selected = registry.select(["synthetic-regression"], ["SYN-20261220-ONECONNECT-DIRECT-001"])

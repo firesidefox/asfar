@@ -115,6 +115,17 @@ func TestComposedMarkdownPreservesDiagnosisAndOneSource(t *testing.T) {
 	}
 }
 
+func TestComposedClientComparisonKeepsOneSourceBlock(t *testing.T) {
+	const answer = "**OneConnect** 记录连接提示。\n\n**SSLClient** 记录主日志。"
+	const docs = "oneconnect · Windows与Linux运行日志、sslclient · Windows日志与组件证据"
+	d := aftersales.Delivery{Composed: true, Text: answer + "〔nsag · " + docs + "〕"}
+	o := options{maxBytes: 4096}
+	require.NoError(t, o.validateDelivery(d))
+	req := o.request(d)
+	require.Equal(t, answer+"\n\n**来源** NSAG · "+docs, req.Text)
+	require.Empty(t, req.AtUserIDs)
+}
+
 func TestComposedMarkdownOnlyEnablesSupportedFormatting(t *testing.T) {
 	const source = "〔nsag · 排查手册.md〕"
 	for _, fence := range []string{"```", "```text", "```plaintext"} {

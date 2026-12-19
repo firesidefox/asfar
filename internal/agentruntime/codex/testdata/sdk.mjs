@@ -88,6 +88,15 @@ export class Codex {
           assert.match(policy, /边界.*版本号.*不重叠/)
           assert.match(policy, /HA.*可用.*实测/)
         }
+        if (prompt.startsWith('{"client_comparison":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          const example = policy.split("\n").find(line => line.startsWith("格式示意 "))
+          const items = JSON.parse(example.slice(example.indexOf("{"), example.lastIndexOf("}") + 1)).answer_items
+          assert.deepEqual(items.map(i => i.evidence_ids), [["ev_123456789012345"], ["ev_234567890123456"]])
+          assert.match(items[0].text, /^\*\*OneConnect\*\*/)
+          assert.match(items[1].text, /^\*\*SSLClient\*\*/)
+          assert.doesNotMatch(policy, /将实际使用的 evidence_id 放进同一条/)
+        }
         if (prompt === "published-guidance") {
           assert.match(readFileSync(this.options.config.model_instructions_file, "utf8"), /pending.*定位.*不预设原因/)
           assert.match(readFileSync(this.options.config.model_instructions_file, "utf8"), /matching_rows.*优先.*承载.*浮动地址.*next_start/)
@@ -114,6 +123,8 @@ export class Codex {
           assert.match(policy, /coverage\.unavailable.*已配置.*不可读.*status_evidence_id/)
           assert.match(policy, /coverage\.no_source_files.*可检索.*no_match.*status_evidence_id/)
           assert.match(policy, /reference_only.*search_product_knowledge.*read_document.*evidence_id/)
+          assert.match(policy, /分别.*每个客户端.*guidance.*加粗.*仅引用.*原文/)
+          assert.match(policy, /同一.*矩阵.*完整原句/)
           assert.match(policy, /description.*read_product_reference.*path.*正式资料/)
           assert.match(policy, /locations.*path.*start.*分别.*行号/)
           assert.doesNotMatch(policy, /先用 search_product_knowledge 定位资料|产品明确的操作问题先用|客户端问题先用它定位/)

@@ -58,6 +58,8 @@ func TestSDKPublishedGuidanceExamplePreservesCopyableBlocks(t *testing.T) {
 	require.NoError(t, err)
 	_, err = rt.Run(t.Context(), codex.Input{Prompt: "published-guidance", ComposeGuidance: true})
 	require.NoError(t, err)
+	_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"client_comparison":["oneconnect","sslclient"],"manual":[{"title":"oneconnect · 日志","evidence_id":"ev_123456789012345"},{"title":"sslclient · 诊断","evidence_id":"ev_234567890123456"}]}`})
+	require.NoError(t, err)
 }
 
 func TestSDKPublishedRepairIsIsolated(t *testing.T) {
