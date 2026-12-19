@@ -90,9 +90,10 @@ func (f *fixture) document(id string) types.Knowledge {
 func TestGitLinkImportAndRefresh(t *testing.T) {
 	f := setup(t)
 	const target = "00_产品事实/密码安全/诊断.md"
-	raw := strings.Repeat("操作前请先确认设备状态。\n\n", 220) + "[关联](诊断.md#定位) [越界](../../20_研发工作/内部.md)"
+	const links = "[关联](诊断.md#定位) [另一章](诊断.md#复测)"
+	raw := strings.Repeat("操作前请先确认设备状态。\n\n", 220) + links + " [越界](../../20_研发工作/内部.md)"
 	f.write(manual, raw)
-	f.write(target, "# 定位\n查看设备信息")
+	f.write(target, "# 定位\n查看设备信息\n# 复测\n复查结果")
 	sha := f.commit()
 	first, err := f.sync(sha)
 	require.NoError(t, err)
@@ -102,7 +103,7 @@ func TestGitLinkImportAndRefresh(t *testing.T) {
 		require.NoError(t, f.db.Where("knowledge_id=?", id).Order("chunk_index").Find(&chunks).Error)
 		return chunks
 	}
-	expected := types.JSON(gitlinks.Encode(manual, []byte("[关联](诊断.md#定位)"), documentPath))
+	expected := types.JSON(gitlinks.Encode(manual, []byte(links), documentPath))
 	require.NotEmpty(t, expected)
 	current := parts()
 	require.Greater(t, len(current), 1)
@@ -151,6 +152,23 @@ func TestGitLinkImportAndRefresh(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, again, got)
 	}
+	// Only the exact old first-link projection of the same blob is ours.
+	legacy := types.JSON(gitlinks.Encode(manual, []byte("[关联](诊断.md#定位)"), documentPath))
+	require.NotEqual(t, expected, legacy)
+	setMetadata(legacy)
+	updated, err = refresh(sha)
+	require.NoError(t, err)
+	require.Equal(t, 1, updated.Updated)
+	require.Equal(t, before, parts())
+	require.Equal(t, doc, f.document(id))
+	repeated, err := refresh(sha)
+	require.NoError(t, err)
+	require.Equal(t, again, repeated)
+	edited := types.JSON(gitlinks.Encode(manual, []byte("[改过](诊断.md#复测)"), documentPath))
+	setMetadata(edited)
+	_, err = refresh(sha)
+	require.ErrorIs(t, err, ErrConflict)
+	require.Equal(t, edited, parts()[0].Metadata)
 	custom := types.JSON(`{"custom":"preserve"}`)
 	setMetadata(custom)
 	_, err = refresh(sha)

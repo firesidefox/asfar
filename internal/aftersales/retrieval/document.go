@@ -3,6 +3,7 @@ package retrieval
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"path"
 	"regexp"
@@ -124,22 +125,53 @@ func (e *Engine) ReadGitDocument(ctx context.Context, q Query, id string, start 
 }
 
 func linkedDocuments(source *Item, body []byte, byPath map[string][]*Item) []RelatedDocument {
+	type navigation struct {
+		headings map[string]RelatedDocument
+		seen     map[string]bool
+	}
 	var related []RelatedDocument
-	seen := map[string]bool{source.DocumentID: true}
-	add := func(target []*Item, fragment, headingKey string) {
-		if len(target) == 0 || seen[target[0].DocumentID] {
+	targets := map[string]*navigation{}
+	// Preserve one entry per visible document even in a long table of
+	// contents. Only additional sections share this page's extra budget.
+	remaining := 8 << 10
+	add := func(target []*Item, headingKey string) {
+		if len(target) == 0 || target[0].DocumentID == source.DocumentID {
 			return
 		}
 		doc := target[0]
-		anchor, start := anchorStart(target, fragment, headingKey)
-		related = append(related, RelatedDocument{
-			DocumentID: doc.DocumentID, Title: doc.documentTitle(), Anchor: anchor, Start: start,
-		})
-		seen[doc.DocumentID] = true
+		nav := targets[doc.DocumentID]
+		if nav == nil {
+			nav = &navigation{seen: map[string]bool{}}
+			targets[doc.DocumentID] = nav
+		}
+		// A missing heading gives only a document entry. Never echo an
+		// unverified fragment, including those from legacy Markdown.
+		if headingKey != "" && nav.headings == nil {
+			nav.headings = documentHeadings(target)
+		}
+		link := nav.headings[headingKey]
+		if nav.seen[link.Anchor] {
+			return
+		}
+		link.DocumentID, link.Title = doc.DocumentID, doc.documentTitle()
+		if len(nav.seen) > 0 {
+			raw, _ := json.Marshal(link) // strings and an integer only
+			if len(raw)+1 > remaining {
+				return
+			}
+			remaining -= len(raw) + 1 // comma between entries
+		}
+		related = append(related, link)
+		nav.seen[link.Anchor] = true
 	}
 	if len(source.GitLinks) == 0 {
 		// Older imports only have the approved, redacted Markdown.
-		gitlinks.Walk(source.GitPath, body, func(dest, fragment string) { add(byPath[dest], fragment, "") })
+		gitlinks.Walk(source.GitPath, body, func(dest, fragment string) {
+			if fragment != "" {
+				fragment = gitlinks.Key(strings.ToLower(fragment))
+			}
+			add(byPath[dest], fragment)
+		})
 		return related
 	}
 	// Match only against this request's already readable full documents.
@@ -149,52 +181,43 @@ func linkedDocuments(source *Item, body []byte, byPath map[string][]*Item) []Rel
 		byKey[gitlinks.Key(name)] = parts
 	}
 	for _, ref := range source.GitLinks {
-		add(byKey[ref.Target], "", ref.Heading)
+		add(byKey[ref.Target], ref.Heading)
 	}
 	return related
 }
 
-// Match headings in the reconstructed Markdown, not in overlapping search
-// excerpts. Goldmark offsets and len(Original) both count bytes.
-func anchorStart(parts []*Item, fragment, headingKey string) (string, int) {
-	if fragment == "" && headingKey == "" {
-		return "", 0
-	}
+// Parse each referenced document once. Goldmark visits headings in source
+// order, so the cursor through non-overlapping originals moves only forward.
+func documentHeadings(parts []*Item) map[string]RelatedDocument {
 	var body bytes.Buffer
 	for _, part := range parts {
 		body.WriteString(part.Original)
 	}
 	src := body.Bytes()
 	root := goldmark.DefaultParser().Parse(text.NewReader(src))
-	start := 0
+	headings := map[string]RelatedDocument{}
+	start, end := 1, len(parts[0].Original)
 	_ = ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		h, ok := n.(*ast.Heading)
 		if !ok || !entering || h.Lines().Len() == 0 {
 			return ast.WalkContinue, nil
 		}
 		slug := headingSlug(h.Lines().Value(src))
-		if headingKey != "" {
-			// Only a heading in the visible target can supply the text.
-			if gitlinks.Key(slug) != headingKey {
-				return ast.WalkContinue, nil
-			}
-			fragment = slug
-		} else if !strings.EqualFold(slug, fragment) {
+		key := gitlinks.Key(slug)
+		if slug == "" || headings[key].Start != 0 {
 			return ast.WalkContinue, nil
 		}
 		// Lines starts after the heading marker. Include it even if a chunk
 		// boundary falls between the marker and the first word.
 		offset := bytes.LastIndexByte(src[:h.Lines().At(0).Start], '\n') + 1
-		for i, part := range parts {
-			if offset < len(part.Original) {
-				start = i + 1
-				break
-			}
-			offset -= len(part.Original)
+		for start < len(parts) && offset >= end {
+			end += len(parts[start].Original)
+			start++
 		}
-		return ast.WalkStop, nil
+		headings[key] = RelatedDocument{Anchor: slug, Start: start}
+		return ast.WalkContinue, nil
 	})
-	return fragment, start
+	return headings
 }
 
 func headingSlug(title []byte) string {

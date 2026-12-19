@@ -11,7 +11,7 @@ import (
 func TestGitLinksKeepOnlyRelativeDocumentIdentity(t *testing.T) {
 	const source = "docs/guide/intro.md"
 	body := []byte("[入口](../密码机/开关%20位置.md#网络-TEST)\n" +
-		"[重复](../密码机/开关%20位置.md#other) [跨目录](local.md) [自己](intro.md)\n" +
+		"[另章](../密码机/开关%20位置.md#other) [重复](../密码机/开关%20位置.md#网络-test) [跨目录](local.md) [自己](intro.md#other)\n" +
 		"[受限](../private.md) [绝对](/docs/secret.md) [站外](//example.test/secret.md)\n" +
 		"[网址](https://example.test/test.md) [带口令](test.md?token=value) [带空查询](test.md?)\n" +
 		"[越界](../../../docs/bad.md) [反斜杠](..%5cbad.md) [无路径](#x) ![插图](pic.md)\n" +
@@ -26,6 +26,7 @@ func TestGitLinksKeepOnlyRelativeDocumentIdentity(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &m))
 	require.Equal(t, []Link{
 		{Target: Key("docs/密码机/开关 位置.md"), Heading: Key("网络-test")},
+		{Target: Key("docs/密码机/开关 位置.md"), Heading: Key("other")},
 		{Target: Key("docs/guide/local.md")},
 	}, m.Links)
 	require.Equal(t, raw, Encode(source, body, ok))

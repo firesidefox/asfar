@@ -68,7 +68,7 @@ func Check(ctx context.Context, db *gorm.DB, kbID, repo, commit string) (Report,
 	return syncDocuments(ctx, db, kbID, repo, commit, checkSnapshot)
 }
 
-// RefreshLinks backfills missing first-chunk links for an unchanged Git snapshot.
+// RefreshLinks backfills missing or first-heading-only links on an unchanged Git snapshot.
 // As with Sync, the caller must roll back the publication transaction on error.
 func RefreshLinks(ctx context.Context, db *gorm.DB, kbID, repo, commit string) (Report, error) {
 	return syncDocuments(ctx, db, kbID, repo, commit, refreshLinks)
@@ -273,7 +273,7 @@ func (s source) addLinks(db *gorm.DB, links types.JSON) (bool, error) {
 	if bytes.Equal(first.Metadata, links) {
 		return false, nil
 	}
-	if len(first.Metadata) != 0 {
+	if len(first.Metadata) != 0 && !gitlinks.MatchesLegacy(first.Metadata, links) {
 		return false, fmt.Errorf("%w (%s)", ErrConflict, s.KnowledgeID)
 	}
 	if err := db.Model(&first).UpdateColumn("metadata", links).Error; err != nil {

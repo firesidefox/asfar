@@ -3,6 +3,7 @@
 package gitlinks
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -36,7 +37,8 @@ func Key(value string) string {
 // Resolve after URL decoding so encoded separators cannot escape the tree.
 func Walk(source string, body []byte, visit func(dest, fragment string)) {
 	root := goldmark.DefaultParser().Parse(text.NewReader(body))
-	seen := map[string]bool{source: true}
+	type destination struct{ path, heading string }
+	seen := map[destination]bool{}
 	_ = ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		link, ok := n.(*ast.Link)
 		if !ok || !entering {
@@ -48,8 +50,9 @@ func Walk(source string, body []byte, visit func(dest, fragment string)) {
 			return ast.WalkContinue, nil
 		}
 		dest := path.Join(path.Dir(source), u.Path)
-		if !seen[dest] && dest != ".." && !strings.HasPrefix(dest, "../") {
-			seen[dest] = true
+		key := destination{dest, strings.ToLower(u.Fragment)}
+		if dest != source && !seen[key] && dest != ".." && !strings.HasPrefix(dest, "../") {
+			seen[key] = true
 			visit(dest, u.Fragment)
 		}
 		return ast.WalkContinue, nil
@@ -75,4 +78,24 @@ func Encode(source string, raw []byte, allowed func(string) bool) []byte {
 	}
 	data, _ := json.Marshal(meta) // strings and slices only
 	return data
+}
+
+// The old importer kept only the first heading for each target. Rebuild
+// precisely that representation from the unchanged blob's new links.
+// Extra fields, edits or reordered entries must still cause a conflict.
+func MatchesLegacy(stored, expanded []byte) bool {
+	var m Metadata
+	if json.Unmarshal(expanded, &m) != nil || len(m.Links) == 0 {
+		return false
+	}
+	seen := make(map[string]bool)
+	var first Metadata
+	for _, link := range m.Links {
+		if !seen[link.Target] {
+			seen[link.Target] = true
+			first.Links = append(first.Links, link)
+		}
+	}
+	old, err := json.Marshal(first)
+	return err == nil && len(first.Links) < len(m.Links) && bytes.Equal(stored, old)
 }

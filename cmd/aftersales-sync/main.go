@@ -55,7 +55,7 @@ func main() {
 	flag.StringVar(&o.kb, "kb", "", "Dedicated Git document knowledge base UUID")
 	flag.StringVar(&o.template, "create-from", "", "First run only: bound NSAG document KB to copy storage and model settings from")
 	flag.BoolVar(&o.publishFull, "publish-full", false, "Publish all tracked NSAG Git documents for answers, including previously excerpt-only documents")
-	flag.BoolVar(&o.refreshLinks, "refresh-links", false, "Backfill document links on an unchanged Git snapshot (requires -publish-full)")
+	flag.BoolVar(&o.refreshLinks, "refresh-links", false, "Backfill missing document and section links on an unchanged Git snapshot (requires -publish-full)")
 	flag.Func("refresh-blob", "Reprocess one unchanged Git blob by full SHA-1 (repeatable, requires -publish-full)", func(id string) error {
 		o.refresh = append(o.refresh, id)
 		return nil

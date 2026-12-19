@@ -2,9 +2,11 @@ package retrieval_test
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	r "github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/stretchr/testify/require"
@@ -94,7 +96,7 @@ func TestRelatedDocumentStartsAtFirstHeadingAcrossChunks(t *testing.T) {
 	second.Content = first.Content + second.Original
 	third := gitPart("t3", "check", target, "X-Forwarded-Proto 生效验证\n本节操作\n")
 	last := gitPart("t4", "check", target, heading+"\n"+strings.Repeat("后", 4970))
-	source := gitPart("s", "menu", "Console/menu.md", "[验证](../TRP/check%20host.md#"+anchor+")")
+	source := gitPart("s", "menu", "Console/menu.md", "[验证](../TRP/check%20host.md#"+strings.ToUpper(anchor)+")")
 	e := catalog(t, []r.Item{source, first, second, third, last})
 	q := r.Query{ProductID: "nsag", Purpose: "answer"}
 	page, err := e.ReadGitDocument(t.Context(), q, "menu", 1)
@@ -116,6 +118,73 @@ func TestRelatedDocumentStartsAtFirstHeadingAcrossChunks(t *testing.T) {
 	require.Zero(t, tail.Next)
 }
 
+func TestRelatedDocumentKeepsDistinctApprovedHeadings(t *testing.T) {
+	source := gitPart("s", "menu", "menu.md", "见操作手册")
+	legacy := gitPart("l", "legacy", "old.md", "[配置](ops/guide.md#配置-HOST) [操作](ops/guide.md#发布) [恢复](ops/guide.md#回退) [重复](ops/guide.md#配置-host)")
+	guide := gitPart("g1", "guide", "ops/guide.md", "## 配置 Host\n## 发布\n")
+	rest := gitPart("g2", "guide", "ops/guide.md", "## 回退\n## 发布\n## 其他\n")
+	other := gitPart("o", "other", "ops/other.md", "## 回退\n")
+	foreign := gitPart("f", "foreign", "ops/foreign.md", "## 回退\n")
+	guide.Scope, rest.Scope = r.Scope{Include: []string{"7.0.29.2"}}, r.Scope{Include: []string{"7.0.29.2"}}
+	for _, anchor := range []string{"unknown-private-fragment", "配置-host", "发布", "回退", "发布", "", "missing"} {
+		link := gitlinks.Link{Target: gitlinks.Key(guide.GitPath)}
+		if anchor != "" {
+			link.Heading = gitlinks.Key(anchor)
+		}
+		source.GitLinks = append(source.GitLinks, link)
+	}
+	source.GitLinks = append(source.GitLinks,
+		gitlinks.Link{Target: gitlinks.Key("ops/GUIDE.md"), Heading: gitlinks.Key("其他")},
+		gitlinks.Link{Target: gitlinks.Key(foreign.GitPath), Heading: gitlinks.Key("回退")},
+		gitlinks.Link{Target: gitlinks.Key("menu.md")},
+		gitlinks.Link{Target: gitlinks.Key(other.GitPath), Heading: gitlinks.Key("回退")})
+	e, err := r.New([]r.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []r.Binding{
+		{KBID: "manual", Scope: all, Items: []r.Item{source, guide, rest, other, legacy}},
+		{KBID: "another", Scope: all, Items: []r.Item{foreign}},
+	}}})
+	require.NoError(t, err)
+	q := r.Query{ProductID: "nsag", Purpose: "answer", Version: "7.0.29.2"}
+	page, err := e.ReadGitDocument(t.Context(), q, "menu", 1)
+	require.NoError(t, err)
+	want := []r.RelatedDocument{
+		{DocumentID: "guide", Title: "guide.md"},
+		{DocumentID: "guide", Title: "guide.md", Anchor: "配置-host", Start: 1},
+		{DocumentID: "guide", Title: "guide.md", Anchor: "发布", Start: 1},
+		{DocumentID: "guide", Title: "guide.md", Anchor: "回退", Start: 2},
+		{DocumentID: "other", Title: "other.md", Anchor: "回退", Start: 1},
+	}
+	require.Equal(t, want, page.Related)
+	page, err = e.ReadGitDocument(t.Context(), q, "legacy", 1)
+	require.NoError(t, err)
+	require.Equal(t, want[1:4], page.Related)
+	q.Version = ""
+	page, err = e.ReadGitDocument(t.Context(), q, "menu", 1)
+	require.NoError(t, err)
+	require.Equal(t, want[4:], page.Related)
+}
+
+func TestRelatedDocumentBoundsExtraSectionsWithoutHidingOtherDocuments(t *testing.T) {
+	source := gitPart("s", "menu", "menu.md", "见两份手册")
+	var headings strings.Builder
+	for i := range 240 {
+		title := "操作-" + strconv.Itoa(i)
+		headings.WriteString("## " + title + "\n")
+		source.GitLinks = append(source.GitLinks, gitlinks.Link{Target: gitlinks.Key("guide.md"), Heading: gitlinks.Key(title)})
+	}
+	source.GitLinks = append(source.GitLinks, gitlinks.Link{Target: gitlinks.Key("other.md")})
+	e := catalog(t, []r.Item{source, gitPart("g", "guide", "guide.md", headings.String()), gitPart("o", "other", "other.md", "其他文档")})
+	page, err := e.ReadGitDocument(t.Context(), r.Query{ProductID: "nsag", Purpose: "answer"}, "menu", 1)
+	require.NoError(t, err)
+	require.Greater(t, len(page.Related), 2)
+	require.Equal(t, "操作-0", page.Related[0].Anchor)
+	require.Equal(t, "other", page.Related[len(page.Related)-1].DocumentID)
+	body, err := json.Marshal(page.Related)
+	require.NoError(t, err)
+	base, err := json.Marshal([]r.RelatedDocument{page.Related[0], page.Related[len(page.Related)-1]})
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(body)-len(base), 8<<10)
+}
+
 func TestRelatedDocumentOmitsStartForMissingOrAbsentAnchor(t *testing.T) {
 	source := gitPart("s", "menu", "menu.md",
 		"[概览](overview.md) [查验](check.md#missing) [草稿](draft.md#missing) [外部](https://example.test/check.md#missing)")
@@ -129,5 +198,5 @@ func TestRelatedDocumentOmitsStartForMissingOrAbsentAnchor(t *testing.T) {
 	links, err := json.Marshal(page.Related)
 	require.NoError(t, err)
 	require.JSONEq(t, `[{"document_id":"overview","title":"overview.md"},
-		{"document_id":"check","title":"check.md","anchor":"missing"}]`, string(links))
+		{"document_id":"check","title":"check.md"}]`, string(links))
 }
