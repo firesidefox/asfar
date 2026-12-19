@@ -159,7 +159,7 @@ func repeatedHandoffCommand(original, text string) string {
 
 // Keep a new incident followed by a standalone request separate from a
 // request about the previous turn. This hint never authorizes a delivery.
-var directTransfer = regexp.MustCompile(`^(.+)` + transferSeparator + `\s*(?:请|麻烦)(?:帮(?:我|忙)?)?` + transferAction + `(?:处理|跟进)?[。.!！]?$`)
+var directTransfer = regexp.MustCompile(`^(.+)` + transferSeparator + `\s*` + transferRequest)
 var conditionalTransfer = regexp.MustCompile(`(?:如果|假如|若|要是|假设|一旦|等到|的话)[^。！？!\n]*$`)
 
 func directHandoffReport(m ingress.Message) string {

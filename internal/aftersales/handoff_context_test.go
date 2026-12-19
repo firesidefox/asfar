@@ -38,8 +38,16 @@ func TestDirectHandoffFailureIsNotANotification(t *testing.T) {
 		{"NSAG 管理台打不开。请转研发。", true},
 		{"NSAG 管理台打不开，请转研发。", true},
 		{"NSAG 管理台打不开\n请转研发。", true},
+		{"NSAG 管理台打不开，请研发介入。", true},
+		{"NSAG 管理台打不开。请转给研发看看。", true},
+		{"NSAG 管理台打不开，帮忙转研。", true},
 		{"NSAG 管理台打不开。如果还没恢复，请转研发。", false},
 		{"NSAG 管理台打不开，若再次出现\n请转研发。", false},
+		{"NSAG 管理台打不开，如果还没恢复，请研发介入。", false},
+		{"NSAG 管理台打不开，不用请研发介入。", false},
+		{"NSAG 管理台打不开，如何转研？", false},
+		{"NSAG 管理台打不开，请转给研发看看了吗？", false},
+		{"NSAG 刚才这个问题，帮忙转研。", false},
 		{"NSAG 管理台打不开，不要通知研发，请转研发。", false},
 		{"NSAG 刚才这个问题，请转研发。", false},
 		{"NSAG 管理台打不开。不用转研发。", false},
@@ -248,6 +256,7 @@ func TestHandoffStatusAndRestatement(t *testing.T) {
 			}
 			for _, text := range []string{
 				"转研进度？", report + "请转研发", report + "麻烦帮忙转给研发。",
+				report + "请研发介入。", report + "请转给研发看看。", report + "帮忙转研。",
 				"NSAG 刚才这个问题，请转研发。",
 				"NSAG 转研进度如何？", "转研发的进度？", "NSAG 转研进度怎么样了？", "请问转研有进展吗？",
 				"刚才那个问题转研发了吗？", "NSAG 暂时不用转研发了。", report + "请问转研发了吗？", report + "请转研发。",
@@ -324,13 +333,15 @@ func TestShortHandoffWithoutAnIncidentCannotRegister(t *testing.T) {
 		return codex.Result{}, codex.ErrResult
 	})
 	s := open(t, p.c)
-	receive(t, s, message("other", "other-sender", "NSAG 请转研发。", 100))
-	process(t, s)
-	d := deliver(t, s, "sent")
-	require.Empty(t, d.AtUserIDs)
-	require.Contains(t, d.Text, "现象")
-	require.NotContains(t, d.Text, "哪个产品")
-	none(t, s)
+	for i, text := range []string{"NSAG 请转研发。", "NSAG，请研发介入。", "NSAG，帮忙转研。"} {
+		receive(t, s, message(strconv.Itoa(i), "other-sender", text, int64(100+i)))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Empty(t, d.AtUserIDs)
+		require.Contains(t, d.Text, "现象")
+		require.NotContains(t, d.Text, "哪个产品")
+		none(t, s)
+	}
 }
 
 func TestHandoffMultipleProductsKeepTheirOwnStatus(t *testing.T) {
@@ -520,20 +531,23 @@ func TestHandoffClarificationCannotInventReceipt(t *testing.T) {
 func TestHandoffProviderFailureDoesNotReportPriorIncident(t *testing.T) {
 	const first = "NSAG 7.0.29.2 业务资源超时。请转研发。"
 	for _, tc := range []struct {
-		name, receipt, separator string
-		cause                    error
-		registered               bool
+		name, receipt, request string
+		cause                  error
+		registered             bool
 	}{
-		{"down", "sent", "。", codex.ErrProviderUnavailable, false},
-		{"limit", "sent", "。", codex.ErrProviderUsageLimit, false},
-		{"comma", "sent", "，", codex.ErrProviderUsageLimit, false},
-		{"newline", "sent", "\n", codex.ErrProviderUnavailable, false},
-		{"lost", "unknown", "。", codex.ErrProviderUnavailable, false},
-		{"failed", "failed", "。", codex.ErrProviderUnavailable, false},
-		{"after-registration", "sent", "。", codex.ErrProviderUnavailable, true},
+		{"down", "sent", "。请转研发。", codex.ErrProviderUnavailable, false},
+		{"limit", "sent", "。请转研发。", codex.ErrProviderUsageLimit, false},
+		{"comma", "sent", "，请转研发。", codex.ErrProviderUsageLimit, false},
+		{"newline", "sent", "\n请转研发。", codex.ErrProviderUnavailable, false},
+		{"intervene", "sent", "，请研发介入。", codex.ErrProviderUsageLimit, false},
+		{"review", "sent", "。请转给研发看看。", codex.ErrProviderUnavailable, false},
+		{"help", "sent", "，帮忙转研。", codex.ErrProviderUsageLimit, false},
+		{"lost", "unknown", "。请转研发。", codex.ErrProviderUnavailable, false},
+		{"failed", "failed", "。请转研发。", codex.ErrProviderUnavailable, false},
+		{"after-registration", "sent", "。请转研发。", codex.ErrProviderUnavailable, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			second := "NSAG 7.0.29.2 管理台登录后又回到登录页，换浏览器复测也一样" + tc.separator + "请转研发。"
+			second := "NSAG 7.0.29.2 管理台登录后又回到登录页，换浏览器复测也一样" + tc.request
 			p := newPilot(t)
 			p.roster(t, map[string][]string{"nsag": {"a"}})
 			p.c.ComposeGuidance = true
