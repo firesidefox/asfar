@@ -66,6 +66,33 @@ func TestSDKFailureDiagnostic(t *testing.T) {
 	require.Equal(t, "sdk_turn_failed", outcome)
 }
 
+func TestModelFailureReplyDoesNotGuessQuota(t *testing.T) {
+	for _, tc := range []struct {
+		cause         error
+		execute, want string
+	}{
+		{codex.ErrProviderUsageLimit, "provider_usage_limit", "模型服务用量已达上限"},
+		{codex.ErrProviderUnavailable, "provider_unavailable", "模型服务暂时不可用"},
+	} {
+		c := setup(t)
+		var events []string
+		c.Observe = func(d a.Diagnostic) { events = append(events, d.Stage+"/"+d.Outcome) }
+		c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+			return codex.Result{}, tc.cause
+		})
+		s := open(t, c)
+		receive(t, s, message("failed", "one", "无法登录", 100))
+		_, err := s.Process(t.Context())
+		require.ErrorIs(t, err, codex.ErrTurn)
+		reply := deliver(t, s, "sent")
+		require.Contains(t, reply.Text, tc.want)
+		require.Equal(t, tc.cause == codex.ErrProviderUsageLimit, strings.Contains(reply.Text, "上限"))
+		require.Empty(t, reply.AtUserIDs)
+		require.Contains(t, events, "execute/"+tc.execute)
+		require.Contains(t, events, "failure_reply/provider")
+	}
+}
+
 func verificationLog(c *a.Config) func() []string {
 	var reasons []string
 	c.Observe = func(d a.Diagnostic) {

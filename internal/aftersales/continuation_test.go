@@ -211,6 +211,61 @@ func TestExplicitImageNumberSurvivesOmittedOptions(t *testing.T) {
 	require.Nil(t, p.match(m, prev))
 }
 
+func TestImageOptionsDistinguishDeviceLabelsFromPictureNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second, text, quote string
+		delay                            int64
+		want                             string
+	}{
+		{"device-is-not-picture", "主机", "备机", "第二台", "", 10, ""},
+		{"ordinal-is-not-picture", "图一", "图二", "第二", "", 10, ""},
+		{"explicit-number", "主机", "备机", "第二张", "", 10, "b"},
+		{"reverse-devices", "第二台", "第一台", "第二台", "", 10, "a"},
+		{"reverse-pictures", "第二台", "第一台", "图二", "", 10, "b"},
+		{"quoted-label", "主机", "备机", "备机", "reply", 600000, "b"},
+		{"wrong-quote-label", "主机", "备机", "备机", "older", 10, ""},
+		{"wrong-quote-picture", "主机", "备机", "图二", "older", 10, ""},
+		{"stale-label", "主机", "备机", "主机", "", 600001, ""},
+		{"stale-quoted-label", "主机", "备机", "备机", "reply", 600001, ""},
+		{"stale-picture", "主机", "备机", "图二", "", 600001, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := conversation{AskedAt: 100, ReplyID: "reply", Question: &codex.AnswerItem{Field: "affected_object"}}
+			for i, label := range []string{tc.first, tc.second} {
+				ref := []string{"a", "b"}[i]
+				prev.Pictures = append(prev.Pictures, picture{imageRef: imageRef{Number: i + 1, ObjectRef: ref, MessageRef: "msg"}})
+				prev.Question.Options = append(prev.Question.Options, codex.Option{Label: label, ImageNo: i + 1, ObjectRef: ref, MessageRef: "msg"})
+			}
+			var p modelInput
+			reply := p.match(ingress.Message{Text: tc.text, CreatedAt: prev.AskedAt + tc.delay,
+				Quoted: tc.quote != "", ReplyToBot: tc.quote != "", QuotedID: tc.quote}, prev)
+			if tc.want == "" {
+				require.Nil(t, reply)
+				return
+			}
+			require.NotNil(t, reply)
+			require.NotNil(t, reply.Selected)
+			require.Equal(t, tc.want, reply.Selected.ObjectRef)
+		})
+	}
+}
+
+func TestPictureClarificationsRequireRecentReplies(t *testing.T) {
+	var p modelInput
+	prev := conversation{AskedAt: 100, Question: &codex.AnswerItem{Field: "screenshot"}}
+	m := ingress.Message{CreatedAt: 600100, Text: "补截图", Images: []ingress.Image{{Number: 1}}}
+	require.NotNil(t, p.match(m, prev))
+	m.CreatedAt++
+	require.Nil(t, p.match(m, prev))
+
+	prev.Question.Field = "version"
+	prev.Pictures = []picture{{imageRef: imageRef{Number: 1, ObjectRef: "a", MessageRef: "msg"}}}
+	m = ingress.Message{CreatedAt: 600101, Text: "7.0.29.2"}
+	require.Nil(t, p.match(m, prev))
+	m.CreatedAt--
+	require.NotNil(t, p.match(m, prev))
+}
+
 func TestDeliveredStepsBoundAContinuation(t *testing.T) {
 	previous := conversation{ReplyID: "reply", AskedAt: 100, LastGuidance: "**先保存资源，再看目标节点的配置是否已发布。**〔nsag · 参考〕", Original: "反向代理 Host 怎样生效", Site: catalog.Observations{{ProductID: "nsag", Version: "7.0.29.2"}}}
 	for _, tc := range []struct {

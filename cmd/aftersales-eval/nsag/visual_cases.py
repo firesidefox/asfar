@@ -1,4 +1,4 @@
-"""List NSAG visual cases offline. Only --live-deepseek opts into model calls."""
+"""List NSAG visual cases offline. Model calls and direct images need explicit opt-ins."""
 
 import argparse
 from datetime import date
@@ -30,7 +30,7 @@ def inventory(rows):
     return {"cases": cases, "totals": {"cases": len(cases), "turns": len(counts), "images": sum(counts)}}
 
 
-def replay_visual(rows, service, out, direct_images=False):
+def replay_visual(rows, service, out, *, provider, direct_images=False):
     prefix = date.today().strftime("tmp-%Y%m%d-nsag-visual")
     with tempfile.TemporaryDirectory(prefix=prefix + "-") as tmp:
         source = Path(tmp) / (prefix + ".jsonl")
@@ -42,7 +42,7 @@ def replay_visual(rows, service, out, direct_images=False):
         cmd = [
             "go", "test", "-mod=readonly", "-tags", "sqlite_fts5", "-count=1",
             "-timeout", f"{timeout}s", "-run", "^TestLiveNSAGReplay$", "./internal/aftersales",
-            "-args", "-nsag-live-deepseek", str(service.resolve()),
+            "-args", f"-nsag-live-{provider}", str(service.resolve()),
             "-nsag-input", str(source.absolute()), "-nsag-visual-sha256", digest,
             "-nsag-out", str(out.absolute()),
         ]
@@ -58,15 +58,18 @@ def main(argv=None):
     mode.add_argument("--export", type=Path, help="仅将指定题号导出至新私有目录，生成 inputs.jsonl 及图片目录")
     mode.add_argument("--live-deepseek", type=Path, metavar="SERVICE_DIR",
                       help="通过售后频道绑定的 DeepSeek Flash 隔离实答，消耗模型额度，默认使用本机 OCR")
+    mode.add_argument("--live-minimax", type=Path, metavar="SERVICE_DIR",
+                      help="通过售后频道绑定的 MiniMax-M3.1-Flash 隔离实答，消耗模型额度，默认使用本机 OCR")
     parser.add_argument("--direct-images", action="store_true",
                         help="实答时按原顺序将图片内容发给模型，跳过本机 OCR")
     parser.add_argument("--out", type=Path, help="实答结果 JSONL 新文件")
     args = parser.parse_args(argv)
-    if args.direct_images and not args.live_deepseek:
-        parser.error("--direct-images 仅在 --live-deepseek 实答时可用")
-    if bool(args.live_deepseek) != bool(args.out):
-        parser.error("实答需同时指定 --live-deepseek 和 --out")
-    if (args.export or args.live_deepseek) and not args.selector:
+    service = args.live_deepseek or args.live_minimax
+    if args.direct_images and not service:
+        parser.error("--direct-images 仅在 --live-deepseek 或 --live-minimax 实答时可用")
+    if bool(service) != bool(args.out):
+        parser.error("实答需指定 --live-deepseek 或 --live-minimax，并同时指定 --out")
+    if (args.export or service) and not args.selector:
         parser.error("导出或实答必须显式指定题号")
     try:
         rows = selection(args.selector)
@@ -76,10 +79,11 @@ def main(argv=None):
         if args.export:
             args.export.mkdir(mode=0o700)
             registry.bundle(rows, args.export / "inputs.jsonl", verify=False)
-        if args.live_deepseek:
-            if not args.live_deepseek.is_dir() or args.out.exists() or args.out.is_symlink():
+        if service:
+            if not service.is_dir() or args.out.exists() or args.out.is_symlink():
                 parser.error("请指定已有服务目录及未使用的输出路径")
-            replay_visual(rows, args.live_deepseek, args.out, args.direct_images)
+            provider = "minimax" if args.live_minimax else "deepseek"
+            replay_visual(rows, service, args.out, provider=provider, direct_images=args.direct_images)
     except ValueError:
         parser.error("请检查冻结题库、图片及指定的图文题号")
     except OSError:

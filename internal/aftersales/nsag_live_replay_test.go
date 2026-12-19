@@ -38,7 +38,7 @@ import (
 // environment variable can turn an ordinary go test into a model request.
 var (
 	nsagLive     = flag.String("nsag-live-deepseek", "", "explicitly replay via the selected channel's DeepSeek Flash model")
-	nsagMiniMax  = flag.String("nsag-live-minimax", "", "explicitly replay text via the selected channel's MiniMax-M3.1-Flash model")
+	nsagMiniMax  = flag.String("nsag-live-minimax", "", "explicitly replay via the selected channel's MiniMax-M3.1-Flash model")
 	nsagLocal    = flag.String("nsag-live-ollama", "", "explicitly replay text with local qwen3:4b-instruct")
 	nsagPort     = flag.String("nsag-ollama-port", "", "loopback Ollama port, default 11434")
 	nsagInput    = flag.String("nsag-input", "", "selected turns, without evaluation fields")
@@ -460,7 +460,7 @@ func replayDestination(deepseek, minimax, ollama, port string, visual bool) (str
 	switch {
 	case deepseek != "" && minimax == "" && ollama == "" && port == "":
 		return deepseek, codex.Config{Provider: "deepseek"}, nil
-	case minimax != "" && deepseek == "" && ollama == "" && port == "" && !visual:
+	case minimax != "" && deepseek == "" && ollama == "" && port == "":
 		return minimax, codex.Config{Provider: "minimax"}, nil
 	case ollama == "" || deepseek != "" || minimax != "" || visual:
 		return "", codex.Config{}, errors.New("invalid replay provider selection")

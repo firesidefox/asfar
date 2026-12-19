@@ -209,6 +209,16 @@ export class Codex {
           const passage = JSON.parse(prompt).manual[0]
           text = JSON.stringify({answer_items: [{kind:"guidance", text:passage.passage, evidence_ids:[passage.evidence_id]}], escalations: []})
         }
+        if (prompt.startsWith('{"test_image_version":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          if (input.length === 2) {
+            assert.match(policy, /image_version_hint.*"image_no":2.*labels/)
+            assert.match(policy, /安装版本.*用户确认/)
+          } else {
+            assert.doesNotMatch(policy, /image_version_hint/)
+          }
+          text = JSON.stringify({answer_items:[JSON.parse(prompt).test_image_version], escalations:[]})
+        }
         if (prompt.startsWith('{"test_image_options":')) {
           text = JSON.stringify({
             answer_items: [{kind:"clarify",field:"affected_object",question:"要排查图一还是图三？",options:JSON.parse(prompt).test_image_options}],
@@ -223,6 +233,9 @@ export class Codex {
         async function* events() {
           yield {type: "thread.started", thread_id: prompt === "changed-thread" ? "other" : id}
           yield {type: "turn.started"}
+          if (prompt === "busy") yield {type:"error", message:"We’re currently experiencing high demand, which may cause temporary errors."}
+          if (prompt === "plan") yield {type:"turn.failed", error:{message:"unexpected status 500: Token Plan 套餐用量已达上限 private-input"}}
+          if (prompt === "other-error") yield {type:"error", message:"private-input"}
           yield {type: "item.completed", item: {type: "agent_message", text: "过程消息"}}
           yield {type: "item.completed", item: {type: "agent_message", text}}
           if (prompt === "interrupted") return

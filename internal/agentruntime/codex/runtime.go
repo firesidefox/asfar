@@ -29,11 +29,13 @@ func BridgeRevision() string {
 }
 
 var (
-	ErrConfiguration = errors.New("codex: configure an absolute Node.js executable, SDK entry, private home, model and either an API key or a loopback Ollama URL")
-	ErrSDK           = errors.New("codex: cannot load @openai/codex-sdk")
-	ErrTurn          = errors.New("codex: SDK turn did not complete")
-	ErrResult        = errors.New("codex: invalid structured answer")
-	ErrInput         = errors.New("codex: invalid turn input")
+	ErrConfiguration       = errors.New("codex: configure an absolute Node.js executable, SDK entry, private home, model and either an API key or a loopback Ollama URL")
+	ErrSDK                 = errors.New("codex: cannot load @openai/codex-sdk")
+	ErrTurn                = errors.New("codex: SDK turn did not complete")
+	ErrProviderUnavailable = fmt.Errorf("%w: provider unavailable", ErrTurn)
+	ErrProviderUsageLimit  = fmt.Errorf("%w: provider usage limit", ErrTurn)
+	ErrResult              = errors.New("codex: invalid structured answer")
+	ErrInput               = errors.New("codex: invalid turn input")
 )
 
 type Runtime struct{ config Config }
@@ -183,8 +185,15 @@ func (r *Runtime) Run(ctx context.Context, in Input) (Result, error) {
 	}
 	if err != nil {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 2 {
-			return Result{}, ErrSDK
+		if errors.As(err, &exit) {
+			switch exit.ExitCode() {
+			case 2:
+				return Result{}, ErrSDK
+			case 73:
+				return Result{}, ErrProviderUnavailable
+			case 74:
+				return Result{}, ErrProviderUsageLimit
+			}
 		}
 		return Result{}, ErrTurn
 	}

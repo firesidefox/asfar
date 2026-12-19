@@ -78,6 +78,13 @@ func (r Result) Validate() error {
 		return resultFailure("empty_answer")
 	}
 	for _, item := range r.AnswerItems {
+		if hint := item.ImageVersionHint; hint != nil {
+			if len(r.AnswerItems) != 1 || len(r.Escalations)+len(r.Images)+len(item.Options) != 0 ||
+				item.Kind != "clarify" || item.Field != "version" || hint.ImageNo < 1 || hint.ImageNo > 4 ||
+				len(hint.Labels) == 0 || len(hint.Labels) > 4096 {
+				return resultFailure("clarify_invalid_image_version")
+			}
+		}
 		if err := item.validate(); err != nil {
 			return err
 		}

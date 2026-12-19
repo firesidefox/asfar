@@ -23,7 +23,8 @@ func TestNSAGReplayMiniMax(t *testing.T) {
 		deepseek, ollama, port string
 		visual                 bool
 	}{
-		{deepseek: "/deepseek"}, {ollama: "/local"}, {port: "11435"}, {visual: true},
+		{deepseek: "/deepseek"}, {ollama: "/local"}, {port: "11435"},
+		{deepseek: "/deepseek", visual: true}, {ollama: "/local", visual: true}, {port: "11435", visual: true},
 	} {
 		_, _, err := replayDestination(bad.deepseek, "/minimax", bad.ollama, bad.port, bad.visual)
 		require.Error(t, err)
@@ -32,6 +33,10 @@ func TestNSAGReplayMiniMax(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "/minimax", root)
 	require.Equal(t, "minimax", target.Provider)
+	visualRoot, visualTarget, err := replayDestination("", "/minimax", "", "", true)
+	require.NoError(t, err)
+	require.Equal(t, root, visualRoot)
+	require.Equal(t, target, visualTarget)
 	t.Setenv("SYSTEM_AES_KEY", strings.Repeat("z", 32))
 	db := setup(t).DB
 	const name, base = "MiniMax-M3.1-Flash", "https://api.minimax.cn/v1"
@@ -61,6 +66,10 @@ func TestNSAGReplayMiniMax(t *testing.T) {
 		require.Empty(t, got.OllamaURL)
 		require.Zero(t, got.Timeout)
 		_, err = replayModel(t.Context(), db, 1, "channel", "deepseek")
+		require.Error(t, err)
+		_, err = replayModel(t.Context(), db, 1, "unknown", visualTarget.Provider)
+		require.Error(t, err)
+		_, err = replayModel(t.Context(), db, 2, "channel", visualTarget.Provider)
 		require.Error(t, err)
 	}
 }

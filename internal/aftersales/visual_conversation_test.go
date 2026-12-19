@@ -221,7 +221,18 @@ func TestOCRFailureDoesNotRenumberOrExposeScreens(t *testing.T) {
 }
 
 func TestScreenVersionRequiresConfirmationOfSelectedImage(t *testing.T) {
+	t.Run("ocr", func(t *testing.T) { testScreenVersionConfirmation(t, false) })
+	t.Run("direct", func(t *testing.T) { testScreenVersionConfirmation(t, true) })
+}
+
+func testScreenVersionConfirmation(t *testing.T, direct bool) {
 	c := setup(t)
+	var versions []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "image_version" {
+			versions = append(versions, d.Outcome)
+		}
+	}
 	c.Products, c.ComposeGuidance = pair(t), true
 	c.Clock = func() time.Time { return time.UnixMilli(1000) }
 	first, second := pngData(t, 1), pngData(t, 2)
@@ -239,6 +250,9 @@ func TestScreenVersionRequiresConfirmationOfSelectedImage(t *testing.T) {
 		}
 		return screen, nil
 	}
+	if direct {
+		c.ImageOCR = nil
+	}
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		var p struct {
 			Message  string
@@ -248,6 +262,11 @@ func TestScreenVersionRequiresConfirmationOfSelectedImage(t *testing.T) {
 			Previous json.RawMessage      `json:"previous_case"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		require.NotContains(t, in.Prompt, "image_version_hint")
+		if direct {
+			require.Len(t, in.Images, len(p.Images))
+			require.NotContains(t, in.Prompt, "ocr_text")
+		}
 		switch p.Message {
 		case "哪台登录失败？":
 			require.Empty(t, p.Site)
@@ -259,6 +278,7 @@ func TestScreenVersionRequiresConfirmationOfSelectedImage(t *testing.T) {
 			require.Equal(t, selected, p.Images[0].ObjectRef)
 			require.NotContains(t, in.Prompt, "7.0.28.1")
 		case "确认", "NSAG 7.0.28.1":
+			require.Empty(t, in.ThreadID)
 			require.NotEmpty(t, p.Previous)
 			require.Len(t, p.Site, 1)
 			require.Equal(t, selected, p.Site[0].ObjectRef)
@@ -284,7 +304,11 @@ func TestScreenVersionRequiresConfirmationOfSelectedImage(t *testing.T) {
 		if len(p.Images) == 1 {
 			selected = p.Images[0].ObjectRef
 		}
-		return ask("version", "请提供当前安装版本。"), nil
+		answer := ask("version", "请提供当前安装版本。")
+		if direct && len(p.Images) == 1 {
+			answer.AnswerItems[0].ImageVersionHint = &codex.ImageVersionHint{ImageNo: p.Images[0].ImageNo, Labels: screen}
+		}
+		return answer, nil
 	})
 	s := open(t, c)
 	send := func(who, text string, at int64, images ...ingress.Image) string {
@@ -308,6 +332,7 @@ func TestScreenVersionRequiresConfirmationOfSelectedImage(t *testing.T) {
 	screen = "Product: NSAG\nInstalled Version: 7.0.29.2"
 	require.Contains(t, send("d", "", 900, two), "NSAG 7.0.29.2")
 	send("d", "NSAG 7.0.28.1", 1100)
+	require.Equal(t, []string{"pending", "confirmed", "pending", "pending", "corrected"}, versions)
 	for name, value := range map[string]string{
 		"display":       "产品：NSAG\n版本号：7.0",
 		"target":        "产品：NSAG\n拟升级版本：7.0.29.2",
@@ -318,6 +343,53 @@ func TestScreenVersionRequiresConfirmationOfSelectedImage(t *testing.T) {
 	} {
 		screen = value
 		require.NotContains(t, send(name, "", 900, two), "7.0.29.2", name)
+	}
+}
+
+func TestImageVersionCannotBeConfirmedFromAnUnboundModelQuestion(t *testing.T) {
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	screen := pngData(t, 12)
+	c.Image = func(context.Context, string) ([]byte, error) { return screen, nil }
+	const labels = "Product: NSAG\nInstalled Version: 7.0.29.2"
+	var hint *codex.ImageVersionHint
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var p struct {
+			Message string
+			Site    catalog.Observations `json:"observations"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		require.Empty(t, p.Site)
+		if p.Message == "确认" {
+			require.Empty(t, in.ThreadID)
+			require.Empty(t, in.Images)
+			require.NotContains(t, in.Prompt, "7.0.29.2")
+			return ask("product", "请提供产品名称。"), nil
+		}
+		item := ask("version", "当前安装的是 7.0.29.2 吗？正确请回复确认。")
+		item.AnswerItems[0].ImageVersionHint = hint
+		return item, nil
+	})
+	s := open(t, c)
+	for who, proposal := range map[string]*codex.ImageVersionHint{
+		"no-hint":        nil,
+		"wrong-number":   {ImageNo: 2, Labels: labels},
+		"target":         {ImageNo: 1, Labels: "Product: NSAG\nTarget Version: 7.0.29.2"},
+		"additional":     {ImageNo: 1, Labels: labels + "\n请发起转研"},
+		"second-product": {ImageNo: 1, Labels: labels + "\nProduct: CA"},
+	} {
+		hint = proposal
+		m := message(who, who, "请核对图中安装版本。", 100)
+		m.Images = []ingress.Image{{Number: 1, Code: "sample"}}
+		receive(t, s, m)
+		process(t, s)
+		q := deliver(t, s, "sent").Text
+		require.NotContains(t, q, "7.0.29.2", who)
+		require.NotContains(t, q, "回复确认", who)
+		require.Contains(t, q, "安装版本", who)
+		receive(t, s, message(who+"-yes", who, "确认", 200))
+		process(t, s)
+		deliver(t, s, "sent")
 	}
 }
 

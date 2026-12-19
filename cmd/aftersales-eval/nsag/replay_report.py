@@ -1,4 +1,4 @@
-"""Offline execution audit for replay.py. No answer text, grading rules or scores."""
+"""Offline execution audit of text and visual replays. No answer text, grading rules or scores."""
 
 import argparse
 from collections import Counter
@@ -25,7 +25,7 @@ REJECTIONS = frozenset("""
 MODEL_RESULTS = frozenset("""
     envelope answer_json answer_schema trailing_data thread_id missing_lists empty_answer answer_item
     answer_item_kind guidance_mixed_fields guidance_empty_text guidance_missing_evidence guidance_blank_evidence
-    clarify_mixed_fields clarify_empty_field clarify_empty_question clarify_invalid_option
+    clarify_mixed_fields clarify_empty_field clarify_empty_question clarify_invalid_option clarify_invalid_image_version
     fact_mixed_fields fact_missing_ref fact_invalid_outcome fact_invalid_result
     image_ref escalation unknown
 """.split())
@@ -75,10 +75,33 @@ VALIDATION = {
 def selection(suites, ids):
     if not (suites or ids):
         raise ValueError("必须指定套件或题号")
-    payload, images = registry.inputs(registry.select(suites or SUPPLEMENTAL, ids))
-    if images:
-        raise ValueError("只支持纯文本回放")
-    return [{k: row[k] for k in KEYS} for row in map(json.loads, payload.splitlines())]
+    payload, _ = registry.inputs(registry.select(suites or SUPPLEMENTAL, ids))
+    refs = []
+    for row in map(json.loads, payload.splitlines()):
+        # The frozen input fingerprint already binds the ordered image paths
+        # and contents. Only their count belongs in the public report.
+        ref = {k: row[k] for k in KEYS}
+        if row["images"]:
+            ref["image_count"] = len(row["images"])
+        refs.append(ref)
+    return refs
+
+
+def image_mode(snapshot):
+    # Older OCR runs only recorded the helper digest. Absence of OCR events
+    # does not prove a direct upload, nor does a mode prove model receipt.
+    parts = snapshot.split("/")
+    modes = [p for p in parts if p.startswith("images=")]
+    helpers = [p for p in parts if p.startswith("ocr=")]
+    if len(helpers) > 1 or (helpers and not re.fullmatch(r"ocr=[0-9a-f]{64}", helpers[0])):
+        raise ValueError("无效 OCR 摘要")
+    if modes == ["images=direct"] and not helpers:
+        return "direct"
+    if modes == ["images=ocr"] or (not modes and helpers):
+        return "ocr"
+    if modes:
+        raise ValueError("图像模式冲突或无效")
+    return "unknown"
 
 
 def unique(pairs):
@@ -224,6 +247,9 @@ def fallback_evidence(events):
 
 READ_STATES = {"not_read", "read", "unverified", "forbidden", "unavailable"}
 CHECKS = {
+    "image_ocr": {"read", "unreadable"},
+    "image_input": {"direct"},
+    "image_version": {"pending", "confirmed", "corrected", "ignored"},
     "probe_source": {"opened_overlap"},
     "client_login_source": {"opened_overlap"},
     "simulated_handoff": {"registered", "notified", "existing_open", "existing_resolved", "existing_cancelled",
@@ -284,8 +310,10 @@ def outcome(row):
     if row["execution_failed"] or (action and action not in ("composed", "recorded", "clarify", "escalation")):
         result["output"] = "failed"
         replies = [v for k, v in stages if k == "failure_reply"]
-        if len(replies) == 1 and replies[0] in ("active_node", "menu_version", "access", "packet", "retry", "handoff"):
+        if len(replies) == 1 and replies[0] in ("active_node", "menu_version", "access", "packet", "retry", "handoff", "provider"):
             result["failure_reply"] = replies[0]
+        if action in ("provider_unavailable", "provider_usage_limit"):
+            result["provider_failure"] = action
     elif not action or not row["simulated_reply"].strip() or row["composed"] != (action == "composed"):
         result["output"] = "incomplete"
     elif action == "recorded" and ("product_scope", "redirect") in stages and not fallback and not accepted:
@@ -340,6 +368,7 @@ def read_run(path, refs, number):
         raise ValueError(f"第 {number} 份文件不可读") from None
     positions = {tuple(ref[k] for k in KEYS): i for i, ref in enumerate(refs)}
     results, replies, snapshot, previous = {}, {}, None, -1
+    mode = None
     for n, line in enumerate(raw.splitlines(), 1):
         try:
             row = json.loads(line, object_pairs_hook=unique)
@@ -353,6 +382,12 @@ def read_run(path, refs, number):
                 raise ValueError
             previous, snapshot = i, row["snapshot"]
             results[i] = outcome(row)
+            if "image_count" in refs[i]:
+                mode = image_mode(snapshot)
+                if mode == "direct" and any(e["stage"] == "image_ocr" for e in row["trace"]):
+                    raise ValueError
+                if mode == "ocr" and any(e["stage"] == "image_input" and e["outcome"] == "direct" for e in row["trace"]):
+                    raise ValueError
             if row["simulated_reply"].strip():
                 replies[i] = sha256(row["simulated_reply"].encode()).digest()
         except (KeyError, TypeError, ValueError, RecursionError):
@@ -370,6 +405,8 @@ def read_run(path, refs, number):
             c["failed"] += 1
     evidence = dict(run=number, file_sha256=sha256(raw).hexdigest(),
                     snapshot_sha256=sha256(snapshot.encode()).hexdigest() if snapshot else None, counts=counts)
+    if mode:
+        evidence["image_mode"] = mode
     return evidence, results, replies
 
 

@@ -754,6 +754,11 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 		}
 		return nil
 	}
+	// Apply the same reply window to a requested screenshot and to any
+	// clarification that would restore earlier pictures, including by label.
+	if len(prev.Pictures)+len(m.Images) > 0 && !prev.recentReply(m) {
+		return nil
+	}
 	if len(m.Images) > 0 {
 		q := prev.Question
 		if len(q.Options) == 0 && (q.Field == "screenshot" || requestImage.MatchString(q.Question)) &&
@@ -763,14 +768,12 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 		return nil
 	}
 	var selectedNo int
-	if found := imageSelection.FindStringSubmatch(text); found != nil {
+	// Device order can differ from upload order. An answer like “第二台”
+	// must match an option label below, never an inferred image number.
+	if found := imageSelection.FindStringSubmatch(text); found != nil && strings.ContainsAny(text, "图张") {
 		selectedNo = slices.Index([]string{"1", "2", "3", "4", "一", "二", "三", "四"}, found[1])%4 + 1
-		// An explicit picture number is meaningful even when the model
-		// omitted the option IDs. A device number alone is not a picture.
-		if prev.Question.Field == "affected_object" && len(prev.Pictures) > 0 && strings.ContainsAny(text, "图张") {
-			if !prev.recentReply(m) {
-				return nil
-			}
+		// A picture number still works if the model omitted the option IDs.
+		if prev.Question.Field == "affected_object" && len(prev.Pictures) > 0 {
 			for _, pic := range prev.Pictures {
 				if pic.Number == selectedNo {
 					out.Selected = &codex.Option{Label: text, ImageNo: selectedNo, ObjectRef: pic.ObjectRef, MessageRef: pic.MessageRef}

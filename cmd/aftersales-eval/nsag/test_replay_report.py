@@ -1,4 +1,5 @@
 import contextlib
+from datetime import date
 import io
 import json
 from pathlib import Path
@@ -14,7 +15,7 @@ class ReplayReportTest(unittest.TestCase):
         cls.refs = audit.selection(["synthetic-regression"], ["SYN-20261218-HOST-LIVE-001"])
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="tmp-20261218-nsag-audit-")
+        tmp = tempfile.TemporaryDirectory(prefix=f"tmp-{date.today():%Y%m%d}-nsag-audit-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
@@ -31,9 +32,72 @@ class ReplayReportTest(unittest.TestCase):
                     composed=composed, execution_failed=kind == "timeout", trace=trace)
 
     def write(self, rows, suffix="a"):
-        path = self.root / f"tmp-20261218-private-path-{suffix}.jsonl"
+        path = self.root / f"tmp-{date.today():%Y%m%d}-private-path-{suffix}.jsonl"
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
         return path
+
+    def visual_row(self, ref, snapshot):
+        return dict(self.row(0), **{k: ref[k] for k in audit.KEYS}, snapshot=snapshot)
+
+    def test_full_baseline_counts_missing_visual_and_text_turns_per_run(self):
+        refs = audit.selection(["baseline"], None)
+        self.assertEqual((len({r["case_id"] for r in refs}), len(refs)), (253, 328))
+        visual = [r for r in refs if r.get("image_count")]
+        self.assertEqual((len(visual), sum(r["image_count"] for r in visual)), (16, 28))
+        direct = self.write([self.visual_row(visual[1], "private-snapshot/images=direct")])
+        empty = self.write([], "b")
+        report = audit.report(refs, [direct, empty])
+        self.assertEqual(report["runs"][0]["counts"]["vision-regression"]["missing"], 15)
+        self.assertEqual(sum(s["missing"] for s in report["runs"][0]["counts"].values()), 327)
+        self.assertEqual(sum(s["missing"] for s in report["runs"][1]["counts"].values()), 328)
+        self.assertNotIn("image_mode", report["runs"][1])
+        self.assertEqual(report["turns"][refs.index(visual[1])]["runs"][1], audit.MISSING)
+        self.assertNotIn("private-", json.dumps(report))
+
+    def test_visual_cli_audits_snapshot_mode_separately_from_ocr_observations(self):
+        case = "VISION-20261210-10"
+        ref, = audit.selection(["baseline"], [case])
+        digest = "f" * 64
+        paths = []
+        for index, suffix in enumerate(("/images=ocr/ocr=" + digest, "/ocr=" + digest,
+                                        "/images=direct", "")):
+            row = self.visual_row(ref, "private-snapshot" + suffix + "/guidance-v110")
+            if index < 2:
+                row["trace"][:0] = [dict(stage="image_ocr", outcome=o) for o in ("read", "unreadable")]
+            elif index == 2:
+                row["trace"][:0] = [dict(stage="image_input", outcome="direct", image_count=2),
+                                    dict(stage="image_version", outcome="pending"),
+                                    dict(stage="image_version", outcome="private-value")]
+            paths.append(str(self.write([row], str(index))))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(audit.main(["--suite", "baseline", "--selector", case, *paths]), 0)
+        report = json.loads(out.getvalue())
+        self.assertEqual([r["image_mode"] for r in report["runs"]], ["ocr", "ocr", "direct", "unknown"])
+        turn, = report["turns"]
+        self.assertEqual(turn["image_count"], 2)
+        self.assertEqual(turn["runs"][0]["checks"]["image_ocr"], {"read": 1, "unreadable": 1})
+        self.assertEqual(turn["runs"][2]["checks"], {"image_input": {"direct": 1}, "image_version": {"pending": 1}})
+        self.assertTrue(report["snapshot_changed"])
+        self.assertNotIn("private-", out.getvalue())
+        self.assertNotIn(digest, out.getvalue())
+
+    def test_visual_fingerprint_and_conflicting_modes_are_rejected(self):
+        ids = ["VISION-20261210-10"]
+        refs = audit.selection(["baseline"], ids)
+        _, case = audit.registry.select(["baseline"], ids)[0]
+        turn = case["turns"][0]
+        swapped = dict(turn, images=turn["images"][::-1])
+        wrong = audit.registry.eval_cases.turn_input_fingerprint(case, swapped)
+        direct = self.visual_row(refs[0], "private-snapshot/images=direct")
+        for row in [dict(direct, input_fingerprint=wrong),
+                    dict(direct, snapshot="private-snapshot/images=ocr", trace=[dict(stage="image_input", outcome="direct"), *direct["trace"]]),
+                    dict(direct, snapshot="private-snapshot/images=ocr/images=direct"),
+                    dict(direct, snapshot="private-snapshot/images=direct/ocr=" + "f" * 64),
+                    dict(direct, trace=[dict(stage="image_ocr", outcome="read"), *direct["trace"]])]:
+            with self.assertRaises(ValueError) as caught:
+                audit.report(refs, [self.write([row])])
+            self.assertNotIn("private-", str(caught.exception))
 
     def test_clarification_retains_only_known_reasons(self):
         row = self.row(0, "recorded")
@@ -752,7 +816,7 @@ class ReplayReportTest(unittest.TestCase):
         self.assertNotIn("private-invalid", str(caught.exception))
 
     def test_failed_turn_with_a_fixed_question_is_still_failed(self):
-        for reason in ("active_node", "menu_version", "access", "packet", "retry", "handoff"):
+        for reason in ("active_node", "menu_version", "access", "packet", "retry", "handoff", "provider"):
             row = self.row(0, "timeout")
             row["trace"].insert(0, dict(stage="failure_reply", outcome=reason))
             result = audit.outcome(row)
@@ -761,6 +825,10 @@ class ReplayReportTest(unittest.TestCase):
             row["trace"][0]["outcome"] = "private-text"
             self.assertNotIn("failure_reply", audit.outcome(row))
         self.assertNotIn("failure_reply", audit.outcome(self.row(0, "timeout")))
+        for action in ("provider_unavailable", "provider_usage_limit"):
+            result = audit.outcome(self.row(0, action))
+            self.assertEqual(result["output"], "failed")
+            self.assertEqual(result["provider_failure"], action)
 
     def test_probe_lookup_does_not_imply_final_citation(self):
         for lookup in ("probe_network_lookup", "probe_capture_lookup"):

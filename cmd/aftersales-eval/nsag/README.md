@@ -192,6 +192,18 @@ done
 
 分别检查读取失败的原图号、图间对应关系、图上独有的信息、核验后的回答和下一步。仅有成功投递或 `composed=true` 不能证明答对。
 
+使用已绑定 MiniMax-M3.1-Flash 的频道时，把上述命令的 `--live-deepseek` 换为 `--live-minimax`，另选未使用的输出文件名。默认仍只发送本机 OCR 文字，直传须明确指定 `--direct-images`。工具检查频道、模型名称和服务地址，不会自动切换模型。只在获准发送对应题目和图片时运行实答。
+
+可在不发起模型调用的情况下检查历史图文回放。选定相同题号，按实际文件名运行下列命令。
+
+```sh
+python3 -B "$DIR/replay_report.py" --suite baseline \
+  --selector VISION-20261209-03 --selector VISION-20261210-10 --selector VISION-20261211-13 \
+  "$DATA/evaluation/tmp-20261218-visual-ocr.jsonl" "$DATA/evaluation/tmp-20261218-visual-direct.jsonl"
+```
+
+不传题号时，`--suite baseline` 核对完整的 253 题 328 轮。每份文件单列缺失记录，不拼接多次运行。输入指纹包含原图片顺序及内容。报告的 `image_count` 是原题附图数，`image_mode` 来自快照，缺少标记时为 `unknown`。`checks.image_input.direct` 统计准备直传的次数，`checks.image_ocr` 统计识别结果，`checks.image_version` 记录候选和确认过程。核对 `provider_failure` 可区分明确的用量错误和模型服务不可用。原始错误、截图、答复和凭据不会输出到报告中。
+
 ## 离线核对回放记录
 
 沿用回放时的套件或题号选择。按运行顺序传入一份或多份 JSONL，原始文件只在本机读取。查看单次记录时省略第二份文件。

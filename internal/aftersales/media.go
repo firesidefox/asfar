@@ -125,7 +125,7 @@ func (s *Service) pictures(ctx context.Context, t turn, in input, p *modelInput)
 }
 
 // An explicit pair of fields can narrow a clarification, never grant a
-// version to a tool. Reject partial OCR, extra devices and comparison pages.
+// version to a tool. Reject partial labels, extra devices and comparison pages.
 var installedScreen = regexp.MustCompile(`(?i)^(?:(?:关于本机|系统信息|设备信息)[ \t]*\r?\n)?` +
 	`[ \t]*(?:产品(?:名称)?|product(?: name)?)[ \t]*[：:][ \t]*NSAG[ \t]*\r?\n` +
 	`[ \t]*(?:当前安装版本号?|已安装版本号?|installed version|upgradeVersion)[ \t]*[：:=][ \t]*v?(7\.0\.\d+\.\d+)$`)
@@ -136,7 +136,20 @@ func (p *modelInput) imageVersionCandidate(next conversation, item codex.AnswerI
 		return ""
 	}
 	pic := next.Pictures[0]
-	if pic.Text != "" || pic.OCR == "" || len([]rune(pic.OCR)) >= 1600 {
+	if pic.Text != "" {
+		return ""
+	}
+	labels := pic.OCR
+	if hint := item.ImageVersionHint; hint != nil {
+		// Only the single image actually sent to the model can be quoted.
+		// Direct input does not run OCR, and cannot override OCR-only input.
+		if len(pic.Data) == 0 || pic.OCR != "" || hint.ImageNo != pic.Number ||
+			len(p.Images) != 1 || p.Images[0] != pic.imageRef {
+			return ""
+		}
+		labels = hint.Labels
+	}
+	if labels == "" || len([]rune(labels)) >= 1600 {
 		return ""
 	}
 	// A replacement screenshot can be a different device. Only prompt on
@@ -151,12 +164,12 @@ func (p *modelInput) imageVersionCandidate(next conversation, item codex.AnswerI
 			return ""
 		}
 	}
-	if !p.versionSubject(item.Question, catalog.Observation{ProductID: "nsag", Role: "current"}) ||
-		deviceLabel.MatchString(item.Question) || otherVersion.MatchString(next.Original) ||
-		targetVersion.MatchString(next.Original) || releaseUpdate.MatchString(next.Original) {
+	subject := catalog.Observation{ProductID: "nsag", Role: "current"}
+	if !p.versionSubject(item.Question, subject) || !p.versionSubject(next.Original, subject) ||
+		deviceLabel.MatchString(item.Question) || releaseUpdate.MatchString(next.Original) {
 		return ""
 	}
-	match := installedScreen.FindStringSubmatch(pic.OCR)
+	match := installedScreen.FindStringSubmatch(labels)
 	if match == nil || catalog.NSAGIndexRef(match[1]) == "" {
 		return ""
 	}

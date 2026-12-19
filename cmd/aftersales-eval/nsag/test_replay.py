@@ -18,7 +18,7 @@ class ReplayTest(unittest.TestCase):
             out = ["--out", str(Path(tmp) / "tmp-20261219-minimax.jsonl")]
             text = ["--selector", "SYN-20261218-HOST-LIVE-001"]
             for bad in (text, text + out + ["--live-deepseek", tmp], text + out + ["--live-ollama", tmp],
-                        text + out + ["--ollama-port", "11435"],
+                        text + out + ["--ollama-port", "11435"], text + out + ["--direct-images"],
                         ["--suite", "baseline", "--selector", "VISION-20261209-03", *out]):
                 with self.subTest(bad=bad), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                     replay.main([*live, *bad])

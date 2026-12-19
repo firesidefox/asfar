@@ -101,6 +101,41 @@ class VisualCasesTest(unittest.TestCase):
             run.assert_not_called()
 
     @patch("visual_cases.subprocess.run")
+    def test_minimax_requires_explicit_visual_selection_and_image_mode(self, run):
+        chosen = ["--selector", "VISION-20261210-08"]
+        with tempfile.TemporaryDirectory(prefix="tmp-20261219-visual-minimax-") as tmp:
+            out = Path(tmp) / "tmp-20261219-visual-minimax.jsonl"
+            live = ["--live-minimax", tmp, "--out", out]
+            for args in (live, [*live, "--direct-images"], [*chosen, "--live-minimax", tmp],
+                         [*chosen, *live, "--live-deepseek", tmp], [*chosen, *live, "--export", out],
+                         [*chosen, *live, "--direct"], [*chosen, *live, "--live-ollama", tmp],
+                         ["--selector", "FIELD-20261218-HA-PING-001", *live, "--direct-images"]):
+                with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self.command(*args)
+            self.command(*chosen)
+            run.assert_not_called()
+
+            def check(cmd, **kwargs):
+                self.assertEqual([s for s in cmd if s.startswith("-nsag-live-")], ["-nsag-live-minimax"])
+                self.assertEqual(cmd[cmd.index("-nsag-live-minimax") + 1], str(Path(tmp).resolve()))
+                source = Path(cmd[cmd.index("-nsag-input") + 1])
+                registry.bundle(visual_cases.selection(chosen[1:]), source, verify=True)
+                self.assertEqual(cmd[cmd.index("-nsag-visual-sha256") + 1],
+                                 hashlib.sha256(source.read_bytes()).hexdigest())
+                self.assertEqual(cmd[cmd.index("-nsag-out") + 1], str(out.absolute()))
+                self.assertTrue(kwargs["check"])
+
+            run.side_effect = check
+            self.assertEqual(self.command(*chosen, *live)["totals"], {"cases": 1, "turns": 1, "images": 2})
+            self.assertNotIn("-nsag-direct-images", run.call_args.args[0])
+            self.command(*chosen, *live, "--direct-images")
+            self.assertIn("-nsag-direct-images", run.call_args.args[0])
+            out.touch()
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.command(*chosen, *live, "--direct-images")
+            self.assertEqual(run.call_count, 2)
+
+    @patch("visual_cases.subprocess.run")
     def test_live_checks_the_private_ordered_bundle_and_cleans_up_on_failure(self, run):
         sources = []
         chosen = "VISION-20261211-13"

@@ -206,6 +206,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			p.Previous = p.match(m, prior)
 			if version := p.confirmedImageVersion(m, prior); prior.AcceptedSeq == t.Seq-1 && version != "" {
 				pic := prior.Pictures[0]
+				outcome := "confirmed"
+				if version != prior.PendingImageVersion {
+					outcome = "corrected"
+				}
+				s.observe(t, time.Time{}, Diagnostic{Stage: "image_version", Outcome: outcome})
 				p.Previous = &previousCase{Original: prior.Original, Question: prior.Question, Facts: prior.Facts}
 				p.Site = catalog.Observations{{ProductID: "nsag", Role: "current", ObjectRef: pic.ObjectRef,
 					Version: version, Source: t.ID, At: m.CreatedAt}}
@@ -780,11 +785,22 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				item, res.ThreadID = safe, ""
 			}
 		}
-		if request.ComposeGuidance && len(res.AnswerItems) == 1 && len(res.Escalations)+len(res.Images) == 0 && !compatibility {
+		if request.ComposeGuidance && !request.Repair && !request.Handbook && len(res.AnswerItems) == 1 &&
+			len(res.Escalations)+len(res.Images) == 0 && !compatibility && !requestsHandoff(m) {
 			if version := p.imageVersionCandidate(next, item); version != "" {
 				next.PendingImageVersion = version
-				item.Question = fmt.Sprintf("图 %d 识别到 NSAG %s。这是本机当前安装版本吗？是的话请回复「确认」，有出入请发产品名称和完整安装版本。", next.Pictures[0].Number, version)
+				item.Question = fmt.Sprintf("图 %d 中读到的候选版本为 NSAG %s。请核对是否为本机当前安装版本，正确请回复「确认」，有出入请发产品名称和完整安装版本。", next.Pictures[0].Number, version)
 				res.ThreadID = ""
+				tools.activity("image_version", "pending")
+			}
+		}
+		if item.ImageVersionHint != nil || request.ComposeGuidance && len(next.Pictures) > 0 &&
+			(item.Field == "version" || item.Field == "product_version") && packageRelease.MatchString(item.Question) {
+			// A model transcription is not a stored option or conversation fact.
+			item.ImageVersionHint, res.ThreadID = nil, ""
+			if next.PendingImageVersion == "" {
+				item.Question = "请补充对应设备的产品名称和完整安装版本。"
+				tools.activity("image_version", "ignored")
 			}
 		}
 		next.Question, next.AcceptedSeq = &item, t.Seq

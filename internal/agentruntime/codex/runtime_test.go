@@ -134,6 +134,38 @@ func TestSDKResumesWithOrderedImagesAndTurnScopedTools(t *testing.T) {
 	require.Empty(t, remaining)
 }
 
+func TestSDKDirectImageVersionHintIsOnlyAClarification(t *testing.T) {
+	rt, err := codex.New(fixture(t))
+	require.NoError(t, err)
+	file, err := os.Create(filepath.Join(t.TempDir(), "tmp-20261219-version.png"))
+	require.NoError(t, err)
+	require.NoError(t, png.Encode(file, image.NewGray(image.Rect(0, 0, 1, 1))))
+	require.NoError(t, file.Close())
+	const hint = `"image_version_hint":{"image_no":2,"labels":"产品：NSAG\n当前安装版本：7.0.29.2"}`
+	input := func(item string) codex.Input {
+		return codex.Input{ComposeGuidance: true, Images: []string{file.Name()},
+			Prompt: `{"test_image_version":{` + item + `},"images":[{"image_no":2}]}`}
+	}
+	const question = `"kind":"clarify","field":"version","question":"请确认安装版本。"`
+	ok := input(question + "," + hint)
+	got, err := rt.Run(t.Context(), ok)
+	require.NoError(t, err)
+	require.Equal(t, "version", got.AnswerItems[0].Field)
+	require.Equal(t, &codex.ImageVersionHint{ImageNo: 2, Labels: "产品：NSAG\n当前安装版本：7.0.29.2"}, got.AnswerItems[0].ImageVersionHint)
+	for _, fields := range []string{
+		`"kind":"guidance","text":"test","evidence_ids":["ev_1"]`,
+		`"kind":"clarify","field":"product","question":"产品？"`,
+		question + `,"options":[{"label":"第一台"}]`,
+	} {
+		_, err = rt.Run(t.Context(), input(fields+","+hint))
+		require.ErrorIs(t, err, codex.ErrResult)
+	}
+	plain := input(question)
+	plain.Images = nil
+	_, err = rt.Run(t.Context(), plain)
+	require.NoError(t, err)
+}
+
 func TestSDKImageClarificationBindsOnlySuppliedImageNumbers(t *testing.T) {
 	rt, err := codex.New(fixture(t))
 	require.NoError(t, err)
@@ -281,6 +313,22 @@ func TestSDKTimeoutDiscardsPartialAnswer(t *testing.T) {
 	got, err := rt.Run(t.Context(), codex.Input{Prompt: "hang"})
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Zero(t, got)
+}
+
+func TestSDKClassifiesOnlyExplicitProviderFailures(t *testing.T) {
+	cfg := fixture(t)
+	cfg.Provider = "minimax"
+	rt, err := codex.New(cfg)
+	require.NoError(t, err)
+	for prompt, reason := range map[string]error{
+		"busy": codex.ErrProviderUnavailable, "plan": codex.ErrProviderUsageLimit, "other-error": codex.ErrTurn,
+	} {
+		got, err := rt.Run(t.Context(), codex.Input{Prompt: prompt})
+		require.ErrorIs(t, err, codex.ErrTurn)
+		require.Zero(t, got)
+		require.NotContains(t, err.Error(), "private-input")
+		require.Equal(t, reason, err)
+	}
 }
 
 func TestSDKRejectsInvalidOrUnfinishedTurns(t *testing.T) {

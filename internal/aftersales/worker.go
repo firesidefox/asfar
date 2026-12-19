@@ -163,6 +163,10 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			failure = "agent_unavailable"
 		case errors.Is(runErr, ErrRuntime), errors.Is(runErr, codex.ErrSDK), errors.Is(runErr, codex.ErrConfiguration):
 			failure = "runtime_unavailable"
+		case errors.Is(runErr, codex.ErrProviderUsageLimit):
+			failure = "provider_usage_limit"
+		case errors.Is(runErr, codex.ErrProviderUnavailable):
+			failure = "provider_unavailable"
 		case errors.Is(runErr, codex.ErrTurn):
 			failure = "sdk_turn_failed"
 		case errors.Is(runErr, codex.ErrResult):
@@ -180,6 +184,12 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			caseID = next.CaseID
 		}
 		out = output{Body: "本轮未能完成排查，请稍后重试。", TicketCaseID: caseID}
+		switch failure {
+		case "provider_usage_limit":
+			out.Body = "模型服务用量已达上限，本轮未完成排查。请联系管理员核对可用额度。"
+		case "provider_unavailable":
+			out.Body = "模型服务暂时不可用，本轮未完成排查。请稍后重试，若持续出现请联系管理员检查模型服务。"
+		}
 		if s.cfg.CorpID != "" && directHandoffReport(in.Message) != "" {
 			// plan blocks a failed turn with a pending registration. Only a
 			// turn with no registration can deliver this failure message.
@@ -189,7 +199,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			// The execution deadline has expired. Revalidate the snapshot
 			// using the worker's live context, as for the commit below.
 			out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
-		} else if (failure == "invalid_model_result" || failure == "sdk_turn_failed" || failure == "unverified_output") &&
+		} else if (failure == "invalid_model_result" || errors.Is(runErr, codex.ErrTurn) || failure == "unverified_output") &&
 			next != nil && next.ProbeRequest != "" && s.accepts(run, next.Snapshot) {
 			if accessPrompt(next.ProbeRequest) || failure == "invalid_model_result" &&
 				(next.ProbeRequest == next.packetFollowup() || next.ProbeRequest == loadCheck || next.ProbeRequest == menuReleaseCheck) {
@@ -344,6 +354,8 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			default:
 				kind = "packet"
 			}
+		} else if failure == "provider_usage_limit" || failure == "provider_unavailable" {
+			kind = "provider"
 		}
 		s.observe(t, time.Time{}, Diagnostic{Stage: "failure_reply", Outcome: kind})
 	}

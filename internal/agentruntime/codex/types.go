@@ -55,16 +55,24 @@ type Usage struct {
 }
 
 type AnswerItem struct {
-	Kind            string   `json:"kind,omitempty"`
-	Field           string   `json:"field,omitempty"`
-	Question        string   `json:"question,omitempty"`
-	Text            string   `json:"text,omitempty"`
-	VerificationRef string   `json:"verification_ref,omitempty"`
-	Outcome         string   `json:"outcome,omitempty"`
-	Result          string   `json:"result,omitempty"`
-	Options         []Option `json:"options,omitempty"`
-	EvidenceIDs     []string `json:"evidence_ids,omitempty"`
-	Conditions      []string `json:"conditions,omitempty"`
+	Kind             string            `json:"kind,omitempty"`
+	Field            string            `json:"field,omitempty"`
+	Question         string            `json:"question,omitempty"`
+	ImageVersionHint *ImageVersionHint `json:"image_version_hint,omitempty"`
+	Text             string            `json:"text,omitempty"`
+	VerificationRef  string            `json:"verification_ref,omitempty"`
+	Outcome          string            `json:"outcome,omitempty"`
+	Result           string            `json:"result,omitempty"`
+	Options          []Option          `json:"options,omitempty"`
+	EvidenceIDs      []string          `json:"evidence_ids,omitempty"`
+	Conditions       []string          `json:"conditions,omitempty"`
+}
+
+// ImageVersionHint is a model transcription, never a version observation.
+// The host consumes it when constructing a confirmation question.
+type ImageVersionHint struct {
+	ImageNo int    `json:"image_no"`
+	Labels  string `json:"labels"`
 }
 
 type Option struct {

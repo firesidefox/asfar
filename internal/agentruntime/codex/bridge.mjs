@@ -124,6 +124,16 @@ const repairInstructions = [
   '只输出一个 JSON 对象，以 { 开始，以 } 结束。answer_items 仅含一条 guidance，escalations 必须为空数组。加粗和分段只写在 text 内，换行按 JSON 规则转义。不要直接输出 Markdown 正文，不要用代码块包裹 JSON。',
   '格式示意，按实际引用替换编号和内容，勿照抄示例。{"answer_items":[{"kind":"guidance","evidence_ids":["本轮实际引用的evidence_id"],"text":"**有依据的现场判断。**\\n\\n请核对具体条件。"}],"escalations":[]}',
 ]
+// A selected attachment keeps its original number even when sent alone.
+function singleImageNumber() {
+  if (!req.compose_guidance || req.handbook || req.images?.length !== 1) return
+  let message
+  try { message = JSON.parse(req.prompt) } catch { return }
+  if (message?.images?.length !== 1 || message.missing_images?.length) return
+  const number = message.images[0]?.image_no
+  if (Number.isInteger(number) && number >= 1 && number <= 4) return number
+}
+const pictureNumber = singleImageNumber()
 const instructions = (req.library ? libraryInstructions : req.compose_guidance && req.repair && !req.handbook ? repairInstructions : [
   '你是企业售后助手。先根据用户本次问题、已核实的续问和截图识别产品。group_default_products 只用于消歧。日志中提到的系统未必是提问对象。',
   req.images?.length
@@ -201,6 +211,10 @@ const instructions = (req.library ? libraryInstructions : req.compose_guidance &
     '当 issue_lookup 为真且有具体错误码、明确报错或用户询问历史经验时，先用 search_issues 单独查报错原文或关键词，再用 get_issue 核对匹配的 issue_id。历史线索必须与产品资料交叉核对。说明可追溯的记录编号、对应现象与仍需现场确认的条件。没有查到或只提取到关键词，不得声称处理成功、已修复或已读附件。',
     '输出前检查每一条 guidance 均有非空 evidence_ids 数组，先写 evidence_ids 再写 text。版本支持或已修复类承诺必须原句引用，保留适用条件。不得复述网址、令牌、内部资料路径或其他案例。手册答复形如 {"answer_items":[{"kind":"guidance","evidence_ids":["H1"],"text":"现场答复"}],"escalations":[]}，H1 要替换为本轮实际依据。无依据时使用 {"answer_items":[{"kind":"clarify","field":"affected_object","question":"需补充的关键信息"}],"escalations":[]}。',
     ...(req.repair ? ['本轮仅根据所附手册和已查到的 checked_history 重新组织答复，工具已关闭。工单线索可以在正文提及编号，不得放入 evidence_ids，该数组只写手册的 H 编号。不要把历史案例说成当前结论。不得声称已通知或登记，不附网址、人员、敏感值和来源标记。无直接依据时只返回一个包含 field、question 的 clarify。'] : []),
+  ] : []),
+  ...(pictureNumber ? [
+    '单张图中需要用户确认本机安装版本时，只输出一条 clarify。不要给 guidance，不要把图上的版本号写进 question，不根据截图直接绑定或查该版本。若有唯一的 NSAG 产品标签和明确安装版本，按下面的格式请用户确认。',
+    `{"answer_items":[{"kind":"clarify","field":"version","question":"请确认本机当前安装版本。","image_version_hint":{"image_no":${pictureNumber},"labels":"逐字抄录图中产品标签和名称\\n逐字抄录安装版本字段和完整版本号"}}],"escalations":[]}。labels 保留两行原文的冒号。安装字段限当前安装版本、已安装版本、Installed Version 或 upgradeVersion。只有版本号、页角、历史、升级包、目标版本、多台设备或有冲突时，省掉整个 image_version_hint 字段，只问当前安装版本。`,
   ] : []),
 ]).join("\n")
 writeFileSync(instructionPath, instructions, { mode: 0o600, flag: "wx" })
@@ -306,7 +320,18 @@ function repairOptions() {
 const { events } = await thread.runStreamed(input, repairOptions())
 let threadID, answer, usage
 for await (const event of events) {
-  if (usage || event.type === "turn.failed" || event.type === "error") process.exit(1)
+  if (usage) process.exit(1)
+  if (event.type === "turn.failed" || event.type === "error") {
+    // Only a fixed exit code crosses the process boundary. The SDK can
+    // replace unrelated HTTP 500 bodies with the same high-demand message.
+    const message = event.type === "error" ? event.message : event.error?.message
+    if (remoteProvider && typeof message === "string") {
+      if (/^We['’]re currently experiencing high demand\b/.test(message)) process.exit(73)
+      if (remoteProvider.name === "MiniMax" && /Token Plan/i.test(message) &&
+          message.includes("套餐") && message.includes("用量") && /已达(?:到)?.{0,10}上限/.test(message)) process.exit(74)
+    }
+    process.exit(1)
+  }
   if (event.type === "thread.started") {
     if (threadID || (req.thread_id && req.thread_id !== event.thread_id)) process.exit(1)
     threadID = event.thread_id
