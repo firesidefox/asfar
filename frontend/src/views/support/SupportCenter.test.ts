@@ -124,6 +124,46 @@ test('selecting a synced engineer fills the identity and verifies known group me
   assert.deepEqual(Array.from(vm.missingMembers(original.groups[0])), ['b'])
 })
 
+test('organization directory filters employees and adds selected people across pages in one roster draft', async t => {
+  const original = roster()
+  const update = t.mock.fn((_r: Roster) => {})
+  const directory = directorySnapshot()
+  directory.organization.people = [
+    { staff_id: 'a', name: '已有研发', departments: ['研发部'] },
+    ...Array.from({ length: 14 }, (_, i) => ({ staff_id: `new-${i}`, name: `研发${String(i).padStart(2, '0')}`, departments: ['研发部'] })),
+    { staff_id: 'other', name: '行政专员', departments: ['行政部'] },
+  ]
+  const { vm } = fixture(t).component(new URL('./DirectoryEditor.vue', import.meta.url), {
+    'vue-i18n': i18n,
+    '@/api/support': { getDirectory: async () => directory },
+  }, { roster: original, products: [], section: 'staff', saving: false, onChange: update })
+  await flush()
+  vm.openDirectory()
+  assert.equal(vm.filteredEmployees.length, 16)
+  vm.employeeDepartment = '研发部'
+  await flush()
+  assert.equal(vm.filteredEmployees.length, 15)
+  vm.toggleEmployee('a')
+  assert.equal(vm.employeeSelection.length, 0)
+  vm.togglePage()
+  const firstPage = vm.employeeSelection.length
+  assert.ok(firstPage > 0 && firstPage <= 12)
+  vm.employeePage = 2
+  vm.togglePage()
+  assert.equal(vm.employeeSelection.length, 14)
+  vm.employeeSearch = '行政专员'
+  await flush()
+  assert.equal(vm.employeePage, 1)
+  assert.equal(vm.filteredEmployees.length, 0)
+  assert.equal(vm.employeeSelection.length, 14)
+  vm.addEmployees()
+  const changed = update.mock.calls[0].arguments[0]
+  assert.equal(changed.staff.length, 17)
+  assert.deepEqual(changed.shifts, original.shifts)
+  assert.equal(original.staff.length, 3)
+  assert.equal(vm.directoryOpen, false)
+})
+
 function deliveries(t: TestContext) {
   const row = {
     id: 'job', status: 'unknown', event_id: 'ev', chat_id: 'room', kind: 'escalation',
