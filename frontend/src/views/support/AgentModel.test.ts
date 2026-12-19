@@ -233,3 +233,35 @@ test('DeepSeek Flash uses the native provider and accepts only official root and
   assert.deepEqual(calls, [['/api/v1/agents/support', { model_id: 'deepseek-flash' }]])
   assert.equal(vm.label, 'deepseek-flash')
 })
+
+test('MiniMax Flash binds the saved model ID at the mainland v1 endpoint and preserves screenshot settings', async t => {
+  const { vm, calls, drafts, ui, models } = await setup(t, 'hy4', true)
+  const endpoint = 'https://api.minimax.cn/v1'
+  const name = 'MiniMax-M3.1-Flash'
+  vm.manage('minimax')
+  await flush()
+  assert.deepEqual({ ...drafts[0].draft }, {
+    type: 'chat', source: 'remote', provider: 'minimax', model_name: name, base_url: endpoint, supports_vision: true,
+  })
+  const configured = { ...model('saved-minimax', endpoint), name }
+  models.push(
+    configured, { ...model('trailing-slash', endpoint + '/'), name },
+    model('extra-path', endpoint + '/chat/completions'), model('extra-slash', endpoint + '//'),
+    model('root', 'https://api.minimax.cn'), model('global', 'https://api.minimax.io/v1'),
+    model('proxy-host', 'https://api.minimax.cn.example/v1'), model('insecure', 'http://api.minimax.cn/v1'),
+    { ...model('unconfigured', endpoint), credentials: { api_key: { configured: false } } },
+  )
+  ui.showSettingsModal = false
+  await flush()
+  assert.deepEqual(Array.from(vm.options, (o: any) => o.value), [
+    'hy4', 'openai', 'local', 'ollama', 'saved-minimax', 'trailing-slash',
+  ])
+  assert.equal(calls.length, 0)
+  vm.selected = configured.id
+  await vm.save()
+  assert.deepEqual(calls, [['/api/v1/agents/support', { model_id: configured.id }]])
+  vm.edit()
+  assert.equal(vm.label, name)
+  assert.equal(vm.selected, configured.id)
+  assert.equal(vm.directImages, true)
+})

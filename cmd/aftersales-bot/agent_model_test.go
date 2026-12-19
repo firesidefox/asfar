@@ -41,6 +41,7 @@ func TestAgentModelUsesNativeCredentials(t *testing.T) {
 		{"aliyun", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/", "aliyun-token-plan", ""},
 		{"deepseek-flash", "https://api.deepseek.com", "deepseek", ""},
 		{"deepseek-native", "https://api.deepseek.com/v1/", "deepseek", ""},
+		{"MiniMax-M3.1-Flash", "https://api.minimax.cn/v1/", "minimax", ""},
 		{"official", "https://api.openai.com/v1", "", ""},
 		{"local", "", "", "http://127.0.0.1:11434/v1"},
 	} {
@@ -113,6 +114,8 @@ func TestAgentModelRejectsInvalidBindingWithoutFallback(t *testing.T) {
 		"wrong host":          func(m *types.Model) { m.Parameters.BaseURL = "https://api.openai.com.invalid/v1" },
 		"wrong deepseek host": func(m *types.Model) { m.Parameters.BaseURL = "https://api.deepseek.com.invalid/v1" },
 		"wrong deepseek path": func(m *types.Model) { m.Parameters.BaseURL = "https://api.deepseek.com/other" },
+		"wrong minimax host":  func(m *types.Model) { m.Parameters.BaseURL = "https://api.minimax.cn.invalid/v1" },
+		"wrong minimax path":  func(m *types.Model) { m.Parameters.BaseURL = "https://api.minimax.cn/v1/chat/completions" },
 		"wrong aliyun host": func(m *types.Model) {
 			m.Parameters.BaseURL = "https://token-plan.cn-beijing.maas.aliyuncs.com.invalid/compatible-mode/v1"
 		},

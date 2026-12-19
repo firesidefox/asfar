@@ -119,10 +119,12 @@ export class Codex {
           "check-tencent": ["Tencent_Cloud_Token_Plan", "hy4", "Token_Plan_API_KEY", "https://tokenhub.tencentmaas.com/plan/v3"],
           "check-aliyun": ["Aliyun_Token_Plan", "qwen3.8-flash", "ALIYUN_TOKEN_PLAN_API_KEY", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"],
           "check-deepseek": ["DeepSeek", "deepseek-flash", "DEEPSEEK_API_KEY", "https://api.deepseek.com"],
+          "check-minimax": ["MiniMax", "MiniMax-M3.1-Flash", "MINIMAX_API_KEY", "https://api.minimax.cn/v1"],
         }
         if (Object.hasOwn(providers, prompt)) {
           const [name, model, envKey, baseURL] = providers[prompt]
           const config = this.options.config
+          if (name === "MiniMax") assert.equal(config.model_reasoning_effort, "low")
           assert.equal(opts.model, model)
           assert.equal(opts.webSearchMode, "disabled")
           assert.equal(opts.networkAccessEnabled, false)

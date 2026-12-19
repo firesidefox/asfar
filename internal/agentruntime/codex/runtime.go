@@ -48,6 +48,7 @@ type responsesProvider struct {
 
 var remoteProviders = map[string]*responsesProvider{
 	"deepseek":           {"DeepSeek", "https://api.deepseek.com", "DEEPSEEK_API_KEY"},
+	"minimax":            {"MiniMax", "https://api.minimax.cn/v1", "MINIMAX_API_KEY"},
 	"tencent-token-plan": {"Tencent_Cloud_Token_Plan", "https://tokenhub.tencentmaas.com/plan/v3", "Token_Plan_API_KEY"},
 	"aliyun-token-plan":  {"Aliyun_Token_Plan", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", "ALIYUN_TOKEN_PLAN_API_KEY"},
 }

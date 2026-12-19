@@ -27,6 +27,9 @@
       <t-button theme="primary" variant="text" size="small" :disabled="!canEdit" @click="manage('deepseek')">
         {{ t('support.addDeepSeekFlash') }}
       </t-button>
+      <t-button theme="primary" variant="text" size="small" :disabled="!canEdit" @click="manage('minimax')">
+        {{ t('support.addMiniMaxFlash', { model: modelPresets.minimax.model_name }) }}
+      </t-button>
     </div>
     <div class="image-setting">
       <span>{{ t('support.directImages') }}</span>
@@ -60,6 +63,7 @@ const modelPresets = {
     base_url: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
   },
   deepseek: { provider: 'deepseek', model_name: 'deepseek-flash', base_url: 'https://api.deepseek.com', supports_vision: true },
+  minimax: { provider: 'minimax', model_name: 'MiniMax-M3.1-Flash', base_url: 'https://api.minimax.cn/v1', supports_vision: true },
 }
 const models = ref<ModelConfig[]>([])
 const tenantId = ref<number>()

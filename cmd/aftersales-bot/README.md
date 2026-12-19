@@ -73,6 +73,7 @@ npm --prefix cmd/aftersales ci --ignore-scripts --no-audit --no-fund
 
 | 模型来源 | 连接方式 |
 | --- | --- |
+| MiniMax | 选择 `MiniMax-M3.1-Flash` 并在模型管理中录入密钥。填写 `https://api.minimax.cn/v1`，Codex SDK 调用[官方 Responses 接口](https://platform.minimax.cn/docs/api-reference/responses-create)。本模型的推理强度设为 `low`，图片直传沿用智能体自己的设置。 |
 | DeepSeek | 选择 DeepSeek Flash，默认模型为 `deepseek-flash`。填写官方 API 密钥，使用 `https://api.deepseek.com`。WeKnora 原生预设的 `/v1` 地址也会映射到官方 [Responses 接口](https://api-docs.deepseek.com/zh-cn/guides/responses_api/)。 |
 | 阿里云百炼 Token Plan | 选择阿里云预设并填写专属密钥。默认模型为 `qwen3.8-flash`，接口地址为 `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`。售后服务通过 [Responses 协议](https://help.aliyun.com/zh/model-studio/codex)接入。 |
 | 腾讯云 Token Plan | 「添加腾讯云 Token Plan（hy4）」会预填 `hy4` 和 `https://tokenhub.tencentmaas.com/plan/v3`。在模型管理中录入密钥。Codex SDK 使用专用的 `Tencent_Cloud_Token_Plan` 提供商和 Responses 协议。 |

@@ -23,6 +23,7 @@ func TestResponsesProviderSDKUsesResponsesWithoutStorage(t *testing.T) {
 		{"tencent-token-plan", "hy4", "Tencent_Cloud_Token_Plan", "/plan/v3"},
 		{"aliyun-token-plan", "qwen3.8-flash", "Aliyun_Token_Plan", "/compatible-mode/v1"},
 		{"deepseek", "deepseek-flash", "DeepSeek", ""},
+		{"minimax", "MiniMax-M3.1-Flash", "MiniMax", "/v1"},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			cfg := fixture(t)

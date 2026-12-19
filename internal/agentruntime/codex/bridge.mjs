@@ -216,7 +216,10 @@ const sdk = new Codex({
     include_apps_instructions: false,
     ...(remoteProvider ? {
       model_provider: remoteProvider.name,
-      ...(req.handbook ? { model_reasoning_effort: "none" } : {}),
+      // M3.1 Flash requires reasoning even for a short handbook response.
+      ...(remoteProvider.name === "MiniMax" && req.model === "MiniMax-M3.1-Flash"
+        ? { model_reasoning_effort: "low" }
+        : req.handbook ? { model_reasoning_effort: "none" } : {}),
       model_providers: {
         [remoteProvider.name]: {
           ...remoteProvider, wire_api: "responses", requires_openai_auth: false,
