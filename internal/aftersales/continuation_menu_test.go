@@ -52,6 +52,9 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		t := current
 		if in.Repair {
 			require.NotEqual(t, "checked-display", mode, "a verified minimal request should not need a model rewrite")
+			if turn == 4 && mode == "readonly-menu" {
+				t.Fatal("the confirmed switch and cited visibility row should suffice for a read-only check")
+			}
 			if mode == "repair-display" && turn == 2 {
 				require.Nil(t, in.MCP)
 				require.Empty(t, in.ThreadID)
@@ -175,6 +178,9 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		if (mode == "checked-menu" || mode == "readonly-menu") && (turn == 1 || turn == 3) {
 			id, body = "visibility", row
 		}
+		if turn == 4 && mode == "readonly-menu" {
+			id, body = "visibility", row
+		}
 		read := toolResult(t, in, "read_document", map[string]any{"product_id": product, "document_id": id})
 		var page struct {
 			Passages []struct {
@@ -194,6 +200,9 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 			}
 			if mode == "readonly-menu" {
 				r.AnswerItems[0].Text = "**请核对启用网络诊断工具。** 如果关闭，只改这一项后保存并发布，再刷新页面查看。"
+				if turn == 4 && strings.Contains(in.Prompt, "开关已开启") {
+					r.AnswerItems[0].Text = "**现场版本支持启用网络诊断工具。** 请修改权限。"
+				}
 			}
 		}
 		if mode == "requested" && turn == 2 {
@@ -223,6 +232,7 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		{"checked-menu", original, report, true},
 		{"checked-menu-field", original, report, true},
 		{"readonly-menu", original, report, true},
+		{"readonly-menu-field", original, report, true},
 		{"direct", original, report, true},
 		{"reversed", original, "我确认登录的是 sys，还是没看到网络诊断，后台输出里 upgradeVersion=7.0.29.2。", true},
 		{"requested", original, "upgradeVersion: 7.0.29.2", true},
@@ -250,8 +260,8 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mode, first, confirmed, current = tc.name, tc.first, tc.bind, t
 			feedback := "开关已开启，还是看不到网络诊断。"
-			if mode == "checked-menu-field" {
-				mode, feedback = "checked-menu", "networkDiagnosis=true，还是看不到网络诊断。"
+			if mode == "checked-menu-field" || mode == "readonly-menu-field" {
+				mode, feedback = strings.TrimSuffix(mode, "-field"), "networkDiagnosis=true，还是看不到网络诊断。"
 			}
 			for i, question := range []string{first, display, tc.last} {
 				turn = i + 1
@@ -315,11 +325,20 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 					require.Contains(t, d.Text, specific)
 				}
 			}
-			if mode == "checked-menu" {
+			if mode == "checked-menu" || mode == "readonly-menu" {
 				turn = 4
 				receive(t, s, message(tc.name+"d", tc.name, feedback, 1300))
 				process(t, s)
-				require.True(t, deliver(t, s, "sent").Composed)
+				d := deliver(t, s, "sent")
+				require.True(t, d.Composed, d.Text)
+				if mode == "readonly-menu" {
+					for _, want := range []string{"已开启", "7.0.29.2", "sys", "网络配置 → 网络诊断", "菜单权限", "脱敏", "菜单权限矩阵.md"} {
+						require.Contains(t, d.Text, want)
+					}
+					for _, rejected := range []string{"修改权限", "支持启用", "保存", "发布", "实际状态", "若已开启", "customFunctions"} {
+						require.NotContains(t, d.Text, rejected)
+					}
+				}
 			}
 		})
 	}

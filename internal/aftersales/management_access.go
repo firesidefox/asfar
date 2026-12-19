@@ -18,7 +18,7 @@ var (
 		`|(?:异地|远程|外地|内网|公网)(?:实施人员?)?(?:临时)?(?:维护|运维|访问)(?:本机|本台|这台|另一台|对端)的?` + managementPage)
 	// Treat a bare yes before the prerequisites as a commitment. A
 	// conditional assessment after establishing the scope is still valid.
-	accessPromise = regexp.MustCompile(`^(?:NSAG\s*)?(?:` + managementPage + `)?\s*(?:可以|能)(?:直接)?(?:发布|反代|反向代理|作为反向代理(?:资源|入口)|[，。！])`)
+	accessPromise = regexp.MustCompile(`^(?:NSAG\s*)?(?:` + managementPage + `)?\s*(?:可以|能)(?:直接)?(?:(?:把|将)` + managementPage + `)?(?:发布|反代|反向代理|作为反向代理(?:资源|入口)|[，。！])`)
 	accessPublish = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n])\s*(?:并|请|建议|直接)?(?:按|用|通过)(?:手册的?)?\s*(?:L3VPN|反向代理|反代)\s*(?:方式)?(?:直接)?发布`)
 	accessMandate = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n]|UKey|证书)\s*(?:只能|必须)(?:改为|改用|采用|通过|使用|用|走)?\s*TCP\s*(?:反代|反向代理|透传)|` +
 		`(?:^|[，,。；;！？\n])\s*(?:请|建议)?(?:直接)?(?:将|把)?` + managementPage + `(?:直接)?(?:反代|发布|开放|暴露)(?:到|至|在|给)公网`)
@@ -27,7 +27,7 @@ var (
 	keyTiming      = regexp.MustCompile(`打开页面前|进入登录页前`)
 	keyStage       = regexp.MustCompile(`(?i)^(?:是|在|到了|进入)?(?:登录页(?:面)?|打开页面前|进入登录页前|建连时|(?:TLS\s*)?握手时)(?:签名时)?(?:才|就|需要|要|会|弹出|用\s*UKey\s*){0,4}(?:签名|` + selectCertificate + `|证书选择框|用\s*UKey)[。.]?$`)
 	scopeAnswer    = regexp.MustCompile(`^(?:只|是|从|在|仅|允许|给)*(?:外地|远程|异地|公网|内网|本地)(?:实施人员?|用户|临时|维护|运维|访问|接入|的|，|,| )*(?:本机|本台|这台|另一台|对端)的?` + managementPage + `[。.]?$`)
-	accessInvite   = regexp.MustCompile(`(?:^|[，,：:\s])(?:并?请(?:先)?(?:确认|补充|说明|回复|区分|观察)|需先确认|先回复)`)
+	accessInvite   = regexp.MustCompile(`(?:^|[，,：:\s])(?:(?:发布前|接入前|并)?请(?:先)?(?:确认|补充|说明|回复|区分|观察)|需先确认|先回复)`)
 	accessJoin     = regexp.MustCompile(`[；;][ \t]*同时确认`)
 	scopeRequest   = regexp.MustCompile(`^(?:[^。；！？?\n]{0,24}目标设备[^。；！？?\n]{0,15}(?:网络|访问)范围|(?:用途|访问来源)(?:和|与|、)目标设备)`)
 	loginDenied    = regexp.MustCompile(`(?i)(?:不用|不使用|不是|没有|无需)\s*UKey`)
@@ -212,20 +212,44 @@ func (p *modelInput) bindInstalledAccessVersion(m ingress.Message, prev conversa
 // A version clarification alone can discard an already opened, general
 // access recommendation. Keep only the verified direction and the question.
 // The normal guidance checks still run before the answer can be delivered.
-func (tools *turnTools) accessBeforeVersion(p modelInput, item codex.AnswerItem) (codex.AnswerItem, bool) {
-	if item.Kind != "clarify" || len(item.Options) != 0 || item.Field != "version" && item.Field != "product_version" ||
-		!tools.planningAccess(p) {
+func (tools *turnTools) accessBeforeVersion(p modelInput, items []codex.AnswerItem) (codex.AnswerItem, bool) {
+	var item codex.AnswerItem
+	var selected []string
+	for _, part := range items {
+		switch part.Kind {
+		case "clarify":
+			if item.Kind != "" || len(part.Options) != 0 || part.Field != "version" && part.Field != "product_version" {
+				return item, false
+			}
+			item = part
+		case "guidance":
+			// Mixed results normally suppress every instruction until the
+			// version is known. Never reuse the prose or mask invalid IDs.
+			for _, id := range part.EvidenceIDs {
+				if _, ok := tools.evidence[id]; !ok {
+					return item, false
+				}
+				selected = append(selected, id)
+			}
+		default:
+			return item, false
+		}
+	}
+	if item.Kind == "" || !tools.planningAccess(p) {
 		return item, false
 	}
 	if !p.versionSubject(item.Question, tools.site[0]) {
 		tools.activity("access_planning", "different_subject")
 		return item, false
 	}
-	if answer, ok := tools.accessDirection(nil); ok {
+	if answer, ok := tools.accessDirection(selected); ok {
 		tools.activity("access_planning", "selected")
 		return answer, true
 	}
 	tools.activity("access_planning", "no_eligible_direction")
+	if len(selected) > 0 {
+		return item, false
+	}
 	return codex.AnswerItem{Kind: "clarify", Field: "version", Question: accessVersionAsk}, true
 }
 

@@ -140,8 +140,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	var request codex.Input
 	if prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot {
-		// Repeat only previously accepted text-only guidance from the same
-		// immutable publication. Never regenerate steps from SDK memory.
+		// Repeat only accepted guidance from the same immutable publication.
+		// Never regenerate steps or reuse channel media IDs from SDK memory.
 		if prior.LastGuidance != "" && !m.Quoted && len(m.Images) == 0 && m.CreatedAt > prior.AskedAt {
 			switch strings.TrimSpace(m.Text) {
 			case "重复刚才的步骤", "重复一下", "再发一次":
@@ -153,14 +153,23 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				if unknown > 0 {
 					body = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。\n" + body
 				}
-				return output{Body: body, Composed: prior.LastComposed, LinkIndex: prior.LastLinkIndex, Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
+				repeat := output{Body: body, Composed: prior.LastComposed, LinkIndex: prior.LastLinkIndex, Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}
+				for _, id := range prior.LastImageIDs {
+					i := slices.IndexFunc(s.cfg.ReplyImages, func(im PublishedImage) bool { return im.ID == id && im.Expires.After(s.cfg.Clock()) })
+					if i < 0 {
+						return output{Body: "上次答复的配图已失效，无法完整重发。请重新描述需要核对的步骤。", Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
+					}
+					repeat.Images = append(repeat.Images, s.cfg.ReplyImages[i])
+				}
+				return repeat, nil
 			}
 		}
 		// A failed delivery may leave an older extract available for repeat.
 		// Only the immediately preceding accepted guidance can take feedback.
 		if prior.Question != nil || prior.AcceptedSeq == t.Seq-1 {
 			p.Previous = p.match(m, prior)
-			if s.cfg.ComposeGuidance && p.Previous == nil && prior.AcceptedSeq == t.Seq-1 && p.bindInstalledAccessVersion(m, prior) {
+			if s.cfg.ComposeGuidance && p.Previous == nil && prior.AcceptedSeq == t.Seq-1 &&
+				(p.bindInstalledAccessVersion(m, prior) || p.answersAccessClarification(m, prior)) {
 				p.Previous = &previousCase{Original: prior.Original, Question: prior.Question, Facts: prior.Facts}
 			}
 			// An intervening failed turn leaves the old clarification stored.
@@ -434,6 +443,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
+	if request.ComposeGuidance && !request.Handbook {
+		for _, part := range res.AnswerItems {
+			if part.Kind == "clarify" {
+				tools.observeClarification(part, len(res.AnswerItems) > 1)
+			}
+		}
+	}
 	if request.ComposeGuidance && !request.Handbook && !request.Repair && len(res.AnswerItems) == 1 &&
 		len(res.Escalations)+len(res.Images)+len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) &&
 		tools.unissuedCitation(res.AnswerItems[0]) {
@@ -444,10 +460,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		res, request.Repair = fixed, true
 	}
-	if request.ComposeGuidance && !request.Handbook && !request.Repair && len(res.AnswerItems) == 1 &&
+	if request.ComposeGuidance && !request.Handbook && !request.Repair &&
 		len(res.Escalations)+len(res.Images)+len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
-		if answer, ok := tools.accessBeforeVersion(p, res.AnswerItems[0]); ok {
-			res.AnswerItems[0], res.ThreadID = answer, ""
+		if answer, ok := tools.accessBeforeVersion(p, res.AnswerItems); ok {
+			res.AnswerItems, res.ThreadID = []codex.AnswerItem{answer}, ""
 		}
 	}
 	used := make(map[string]bool)
@@ -687,7 +703,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if s.cfg.CorpID != "" && unsupportedNotice.MatchString(out.Body) {
 		return tools.rejectOutput("unsupported_notice", ErrUnverified)
 	}
-	if next.Question == nil && len(p.Missing) == 0 && len(res.Images) == 0 && len(used) > 0 && !located && !ticketStatus && !suppressed && len(tools.facts) == 0 && (!withheld || out.Composed) {
+	if next.Question == nil && len(p.Missing) == 0 && len(used) > 0 && !located && !ticketStatus && !suppressed && len(tools.facts) == 0 && (!withheld || out.Composed) {
 		next.LastGuidance = out.Body
 		next.LastLinkIndex = out.LinkIndex
 		next.LastComposed = out.Composed
@@ -714,6 +730,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			continue
 		}
 		out.Images = append(out.Images, im)
+		if next.LastGuidance != "" {
+			next.LastImageIDs = append(next.LastImageIDs, im.ID)
+		}
 	}
 	return out, nil
 }

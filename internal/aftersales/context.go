@@ -26,7 +26,8 @@ type conversation struct {
 	Facts                                                   []string
 	Recent                                                  []string `json:",omitempty"`
 	LastGuidance                                            string
-	LastLinkIndex                                           int `json:",omitempty"`
+	LastImageIDs                                            []string `json:",omitempty"`
+	LastLinkIndex                                           int      `json:",omitempty"`
 	// A request for observations or site conditions can anchor a reply, but cannot be
 	// repeated as reviewed guidance or resumed with the rejected draft.
 	ProbeRequest string `json:",omitempty"`
@@ -505,6 +506,36 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		}
 	}
 	return out
+}
+
+// A delivered access question can invite more than a choice of labels.
+// Keep a complete answer as user-provided facts, never as a selected option.
+// The caller first tries the exact match and requires an adjacent turn.
+func (p *modelInput) answersAccessClarification(m ingress.Message, prev conversation) bool {
+	q := prev.Question
+	if q == nil || prev.PendingVersion != nil || !prev.recentReply(m) || len(prev.Facts) >= 8 ||
+		len(prev.Pictures)+len(m.Images)+len(m.QuotedImages) != 0 ||
+		len(prev.Site) != 1 || len(p.Site) != 0 || newTopic.MatchString(m.Text) || requestsHandoff(m) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(q.Field)) {
+	case "product", "product_id", "version", "product_version", "fault_time", "time", "occurred_at", "screenshot":
+		return false
+	}
+	// “另一台” describes a possible destination, not a numbered device.
+	hasDevice := func(s string) bool { return deviceLabel.MatchString(strings.ReplaceAll(s, "另一台", "")) }
+	o := prev.Site[0]
+	if o.ProductID != "nsag" || o.ObjectRef != "nsag-1" || o.Source == "" || catalog.Role(o.Role) != "current" ||
+		o.VersionStatus == "conflict" || o.Version != "" && o.VersionStatus != "confirmed" ||
+		hasDevice(prev.Original) || hasDevice(q.Question) || requestImage.MatchString(q.Question) {
+		return false
+	}
+	for _, opt := range q.Options {
+		if opt.ImageNo != 0 || opt.ObjectRef != "" || opt.MessageRef != "" || hasDevice(opt.Label) {
+			return false
+		}
+	}
+	return accessFeedback(prev.Original, q.Question, strings.TrimSpace(m.Text))
 }
 
 func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {

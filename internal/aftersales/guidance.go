@@ -287,6 +287,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if body := tools.menuCheck(item.EvidenceIDs); body != "" {
 		return body, 0, nil
 	}
+	if body := tools.enabledMenuCheck(p, item.EvidenceIDs); body != "" {
+		return body, 0, nil
+	}
 	if req.Repair {
 		return tools.checkedAccessAfterRepair(p, item, reason), 0, nil
 	}
@@ -678,6 +681,12 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		return "", "missing_argument"
 	}
 	reviewed := inlineText(markdown)
+	// Generic overlap such as “远程运维” is insufficient to recommend a
+	// specific management tunnel. Require it in the cited texts themselves.
+	if first.product == "nsag" && managementAccess.MatchString(inputs) && remoteMaintenance.MatchString(inputs) &&
+		strings.Contains(strings.ToUpper(plain), "L3VPN") && !strings.Contains(strings.ToUpper(reviewed), "L3VPN") {
+		return "", "passage_not_used"
+	}
 	if first.product == "nsag" && deploymentMode(tools.question) != "" && buildCaveat.MatchString(reviewed) && predictsBuildBehavior(plain) {
 		return "", "build_inference"
 	}

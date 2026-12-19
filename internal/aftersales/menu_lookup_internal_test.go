@@ -12,6 +12,36 @@ import (
 const lookupQuestion = "我用系统管理员登录后没看到“链路检测”，它在什么位置？"
 const lookupRow = "| 3 | `linkTest` | 启用链路检测 | `false` | `sys`「维护 → 链路检测」（`/check/link`） | 共有 |"
 
+func TestEnabledMenuCheckNeedsReportedRoleSwitchAndCurrentEvidence(t *testing.T) {
+	const prior = "后台输出里 upgradeVersion 是 7.0.29.2。我确认登录的是 sys，展开“维护”后还是没看到链路检测。"
+	const delivered = "请核对“启用链路检测”（linkTest）的实际状态。"
+	const feedback = "开关已开启，还是看不到链路检测。"
+	const version = "7.0.29.2"
+	row := citation{product: "nsag", object: "nsag-1", role: "current", item: retrieval.Evidence{
+		Title: "菜单权限矩阵.md", SourceType: "document", ReviewStatus: "approved", Readable: true, ApplicableTo: version, Excerpt: lookupRow}}
+	tools := turnTools{service: &Service{}, question: lookupQuestion, message: feedback, evidence: map[string]citation{"x": row},
+		site: catalog.Observations{{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current", Version: version, VersionStatus: "confirmed"}}}
+	check := func(report, last, answer string) string {
+		tools.message = answer
+		tools.answers = []string{report, answer}
+		p := modelInput{Previous: &previousCase{Original: lookupQuestion, Facts: []string{report}}, LastReply: last}
+		return tools.enabledMenuCheck(p, []string{"x"})
+	}
+	require.Contains(t, check(prior, delivered, feedback), "已开启", "the observed value overrides a default of false")
+	for _, report := range []string{"", "还是看不到链路检测。", "登录的是 admin，还是看不到链路检测。", "登录的是 sys，还是看不到其他菜单。"} {
+		require.Empty(t, check("后台输出里 upgradeVersion 是 7.0.29.2。"+report, delivered, feedback), report)
+	}
+	for _, last := range []string{"", "请核对启用链路检测。", "启用链路检测（otherSwitch）", "启用链路检测扩展（linkTest）", "请查看状态〔" + delivered + "〕", delivered + "启用其他（otherSwitch）"} {
+		require.Empty(t, check(prior, last, feedback), last)
+	}
+	for _, msg := range []string{"开关读取失败", "开关已关闭", "linkTest=false", "otherSwitch=true", "开关已开启，还是看不到其他菜单。", "开关打开了吗？"} {
+		require.Empty(t, check(prior, delivered, msg), msg)
+	}
+	row.object = "nsag-2"
+	tools.evidence["x"] = row
+	require.Empty(t, check(prior, delivered, feedback))
+}
+
 func TestMenuLookupRecoversExactRowBeforeCompactionOnce(t *testing.T) {
 	all := retrieval.Scope{All: true}
 	engine, err := retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{{

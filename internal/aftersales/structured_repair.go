@@ -20,8 +20,15 @@ func (tools *turnTools) recoveryCitations() []string {
 }
 
 func (tools *turnTools) rankRecoveryCitations(originalsOnly bool) []string {
+	ids, _ := tools.recoverySelection(originalsOnly)
+	return ids
+}
+
+// Keep refusal reasons separate from the retriever's hit count. A document
+// can be readable while the combined selection is unsafe to recompose.
+func (tools *turnTools) recoverySelection(originalsOnly bool) ([]string, string) {
 	if tools.otherCall || len(tools.site) > 1 || len(tools.facts) > 0 || len(tools.sources) > 0 || len(tools.issueNotices) > 0 || len(tools.history) > 0 {
-		return nil
+		return nil, "mixed_context"
 	}
 	var first citation
 	var passages []retrieval.Passage
@@ -29,13 +36,13 @@ func (tools *turnTools) rankRecoveryCitations(originalsOnly bool) []string {
 	for id, c := range tools.evidence {
 		e := c.item
 		if !e.Readable || e.ReviewStatus != "approved" || e.SourceType != "document" || e.Excerpt == "" {
-			return nil
+			return nil, "ineligible_source"
 		}
 		if first.item.Excerpt == "" {
 			first = c
 		}
 		if c.product != first.product || c.role != first.role || c.object != first.object || e.ApplicableTo != first.item.ApplicableTo {
-			return nil
+			return nil, "mixed_scope"
 		}
 		if originalsOnly && !c.original {
 			continue
@@ -47,10 +54,13 @@ func (tools *turnTools) rankRecoveryCitations(originalsOnly bool) []string {
 		byRank[key] = id
 		passages = append(passages, retrieval.Passage{ID: key, Title: e.Title, Text: e.Excerpt})
 	}
+	if len(passages) == 0 {
+		return nil, "no_passages"
+	}
 	for _, o := range tools.site {
 		if o.VersionStatus == "conflict" || o.ProductID != first.product ||
 			o.ObjectRef != first.object || catalog.Role(o.Role) != first.role {
-			return nil
+			return nil, "site_mismatch"
 		}
 	}
 	queries := []string{tools.message, tools.question, strings.Join(tools.answers, " ")}
@@ -77,7 +87,10 @@ func (tools *turnTools) rankRecoveryCitations(originalsOnly bool) []string {
 		ids = append(ids, id)
 		opened = opened || tools.evidence[id].openedHit
 	}
-	return ids
+	if len(ids) == 0 {
+		return nil, "no_ranked_match"
+	}
+	return ids, ""
 }
 
 func (tools *turnTools) singleCurrentNSAG() bool {
@@ -138,8 +151,9 @@ func (tools *turnTools) rebuildAnswer(ctx context.Context, p modelInput, req cod
 	if tools.skipRecovery(p) {
 		return codex.Result{}, outcome
 	}
-	ids := tools.rankRecoveryCitations(originalsOnly)
+	ids, reason := tools.recoverySelection(originalsOnly)
 	if len(ids) == 0 {
+		tools.activity("repair_scope", reason)
 		outcome = "no_eligible_passages"
 		return codex.Result{}, outcome
 	}

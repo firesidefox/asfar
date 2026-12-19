@@ -74,6 +74,16 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 			require.Equal(t, "all", got.Direction.ApplicableTo)
 			require.Contains(t, got.Direction.Excerpt, "远程运维优先受控管理通道")
 			if mode != "guidance" {
+				if mode == "mixed" || mode == "reversed" {
+					r := ask("version", "请补充这台 NSAG 当前安装的完整版本号。")
+					part := codex.AnswerItem{Kind: "guidance", Text: "请打开远程维护菜单，直接发布到公网。", EvidenceIDs: []string{got.Direction.ID}}
+					if mode == "mixed" {
+						r.AnswerItems = append(r.AnswerItems, part)
+					} else {
+						r.AnswerItems = append([]codex.AnswerItem{part}, r.AnswerItems...)
+					}
+					return r, nil
+				}
 				if mode == "opened" {
 					raw := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": got.Evidence[0].DocumentID, "start": got.Evidence[0].MatchStart})
 					require.Contains(t, raw, "远程运维优先受控管理通道")
@@ -138,7 +148,7 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 		return r, nil
 	})
 	s := open(t, c)
-	for _, mode = range []string{"guidance", "opened", "clarify", "dropped", "rejected", "omitted", "route-only", "overlap", "assumed", "choose"} {
+	for _, mode = range []string{"guidance", "opened", "clarify", "mixed", "reversed", "dropped", "rejected", "omitted", "route-only", "overlap", "assumed", "choose"} {
 		initial := first
 		if mode == "choose" {
 			initial = choose

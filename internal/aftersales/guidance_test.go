@@ -525,6 +525,13 @@ func TestPublishedImagesFollowCheckedGitAnswer(t *testing.T) {
 	}
 	var mode string
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.NotContains(t, in.Prompt, "再发一次")
+		if strings.Contains(in.Prompt, "仍然失败") {
+			require.Contains(t, in.Prompt, "last_delivered_reply")
+			require.Contains(t, in.Prompt, logs)
+			require.NotContains(t, in.Prompt, "log-image")
+			return ask("affected_object", "请提供本次导出的具体报错。"), nil
+		}
 		if in.Repair {
 			if mode == "failed" {
 				return guide("ev_3"), nil
@@ -571,6 +578,17 @@ func TestPublishedImagesFollowCheckedGitAnswer(t *testing.T) {
 	require.Equal(t, "**"+logs+"**〔nsag · 日志说明〕", d.Text)
 	require.True(t, d.Composed)
 	require.Equal(t, [][]byte{pngData(t, 3)}, d.Images)
+	receive(t, s, message("again", "one", "再发一次", 1001))
+	process(t, s)
+	again := deliver(t, s, "sent")
+	require.Equal(t, d.Text, again.Text)
+	require.Equal(t, d.Images, again.Images)
+	receive(t, s, message("logs-two", "two", "如何导出诊断日志？", 100))
+	process(t, s)
+	deliver(t, s, "sent")
+	receive(t, s, message("follow", "two", "按你刚才说的步骤处理后，仍然失败。", 1001))
+	process(t, s)
+	require.Contains(t, deliver(t, s, "sent").Text, "具体报错")
 	for _, name := range []string{"both", "omitted", "failed"} {
 		t.Run(name, func(t *testing.T) {
 			mode = name
@@ -590,6 +608,13 @@ func TestPublishedImagesFollowCheckedGitAnswer(t *testing.T) {
 			} else {
 				require.Empty(t, d.Images)
 			}
+			if mode == "both" || mode == "omitted" {
+				receive(t, s, message(name+"-again", name, "再发一次", 1001))
+				process(t, s)
+				again := deliver(t, s, "sent")
+				require.Equal(t, d.Text, again.Text)
+				require.Equal(t, d.Images, again.Images)
+			}
 		})
 	}
 	// Returning a second image from search does not authorize using it
@@ -599,4 +624,11 @@ func TestPublishedImagesFollowCheckedGitAnswer(t *testing.T) {
 	_, err = s.Process(t.Context())
 	require.ErrorIs(t, err, a.ErrUnverified)
 	require.Empty(t, deliver(t, s, "sent").Images)
+	now = now.Add(2 * time.Minute)
+	receive(t, s, message("expired", "one", "再发一次", now.UnixMilli()+1))
+	process(t, s)
+	expired := deliver(t, s, "sent")
+	require.Empty(t, expired.Images)
+	require.NotContains(t, expired.Text, logs)
+	require.Contains(t, expired.Text, "失效")
 }

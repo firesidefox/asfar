@@ -29,6 +29,7 @@ var (
 	menuAttachment = regexp.MustCompile(`^(?:一张|一份)?(?:脱敏(?:后|的)?)?(?:截图|提示|输出|日志|证据|记录)`)
 	oemRoute       = regexp.MustCompile(`/system/oem[a-zA-Z0-9/_?&=#%.-]*`)
 	switchState    = regexp.MustCompile(`^开关(?:(?:已(?:经)?|是)?(?:开启|打开|关闭)|是?[开关]着的?|读取失败)$`)
+	switchEnabled  = regexp.MustCompile(`(?:开启|打开|开着的?|=\s*true)$`)
 	switchValue    = regexp.MustCompile(`^([a-z][A-Za-z0-9]{1,40})\s*=\s*(?:true|false)$`)
 	switchLabel    = regexp.MustCompile(`启用([\p{Han}]{2,24})[”」]?（([a-z][A-Za-z0-9]{1,40})）`)
 	menuRoute      = regexp.MustCompile(`/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)+`)
@@ -97,14 +98,19 @@ func (prev conversation) menuSwitchReply(text string) bool {
 		o.Version == "" || o.VersionStatus != "confirmed" {
 		return false
 	}
-	target := missingMenu.FindStringSubmatch(strings.ReplaceAll(prev.Original, " ", ""))
+	_, state := menuSwitchReport(prev.Original, prev.LastGuidance, text)
+	return state != ""
+}
+
+func menuSwitchReport(original, lastReply, text string) (string, string) {
+	target := missingMenu.FindStringSubmatch(strings.ReplaceAll(original, " ", ""))
 	if target == nil {
-		return false
+		return "", ""
 	}
-	body, _, _ := strings.Cut(prev.LastGuidance, "〔")
+	body, _, _ := strings.Cut(lastReply, "〔")
 	body = inlineText(body)
 	if !strings.Contains(body, "启用"+target[1]) {
-		return false
+		return "", ""
 	}
 	state, rest, more := strings.Cut(strings.ReplaceAll(strings.TrimRight(text, "。！!"), ",", "，"), "，")
 	if !switchState.MatchString(state) {
@@ -113,11 +119,14 @@ func (prev conversation) menuSwitchReply(text string) bool {
 		value := switchValue.FindStringSubmatch(state)
 		labels := switchLabel.FindAllStringSubmatch(body, 2)
 		if value == nil || len(labels) != 1 || !strings.HasPrefix(labels[0][1], target[1]) || value[1] != labels[0][2] {
-			return false
+			return "", ""
 		}
 	}
 	feedback := menuFeedback.FindStringSubmatch(strings.TrimSpace(rest))
-	return !more || feedback != nil && feedback[1] == "" && feedback[2] == target[1]
+	if more && (feedback == nil || feedback[1] != "" || feedback[2] != target[1]) {
+		return "", ""
+	}
+	return target[1], state
 }
 
 func (tools *turnTools) missingMenuName() string {
@@ -125,14 +134,16 @@ func (tools *turnTools) missingMenuName() string {
 	if target == nil {
 		return ""
 	}
-	if tools.message != tools.question {
-		rest := strings.Trim(menuVersionField.ReplaceAllString(tools.message, ""), " ，,。；;！!\t\r\n")
-		feedback := menuFeedback.FindStringSubmatch(rest)
-		if feedback == nil || feedback[1] != "sys" || feedback[2] != target[1] {
-			return ""
-		}
+	if tools.message != tools.question && !sysMenuReport(tools.message, target[1]) {
+		return ""
 	}
 	return target[1]
+}
+
+func sysMenuReport(message, name string) bool {
+	rest := strings.Trim(menuVersionField.ReplaceAllString(message, ""), " ，,。；;！!\t\r\n")
+	feedback := menuFeedback.FindStringSubmatch(rest)
+	return feedback != nil && feedback[1] == "sys" && feedback[2] == name
 }
 
 func matchingMenuRow(line, name string) []string {
@@ -215,11 +226,29 @@ func (tools *turnTools) menuTab(ids []string) string {
 	return ""
 }
 
-// Retain one unambiguous visibility row from the cited NSAG console
-// matrix. A default is not an observation of this device. Never use the
-// rejected draft, a role from a different row, or an inferred submenu.
 func (tools *turnTools) menuCheck(ids []string) string {
-	name := tools.missingMenuName()
+	return tools.menuVisibilityCheck(ids, tools.missingMenuName(), nil)
+}
+
+// Use the user's observation only for the one switch named in the
+// delivered reply. A default in the matrix is never an observed state.
+func (tools *turnTools) enabledMenuCheck(p modelInput, ids []string) string {
+	if p.Previous == nil || len(p.Previous.Facts) == 0 || p.LastReply == "" || len(p.Images) != 0 || !tools.singleCurrentNSAG() ||
+		tools.site[0].VersionStatus != "confirmed" || tools.site[0].Version == "" {
+		return ""
+	}
+	name, state := menuSwitchReport(tools.question, p.LastReply, strings.TrimSpace(tools.message))
+	body, _, _ := strings.Cut(p.LastReply, "〔")
+	labels := switchLabel.FindAllStringSubmatch(inlineText(body), 2)
+	if !switchEnabled.MatchString(state) || len(labels) != 1 || !sysMenuReport(p.Previous.Facts[len(p.Previous.Facts)-1], name) {
+		return ""
+	}
+	return tools.menuVisibilityCheck(ids, name, labels[0])
+}
+
+// Retain one unambiguous visibility row from the cited NSAG console
+// matrix. Never use the rejected draft, another role or an inferred submenu.
+func (tools *turnTools) menuVisibilityCheck(ids []string, name string, enabled []string) string {
 	if name == "" {
 		return ""
 	}
@@ -245,6 +274,16 @@ func (tools *turnTools) menuCheck(ids []string) string {
 				return ""
 			}
 			path = menuSpacing.Replace(row[3])
+			if enabled != nil {
+				if c.object != tools.site[0].ObjectRef || row[1] != enabled[2] || row[2] != "启用"+enabled[1] {
+					return ""
+				}
+				check = codex.AnswerItem{Kind: "guidance", EvidenceIDs: []string{id},
+					Text: "**你反馈“" + row[2] + "”（" + row[1] + "）已开启。**\n\n请在这台 " + scope +
+						" 设备的当前 sys 会话中，只读核对「" + row[3] + "」的菜单权限和实际显示的菜单项。" +
+						"若仍看不到入口，请回传脱敏后的菜单列表和权限差异，先保留当前配置。"}
+				continue
+			}
 			prefix := "系统管理员（sys）的"
 			if tools.message != tools.question {
 				prefix = "已确认用 sys 登录，"
@@ -260,10 +299,12 @@ func (tools *turnTools) menuCheck(ids []string) string {
 	if check.Text == "" || !verifiedMenuPath(path, true, passages) {
 		return ""
 	}
-	if tab := tools.menuTab(ids); tab != "" {
-		check.Text += "\n\n保留当前管理台的协议、主机和端口，将路径和查询参数替换为 `" + customFunctionsRoute + "`，只查看“自定义功能开关”，不保存。"
-		if tab != check.EvidenceIDs[0] {
-			check.EvidenceIDs = append(check.EvidenceIDs, tab)
+	if enabled == nil {
+		if tab := tools.menuTab(ids); tab != "" {
+			check.Text += "\n\n保留当前管理台的协议、主机和端口，将路径和查询参数替换为 `" + customFunctionsRoute + "`，只查看“自定义功能开关”，不保存。"
+			if tab != check.EvidenceIDs[0] {
+				check.EvidenceIDs = append(check.EvidenceIDs, tab)
+			}
 		}
 	}
 	body, _ := tools.publishedGuidance(check)

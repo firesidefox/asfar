@@ -41,6 +41,8 @@ func TestRecoveryCitationsIgnoreEphemeralHandlesOnTies(t *testing.T) {
 		require.Equal(t, expected, selected)
 		tools.message = "许可到期"
 		require.Empty(t, tools.recoveryCitations(), "opening a passage cannot make it relevant")
+		_, reason := tools.recoverySelection(false)
+		require.Equal(t, "no_ranked_match", reason)
 	}
 }
 
@@ -78,6 +80,8 @@ func TestRecoveryCitationsStayWithinOneReviewedScope(t *testing.T) {
 		other := base
 		change(&other)
 		tools.evidence["B"] = other
+		_, reason := tools.recoverySelection(false)
+		require.Contains(t, []string{"mixed_scope", "ineligible_source"}, reason)
 		require.Empty(t, tools.recoveryCitations(), name)
 	}
 	for i := range 9 {

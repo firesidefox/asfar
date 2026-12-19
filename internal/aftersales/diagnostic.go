@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/google/uuid"
 )
 
@@ -47,6 +48,24 @@ func (s *Service) observePhase(t turn, stage string, start time.Time, err error)
 
 func (tools *turnTools) activity(stage, status string) {
 	tools.service.observe(tools.turn, time.Time{}, Diagnostic{Stage: stage, Outcome: status})
+}
+
+// A clarification can withhold an otherwise complete answer. Record the
+// shape only, never an arbitrary SDK field, choice label or question.
+func (tools *turnTools) observeClarification(item codex.AnswerItem, mixed bool) {
+	field := item.Field
+	switch field {
+	case "version", "product_version", "product", "product_id", "purpose", "affected_object", "fault_time":
+	default:
+		field = "other"
+	}
+	if len(item.Options) > 0 {
+		field += "_options"
+	}
+	if mixed {
+		field += "_mixed"
+	}
+	tools.activity("clarification_shape", field)
 }
 
 // Record the kind of unsupported instruction, never the draft or command.

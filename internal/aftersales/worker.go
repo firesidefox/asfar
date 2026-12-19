@@ -265,6 +265,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			if next.ScopeNotice == "" && prior.Revision == next.Revision && prior.Snapshot == next.Snapshot {
 				saved.LastGuidance, saved.AcceptedSeq, saved.AskedAt = prior.LastGuidance, prior.AcceptedSeq, prior.AskedAt
 				saved.LastComposed = prior.LastComposed
+				saved.LastImageIDs = prior.LastImageIDs
 				saved.LastLinkIndex = prior.LastLinkIndex
 			}
 			value, err := s.seal(saved)

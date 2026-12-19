@@ -336,7 +336,7 @@ func TestManagementScopeBeforeVersion(t *testing.T) {
 		}
 		c := citation{original: true, product: "nsag", role: "current", object: "nsag-1", item: retrieval.Evidence{Readable: true, ReviewStatus: "approved", SourceType: "document", ApplicableTo: "all", Excerpt: route, DocumentID: "index"}}
 		tools.evidence["route"] = c
-		answer, ok := tools.accessBeforeVersion(modelInput{}, item)
+		answer, ok := tools.accessBeforeVersion(modelInput{}, []codex.AnswerItem{item})
 		require.True(t, ok)
 		require.Equal(t, "guidance", answer.Kind)
 		require.Equal(t, []string{"route"}, answer.EvidenceIDs)
@@ -354,12 +354,12 @@ func TestManagementScopeBeforeVersion(t *testing.T) {
 		for _, question := range []string{"另一台网关的版本？", "OneConnect 客户端版本？"} {
 			other := item
 			other.Question = question
-			_, ok = tools.accessBeforeVersion(modelInput{}, other)
+			_, ok = tools.accessBeforeVersion(modelInput{}, []codex.AnswerItem{other})
 			require.False(t, ok)
 		}
 		c.original = false
 		tools.evidence["route"] = c
-		answer, _ = tools.accessBeforeVersion(modelInput{}, item)
+		answer, _ = tools.accessBeforeVersion(modelInput{}, []codex.AnswerItem{item})
 		require.NotEqual(t, "guidance", answer.Kind)
 		require.Len(t, events, 4)
 		for i, reason := range []string{"selected", "different_subject", "different_subject", "no_eligible_direction"} {
@@ -422,6 +422,33 @@ func TestManagementFinalRepairKeepsOnlyCitedDirection(t *testing.T) {
 	}
 }
 
+func TestManagementMixedClarificationRequiresCitedAccessDirection(t *testing.T) {
+	const input = "外地临时维护本机管理台，优先用哪种接入方式？"
+	const route = "远程运维优先受控管理通道，限定来源的内网国密访问再评估反代，见管理页面作为 L3VPN 资源。"
+	tools := turnTools{service: &Service{}, question: input, message: input, site: catalog.Observations{{ProductID: "nsag", ObjectRef: "nsag-1", Role: "current", Source: "first"}}}
+	c := citation{original: true, product: "nsag", role: "current", object: "nsag-1", item: retrieval.Evidence{Readable: true, ReviewStatus: "approved", SourceType: "document", ApplicableTo: "all", Excerpt: route, DocumentID: "guide", Title: "管理台接入"}}
+	other := c
+	other.item.Title, other.item.Excerpt = "运维处置", "远程运维访问时请确认维护窗口，按漏洞处置清单检查。"
+	tools.evidence = map[string]citation{"other": other, "route": c}
+	version := codex.AnswerItem{Kind: "clarify", Field: "version", Question: accessVersionAsk}
+	part := codex.AnswerItem{Kind: "guidance", Text: "**远程运维访问时优先评估 L3VPN。**", EvidenceIDs: []string{"other"}}
+	_, reason := tools.publishedGuidance(part)
+	require.Equal(t, "passage_not_used", reason)
+	for _, ids := range [][]string{{"other"}, {"unknown", "route"}, {"route"}} {
+		part.EvidenceIDs = ids
+		answer, ok := tools.accessBeforeVersion(modelInput{}, []codex.AnswerItem{version, part})
+		require.Equal(t, len(ids) == 1 && ids[0] == "route", ok)
+		if ok {
+			require.Equal(t, ids, answer.EvidenceIDs)
+			require.Contains(t, answer.Text, "L3VPN")
+		}
+	}
+	for _, extra := range []codex.AnswerItem{version, {Kind: "fact"}, {Kind: "clarify", Field: "product"}} {
+		_, ok := tools.accessBeforeVersion(modelInput{}, []codex.AnswerItem{version, part, extra})
+		require.False(t, ok)
+	}
+}
+
 func TestManagementAccessAskOnlyMissingScope(t *testing.T) {
 	const first = "NSAG 管理端页面能否作为反向代理资源发布出去？"
 	const passage = "远程运维优先受控管理通道，限定来源的内网国密访问再评估反代。"
@@ -432,6 +459,7 @@ func TestManagementAccessAskOnlyMissingScope(t *testing.T) {
 	require.Contains(t, answer, "访问来源")
 	require.Contains(t, answer, "管理员用 UKey 还是用口令？")
 	require.True(t, accessFeedback(first, answer, "外地临时维护本机管理台，用 UKey 登录。"))
+	require.True(t, accessFeedback(first, "**发布前请先确认用途、允许的访问来源，以及目标是本机管理台还是另一台管理台。**", "外地临时维护本机管理台，用 UKey 登录。"))
 	require.Equal(t, answer, tools.requestAccessFacts(answer, first, passage))
 	partial := text + "请确认用途、目标设备和允许访问的网络范围。"
 	require.Equal(t, partial+"\n\n目标是本机还是另一台管理台？管理员用 UKey 还是用口令？", tools.requestAccessFacts(partial, first, passage))
