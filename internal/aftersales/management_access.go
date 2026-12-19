@@ -72,6 +72,7 @@ func accessRepairHint(question string, sections []manualSection) string {
 	}
 	remote := remoteMaintenance.MatchString(question)
 	handshake := proxy && proxyHandshakeReport.MatchString(question)
+	acceptance := false
 	var hint string
 	if management && (remote || !handshake) {
 		var route, tunnel, example, verification string
@@ -99,11 +100,15 @@ func accessRepairHint(question string, sections []manualSection) string {
 		if route != "" {
 			hint = "沿用已知用途、来源、目标和认证方式，只问缺项。范围未定时不给发布指令。"
 			if remote {
-				hint = "先答远程维护场景。临时运维限定目标和时段，实测登录后按期收回权限。不要引用无关的临时开放端口或漏洞处置资料。"
+				hint = "先答远程维护场景，沿用已给的用途、目标和认证方式。临时运维限定目标和时段，实测登录后按期收回权限。不要引用无关的临时开放端口或漏洞处置资料。"
+				if !strings.Contains(question, "双机") && !strings.Contains(question, "主备") && !strings.Contains(question, "端口") {
+					hint += "省略双机端口及其引用。"
+				}
 			}
 			hint += route + "避免公网暴露，另行验证管理员登录。内网访问另一台设备时先核对实际需求与来源限制，不预设国密需求，不限定必须反代。"
-			if remote && accessAcceptance.MatchString(question) {
-				hint += verification
+			if remote && accessAcceptance.MatchString(question) && verification != "" {
+				acceptance = true
+				hint += verification + "不复述版本号。先给接入、独立登录和恢复步骤，不用认证阶段追问代替验收。"
 			}
 			hint += "资料中的场景只是示例，不得把国密写成反代的唯一前提。"
 			if example != "" && !noGMRequirement.MatchString(question) && (!accessOrigin.MatchString(question) || strings.Contains(question, "国密") || strings.Contains(question, "证书不信任")) {
@@ -113,7 +118,7 @@ func accessRepairHint(question string, sections []manualSection) string {
 	}
 	if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(question, "")), "ukey") {
 		hint += "仅凭 UKey 登录不能判断握手要求。按现场可观察到的时机区分握手选证书与登录页签名，省略签名格式与实现细节。"
-		if !handshake && !reportedKeyStage(question) {
+		if !acceptance && !handshake && !reportedKeyStage(question) {
 			hint += "追问用户是在登录页出现前就要选证书，还是在登录页操作时才用 UKey。"
 		}
 	}

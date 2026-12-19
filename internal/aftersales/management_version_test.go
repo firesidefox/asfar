@@ -17,8 +17,8 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 	const first = "外地实施人员临时维护 NSAG 本机管理台，用 UKey 登录，还没发布资源。我去现场先选哪种接入方式，开通后怎样确认能用？内网人员访问另一台管理台也照这个方案吗？"
 	const version = "这台 NSAG 当前安装的完整版本号是 7.0.29.2。"
 	const route = "远程运维优先受控管理通道，限定来源的内网国密访问再评估反代，见[管理页面作为 L3VPN 资源](vpn.md#管理页面作为-l3vpn-资源)。"
-	const tunnel = "登录 OneConnect、建立 L3VPN 后使用原管理地址，按最小范围授权。"
-	const verify = "同机回访需核对策略、路由、回包、管理监听和来源访问限制。记录本次资源和授权原值。用授权测试账号连接 VPN，打开实际管理地址并验证管理员登录。验证未通过且既有业务未受影响时，按原值恢复本次新增资源或授权。"
+	const tunnel = "远程运维接入（推荐优先）：在登录 OneConnect、建立 L3VPN 后使用原管理地址，把目标 NSAG 的实际管理 IP 和 HTTPS 管理端口作为 **VPN 资源**，按运维用户或组最小范围授权。"
+	const verify = "同一台网关回访自身管理地址时，需要核对实际策略、路由、回包、管理监听和来源访问限制。\n\n配置前保留可用的独立管理通道，按最小范围授权，记录本次资源和授权原值。用授权测试账号连接 VPN，打开实际管理地址并验证管理员登录。验证未通过且既有业务未受影响时，按原值恢复本次新增资源或授权。"
 	c := setup(t)
 	c.ComposeGuidance, c.Timeout = true, time.Minute
 	c.Clock = func() time.Time { return time.UnixMilli(1000) }
@@ -35,7 +35,15 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 	require.NoError(t, err)
 	var mode string
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
-		require.False(t, in.Repair)
+		if in.Repair {
+			require.Contains(t, []string{"rejected", "dropped"}, mode)
+			r := guide("ev_1")
+			if mode == "rejected" {
+				r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, "ev_2", "ev_3")
+			}
+			r.AnswerItems[0].Text = "**当前安装版本号是 7.0.29.2。**"
+			return r, nil
+		}
 		var p struct {
 			Message  string
 			Previous *struct{ Original string } `json:"previous_case"`
@@ -76,10 +84,23 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 		r := guide(got.Steps[0].ID)
 		r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, got.Steps[1].ID)
 		r.AnswerItems[0].Text = "**通过 OneConnect 建立 L3VPN 后访问原管理地址。**\n\n核对策略、路由和回程，验证管理员登录。验证未通过且既有业务未受影响时，按原值恢复本次新增资源或授权。"
+		if mode == "rejected" || mode == "dropped" {
+			// The group trace also included the intervening passage.
+			var page struct {
+				Passages []struct {
+					ID string `json:"evidence_id"`
+				}
+			}
+			raw := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": got.Steps[0].DocumentID, "start": 2})
+			require.NoError(t, json.Unmarshal([]byte(raw), &page))
+			require.GreaterOrEqual(t, len(page.Passages), 3)
+			r.AnswerItems[0].EvidenceIDs = []string{got.Steps[0].ID, page.Passages[1].ID, got.Steps[1].ID}
+			r.AnswerItems[0].Text = "**请核对口令=sample-value。**"
+		}
 		return r, nil
 	})
 	s := open(t, c)
-	for _, mode = range []string{"guidance", "opened", "clarify"} {
+	for _, mode = range []string{"guidance", "opened", "clarify", "dropped", "rejected"} {
 		for i, text := range []string{first, version} {
 			receive(t, s, message(mode+fmt.Sprint(i), mode, text, 1001+int64(i)))
 			process(t, s)
@@ -93,7 +114,16 @@ func TestManagementVerificationOpensScopedProcedureAfterVersion(t *testing.T) {
 					}
 					require.NotContains(t, d.Text, "原管理地址")
 				}
+			} else if mode == "dropped" {
+				require.NotContains(t, d.Text, "按原值恢复")
 			} else {
+				if mode == "rejected" {
+					for _, term := range []string{"独立管理通道", "原值", "OneConnect", "原管理地址", "UKey", "管理员登录", "回程", "监听", "既有业务未受影响", "收回临时权限"} {
+						require.Contains(t, d.Text, term)
+					}
+					require.NotContains(t, d.Text, "sample-value")
+					require.NotContains(t, d.Text, "当前安装版本号是")
+				}
 				require.Contains(t, d.Text, "按原值恢复本次新增资源或授权")
 				require.Contains(t, d.Text, "接入手册")
 				require.NotContains(t, d.Text, "请补充")

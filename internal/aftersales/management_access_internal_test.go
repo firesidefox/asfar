@@ -83,6 +83,14 @@ func TestManagementRepairSeparatesRemoteAccessFromCertificateProxy(t *testing.T)
 		}
 	}
 	hint := accessRepairHint(followup, []manualSection{tunnel, incident})
+	require.Contains(t, hint, "省略双机端口")
+	require.NotContains(t, accessRepairHint(followup+"还要核对双机端口。", []manualSection{tunnel}), "省略双机端口")
+	verification := manualSection{ID: "ev_6", Text: "验证管理员登录。验证未通过且既有业务未受影响时，按原值恢复本次新增资源或授权。"}
+	accept := accessRepairHint(remote+"开通后怎么验收？", []manualSection{tunnel, verification})
+	require.Contains(t, accept, "不复述版本号")
+	require.Contains(t, accept, verification.ID)
+	require.NotContains(t, accept, "追问用户")
+	require.Contains(t, hint, "追问用户")
 	for _, clarification := range []string{"并没有提出国密要求", "没说需要国密", "不需要国密", "未提国密需求"} {
 		specific := accessRepairHint(followup+"内网访问另一台管理台"+clarification+"，为什么一定要反代？", []manualSection{route})
 		require.NotContains(t, specific, "60443")

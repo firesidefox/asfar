@@ -47,6 +47,7 @@ type turnTools struct {
 	issueNotices   map[string]string
 	evidence       map[string]citation
 	evidenceRefs   map[string]string
+	accessSteps    [2]string // route and verification from a single scoped chapter
 	manualRefs     map[string]manualSection
 	sources        map[string]sourceEvidence
 	sourceCalls    int
@@ -253,6 +254,9 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		// document retained in ordinary search results.
 		for i := range steps {
 			tools.retainOriginal(q, &steps[i])
+		}
+		if len(steps) == 2 {
+			tools.accessSteps = [2]string{steps[0].ID, steps[1].ID}
 		}
 		return toolJSON(struct {
 			retrieval.Result

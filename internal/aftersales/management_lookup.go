@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
 
 var remoteMaintenance = regexp.MustCompile(`(?:^|[，,。；;！？?\s])(?:假如是|如果是|用于|需要|打算|想|从|在)?(?:远程|外地|异地)(?:实施(?:人员?)?)?(?:临时)?(?:维护|运维|访问)`)
@@ -127,4 +129,55 @@ func (tools *turnTools) managementProcedure(ctx context.Context, q retrieval.Que
 	}
 	tools.activity("management_procedure", "incomplete")
 	return nil
+}
+
+// After a failed rewrite, use only the paired original passages retained
+// by both drafts. Never copy either draft or promote a search excerpt.
+func (tools *turnTools) accessVerificationCheck(p modelInput, ids []string) string {
+	steps := tools.accessSteps[:]
+	if steps[0] == "" || !slices.Contains(ids, steps[0]) || !slices.Contains(ids, steps[1]) ||
+		!tools.singleCurrentNSAG() || tools.skipRecovery(p) || !strings.Contains(tools.question, "本机") ||
+		!strings.Contains(tools.question, "临时") || !remoteMaintenance.MatchString(tools.question) ||
+		!accessAcceptance.MatchString(tools.question) {
+		return ""
+	}
+	o := tools.site[0]
+	route, check := tools.evidence[steps[0]], tools.evidence[steps[1]]
+	if o.VersionStatus != "confirmed" || o.Version == "" || !route.original || !check.original ||
+		route.item.DocumentID == "" || route.item.DocumentID != check.item.DocumentID {
+		return ""
+	}
+	for _, id := range ids {
+		c := tools.evidence[id]
+		if !approvedNSAGDocument(c.product, &c.item) || c.role != "current" || c.object != o.ObjectRef ||
+			c.item.ApplicableTo != o.Version || c.item.DocumentID != route.item.DocumentID {
+			return ""
+		}
+	}
+	// Preserve the exact scope of the authorization and recovery condition.
+	// A partial match or a later heading cannot supply the missing steps.
+	const grant = "把目标 NSAG 的实际管理 IP 和 HTTPS 管理端口作为 VPN 资源，按运维用户或组最小范围授权。"
+	const restore = "验证未通过且既有业务未受影响时，按原值恢复本次新增资源或授权"
+	section := accessHeading.Split(check.item.Excerpt, 2)[0]
+	_, after, found := strings.Cut(section, "\n配置前保留可用的独立管理通道，按最小范围授权，记录本次资源和授权原值。用授权测试账号连接 VPN，打开实际管理地址并验证管理员登录。"+restore)
+	if !found || !(strings.HasPrefix(after, "。") || strings.HasPrefix(after, "；")) ||
+		!strings.Contains(strings.ReplaceAll(route.item.Excerpt, "**", ""), "远程运维接入（推荐优先）：在登录 OneConnect、建立 L3VPN 后使用原管理地址，"+grant) ||
+		!strings.Contains(section, "同一台网关回访自身管理地址时，需要核对实际策略、路由、回包、管理监听和来源访问限制。") {
+		return ""
+	}
+	login := "验证管理员登录"
+	if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(tools.question, "")), "ukey") {
+		login = "用 UKey 单独验证管理员登录"
+	}
+	text := "**临时维护本机管理台，优先通过 OneConnect 建立 L3VPN，访问原管理地址。**\n\n" +
+		"1. 保留独立管理通道，记录本次资源和授权原值。" + grant + "\n" +
+		"2. 用授权测试账号连接 VPN，打开原管理地址，" + login + "。\n" +
+		"3. 若本机回访不通，核对策略、路由、回程、管理端口监听和来源访问限制。\n" +
+		"4. " + restore + "。维护结束后收回临时权限。"
+	body, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: text, EvidenceIDs: steps})
+	if body != "" {
+		reason = "accepted"
+	}
+	tools.citations("access_verification", reason, time.Time{}, steps)
+	return body
 }

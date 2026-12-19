@@ -371,6 +371,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	}
 	tools.citations("repair", reason, start, res.AnswerItems[0].EvidenceIDs)
 	if body == "" {
+		if reason == "unverified_claim" || reason == "private_or_invalid" {
+			return tools.accessVerificationCheck(p, res.AnswerItems[0].EvidenceIDs), 0
+		}
 		return "", 0
 	}
 	return body, tools.replyLink(res.AnswerItems[0].EvidenceIDs, res.AnswerItems[0].Text)
