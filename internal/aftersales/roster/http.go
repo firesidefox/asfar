@@ -55,4 +55,26 @@ func Register(group *gin.RouterGroup, db *gorm.DB) {
 	}
 	group.GET("/roster", handle)
 	group.PUT("/roster", handle)
+	readDirectory := func(ctx *gin.Context) {
+		tenant, ok := types.TenantIDFromContext(ctx.Request.Context())
+		if !ok || tenant == 0 {
+			ctx.JSON(http.StatusUnauthorized, gin.H{"success": false, "message": "缺少有效租户"})
+			return
+		}
+		state, err := directoryState(db.WithContext(ctx.Request.Context()), tenant, ctx.Query("channel_id"), ctx.Request.Method == http.MethodPost)
+		if err == nil {
+			ctx.JSON(http.StatusOK, gin.H{"success": true, "data": state})
+			return
+		}
+		code, msg := http.StatusInternalServerError, "人员同步暂不可用"
+		var input invalid
+		if errors.Is(err, errMissing) {
+			code, msg = http.StatusNotFound, err.Error()
+		} else if errors.As(err, &input) {
+			code, msg = http.StatusBadRequest, err.Error()
+		}
+		ctx.JSON(code, gin.H{"success": false, "message": msg})
+	}
+	group.GET("/directory", readDirectory)
+	group.POST("/directory/sync", readDirectory)
 }

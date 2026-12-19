@@ -152,7 +152,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 	}
 	if o.mode == "serve" {
-		return o.serve(ctx, db, b, o.connect, dingtalk.SendSupportReply)
+		return o.serve(ctx, db, b, o.connect, dingtalk.SendSupportReply, dingtalk.NewDirectoryClient(o.bot, o.secret))
 	}
 	if o.mode == "check" {
 		_, closeSources, err := o.supplements()

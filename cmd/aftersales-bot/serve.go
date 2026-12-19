@@ -16,6 +16,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/roster"
 	"github.com/Tencent/WeKnora/internal/aftersales/source"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/im/dingtalk"
@@ -59,7 +60,7 @@ func (o options) runtime(ctx context.Context, db *gorm.DB) (aftersales.RuntimeBi
 	return aftersales.RuntimeBinding{Runtime: rt, Revision: id, DirectImages: direct}, nil
 }
 
-func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, connect func(receiver) stream, post func(context.Context, dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error)) error {
+func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, connect func(receiver) stream, post func(context.Context, dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error), directory roster.DirectoryReader) error {
 	resolve := func(ctx context.Context) (aftersales.RuntimeBinding, error) { return o.runtime(ctx, db) }
 	if _, err := resolve(ctx); err != nil {
 		return err
@@ -183,6 +184,23 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 	workers.Go(func() {
 		drain(run, work, func(ctx context.Context) (bool, error) { return svc.Deliver(ctx, send) })
 	})
+	if directory != nil {
+		workers.Go(func() {
+			for run.Err() == nil {
+				syncCtx, done := context.WithTimeout(run, 10*time.Minute)
+				_, err := roster.SyncDirectoryOnce(syncCtx, db, b.TenantID, b.ChannelID, "dingtalk:"+o.bot, b.Revision, b.Connection, directory, time.Now())
+				done()
+				if err != nil && run.Err() == nil {
+					log.Print("售后人员同步任务执行失败，请检查后台状态")
+				}
+				select {
+				case <-run.Done():
+					return
+				case <-time.After(5 * time.Second):
+				}
+			}
+		})
+	}
 
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()

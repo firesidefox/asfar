@@ -153,7 +153,7 @@ func TestIsolatedDingTalkPilot(t *testing.T) {
 		}
 		return dingtalk.SendSupportReply(ctx, d)
 	}
-	if err := o.serve(ctx, db, b, connect, post); err != nil {
+	if err := o.serve(ctx, db, b, connect, post, nil); err != nil {
 		t.Fatal("联调专用宿主启动或连接失败")
 	}
 	var n int64

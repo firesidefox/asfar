@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { reactive, ref } from 'vue'
 import { fixture, flush } from '../../test-utils/vueFixture.ts'
-import type { Roster, Delivery, Decision } from '@/api/support'
+import type { Roster, Delivery, Decision, DirectorySync } from '@/api/support'
 
 const i18n = { useI18n: () => ({ locale: ref('zh-CN'), t: (k: string) => k }) }
 
@@ -80,6 +80,7 @@ test('editing verified membership only updates the specified group and does not 
   const original = roster()
   const { vm } = fixture(t).component(new URL('./DirectoryEditor.vue', import.meta.url), {
     'vue-i18n': i18n,
+    '@/api/support': { getDirectory: async () => directorySnapshot() },
   }, { roster: original, products: [], section: 'groups', saving: false, onChange: update })
   vm.edit(0)
   vm.draft.staff_ids.push('c')
@@ -89,6 +90,38 @@ test('editing verified membership only updates the specified group and does not 
   assert.deepEqual(Array.from(changed.groups[0].staff_ids), ['a', 'b', 'c'])
   assert.equal(changed.groups[0].chat_id, 'room')
   assert.deepEqual(changed.shifts, original.shifts)
+})
+
+function directorySnapshot(): DirectorySync {
+  return { state: 'idle', finished_ms: 10, next_check_ms: 20,
+    organization: { status: 'ready', attempted_ms: 10, synced_ms: 10, full_scope: true,
+      people: [{ staff_id: 'new', name: '新研发', departments: ['研发部'] }] },
+    groups: { room: { status: 'ready', attempted_ms: 10, synced_ms: 10, member_ids: ['a','new'] } } }
+}
+
+test('selecting a synced engineer fills the identity and verifies known group membership without altering shifts', async t => {
+  const original = roster()
+  const update = t.mock.fn((_r: Roster) => {})
+  const requestSync = t.mock.fn(async () => directorySnapshot())
+  const { vm } = fixture(t).component(new URL('./DirectoryEditor.vue', import.meta.url), {
+    'vue-i18n': i18n,
+    '@/api/support': { getDirectory: async () => directorySnapshot(), requestDirectorySync: requestSync },
+  }, { roster: original, products: [], section: 'staff', saving: false, onChange: update })
+  await flush()
+  assert.deepEqual(Array.from(vm.candidateOptions.map((o: {value:string}) => o.value)), ['new'])
+  await vm.loadDirectory(true)
+  assert.equal(requestSync.mock.calls.length, 1)
+  vm.edit()
+  vm.chooseCandidate('new')
+  assert.equal(vm.draft.name, '新研发')
+  assert.equal(vm.draft.staff_id, 'new')
+  vm.apply()
+  const changed = update.mock.calls[0].arguments[0]
+  assert.equal(changed.staff.length, 4)
+  assert.deepEqual(Array.from(changed.groups[0].staff_ids), ['a', 'b', 'new'])
+  assert.deepEqual(changed.shifts, original.shifts)
+  assert.deepEqual(original.groups[0].staff_ids, ['a','b'])
+  assert.deepEqual(Array.from(vm.missingMembers(original.groups[0])), ['b'])
 })
 
 function deliveries(t: TestContext) {

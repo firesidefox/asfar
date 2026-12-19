@@ -91,7 +91,7 @@ func TestStreamDeliversControlsWhileWarmingBeforeQuestionClaim(t *testing.T) {
 		}
 		return dingtalk.SupportReceipt{Status: "sent", MessageID: "out"}, nil
 	}
-	require.NoError(t, o.serve(ctx, live, b, connect, post))
+	require.NoError(t, o.serve(ctx, live, b, connect, post, nil))
 	require.True(t, fake.closed)
 	require.Equal(t, context.Canceled, ctx.Err())
 	require.Contains(t, reply, "已清空")
@@ -208,7 +208,7 @@ func serveEscalation(t *testing.T, sdk, model string) dingtalk.SupportDelivery {
 		cancel()
 		return dingtalk.SupportReceipt{Status: "sent", MessageID: "m2"}, nil
 	}
-	require.NoError(t, o.serve(ctx, live, b, connect, post))
+	require.NoError(t, o.serve(ctx, live, b, connect, post, nil))
 	require.True(t, fake.closed)
 	var outside int64
 	require.NoError(t, db.Table("support_turns").Where("chat_id <> ?", "room").Count(&outside).Error)
@@ -252,7 +252,7 @@ func TestLimitDoesNotSwallowControlAndRotatedReceiverCannotCommit(t *testing.T) 
 		}
 		return fake
 	}
-	require.ErrorContains(t, o.serve(t.Context(), db, b, connect, nil), "Stream")
+	require.ErrorContains(t, o.serve(t.Context(), db, b, connect, nil, nil), "Stream")
 	require.True(t, fake.closed)
 	var ids []string
 	require.NoError(t, db.Table("support_turns").Pluck("source_message_id", &ids).Error)
