@@ -80,6 +80,12 @@ func TestManagementRepairSeparatesRemoteAccessFromCertificateProxy(t *testing.T)
 		}
 	}
 	hint := accessRepairHint(followup, []manualSection{tunnel, incident})
+	for _, clarification := range []string{"并没有提出国密要求", "没说需要国密", "不需要国密", "未提国密需求"} {
+		specific := accessRepairHint(followup+"内网访问另一台管理台"+clarification+"，为什么一定要反代？", []manualSection{route})
+		require.NotContains(t, specific, "60443")
+		require.Contains(t, specific, "唯一前提")
+		require.Contains(t, specific, "登录页出现前")
+	}
 	require.Contains(t, hint, tunnel.ID)
 	require.Contains(t, hint, "原管理地址")
 	require.NotContains(t, hint, incident.ID)

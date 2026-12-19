@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/im/dingtalk"
 	"github.com/stretchr/testify/require"
+	"github.com/yuin/goldmark"
 )
 
 func TestOrdinaryMarkdownKeepsVerifiedContentAndFooter(t *testing.T) {
@@ -73,6 +75,20 @@ func TestComposedMarkdownSeparatesDenseProseWithoutRewriting(t *testing.T) {
 	for _, text := range []string{intro + " 简短说明。", intro + "\n\n1. " + long, intro + "\n\n```text\n" + long + "\n```"} {
 		require.Equal(t, text+"\n\n**来源** NSAG · 热备", render(text))
 	}
+}
+
+func TestComposedMarkdownSeparatesAdjacentChineseSentences(t *testing.T) {
+	const lead = "**本机优先评估受控管理通道。**请限定维护时段。"
+	const other = "**访问另一台管理台不必预设反代。**先核对实际需求。"
+	const block = "\n\n```text\n**示例。**请原样保留\n```"
+	d := aftersales.Delivery{Composed: true, Text: lead + "\n\n" + other + block + "〔nsag · 运维.md〕"}
+	rendered := groupMarkdown(d)
+	var html bytes.Buffer
+	require.NoError(t, goldmark.Convert([]byte(rendered), &html))
+	require.Contains(t, html.String(), "<strong>本机优先评估受控管理通道。</strong>")
+	require.Contains(t, html.String(), "<strong>访问另一台管理台不必预设反代。</strong>")
+	require.Contains(t, rendered, block)
+	require.Equal(t, lead+"\n\n"+other+block+"\n\n**来源** NSAG · 运维", composedMarkdown(d, true))
 }
 
 func TestComposedMarkdownPreservesDiagnosisAndOneSource(t *testing.T) {

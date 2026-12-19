@@ -51,6 +51,8 @@ var proxyHandshakeReport = regexp.MustCompile(`(?i)(?:^|[，,。；;\n])\s*(?:` 
 	`(?:直连|后端)(?:时)?(?:会)?(?:要求(?:浏览器)?(?:选择|提交)\s*(?:硬件)?(?:UKey\s*)?(?:客户端)?证书|` +
 	`弹出\s*(?:UKey\s*)?证书选择(?:框)?))\s*(?:[，,。；;\n]|$)`)
 
+var noGMRequirement = regexp.MustCompile(`(?:没(?:有)?|未|不|无)(?:提(?:出)?|说|要求)?(?:明确)?(?:需要)?国密`)
+
 // Point the isolated correction at the relevant sections of its own
 // selection. A title, another turn or a search outside it cannot add a label.
 func accessRepairHint(question string, sections []manualSection) string {
@@ -88,13 +90,17 @@ func accessRepairHint(question string, sections []manualSection) string {
 				hint = "先答远程维护场景。临时运维限定目标和时段，实测登录后按期收回权限。不要引用无关的临时开放端口或漏洞处置资料。"
 			}
 			hint += route + "避免公网暴露，另行验证管理员登录。内网访问另一台设备时先核对实际需求与来源限制，不预设国密需求，不限定必须反代。"
-			if example != "" && (!accessOrigin.MatchString(question) || strings.Contains(question, "国密") || strings.Contains(question, "证书不信任")) {
+			hint += "资料中的场景只是示例，不得把国密写成反代的唯一前提。"
+			if example != "" && !noGMRequirement.MatchString(question) && (!accessOrigin.MatchString(question) || strings.Contains(question, "国密") || strings.Contains(question, "证书不信任")) {
 				hint += "仅在解释限定来源的内网国密访问时，按 " + example + " 保留反代后端示例 HTTPS 60443，不写成现场已核实的端口。"
 			}
 		}
 	}
 	if strings.Contains(strings.ToLower(loginDenied.ReplaceAllString(question, "")), "ukey") {
-		hint += "仅凭 UKey 登录不能判断握手要求。区分握手选证书与登录页签名，已明确的阶段不重复问。"
+		hint += "仅凭 UKey 登录不能判断握手要求。按现场可观察到的时机区分握手选证书与登录页签名，省略签名格式与实现细节。"
+		if !handshake && !reportedKeyStage(question) {
+			hint += "追问用户是在登录页出现前就要选证书，还是在登录页操作时才用 UKey。"
+		}
 	}
 	if hint != "" {
 		hint += "保留原认证和独立管理通道。"

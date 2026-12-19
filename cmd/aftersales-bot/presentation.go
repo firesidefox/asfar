@@ -28,11 +28,14 @@ var (
 )
 
 var (
-	composedLink = regexp.MustCompile(`!?\[([^\[\]\n]*)\]\([^()\n]*\)`)
-	composedURL  = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|www\.|mailto:|javascript:|data:(?:text|image)/)[^\s*\x60<>\[\]()，。！？；]*`)
-	composedSpan = regexp.MustCompile("\\*\\*[^*\\n]+\\*\\*|`[^`\\n]+`")
-	codeText     = strings.NewReplacer("@", "＠", "&", "&amp;", "<", "&lt;", ">", "&gt;")
-	extraMarkup  = strings.NewReplacer("_", "\\_", "~", "\\~", "|", "\\|", "#", "\\#")
+	// Adjacent Chinese text can leave the closing emphasis markers literal
+	// when a bold conclusion ends in punctuation.
+	joinedConclusion = regexp.MustCompile(`^(\*\*[^*\n]+[。！？]\*\*)([\p{L}\p{N}])`)
+	composedLink     = regexp.MustCompile(`!?\[([^\[\]\n]*)\]\([^()\n]*\)`)
+	composedURL      = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|www\.|mailto:|javascript:|data:(?:text|image)/)[^\s*\x60<>\[\]()，。！？；]*`)
+	composedSpan     = regexp.MustCompile("\\*\\*[^*\\n]+\\*\\*|`[^`\\n]+`")
+	codeText         = strings.NewReplacer("@", "＠", "&", "&amp;", "<", "&lt;", ">", "&gt;")
+	extraMarkup      = strings.NewReplacer("_", "\\_", "~", "\\~", "|", "\\|", "#", "\\#")
 )
 
 func withoutLinks(s string) string {
@@ -140,6 +143,9 @@ func composedMarkdown(d aftersales.Delivery, compact bool) string {
 			}
 		}
 		lines[i] = composedLine(lines[i])
+		if !compact {
+			lines[i] = joinedConclusion.ReplaceAllString(lines[i], "$1\n\n$2")
+		}
 	}
 	titles := strings.Split(match[3], "、")
 	for i, title := range titles {
