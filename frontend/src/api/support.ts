@@ -35,6 +35,15 @@ export async function getRoster(channel?: string) {
 
 export interface PublicationStatus {
   enabled: boolean
+  git_sync?: {
+    product_id: string
+    state: 'unbound' | 'unknown' | 'unavailable' | 'started' | 'ready' | 'failed'
+    attempted_at?: string
+    last_success_at?: string
+    last_success_commit?: string
+    stage?: 'list_source_modules' | 'fetch_knowledge' | 'fetch_sources' | 'publish_full'
+    reason?: 'connect_timeout' | 'process_timeout' | 'host_key' | 'permission' | 'git_error' | 'invalid' | 'failed'
+  }
   publication?: {
     group: string
     version: string

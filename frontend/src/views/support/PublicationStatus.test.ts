@@ -45,3 +45,56 @@ test('channel switches clear previous publication data and reject late results',
   assert.equal(vm.snapshot, undefined)
   assert.equal(vm.data, undefined)
 })
+
+test('NSAG Git attempts keep their own last successful HEAD across failures and channel switches', async t => {
+  const locale = ref('zh-CN')
+  const last = { last_success_commit: 'abcdef012345', last_success_at: '2026-12-18T13:14:22Z' }
+  const attempt = { product_id: 'nsag', attempted_at: '2026-12-19T01:20:30Z' }
+  const ready = { ...attempt, ...last, state: 'ready', attempted_at: '2026-12-18T13:14:00Z' }
+  const records: Record<string, unknown> = {
+    ready,
+    fetch: { ...attempt, ...last, state: 'failed', stage: 'fetch_knowledge', reason: 'connect_timeout' },
+    publish: { ...attempt, ...last, state: 'failed', stage: 'publish_full', reason: 'failed' },
+    started: { ...attempt, ...last, state: 'started' },
+    firstFailure: { ...attempt, state: 'failed', stage: 'fetch_sources', reason: 'permission' },
+    other: { ...ready, product_id: 'ca' },
+    incomplete: { ...attempt, state: 'ready' },
+    stale: { ...ready, attempted_at: attempt.attempted_at },
+  }
+  const { vm } = fixture(t).component(new URL('./PublicationStatus.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => ({ locale, t: (key: string) => key }) },
+    '@/api/support': {
+      async getPublicationStatus(id: string) {
+        return {
+          publication: { version: 'local' },
+          snapshot: { state: 'ready', loaded_at: '2026-12-19T01:30:00Z', needs_reload: false },
+          git_sync: records[id],
+        }
+      },
+    },
+  }, { channelId: 'ready' })
+  await flush()
+  assert.equal(vm.gitSync.state, 'ready')
+  assert.match(vm.syncMessage, /成功/)
+  for (const [channel, label] of [['fetch', /拉取知识库.*连接超时/], ['publish', /完整发布/], ['started', /尚无完成记录/]] as const) {
+    vm.$.props.channelId = channel
+    await flush()
+    assert.match(vm.syncMessage, label)
+    assert.equal(vm.gitSync.last_success_commit, last.last_success_commit)
+    assert.match(vm.date(vm.gitSync.last_success_at), /21:14:22/)
+    assert.match(vm.date(vm.gitSync.attempted_at), /09:20:30/)
+  }
+  locale.value = 'en'
+  assert.match(vm.syncMessage, /no completion record/i)
+  vm.$.props.channelId = 'firstFailure'
+  await flush()
+  assert.match(vm.syncMessage, /Fetch source code.*Permission denied/)
+  assert.equal(vm.gitSync.last_success_commit, undefined)
+  assert.equal(vm.date(vm.gitSync.last_success_at), '—')
+  for (const channel of ['other', 'incomplete', 'absent', 'stale']) {
+    vm.$.props.channelId = channel
+    await flush()
+    assert.equal(vm.gitSync, undefined)
+    assert.match(vm.syncMessage, /unavailable/i)
+  }
+})

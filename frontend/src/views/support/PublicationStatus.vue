@@ -13,6 +13,23 @@
 
     <article>
       <header>
+        <h3>{{ copy.syncTitle }}</h3>
+        <t-tag v-if="gitSync?.state === 'ready'" theme="success" variant="light" size="small">{{ syncMessage }}</t-tag>
+      </header>
+      <p v-if="gitSync?.state === 'unbound' || gitSync?.state === 'unknown'">{{ syncMessage }}</p>
+      <t-alert v-else-if="gitSync?.state !== 'ready'" :theme="gitSync?.state === 'started' ? 'info' : 'warning'" :message="syncMessage" />
+      <template v-if="gitSync && ['ready', 'failed', 'started'].includes(gitSync.state)">
+        <dl>
+          <div><dt>{{ copy.attempted }}</dt><dd>{{ date(gitSync.attempted_at) }}</dd></div>
+          <div><dt>{{ copy.lastPublished }}</dt><dd>{{ date(gitSync.last_success_at) }}</dd></div>
+          <div><dt>{{ copy.commit }}</dt><dd><code>{{ gitSync.last_success_commit || '—' }}</code></dd></div>
+        </dl>
+        <p>{{ copy.syncNote }}</p>
+      </template>
+    </article>
+
+    <article>
+      <header>
         <h3>{{ copy.published }}</h3>
         <code v-if="publication">{{ publication.version }}</code>
       </header>
@@ -70,8 +87,25 @@ const data = ref<PublicationStatus>()
 const loading = ref(false)
 const publication = computed(() => data.value?.publication)
 const snapshot = computed(() => data.value?.snapshot)
-const date = (value?: string) => value
+const validDate = (value?: string): value is string => !!value && Number.isFinite(Date.parse(value))
+const date = (value?: string) => validDate(value)
   ? new Date(value).toLocaleString(locale.value, { timeZone: 'Asia/Shanghai', hour12: false }) : '—'
+
+const gitSync = computed(() => {
+  const sync = data.value?.git_sync
+  if (sync?.product_id !== 'nsag') return
+  if (sync.state === 'ready') {
+    if (!validDate(sync.attempted_at) || !validDate(sync.last_success_at)) return
+    if (Date.parse(sync.last_success_at) < Date.parse(sync.attempted_at) || !/^[0-9a-f]{12}$/.test(sync.last_success_commit ?? '')) return
+  }
+  return sync
+})
+const syncMessage = computed(() => {
+  const sync = gitSync.value
+  const { states, stages, reasons } = copy.value
+  if (sync?.state !== 'failed') return states[sync?.state ?? 'unavailable'] || states.unavailable
+  return [states.failed, sync.stage && stages[sync.stage], sync.reason && reasons[sync.reason]].filter(Boolean).join(' · ')
+})
 
 watch(() => props.channelId, async (channel, _, cleanup) => {
   let current = true
@@ -91,7 +125,16 @@ watch(() => props.channelId, async (channel, _, cleanup) => {
 const copy = computed(() => locale.value.startsWith('zh') ? {
   config: '频道配置', enabled: '已启用', mode: '钉钉 Stream · 按提问人区分会话',
   note: '上方模型和频道设置为当前配置。此页不检测机器人是否在线。',
-  published: '租户当前发布', missing: '暂时无法核对发布资料，请稍后刷新。',
+  syncTitle: 'NSAG 知识库 · 定时 Git 同步',
+  states: {
+    ready: '拉取并完整发布成功', started: '已发起同步，尚无完成记录。', failed: '最近同步失败',
+    unbound: '当前频道未绑定 NSAG 同步状态。', unknown: '暂无同步记录。', unavailable: '暂时无法核验同步状态。',
+  },
+  stages: { list_source_modules: '读取源码清单', fetch_knowledge: '拉取知识库', fetch_sources: '拉取源码', publish_full: '完整发布' },
+  reasons: { connect_timeout: '连接超时', process_timeout: '执行超时', host_key: '主机密钥校验失败', permission: '权限不足', git_error: 'Git 操作失败', invalid: '数据无效', failed: '' },
+  attempted: '最近尝试时间', lastPublished: '上次完整发布成功时间', commit: '上次成功的 Git HEAD',
+  syncNote: '拉取并完整发布后才记录成功，仓库没有变更时也会更新成功时间。时间为北京时间。',
+  published: '本机发布 · 当前租户', missing: '暂时无法核对发布资料，请稍后刷新。',
   group: '检索组', documents: 'NSAG 正式文档', references: 'NSAG 参考文件', guide: '产品指南指纹', skills: '可查阅技能',
   unversioned: '未指定版本可检索',
   rules: '正式文档按已发布的 Git 文件去重。未指定版本时只检索通用文档，指定版本后按适用范围筛选。参考文件含指南与技能，仅用于导航和核对。',
@@ -103,7 +146,16 @@ const copy = computed(() => locale.value.startsWith('zh') ? {
 } : {
   config: 'Channel settings', enabled: 'Enabled', mode: 'DingTalk Stream · Per-user sessions',
   note: 'The model and channel above show configuration. This page does not check bot availability.',
-  published: 'Tenant publication', missing: 'Publication unavailable. Please refresh later.',
+  syncTitle: 'NSAG knowledge base · Scheduled Git sync',
+  states: {
+    ready: 'Fetch and full publication succeeded', started: 'Sync started, no completion record yet.', failed: 'Latest sync failed',
+    unbound: 'No NSAG sync status is bound to this channel.', unknown: 'No sync attempts recorded yet.', unavailable: 'Sync status unavailable.',
+  },
+  stages: { list_source_modules: 'Read source inventory', fetch_knowledge: 'Fetch knowledge base', fetch_sources: 'Fetch source code', publish_full: 'Full publication' },
+  reasons: { connect_timeout: 'Connection timed out', process_timeout: 'Process timed out', host_key: 'Host key verification failed', permission: 'Permission denied', git_error: 'Git operation failed', invalid: 'Invalid data', failed: '' },
+  attempted: 'Latest attempt', lastPublished: 'Last successful fetch and full publication', commit: 'Last successful Git HEAD',
+  syncNote: 'A successful sync requires both a fetch and full publication, even when the content is unchanged. Times use UTC+8.',
+  published: 'Local publication · Current tenant', missing: 'Publication unavailable. Please refresh later.',
   group: 'Retrieval group', documents: 'Published NSAG documents', unversioned: 'Available without a version', references: 'NSAG references', guide: 'Guide fingerprint', skills: 'Available skills',
   rules: 'Published documents count unique Git files. Without a version only general documents are eligible. References include guides and skills for navigation and verification only.',
   snapshot: 'Independent snapshot', ready: 'Refresh succeeded', pending: 'Reload pending', confirmed: 'Reload confirmed',
