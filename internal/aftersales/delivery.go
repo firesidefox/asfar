@@ -12,6 +12,9 @@ import (
 	"gorm.io/gorm"
 )
 
+// ErrImageUnsupported means the channel cannot send approved reply images.
+var ErrImageUnsupported = errors.New("image_unsupported")
+
 type Delivery struct {
 	ProductID string         `json:"product_id,omitempty"`
 	AtUserIDs []string       `json:"atUserIds,omitempty"`
@@ -158,7 +161,7 @@ func (s *Service) Deliver(ctx context.Context, send Sender) (bool, error) {
 		case "failed":
 			receipt.Reason = "rejected"
 		case "blocked":
-			if receipt.Reason != "invalid_webhook" {
+			if receipt.Reason != "invalid_webhook" && !(len(msg.Images) > 0 && receipt.Reason == "image_unsupported") {
 				receipt.Reason = "message_limit"
 			}
 		default:
@@ -319,14 +322,24 @@ func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, C
 	}
 	for range 3 {
 		var err error
-		msg, err = s.compose(db, d, false)
 		short := false
-		if err == nil && s.cfg.ValidateDelivery != nil && s.cfg.ValidateDelivery(msg) != nil {
-			short = true
-			msg, err = s.compose(db, d, true)
-			if err == nil && s.cfg.ValidateDelivery(msg) != nil {
+		for {
+			msg, err = s.compose(db, d, short)
+			if err != nil || s.cfg.ValidateDelivery == nil {
+				break
+			}
+			check := s.cfg.ValidateDelivery(msg)
+			if check == nil {
+				break
+			}
+			// Shortening the text cannot make the channel accept images.
+			if len(msg.Images) > 0 && errors.Is(check, ErrImageUnsupported) {
+				return msg, blocked("image_unsupported"), nil
+			}
+			if short {
 				return msg, blocked("message_limit"), nil
 			}
+			short = true
 		}
 		if err != nil {
 			switch {

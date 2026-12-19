@@ -92,6 +92,7 @@ export default {
       roster_unavailable: 'メンション可能な当番担当者がいません',
       invalid_webhook: '返信先が無効',
       message_limit: 'メッセージまたは人数が上限超過',
+      image_unsupported: 'このチャンネルでは画像付きの返信を送信できません',
       publication_changed: '公開資料が変更されました',
       cancelled: '処理取消済み',
       receipt_unknown: '受理状況の確認が必要',

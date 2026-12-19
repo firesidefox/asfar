@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -182,6 +183,54 @@ func TestPublishedImagesHandOffInAnswerOrder(t *testing.T) {
 	receive(t, s, message("q3", "three", "诊断日志", 1002))
 	_, err = s.Process(context.Background())
 	require.ErrorIs(t, err, a.ErrUnverified)
+}
+
+func TestPublishedImageDeliveryReportsUnsupportedChannel(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		images     []string
+		validation error
+		reason     string
+		want       string
+	}{
+		{"preflight", []string{"img"}, a.ErrImageUnsupported, "", "image_unsupported"},
+		{"sender", []string{"img"}, nil, "image_unsupported", "image_unsupported"},
+		{"other validation", []string{"img"}, errors.New("image_unsupported"), "", "message_limit"},
+		{"other sender", []string{"img"}, nil, "secret", "message_limit"},
+		{"text preflight", nil, a.ErrImageUnsupported, "", "message_limit"},
+		{"text sender", nil, nil, "image_unsupported", "message_limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPilot(t)
+			p.c.ProductDB, p.c.CorpID = nil, ""
+			p.c.Knowledge = fixture(t)
+			p.c.ReplyImages = []a.PublishedImage{
+				{ID: "img", ProductID: "nsag", SourceRef: "manual/D", Revision: "1", Data: pngData(t, 3), Expires: p.now.Add(time.Minute)},
+			}
+			p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				r := guide(lookup(t, in).ID)
+				r.Images = tc.images
+				return r, nil
+			})
+			p.c.ValidateDelivery = func(d a.Delivery) error {
+				require.Len(t, d.Images, len(tc.images))
+				return tc.validation
+			}
+			s := open(t, p.c)
+			receive(t, s, message("q", "one", "诊断日志", p.now.UnixMilli()))
+			process(t, s)
+			ok, err := s.Deliver(t.Context(), func(_ context.Context, d a.Delivery) a.Confirmation {
+				require.NoError(t, tc.validation, "a blocked reply must not reach the sender")
+				require.Len(t, d.Images, len(tc.images))
+				return a.Confirmation{Status: "blocked", Reason: tc.reason}
+			})
+			require.NoError(t, err)
+			require.True(t, ok)
+			row := deliveries(t, p)
+			require.Equal(t, "blocked", row["status"])
+			require.Equal(t, tc.want, row["reason"])
+		})
+	}
 }
 
 func TestRepeatUsesOnlyAcceptedGuidance(t *testing.T) {

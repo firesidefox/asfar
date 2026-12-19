@@ -92,6 +92,7 @@ export default {
       roster_unavailable: '멘션 가능한 당직자 없음',
       invalid_webhook: '잘못된 답변 주소',
       message_limit: '메시지 또는 멘션 인원 제한 초과',
+      image_unsupported: '이 채널에서는 답변에 이미지를 첨부할 수 없습니다',
       publication_changed: '게시 자료 변경됨',
       cancelled: '작업 취소됨',
       receipt_unknown: '채널 결과 확인 필요',

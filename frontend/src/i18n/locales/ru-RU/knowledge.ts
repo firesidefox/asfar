@@ -92,6 +92,7 @@ export default {
       roster_unavailable: 'Нет дежурных, доступных для упоминания',
       invalid_webhook: 'Некорректный адрес ответа',
       message_limit: 'Превышен лимит сообщения или упоминаний',
+      image_unsupported: 'Этот канал не поддерживает отправку изображений в ответах',
       publication_changed: 'Материалы изменились',
       cancelled: 'Задача отменена',
       receipt_unknown: 'Проверьте подтверждение канала',

@@ -21,7 +21,7 @@ func (o options) request(d aftersales.Delivery) dingtalk.SupportDelivery {
 
 func (o options) validateDelivery(d aftersales.Delivery) error {
 	if len(d.Images) != 0 {
-		return errors.New("image_unsupported")
+		return aftersales.ErrImageUnsupported
 	}
 	if (len(d.AtUserIDs) > 0) != (d.ProductID != "") {
 		return errors.New("invalid_roster")
@@ -31,7 +31,10 @@ func (o options) validateDelivery(d aftersales.Delivery) error {
 
 func (o options) sender(post func(context.Context, dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error)) aftersales.Sender {
 	return func(ctx context.Context, d aftersales.Delivery) aftersales.Confirmation {
-		if o.validateDelivery(d) != nil {
+		if err := o.validateDelivery(d); err != nil {
+			if errors.Is(err, aftersales.ErrImageUnsupported) {
+				return aftersales.Confirmation{Status: "blocked", Reason: "image_unsupported"}
+			}
 			return aftersales.Confirmation{Status: "blocked", Reason: "message_limit"}
 		}
 		r, err := post(ctx, o.request(d))

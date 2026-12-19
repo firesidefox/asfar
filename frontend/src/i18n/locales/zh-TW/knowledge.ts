@@ -92,6 +92,7 @@ export default {
       roster_unavailable: '無人值班或沒有可提及的值班人員',
       invalid_webhook: '原群組回覆位址無效',
       message_limit: '訊息或提及人數超限',
+      image_unsupported: '此頻道不支援在回覆中附加圖片',
       publication_changed: '資料已變更，請重新核驗',
       cancelled: '任務已取消',
       receipt_unknown: '待核對頻道回執',

@@ -92,6 +92,7 @@ export default {
       roster_unavailable: 'No mentionable on-call engineers',
       invalid_webhook: 'Invalid reply address',
       message_limit: 'Message or mention limit exceeded',
+      image_unsupported: 'This channel cannot send images with replies',
       publication_changed: 'Published material changed',
       cancelled: 'Task cancelled',
       receipt_unknown: 'Check the channel receipt',

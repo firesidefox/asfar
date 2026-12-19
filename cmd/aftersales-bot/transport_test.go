@@ -205,7 +205,6 @@ func TestOriginalGroupDispatch(t *testing.T) {
 		{Text: "消息", ProductID: "nsag"},
 		{Text: "消息", AtUserIDs: []string{"someone"}},
 		{Text: "消息", ProductID: "nsag", AtUserIDs: []string{"a", "b", "c"}},
-		{Text: "消息", Images: [][]byte{{42}}},
 	} {
 		require.Error(t, o.validateDelivery(bad))
 		require.Equal(t, "blocked", send(t.Context(), bad).Status)
@@ -215,4 +214,17 @@ func TestOriginalGroupDispatch(t *testing.T) {
 	got := actual(t.Context(), d)
 	require.Equal(t, "blocked", got.Status)
 	require.Equal(t, "invalid_webhook", got.Reason)
+}
+
+func TestGroupDispatchDistinguishesUnsupportedImagesFromOversizedText(t *testing.T) {
+	o := options{maxBytes: 512, maxMentions: 2}
+	send := o.sender(func(context.Context, dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error) {
+		t.Fatal("blocked payload reached the channel")
+		return dingtalk.SupportReceipt{}, nil
+	})
+	withImage := aftersales.Delivery{Text: "消息", Images: [][]byte{{42}}}
+	require.EqualError(t, o.validateDelivery(withImage), "image_unsupported")
+	require.Equal(t, aftersales.Confirmation{Status: "blocked", Reason: "image_unsupported"}, send(t.Context(), withImage))
+	tooLong := aftersales.Delivery{Text: strings.Repeat("a", 513)}
+	require.Equal(t, aftersales.Confirmation{Status: "blocked", Reason: "message_limit"}, send(t.Context(), tooLong))
 }

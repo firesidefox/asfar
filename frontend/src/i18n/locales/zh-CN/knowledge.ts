@@ -92,6 +92,7 @@ export default {
       roster_unavailable: '无人值班或无可提及的值班人员',
       invalid_webhook: '原群回复地址无效',
       message_limit: '消息或提及人数超限',
+      image_unsupported: '当前渠道不支持发送配图',
       publication_changed: '资料已变更，请重新核验',
       cancelled: '任务已取消',
       receipt_unknown: '待核对渠道回执',
