@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"fmt"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/clientkb"
@@ -22,6 +23,16 @@ func (o options) supplements() (aftersales.Config, func(), error) {
 			return c, nil, fmt.Errorf("无法加载已核准的资料入口清单（%w）", err)
 		}
 		c.ReplyLinks = links
+	}
+	if o.publishedImages != "" {
+		images, revision, err := loadPublishedImages(o.publishedImages, time.Now())
+		if err != nil {
+			return c, nil, fmt.Errorf("无法加载已核准的回复配图清单（%w）", err)
+		}
+		c.ReplyImages = images
+		if revision != "" {
+			c.Snapshot += "/images/" + revision
+		}
 	}
 	if o.imageOCR != "" {
 		read, err := screenocr.New(o.imageOCR)

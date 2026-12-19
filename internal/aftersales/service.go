@@ -46,7 +46,7 @@ type Binding struct {
 
 // GuidanceRevision identifies the host's routing and conversation rules.
 // Replays and live service snapshots must invalidate old guidance together.
-const GuidanceRevision = "guidance-v60"
+const GuidanceRevision = "guidance-v62"
 
 type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)
@@ -67,9 +67,12 @@ type Config struct {
 	ConfiguredGroupsOnly bool
 	OnlyChatID           string // Optional single-group pilot, including recovery of queued work.
 	ValidateDelivery     func(Delivery) error
-	MaxMentions          int // Verified channel limit; zero means no limit supplied by the caller.
-	DB                   *gorm.DB
-	Key                  []byte
+	// PrepareImages uploads approved media without posting a reply. The
+	// service rechecks delivery eligibility with the actual IDs afterwards.
+	PrepareImages func(context.Context, Delivery) ([]string, error)
+	MaxMentions   int // Verified channel limit; zero means no limit supplied by the caller.
+	DB            *gorm.DB
+	Key           []byte
 	// ArchiveKey protects business records accessible to the tenant administrator.
 	// Isolated replays may omit it to avoid retaining customer transcripts.
 	ArchiveKey   []byte

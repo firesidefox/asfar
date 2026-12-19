@@ -81,6 +81,10 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 	}
 	cfg.ArchiveReply = func(d aftersales.Delivery) string { return o.request(d).Text }
 	cfg.ResolveRuntime, cfg.ValidateDelivery, cfg.Image = resolve, o.validateDelivery, o.imageResolver()
+	if len(cfg.ReplyImages) > 0 {
+		adapter := dingtalk.NewAdapter(o.bot, o.secret, "")
+		cfg.PrepareImages = o.prepareImages(adapter.UploadSupportImages)
+	}
 	cfg.MaxMentions = o.maxMentions
 	cfg.ConfiguredGroupsOnly, cfg.OnlyChatID = o.configuredGroupsOnly || o.chat != "", o.chat
 	cfg.ComposeGuidance = true

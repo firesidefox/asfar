@@ -631,6 +631,10 @@ func (a *Adapter) replyViaOpenAPI(ctx context.Context, incoming *im.IncomingMess
 
 // getAccessToken returns a cached or fresh DingTalk access token.
 func (a *Adapter) getAccessToken(ctx context.Context) (string, error) {
+	return a.getAccessTokenWithClient(ctx, httpClient)
+}
+
+func (a *Adapter) getAccessTokenWithClient(ctx context.Context, client *http.Client) (string, error) {
 	a.tokenMu.RLock()
 	if a.token != "" && time.Now().Before(a.tokenExpAt) {
 		token := a.token
@@ -660,7 +664,7 @@ func (a *Adapter) getAccessToken(ctx context.Context) (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}

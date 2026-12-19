@@ -147,6 +147,12 @@ func TestDeliveryRetryRequiresLiveDecision(t *testing.T) {
 	}{
 		{"unavailable", "blocked", "roster_unavailable", "", true},
 		{"too-long", "blocked", "message_limit", "", true},
+		{"upload-escalation", "blocked", "image_upload_failed", "", true},
+		{"upload-reply", "blocked", "image_upload_failed", "UPDATE support_delivery_tasks SET kind='reply' WHERE id='event'", true},
+		{"upload-after-clear", "blocked", "image_upload_failed", "UPDATE support_session_state SET session_epoch=2", false},
+		{"upload-previously-accepted", "blocked", "image_upload_failed", "INSERT INTO support_delivery_attempts(task_id,attempt_no,decision_revision,status,started_ms) VALUES('event',1,1,'sent',1)", false},
+		{"upload-unknown", "unknown", "image_upload_failed", "", false},
+		{"unsupported", "blocked", "image_unsupported", "", false},
 		{"withdrawn", "blocked", "publication_changed", "", false},
 		{"cancelled", "failed", "rejected", "UPDATE support_turns SET status='cancelled'", false},
 		{"cleared", "failed", "rejected", "UPDATE support_session_state SET session_epoch=2", false},

@@ -15,6 +15,9 @@ import (
 // ErrImageUnsupported means the channel cannot send approved reply images.
 var ErrImageUnsupported = errors.New("image_unsupported")
 
+// ErrInvalidWebhook stops preparation before media leaves the process.
+var ErrInvalidWebhook = errors.New("invalid_webhook")
+
 type Delivery struct {
 	ProductID string         `json:"product_id,omitempty"`
 	AtUserIDs []string       `json:"atUserIds,omitempty"`
@@ -25,6 +28,7 @@ type Delivery struct {
 	Composed  bool           `json:"-"` // Set only for checked guidance, never model-supplied.
 	Footer    string         `json:"footer,omitempty"`
 	Images    [][]byte       `json:"-"`
+	MediaIDs  []string       `json:"-"`
 	Link      *PublishedLink `json:"-"`
 	Webhook   string         `json:"-"`
 	Expiry    int64          `json:"-"`
@@ -317,14 +321,16 @@ func (s *Service) validOutput(ctx context.Context, tx *gorm.DB, d *dispatch, pub
 func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, Confirmation, error) {
 	db := s.cfg.DB.WithContext(ctx)
 	var msg Delivery
-	if d.in.Expiry > 0 && d.in.Expiry <= s.now() {
-		return msg, blocked("expired"), nil
-	}
-	for range 3 {
+	var media []string
+	for changes := 0; changes < 3; {
+		if d.in.Expiry > 0 && d.in.Expiry <= s.now() {
+			return msg, blocked("expired"), nil
+		}
 		var err error
 		short := false
 		for {
 			msg, err = s.compose(db, d, short)
+			msg.MediaIDs = media
 			if err != nil || s.cfg.ValidateDelivery == nil {
 				break
 			}
@@ -356,6 +362,7 @@ func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, C
 		if !ok {
 			return msg, blocked("publication_changed"), nil
 		}
+		upload := len(msg.Images) > 0 && len(media) == 0 && s.cfg.PrepareImages != nil
 		changedRoster := false
 		var blockedReason string
 		err = db.Transaction(func(tx *gorm.DB) error {
@@ -405,6 +412,15 @@ func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, C
 				blockedReason = "publication_changed"
 				return nil
 			}
+			if d.in.Expiry > 0 && d.in.Expiry <= s.now() {
+				blockedReason = "expired"
+				return nil
+			}
+			if upload {
+				// No frozen roster, archive or handoff until the complete
+				// message is ready. The upload runs outside this transaction.
+				return nil
+			}
 			if len(msg.AtUserIDs) > 0 {
 				encoded, _ := json.Marshal(msg.AtUserIDs)
 				d.StaffJSON = string(encoded)
@@ -426,8 +442,19 @@ func (s *Service) prepareDelivery(ctx context.Context, d *dispatch) (Delivery, C
 		if blockedReason != "" {
 			return msg, blocked(blockedReason), nil
 		}
-		if !changedRoster {
+		if changedRoster {
+			changes++
+			continue
+		}
+		if !upload {
 			return msg, Confirmation{}, nil
+		}
+		media, err = s.cfg.PrepareImages(ctx, msg)
+		if errors.Is(err, ErrInvalidWebhook) {
+			return msg, blocked("invalid_webhook"), nil
+		}
+		if err != nil || len(media) != len(msg.Images) || slices.Contains(media, "") {
+			return msg, blocked("image_upload_failed"), nil
 		}
 	}
 	return msg, blocked("roster_unavailable"), nil

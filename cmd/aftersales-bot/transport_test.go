@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/im/dingtalk"
@@ -227,4 +228,42 @@ func TestGroupDispatchDistinguishesUnsupportedImagesFromOversizedText(t *testing
 	require.Equal(t, aftersales.Confirmation{Status: "blocked", Reason: "image_unsupported"}, send(t.Context(), withImage))
 	tooLong := aftersales.Delivery{Text: strings.Repeat("a", 513)}
 	require.Equal(t, aftersales.Confirmation{Status: "blocked", Reason: "message_limit"}, send(t.Context(), tooLong))
+}
+
+func TestGroupDispatchApprovedImages(t *testing.T) {
+	o := options{maxBytes: 512, maxMentions: 2, publishedImages: "/approved.json"}
+	d := aftersales.Delivery{
+		Text: "已核实", Images: [][]byte{{1}, {2}}, ProductID: "nsag", AtUserIDs: []string{"staff"},
+		Webhook: "https://oapi.dingtalk.com/robot/sendBySession?session=test", Expiry: time.Now().Add(time.Minute).UnixMilli(),
+	}
+	uploads, posts := 0, 0
+	prepare := o.prepareImages(func(_ context.Context, images [][]byte) ([]string, error) {
+		uploads++
+		require.Equal(t, d.Images, images)
+		return []string{"@first", "@second"}, nil
+	})
+	send := o.sender(func(_ context.Context, req dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error) {
+		posts++
+		require.Equal(t, []string{"@first", "@second"}, req.MediaIDs)
+		require.Equal(t, d.AtUserIDs, req.AtUserIDs)
+		require.Equal(t, d.Text, req.Text)
+		return dingtalk.SupportReceipt{Status: "sent"}, nil
+	})
+	bad := d
+	bad.Webhook = "https://example.invalid/other"
+	_, err := prepare(t.Context(), bad)
+	require.ErrorIs(t, err, aftersales.ErrInvalidWebhook)
+	require.Zero(t, uploads)
+	require.Equal(t, "blocked", send(t.Context(), d).Status)
+	require.NoError(t, o.validateDelivery(d))
+	d.MediaIDs, err = prepare(t.Context(), d)
+	require.NoError(t, err)
+	require.Equal(t, 1, uploads)
+	require.Equal(t, "sent", send(t.Context(), d).Status)
+	bad = d
+	bad.Images = nil
+	require.Equal(t, "blocked", send(t.Context(), bad).Status)
+	d.MediaIDs = []string{"@first"}
+	require.Equal(t, "blocked", send(t.Context(), d).Status)
+	require.Equal(t, 1, posts)
 }

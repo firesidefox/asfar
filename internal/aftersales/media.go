@@ -39,6 +39,12 @@ type PublishedImage struct {
 	Data                               []byte
 }
 
+// ValidData checks the same decoding and re-encoding limits as New, without
+// requiring an active channel or retaining a second copy of the image.
+func (im PublishedImage) ValidData() bool {
+	return len(cleanImage(im.Data)) > 0
+}
+
 // The resolver supplies already redacted screenshots. Re-encoding also strips
 // metadata. Never treat a download code or a model reply as a local path.
 func cleanImage(raw []byte) []byte {

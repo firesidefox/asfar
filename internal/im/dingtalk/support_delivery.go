@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -22,7 +24,8 @@ type SupportDelivery struct {
 	WebhookExpiry int64  // milliseconds since the Unix epoch
 	Text          string
 	AtUserIDs     []string
-	MaxBytes      int // encoded JSON, including title, mentions and footer
+	MediaIDs      []string `json:"-"` // ordered results from UploadSupportImages
+	MaxBytes      int      // encoded JSON, including title, mentions and footer
 	MaxMentions   int
 }
 
@@ -38,6 +41,25 @@ type SupportReceipt struct {
 // ErrSupportWebhook means there is no usable original-group reply path.
 // A caller must not split off an ordinary message to the same target.
 var ErrSupportWebhook = errors.New("untrusted or expired support webhook")
+
+// ValidateWebhook checks the original reply path before starting an upload.
+// SendSupportReply repeats this check after any upload and approval work.
+func (d SupportDelivery) ValidateWebhook() error {
+	u, err := url.Parse(d.Webhook)
+	if err != nil || u.RawQuery == "" || u.RawPath != "" || u.Fragment != "" ||
+		validateSessionWebhook(d.Webhook) != nil || d.WebhookExpiry <= time.Now().UnixMilli() {
+		return ErrSupportWebhook
+	}
+	return nil
+}
+
+func supportHTTPClient() *http.Client {
+	return &http.Client{
+		Transport:     httpClient.Transport,
+		Timeout:       httpClient.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
 
 // ValidatePayload checks the final encoded bytes and the entire roster without
 // resolving a URL or sending anything. SendSupportReply repeats it at handoff.
@@ -67,6 +89,15 @@ func (d SupportDelivery) payload() ([]byte, error) {
 		return nil, errors.New("support recipient limit exceeded")
 	}
 	text := d.Text
+	if len(d.MediaIDs) > maxSupportImages {
+		return nil, ErrSupportImageUpload
+	}
+	for i, id := range d.MediaIDs {
+		if !validSupportMediaID(id) {
+			return nil, ErrSupportImageUpload
+		}
+		text += "\n\n![配图" + strconv.Itoa(i+1) + "](" + id + ")"
+	}
 	body := map[string]any{"msgtype": "markdown"}
 	if len(ids) != 0 {
 		text = strings.Join(mentions, " ") + "\n\n" + text
@@ -88,28 +119,22 @@ func SendSupportReply(ctx context.Context, d SupportDelivery) (SupportReceipt, e
 	if err != nil {
 		return receipt, err
 	}
+	if err := d.ValidateWebhook(); err != nil {
+		return receipt, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.Webhook, bytes.NewReader(body))
-	if err != nil || req.URL.RawQuery == "" || req.URL.RawPath != "" || req.URL.Fragment != "" ||
-		validateSessionWebhook(d.Webhook) != nil {
+	if err != nil {
 		return receipt, ErrSupportWebhook
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{
-		Transport:     httpClient.Transport,
-		Timeout:       httpClient.Timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 	if ctx.Err() != nil {
 		return receipt, ctx.Err()
-	}
-	if d.WebhookExpiry <= time.Now().UnixMilli() {
-		return receipt, ErrSupportWebhook
 	}
 
 	// Transport errors may contain the webhook. Never return them or the raw
 	// channel response to the caller.
 	receipt.Status = "unknown"
-	resp, err := client.Do(req)
+	resp, err := supportHTTPClient().Do(req)
 	if err != nil {
 		return receipt, errors.New("support delivery outcome unknown")
 	}
