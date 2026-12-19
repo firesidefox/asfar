@@ -17,6 +17,26 @@ func TestFailedPacketFollowupNeedsAnUnambiguousProbe(t *testing.T) {
 	}}, Facts: []string{"后端已收到备机请求，但没看到响应。", "后端确认已发出响应，备机没有收到回包。", "之前看到的是主机响应。", "两台的 ICMP 标识和序号都相同。"}}
 	require.Contains(t, valid.packetFollowup(), "之前的回包属于主机")
 	require.Contains(t, valid.packetFollowup(), "备机入口")
+	current := valid.Site[0]
+	previous := current
+	previous.Role, previous.Version = "previous", "7.0.29.1"
+	for _, site := range []catalog.Observations{{previous, current}, {current, previous}} {
+		upgraded := valid
+		upgraded.Site = site
+		require.Equal(t, valid.packetFollowup(), upgraded.packetFollowup())
+	}
+	for _, alter := range []func(*catalog.Observation){
+		func(o *catalog.Observation) { o.ProductID = "other" },
+		func(o *catalog.Observation) { o.ObjectRef = "nsag-2" },
+		func(o *catalog.Observation) { o.Role = "target" },
+		func(o *catalog.Observation) { o.Role = "current" },
+		func(o *catalog.Observation) { o.VersionStatus = "conflict" },
+	} {
+		invalid := valid
+		invalid.Site = catalog.Observations{current, previous}
+		alter(&invalid.Site[1])
+		require.Empty(t, invalid.packetFollowup())
+	}
 	for _, adjust := range []func(*conversation){
 		func(c *conversation) { c.Original = "两台网关 ping 同一后端。" },
 		func(c *conversation) { c.Original += "主备心跳也超时。" },

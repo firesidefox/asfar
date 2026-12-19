@@ -176,6 +176,10 @@ func TestGitProbePassageFollowsReportedStage(t *testing.T) {
 	c.Clock = func() time.Time { return time.UnixMilli(now) }
 	s := open(t, c)
 	for _, tc := range []struct{ user, message, doc string }{
+		{"upgrade", "两台NSAG网关由7.0.29.1升级至7.0.29.2版本后，对后端同一个资源进行网络检测时发现，主机无法ping通，但是备机可ping通", "network"},
+		{"upgrade", "后端已收到主机的请求，没看到响应。", "follow"},
+		{"upgrade", "后端确认已发出响应，主机没有收到回包。", "repair"},
+		{"plan", "两台NSAG从7.0.29.2计划升级至7.0.30.1，主机 ping 同一后端不通，备机正常。", "proxy"},
 		{"pair", probe, "network"},
 		{"pair", "后端已收到主机的请求，没看到响应。", "follow"},
 		{"pair", "后端确认已发出响应，主机没有收到回包。", "repair"},
@@ -198,6 +202,57 @@ func TestGitProbePassageFollowsReportedStage(t *testing.T) {
 		if want == "network" || want == "follow" || want == "repair" {
 			require.True(t, d.Composed)
 			require.Equal(t, 1, opened)
+		}
+	}
+}
+
+func TestPairedProbeRepairMustUseDeviceNetworkEvidence(t *testing.T) {
+	for _, corrected := range []bool{false, true} {
+		c := probePublication(t)
+		calls := 0
+		c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+			calls++
+			var unrelated string
+			if in.Repair {
+				require.Nil(t, in.MCP)
+				var prompt struct {
+					Manual []struct {
+						ID   string `json:"evidence_id"`
+						Text string `json:"passage"`
+					} `json:"manual"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+				require.Len(t, prompt.Manual, 2)
+				require.Contains(t, prompt.Manual[1].Text, "独立配置")
+				if corrected {
+					r := guide(prompt.Manual[1].ID)
+					r.AnswerItems[0].Text = "**主备机网卡和路由需各自独立配置。** 请分别核对。"
+					return r, nil
+				}
+				unrelated = prompt.Manual[0].ID
+			} else {
+				var res retrieval.Result
+				raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "代理源地址透传"})
+				require.NoError(t, json.Unmarshal([]byte(raw), &res))
+				require.Len(t, res.Evidence, 2)
+				require.Equal(t, "network", res.Evidence[0].DocumentID)
+				require.Equal(t, "proxy", res.Evidence[1].DocumentID)
+				unrelated = res.Evidence[1].ID
+			}
+			r := guide(unrelated)
+			r.AnswerItems[0].Text = "**请分别核对主备机的网卡和路由。** 业务侧另查代理源地址透传。"
+			return r, nil
+		})
+		s := open(t, c)
+		receive(t, s, message("upgrade", "one", "两台 NSAG 从 7.0.29.1 升级至 7.0.29.2 后 ping 同一后端，主机不通，备机正常。", 100))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Equal(t, 2, calls)
+		require.Equal(t, corrected, d.Composed)
+		require.NotContains(t, d.Text, "代理源地址透传")
+		require.NotContains(t, d.Text, "proxy")
+		if corrected {
+			require.Contains(t, d.Text, "network")
 		}
 	}
 }

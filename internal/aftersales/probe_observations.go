@@ -15,9 +15,33 @@ type probeObservations struct {
 	ReplySent   bool              `json:"backend_sent_response,omitempty"`
 	OtherReply  string            `json:"corrected_response_owner,omitempty"`
 	MissedAt    string            `json:"response_not_seen_at,omitempty"`
+	Ingress     string            `json:"gateway_ingress_capture,omitempty"`
 }
 
 const checkedOnly = "已核对，未说明结果"
+
+const (
+	ingressMiss = "入口采集未见回包"
+	ingressHit  = "入口采集已见匹配回包"
+)
+
+// A timeout at the test tool is not a capture. Require the operator to
+// identify the gateway, the observation point and the result together.
+var gatewayCapture = regexp.MustCompile(`(?i)(?:^|[，,。；;：:\n])\s*(?:我在|在|已确认)?(主机|备机)(?:侧)?入口(?:处)?(?:抓包确认|抓包|采集)?` +
+	`(?:(未见|(?:没(?:有)?|未)(?:看到|抓到|捕获到))(?:对应的?|匹配的?)?|(?:已经?)?(?:看到|抓到|捕获到)了?(?:对应的?|匹配的?))` +
+	`\s*(?:回包|应答|响应|echo\s*reply)(?:[，,。；;：:\n]|$)`)
+
+func gatewayObservation(node, text string) string {
+	if m := gatewayCapture.FindStringSubmatch(text); m != nil && m[1] == node {
+		if m[2] != "" {
+			return ingressMiss
+		}
+		return ingressHit
+	}
+	return ""
+}
+
+var assumedReturnInterface = regexp.MustCompile(`(?:回包|回程|响应)(?:也|就)?(?:应当?|必须|一定|必然)(?:从|由|经)(?:原|该|同一|发包|出)(?:个)?接口(?:进入|返回|入站)`)
 
 var (
 	pathItem        = regexp.MustCompile(`(?i)出接口|出口|源地址|源\s*IP|路由|选路|邻居`)
@@ -109,7 +133,17 @@ func (o probeObservations) unsupportedClaim(text string) string {
 			}
 		}
 	}
+	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;\n", r) }) {
+		// “入口没看到响应，不能据此判定…” explains a limit, not a measurement.
+		if claim := gatewayObservation(o.Node, sentence); claim != "" && claim != o.Ingress &&
+			!(claim == ingressMiss && strings.Contains(sentence, "不能据此")) {
+			return "probe_capture"
+		}
+	}
 	for _, part := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("，,。；;\n", r) }) {
+		if assumedReturnInterface.MatchString(part) && !uncertainCheck.MatchString(part) && !captureCaution.MatchString(part) {
+			return "probe_capture"
+		}
 		if strings.HasSuffix(part, "时") || strings.Contains(part, "后再") {
 			continue
 		}
@@ -162,6 +196,12 @@ func observeProbe(question string) probeObservations {
 			if uncertainCheck.MatchString(clause) {
 				continue
 			}
+			if observed := gatewayObservation(node, clause); observed != "" {
+				obs.Ingress = observed
+				if observed == ingressHit && obs.MissedAt == node+"入口" {
+					obs.MissedAt = ""
+				}
+			}
 			if source := endpointReceived.FindStringSubmatch(clause); source != nil {
 				requestOwner = source[1]
 				if requestOwner == "" || requestOwner == node {
@@ -176,6 +216,9 @@ func observeProbe(question string) probeObservations {
 		}
 		if correction != "" && correction != node {
 			obs.OtherReply, obs.ReplySent = correction, false
+			if obs.Ingress == ingressHit {
+				obs.Ingress = ""
+			}
 		}
 	}
 

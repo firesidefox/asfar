@@ -39,6 +39,27 @@ func (tools *turnTools) includeVersionMethod(ctx context.Context, q retrieval.Qu
 
 const captureKeywords = "抓包 网络接口 抓取时间 过滤表达式 复现"
 
+// A completed upgrade has two release roles on one object. Only its
+// current release can supply probe evidence. Plans, mixed equipment and
+// conflicting observations still require ordinary disambiguation.
+func probeDevice(site catalog.Observations) (catalog.Observation, bool) {
+	current, err := site.Resolve(catalog.Selection{ProductID: "nsag", Role: "current"})
+	if err != nil || current.ObjectRef == "" || current.VersionStatus != "confirmed" ||
+		current.Version == "" || strings.HasSuffix(current.Version, ".x") {
+		return catalog.Observation{}, false
+	}
+	if len(site) == 1 {
+		return current, true
+	}
+	if len(site) == 2 {
+		before, err := site.Resolve(catalog.Selection{ProductID: "nsag", Role: "previous", ObjectRef: current.ObjectRef})
+		if err == nil && before.VersionStatus == "confirmed" && before.Version != "" && before.Version != current.Version {
+			return current, true
+		}
+	}
+	return catalog.Observation{}, false
+}
+
 func captureSettings(q retrieval.Query, h *retrieval.Evidence) bool {
 	return approvedNSAGDocument(q.ProductID, h) && h.ApplicableTo == q.Version &&
 		strings.Contains(h.Excerpt, "数据包捕获") && strings.Contains(h.Excerpt, "网络接口") &&
@@ -50,11 +71,11 @@ func captureSettings(q retrieval.Query, h *retrieval.Evidence) bool {
 // answer has a current citation. Never reuse an ID or text from a prior turn.
 func (tools *turnTools) preloadCapture(ctx context.Context, p *modelInput) {
 	s := tools.service
-	if s.cfg.Knowledge == nil || len(tools.site) != 1 || tools.skipRecovery(*p) {
+	if s.cfg.Knowledge == nil || tools.skipRecovery(*p) {
 		return
 	}
-	o, err := tools.site.Resolve(catalog.Selection{ProductID: "nsag"})
-	if err != nil || o.ObjectRef == "" || o.VersionStatus != "confirmed" || o.Version == "" || strings.HasSuffix(o.Version, ".x") {
+	o, ok := probeDevice(tools.site)
+	if !ok {
 		return
 	}
 	q := tools.knowledgeQuery(o, "answer", captureKeywords)
@@ -97,27 +118,27 @@ func (tools *turnTools) preloadCapture(ctx context.Context, p *modelInput) {
 // Pairing a gateway's own ping with its peer's is distinct from forwarding
 // client traffic. Once packets have been observed, prefer capture settings
 // over configuration tables. Neither passage establishes who sent a reply.
-func (tools *turnTools) includeProbePassage(ctx context.Context, q retrieval.Query, r *retrieval.Result) {
-	if tools.probe != applicationEndpoint || len(tools.site) != 1 || tools.service.cfg.Handbook != nil ||
+func (tools *turnTools) includeProbePassage(ctx context.Context, q retrieval.Query, r *retrieval.Result) string {
+	if tools.probe != applicationEndpoint || tools.service.cfg.Handbook != nil ||
 		q.ProductID != "nsag" || q.Purpose != "answer" || q.VersionRole != "current" ||
 		q.ObjectRef == "" || q.Version == "" || strings.HasSuffix(q.Version, ".x") ||
 		(r.Status != "ok" && r.Status != "empty") || r.NoEligibleSources || r.Verification != "clear" {
-		return
+		return ""
 	}
-	o := tools.site[0]
-	if o.ProductID != q.ProductID || catalog.Role(o.Role) != q.VersionRole || o.ObjectRef != q.ObjectRef ||
-		o.VersionStatus != "confirmed" || o.Version != q.Version {
-		return
+	o, ok := probeDevice(tools.site)
+	if !ok || o.ObjectRef != q.ObjectRef || o.Version != q.Version {
+		return ""
 	}
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
 	if !pairedProbe.MatchString(inputs) || !echoOnly(inputs) {
-		return
+		return ""
 	}
 	check, _ := nextPacketCheck(inputs)
 	keywords, stage := "主备机 独立配置 网络诊断 网卡 路由", "probe_network_lookup"
 	if check != "" {
 		keywords, stage = captureKeywords, "probe_capture_lookup"
 	}
+	var basis string
 	tools.includePassage(ctx, q, r, keywords, stage, func(hits []retrieval.Evidence) *retrieval.Evidence {
 		for i := range hits {
 			h := &hits[i]
@@ -137,12 +158,14 @@ func (tools *turnTools) includeProbePassage(ctx context.Context, q retrieval.Que
 				verified, _, _ = strings.Cut(verified, "/")
 				if strings.Contains(verified, "`"+q.Version+"`") && strings.Contains(line, "主备") &&
 					strings.Contains(line, "网卡") && strings.Contains(line, "路由") && strings.Contains(line, "独立配置") {
+					basis = h.ID
 					return h
 				}
 			}
 		}
 		return nil
 	})
+	return basis
 }
 
 // One optional lookup per turn. Copy the host-built query unchanged except

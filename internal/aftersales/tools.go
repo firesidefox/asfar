@@ -34,6 +34,7 @@ type turnTools struct {
 	facts          map[string]fact
 	service        *Service
 	probe          probeTarget
+	probeNetwork   string // turn-local handle of the version-checked network row
 	turn           turn
 	question       string
 	message        string
@@ -235,12 +236,13 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			return mcp.NewToolResultError("产品或资料不可用"), nil
 		}
 		var omitted int
+		var networkRow string
 		var steps, listeners []retrieval.Evidence
 		var auth, listener *retrieval.Evidence
 		if s.cfg.ComposeGuidance {
 			listeners = tools.includeCommandPort(ctx, q, &result)
 			tools.includeVersionMethod(ctx, q, &result)
-			tools.includeProbePassage(ctx, q, &result)
+			networkRow = tools.includeProbePassage(ctx, q, &result)
 			tools.includeMenuRow(ctx, q, &result)
 			steps = tools.includeManagementRoute(ctx, q, &result)
 			if len(steps) == 1 {
@@ -281,7 +283,11 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			if original := tools.accessText[e.ID]; original != "" && strings.Contains(e.Excerpt, original) {
 				e.Excerpt = original
 			}
+			isNetwork := networkRow != "" && e.ID == networkRow
 			tools.retainEvidence(q, e)
+			if isNetwork {
+				tools.probeNetwork = e.ID
+			}
 			tools.includeImages(images, e.ID)
 		}
 		for i := range result.Leads {

@@ -414,7 +414,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			report := observeProbe(observations)
 			p.ProbeObservations = &report
 			if !request.Handbook && p.Previous != nil && prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m) &&
-				len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) && (report.RequestSeen || report.ReplySent) {
+				len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) && (report.RequestSeen || report.ReplySent || report.Ingress != "") {
 				tools.preloadCapture(ctx, &p)
 			}
 		}

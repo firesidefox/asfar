@@ -44,13 +44,12 @@ type conversation struct {
 // Rebuild only the read-only check for a known probe. No model text or
 // evidence from a failed turn may become guidance or an escalation.
 func (c conversation) packetFollowup() string {
-	if len(c.Site) != 1 || len(c.Facts) == 0 || len(c.Pictures) != 0 || c.ThreadID != "" ||
+	if len(c.Facts) == 0 || len(c.Pictures) != 0 || c.ThreadID != "" ||
 		currentProbe(c.Original, c.Facts) != applicationEndpoint || !pairedProbe.MatchString(c.Original) ||
 		probeOrigin(c.Original) == "发起端" {
 		return ""
 	}
-	o := c.Site[0]
-	if o.ProductID != "nsag" || catalog.Role(o.Role) != "current" || o.VersionStatus != "confirmed" {
+	if _, ok := probeDevice(c.Site); !ok {
 		return ""
 	}
 	observations := c.Original + "\n" + strings.Join(c.Facts, "\n")
@@ -595,6 +594,13 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		return out
 	}
 	if target == applicationEndpoint && pairedProbe.MatchString(prev.Original) && echoOnly(prev.Original) && !clusterLink.MatchString(text) {
+		if gatewayCapture.MatchString(text) {
+			if len(p.Site) != 0 || differentProbe.MatchString(text) || uncertainPacket.MatchString(text) ||
+				connectionProbe.MatchString(text) || gatewayObservation(probeOrigin(prev.Original), text) == "" {
+				return nil
+			}
+			return out
+		}
 		if same, different := reportedEchoFields(text); echoAddressAdvice(text) != "" || echoOnly(text) && (same != 0 || different != 0) {
 			return out
 		}

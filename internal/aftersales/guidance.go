@@ -388,7 +388,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		}
 	}
 	start := time.Now()
-	res, failure := tools.repairPublished(ctx, p, req, tools.withPairedListener(item.EvidenceIDs))
+	ids := tools.withPairedListener(item.EvidenceIDs)
+	if basis := tools.missingProbeBasis(ids); basis != "" && len(ids) < maxRepairPassages {
+		ids = append(slices.Clip(ids), basis)
+	}
+	res, failure := tools.repairPublished(ctx, p, req, ids)
 	if failure != "" {
 		if failure != "skipped" {
 			tools.activity("guidance", "repair_failed")
@@ -498,6 +502,9 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 		label := "ev_" + strconv.Itoa(len(labels)+1)
 		labels = append(labels, label)
 		byLabel[label] = id
+		if id == tools.probeNetwork {
+			p.RepairHint += "请按 " + label + " 中当前版本的主备机网卡与路由说明，解释为何要各自独立核对，并引用该段。仅凭客户端转发资料不能指导本机探测。"
+		}
 		if id == tools.listenerPair[1] {
 			listenerLabel = label
 		}
@@ -617,6 +624,26 @@ func verifiedSwitchover(answer, reviewed string) bool {
 		}
 	}
 	return true
+}
+
+// A generic overlap like “收到请求” with a VPN forwarding document cannot
+// support a comparison of local routes. Only require the network row when
+// it was actually returned, and only offer that same grant for repair.
+func (tools *turnTools) missingProbeBasis(ids []string) string {
+	basis, ok := tools.evidence[tools.probeNetwork]
+	if !ok || tools.probeNetwork == "" || len(ids) == 0 || !approvedNSAGDocument(basis.product, &basis.item) {
+		return ""
+	}
+	for _, id := range ids {
+		c := tools.evidence[id]
+		if c.product != basis.product || c.role != basis.role || c.object != basis.object || c.item.ApplicableTo != basis.item.ApplicableTo {
+			return ""
+		}
+		if id == tools.probeNetwork || c.passageID == basis.passageID && strings.Contains(c.item.Excerpt, "独立配置") {
+			return ""
+		}
+	}
+	return tools.probeNetwork
 }
 
 func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string) {
@@ -742,6 +769,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		passages = append(passages, c.item.Excerpt)
 	}
 	markdown := strings.Join(passages, "\n")
+	if tools.missingProbeBasis(item.EvidenceIDs) != "" {
+		return "", "probe_basis"
+	}
 	if missingCommandArgument(text, markdown) {
 		return "", "missing_argument"
 	}

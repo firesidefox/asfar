@@ -154,10 +154,11 @@ class ReplayReportTest(unittest.TestCase):
             "repair_result/trailing_data", "repair_result/unexpected_shape", "verification/unknown_evidence",
         ])
 
-    def test_capture_rejections_survive_repair_audit(self):
-        row = self.row(0, "fallback")
-        row["trace"][:0] = [dict(stage=stage, outcome="probe_capture") for stage in ("guidance", "repair")]
-        self.assertEqual(audit.outcome(row)["validation"], ["guidance/probe_capture", "repair/probe_capture"])
+    def test_probe_rejections_survive_repair_audit(self):
+        for reason in ("probe_capture", "probe_basis"):
+            row = self.row(0, "fallback")
+            row["trace"][:0] = [dict(stage=stage, outcome=reason) for stage in ("guidance", "repair")]
+            self.assertEqual(audit.outcome(row)["validation"], ["guidance/" + reason, "repair/" + reason])
 
     def test_model_item_diagnostics_are_bounded_and_backwards_compatible(self):
         row = self.row(0, "fallback")

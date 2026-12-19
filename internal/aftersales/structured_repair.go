@@ -28,13 +28,21 @@ func (tools *turnTools) rankRecoveryCitations(originalsOnly bool) []string {
 // Keep refusal reasons separate from the retriever's hit count. A document
 // can be readable while the combined selection is unsafe to recompose.
 func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string) ([]string, string) {
-	if tools.otherCall || len(tools.site) > 1 || len(tools.facts) > 0 || len(tools.sources) > 0 || len(tools.issueNotices) > 0 || len(tools.history) > 0 {
+	site := tools.site
+	// Only a preloaded current-release probe can ignore the historical
+	// role. Validate every passage below, including later tool results.
+	if tools.probe == applicationEndpoint && tools.preloadQuery == captureKeywords && len(site) == 2 {
+		if current, ok := probeDevice(site); ok {
+			site = catalog.Observations{current}
+			originalsOnly = true
+		}
+	}
+	if tools.otherCall || len(site) > 1 || len(tools.facts) > 0 || len(tools.sources) > 0 || len(tools.issueNotices) > 0 || len(tools.history) > 0 {
 		return nil, "mixed_context"
 	}
 	// Client searches can return historical leads with no usable page.
 	// After such a lookup require an actual read, either from the one
 	// named client or from its gateway's Git manual, never a blend.
-	site := tools.site
 	var client string
 	if tools.clientLookup {
 		client = singleClient(tools.clientContext())
@@ -105,6 +113,7 @@ func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string)
 	}
 	for _, o := range site {
 		if o.VersionStatus == "conflict" || o.ProductID != first.product ||
+			tools.preloadQuery == captureKeywords && o.Version != first.item.ApplicableTo ||
 			o.ObjectRef != first.object || catalog.Role(o.Role) != first.role {
 			return nil, "site_mismatch"
 		}

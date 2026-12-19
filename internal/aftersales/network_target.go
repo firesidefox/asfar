@@ -577,18 +577,21 @@ func nextPacketCheck(question string) (check string, replied bool) {
 		}
 		return check, replied
 	}
-	if !received && !replied {
+	if !received && !replied && obs.Ingress != ingressHit {
 		return "", false
 	}
 	key := "时间、实际源和目标地址、报文标识"
 	if echo {
 		key = "时间、实际源和目标地址、ICMP 标识和序号"
 	}
+	if obs.Ingress == ingressHit {
+		return node + "入口已看到匹配回包。请按" + key + "核实与本次探测对应，再查本机接收和处理。请回传该次探测结果和脱敏后的入口对照记录。", true
+	}
 	if replied {
 		if echo {
 			check = echoTracking
 		}
-		return check + "请按" + key + "对齐同一次响应，从后端出口沿途核对到" + node + "入口。入口没看到时先核对采集接口、时段和过滤条件，再对照相邻观测点。入口已看到时再查本机接收和处理，暂不能确定具体丢包点。", true
+		return check + "请按" + key + "对齐同一次响应，从后端出口沿途核对到" + node + "入口。先确认实际回程入口，不假定与出接口相同。入口没看到时先核对采集接口、时段和过滤条件，再对照相邻观测点。入口已看到时再查本机接收和处理，暂不能确定具体丢包点。如需复测，请两端先开始采集，再由" + node + "单独探测，不拿旧记录配新请求。", true
 	}
 	check = "后端已收到" + node + "的请求。"
 	if reassigned != "" {
@@ -613,13 +616,16 @@ func (target probeTarget) hint(question string) string {
 	switch target {
 	case applicationEndpoint:
 		if check, _ := nextPacketCheck(question); check != "" {
-			hint = "沿用同一次探测。简要说明新反馈改变了什么，只给下一处核对、判断条件和需要回传的结果。不重复已完成的步骤和菜单。网关菜单只用于网关侧。复测先采集再探测，未抓到不代表未发出。" + check
+			hint = "只答本轮变化、下一步与判据。上轮建议不能当作已执行。优先核对已有同一轮记录。需复测时后端和故障端都先开始采集，再探测。不重复已完成的步骤和菜单。" + check
 		} else {
 			hint = "网关本机探测和用户经网关访问分别取证。逐端核对目标、出口、源地址、路由和邻居解析。直连时查目标 IP 对应的邻居，只有经路由转发时才查下一跳。选路和邻居正常不能证明已发包，须以故障端出口发出或后端收到同次请求为据。网关发出但未见回包时，先查后端是否收到请求、是否发出响应，再查网关入口，不能直接归因于回程。"
 		}
 		hint = "目标链路是到业务后端。不要引入现场未报告的网段重叠、过滤机制或其他故障。" + hint
 		if pairedProbe.MatchString(question) && echoOnly(question) {
-			hint += "主备各用本机实际源地址，不能借用对端地址。网关菜单只写给网关，后端仅说明应核对的记录。未见回包时，采集范围是否正确和后端是否发出都要核实。"
+			hint += "各用本机实际源地址，网关菜单只写给网关。未见和未发分开。"
+			if !strings.Contains(strings.TrimSpace(question), "\n") {
+				hint += "查找并引用当前版本主备网络独立配置的依据。未说明业务接入方式时只问实际业务影响，不假设使用 VPN。"
+			}
 		}
 	case peerLink:
 		hint = "目标链路是设备间通信。对齐告警时间、双端角色、接口和地址，分别从对应源接口向对端检查，再对照同期链路计数与同步事件。业务正常或一次探测成功都不能证明心跳正常。"
@@ -690,31 +696,31 @@ func (target probeTarget) fallback(question string) string {
 // asking a literal "whether" question. Require both ends of the same check.
 var echoExitDecision = regexp.MustCompile(`(?i)后端出口(?:确认已发出后|(?:匹配到|出现)[^。；;，,\n]{0,40}(?:响应|应答|回包|echo\s+reply))`)
 var echoSentDecision = regexp.MustCompile(`(?:后端确认已发出(?:响应|应答|回包)后|(?:若|如果)配到[^。；;\n]{0,22}的(?:响应|回包|应答)[，,]说明后端已发出)[，,](?:下一步|再)?(?:转到|在|到|查|看)(主机|备机)入口`)
-var echoMatchedDecision = regexp.MustCompile(`(?:^|[：:，,。；;\n])\s*(?:若|如果)?出现(?:上述|对应的?|匹配的?)(?:回包|响应|应答)[，,：:]\s*(?:表明|说明|可确认)后端已向(主机|备机)发出(?:响应|回包|应答)[，,；;。]\s*再(?:到|看|查)(主机|备机)入口`)
+var echoMatchedDecision = regexp.MustCompile(`(?i)(?:^|[：:，,。；;\n])\s*(?:若|如果)?出现(?:这条)?(?:上述|对应的?|匹配的?)\s*(?:回包|响应|应答|echo\s*reply)[，,：:]\s*(?:表明|说明|可确认)后端已(?:向|对)(主机|备机)发出(?:响应|回包|应答)[，,；;。]\s*(?:下一步)?再(?:到|看|查|对照)(主机|备机)入口`)
 
-func coversEchoReply(question, body string) bool {
+func missingEchoCheck(question, body, check string) string {
 	if !echoOnly(question) || !echoIdentifier.MatchString(body) || !echoSequence.MatchString(body) ||
 		!strings.Contains(body, "地址") || !strings.Contains(body, "时间") {
-		return false
+		return check
 	}
 	node := probeOrigin(question)
 	if node == "发起端" {
-		return false
+		return check
 	}
 	body = strings.ReplaceAll(strings.ReplaceAll(body, "主网关", "主机"), "备网关", "备机")
 	if strings.Contains(body, "采集") && strings.Contains(body, "过滤") {
 		if match := echoSentDecision.FindStringSubmatch(body); match != nil && match[1] == node {
-			return true
+			return ""
 		}
-	}
-	if !strings.Contains(body, "后端出口") {
-		return false
 	}
 	// The capture point may be in another step. In this form the
 	// conditional reply and the next ingress check must name the same node.
 	for _, match := range echoMatchedDecision.FindAllStringSubmatch(body, -1) {
 		if match[1] == node && match[2] == node {
-			return true
+			if !strings.Contains(body, "后端出口") {
+				return "请在后端出口核实是否发出响应。"
+			}
+			return ""
 		}
 	}
 	other := "主机"
@@ -723,10 +729,10 @@ func coversEchoReply(question, body string) bool {
 	}
 	for _, match := range echoExitDecision.FindAllStringIndex(body, -1) {
 		if !strings.Contains(body[match[0]:match[1]], other) && strings.Contains(body[match[1]:], node+"入口") {
-			return true
+			return ""
 		}
 	}
-	return false
+	return check
 }
 
 // Ask for missing observations only. A probe result cannot establish user
@@ -745,8 +751,10 @@ func (target probeTarget) afterChange(question, body string) string {
 				}
 				return body
 			}
-			if !replied && !checkReply.MatchString(body) && !coversEchoReply(question, body) {
-				return body + "\n\n" + check
+			if !replied && !checkReply.MatchString(body) {
+				if missing := missingEchoCheck(question, body, check); missing != "" {
+					return body + "\n\n" + missing
+				}
 			}
 			return body
 		}

@@ -1,6 +1,7 @@
 package aftersales
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
@@ -87,4 +88,60 @@ func TestProbeObservationFollowupRequiresAnExistingCapture(t *testing.T) {
 	for _, other := range []string{"新问题，后端没抓到回包，说明没发包吗？", "另一个后端没抓到回包，说明没发包吗？", "心跳没抓到，说明没发包吗？", "后端TCP握手没抓到，说明没发包吗？"} {
 		require.False(t, follow(other), other)
 	}
+}
+
+func TestGatewayIngressNeedsAnExplicitSameNodeObservation(t *testing.T) {
+	const feedback = "后端确认已发出响应，主机没有收到回包。"
+	const history = pairedEchoQuestion + "\n" + feedback
+	const standby = "两台网关 ping 同一后端，备机不通，主机能通。\n后端确认已发出响应，备机没有收到回包。"
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection("后端已确认发出响应，备机入口未见回包：先核实备机侧采集范围，再对照相邻观测点。", standby))
+	for _, assertion := range []string{
+		"后端已确认发出响应，主机入口未见回包。先核对接口。",
+		"主机入口已抓到匹配的回包，继续查本机。",
+		"选择本次 ping 实际使用的出接口（回包也应由该接口进入）。",
+	} {
+		require.Equal(t, "probe_capture", applicationEndpoint.rejection(assertion, history), assertion)
+	}
+	for _, proposal := range []string{
+		"若主机入口未见回包，先核对采集范围。",
+		"主机入口未见回包时，先核对接口。入口已看到时再查本机。",
+		"不能假定回包也应由该接口进入。",
+		"请确认主机入口是否已抓到匹配的回包。",
+	} {
+		require.Empty(t, applicationEndpoint.rejection(proposal, history), proposal)
+	}
+	const missed = "主机入口没抓到对应的回包。"
+	const seen = "主机入口已抓到匹配的回包，ping 还是超时。"
+	require.Empty(t, applicationEndpoint.rejection("主机入口未见回包。", history+"\n"+missed))
+	require.Empty(t, applicationEndpoint.rejection("主机入口已抓到匹配的回包。", history+"\n"+seen))
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection("主机入口未见回包。", history+"\n"+missed+"\n"+seen))
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection("主机入口已抓到匹配的回包。", history+"\n"+seen+"\n之前看到的响应是备机的。"))
+
+	previous := conversation{Original: pairedEchoQuestion, Facts: []string{feedback}, LastGuidance: "请核对主机入口。", LastComposed: true, AskedAt: 100}
+	follow := func(text string) bool {
+		p := modelInput{}
+		return p.continueGuidance(ingress.Message{Text: text, CreatedAt: 110}, previous) != nil
+	}
+	require.True(t, follow(missed))
+	require.True(t, follow(seen))
+	for _, other := range []string{"备机入口未见回包。", "另一个后端，主机入口没有抓到回包。", "如果主机入口已看到回包。", "主机入口未见 TCP 响应。", "新问题，主机入口未见回包。"} {
+		require.False(t, follow(other), other)
+	}
+	body := applicationEndpoint.fallback(history + "\n" + seen)
+	require.Contains(t, body, "本机接收")
+	require.NotContains(t, body, "入口没看到")
+	require.Contains(t, applicationEndpoint.fallback(history), "两端先开始采集")
+	require.Contains(t, applicationEndpoint.fallback(pairedEchoQuestion+"\n"+seen), "本机接收")
+	require.Equal(t, ingressHit, observeProbe(history+"\n"+seen).Ingress)
+	require.Empty(t, observeProbe(history+"\n如果主机入口已看到匹配回包，下一步查什么？").Ingress)
+}
+
+func TestEchoComparisonAlreadyCoversDecisionAndRetest(t *testing.T) {
+	const question = pairedEchoQuestion + "\n后端收到了主机的请求。\n之前看到的回包是备机的。\n两台的 ICMP 标识和序号都不同，怎么判断后端有没有回主机？"
+	const body = "请在后端同一采集点按实际地址、时间、ICMP 标识和序号配对。出现这条匹配的 echo reply，说明后端已对主机发出响应，下一步再对照主机入口采集。未见时先核对过滤条件。如需复测，请两端先开启采集，再由主机单独发起一次探测。"
+	require.Equal(t, body+"\n\n请在后端出口核实是否发出响应。", applicationEndpoint.afterChange(question, body))
+	complete := strings.Replace(body, "后端同一采集点", "后端出口同一采集点", 1)
+	require.Equal(t, complete, applicationEndpoint.afterChange(question, complete))
+	other := strings.ReplaceAll(body, "主机", "备机")
+	require.Contains(t, applicationEndpoint.afterChange(question, other), "是否发出响应")
 }
