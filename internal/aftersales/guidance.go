@@ -362,9 +362,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if absentClientProbe(tools.message) {
 		p.RepairHint += "测试机没有安装客户端。只回答端口连通能证明什么，再给同一终端向同一目标发起真实业务请求的做法和判据。只看这次是否拿到目标内容。拒绝、复位或超时不能证明是谁拦截。省略菜单、发包、容器和内核检查。"
 	}
-	if commandFailure.MatchString(tools.message) || commandFailure.MatchString(tools.question) && commandImpact.MatchString(tools.message) {
-		p.RepairHint += "先写现场版本实际使用的组件和原命令适用范围。用“请核对”直接写只读动作，避免“可用”“支持”等措辞，不复制命令或原文里的比较符。"
-		if strings.Contains(tools.message, "端口") || strings.Contains(tools.question, "端口") {
+	if commandFailure.MatchString(tools.question) && commandImpact.MatchString(strings.TrimSpace(tools.message)) {
+		p.RepairHint += "这是命令报错后的现场反馈。只回答新增结果，沿用本轮原文能验证的组件判断。成功只说明本次请求正常，不能推断其他路由。若只有命令报错，保留服务现状，只读核对对应组件和目标路由。若实际访问也失败，核对该次失败请求。不要复述端口表、命令或已知条件，不评价整体可用性。"
+	} else if commandFailure.MatchString(tools.message) {
+		p.RepairHint += "先写现场版本实际使用的组件和原命令适用范围。原文写明新旧组件的分界时，同时给出旧组件的最后版本和新组件的起始版本，不能自行推算。用“请核对”直接写只读动作，避免“可用”“支持”等措辞，不复制命令或原文里的比较符。"
+		if strings.Contains(tools.message, "端口") {
 			p.RepairHint += "分别保留组件的版本分界与端口用途。原文列明端口分工时保留具体数字和对应引用。只有组件依据时明确端口用途待核实，建议只读核对实际监听进程。"
 		}
 	}

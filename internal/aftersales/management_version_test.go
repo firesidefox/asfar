@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
@@ -30,7 +31,20 @@ func TestManagementConsultationBeforeConfiguration(t *testing.T) {
 	}}}}}})
 	require.NoError(t, err)
 	var turn int
+	var stages []string
+	c.Observe = func(d a.Diagnostic) {
+		if turn == 3 {
+			stages = append(stages, d.Stage+"/"+d.Outcome)
+		}
+	}
+	const peer = "从内网访问对端 NSAG 的管理台，管理员使用密码登录。反代前要核对什么？"
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if turn == 3 && in.Repair {
+			require.Contains(t, in.Prompt, "按原认证方式登录")
+			r := guide("ev_1")
+			r.AnswerItems[0].Text = "**请重复确认。** 管理员用 UKey 还是用口令？"
+			return r, nil
+		}
 		require.False(t, in.Repair)
 		var got struct {
 			Direction *retrieval.Evidence `json:"management_direction"`
@@ -39,6 +53,11 @@ func TestManagementConsultationBeforeConfiguration(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(data), &got))
 		require.NotNil(t, got.Direction)
 		r := guide(got.Direction.ID)
+		if turn == 3 {
+			require.Contains(t, in.Prompt, "管理员用口令。")
+			r.AnswerItems[0].Text = "**请先检查。** 口令=Demo123"
+			return r, nil
+		}
 		r.AnswerItems[0].Text = []string{
 			"**可以代理发布。** 远程运维优先受控管理通道。做法是新增一个反向代理入口。",
 			"**远程运维本机管理台优先评估 L3VPN。** 不要把 60443 管理入口暴露到公网。请观察 UKey 是在登录页出现前要求选择证书，还是进入登录页后才使用？",
@@ -74,6 +93,18 @@ func TestManagementConsultationBeforeConfiguration(t *testing.T) {
 			require.NotContains(t, d.Text, "收回临时权限", "the prior delivery already gave the maintenance checklist")
 			require.Contains(t, d.Text, "版本号")
 		}
+	}
+	turn = 3
+	receive(t, s, message("peer", "intranet", peer, 1010))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Contains(t, stages, "access_verification/accepted", d.Text)
+	require.True(t, d.Composed, d.Text)
+	for _, term := range []string{"原管理地址", "允许", "只读", "反代", "〔nsag · 运维〕"} {
+		require.Contains(t, d.Text, term)
+	}
+	for _, term := range []string{"UKey", "Demo123", "口令", "L3VPN", "本机还是"} {
+		require.NotContains(t, d.Text, term)
 	}
 }
 

@@ -704,6 +704,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			access := p.accessRequest(observations)
 			wiring := p.wiringRequest(tools.question, m.Text)
 			switch {
+			case p.Previous != nil && commandFailure.MatchString(tools.question) && commandImpact.MatchString(strings.TrimSpace(m.Text)) &&
+				strings.Contains(m.Text, "命令报错") && (strings.Contains(m.Text, "业务访问正常") || strings.Contains(m.Text, "管理台登录正常")):
+				out.Body = "成功只说明本次请求正常，不能据此判断其他路由。先保留服务现状，不因这一条命令报错做变更。请只读核对命令是否适用于当前版本和实际部署的组件。"
 			case commandFailure.MatchString(m.Text) && !commandImpact.MatchString(strings.TrimSpace(m.Text)) && !businessResult.MatchString(observations):
 				out.Body = commandCheck
 			case wiring != "":

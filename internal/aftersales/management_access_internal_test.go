@@ -195,6 +195,41 @@ func TestManagementAccessRejectsWithOnlyCategory(t *testing.T) {
 	}
 }
 
+func TestManagementPeerComparisonUsesObservedLogin(t *testing.T) {
+	const origin = "运维区有几台固定终端，要从内网访问另一台 NSAG 的管理台，管理员用口令登录。有人建议配反向代理，动手前先查什么？"
+	const reply = "请先核实这些终端在原管理地址能否实际登录，再评估是否需要反代。"
+	const feedback = "这几台终端用原地址都能登录并查看状态，也没有国密需求。还得一律走反代吗？下周换成外地同事临时维护同一台，接入方式怎么选？"
+	require.True(t, accessFeedback(origin, reply, feedback))
+	tools := turnTools{question: origin}
+	require.True(t, tools.intranetPreflight())
+	for _, extra := range []string{"实际登录失败。", "另一台用 UKey。", "异地临时维护本机管理台。", "原入口连不上。"} {
+		tools.question = origin + extra
+		require.False(t, tools.intranetPreflight(), extra)
+	}
+	tools.question, tools.answers = origin, []string{feedback}
+	require.False(t, tools.intranetPreflight())
+	for _, bad := range []string{
+		"这几台终端还不能登录。",
+		"原地址能登录。下一台怎么办？",
+		"另一台登录不了，如何配置反代？",
+		"原地址能登录，同一台和另一台的接入方式怎么选？",
+		"原地址能登录，网关 B 和同一台设备，外地同事临时维护。",
+		"还是同一台，别的问题。",
+	} {
+		require.False(t, accessFeedback(origin, reply, bad))
+	}
+	require.False(t, accessFeedback(origin, "已记录。〔"+reply+"〕", feedback))
+	require.False(t, accessFeedback("业务登录失败", reply, feedback))
+	require.Empty(t, managementRejection(origin, "核对原管理地址，在原有访问范围内按原认证方式登录。"))
+	require.Equal(t, "already_given", managementRejection(origin, "请确认管理员用 UKey 还是用口令？"))
+	route := manualSection{ID: "ev_1", Text: "远程运维优先受控管理通道，限定来源的内网国密访问再评估反代，见管理页面作为 L3VPN 资源。"}
+	hint := accessRepairHint(origin, []manualSection{route})
+	require.NotContains(t, hint, "明确建议优先评估 L3VPN")
+	require.Contains(t, hint, "原管理地址")
+	require.Contains(t, hint, "口令")
+	require.Contains(t, accessRepairHint(origin+"\n"+feedback, []manualSection{route}), "明确建议优先评估 L3VPN")
+}
+
 func TestManagementAccessFollowupNeedsDeliveredRequest(t *testing.T) {
 	const remote = "NSAG 管理端页面能否作为反向代理资源发布出去？"
 	const stage = "请确认 UKey 是握手选证书，还是在登录页签名？"

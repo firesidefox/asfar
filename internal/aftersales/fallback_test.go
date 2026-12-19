@@ -27,6 +27,7 @@ func TestFallbackDoesNotRepeatBusinessCheckOrAskForKnownPage(t *testing.T) {
 	s := open(t, c)
 	for _, tc := range []struct{ id, question string }{
 		{"cli", "NSAG 7.0.21.27 执行 docker exec apisix 提示没有容器，怎么判断？"},
+		{"succeeded", "NSAG 7.0.21.27 执行 docker exec demo 提示没有容器，怎么判断？"},
 		{"page", "NSAG 日志审计→运行日志页面保存时报错，怎么取日志？"},
 		{"counter", "NSAG 集群开关已开启，如何验收备节点有流量？"},
 		{"plan", "NSAG 7.0.29.2 扩成五台，配置如何同步？"},
@@ -34,11 +35,18 @@ func TestFallbackDoesNotRepeatBusinessCheckOrAskForKnownPage(t *testing.T) {
 		receive(t, s, message(tc.id, tc.id, tc.question, 900))
 		process(t, s)
 		first := deliver(t, s, "sent")
-		if tc.id == "cli" {
+		if tc.id == "succeeded" {
+			receive(t, s, message("success", tc.id, "业务访问正常，只有这条命令报错。", 1100))
+			process(t, s)
+			first = deliver(t, s, "sent")
+			require.Contains(t, first.Text, "本次请求")
+			require.Contains(t, first.Text, "只读")
+		} else if tc.id == "cli" {
 			require.Contains(t, first.Text, "业务访问")
 			receive(t, s, message("impact", tc.id, "只有这条命令报错。", 1100))
 			process(t, s)
 			first = deliver(t, s, "sent")
+			require.NotContains(t, first.Text, "本次请求")
 		}
 		require.False(t, first.Composed)
 		require.NotContains(t, first.Text, "当前所在页面")

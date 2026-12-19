@@ -143,6 +143,8 @@ func managementRejection(inputs, plain string) string {
 		return "tcp_mandate"
 	}
 	switch {
+	case passwordMethod.MatchString(inputs) && !strings.Contains(strings.ToLower(inputs), "ukey") && requestedAccessFacts(plain).method:
+		return "already_given"
 	case accessProposal.MatchString(inputs) && !retireResource.MatchString(inputs) && unverifiedManagementClaim(plain, retireResource):
 		return "unrequested_change"
 	case peerOnlyRoute(inputs, plain):

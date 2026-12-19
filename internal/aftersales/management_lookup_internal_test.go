@@ -275,6 +275,9 @@ func TestManagementStageFactsAndRequestedVersion(t *testing.T) {
 	const base = "NSAG 管理台反代，异地临时维护本机管理台。"
 	require.Equal(t, accessLoginCheck, p.accessRequest(base))
 	require.Equal(t, accessScopeCheck, p.accessRequest("NSAG 管理台反代。用口令。"))
+	require.Equal(t, accessVersionCheck, p.accessRequest("从内网访问另一台 NSAG 的管理台，管理员用口令。反代前要查什么？"))
+	require.Equal(t, accessVersionCheck, p.accessRequest("内网对端nsag管理台反代，管理员用口令。"))
+	require.Equal(t, accessScopeCheck, p.accessRequest("从内网访问另一台服务器。NSAG 管理台反代，用口令。"))
 	require.Equal(t, accessVersionCheck, p.accessRequest(base+"用口令。"))
 	require.Equal(t, accessVersionCheck, p.accessRequest(base+"不用 UKey；口令。"))
 	require.Equal(t, accessLoginCheck, p.accessRequest(base+"不用口令。"))

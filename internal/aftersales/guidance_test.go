@@ -344,6 +344,7 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 	for i, tc := range []struct{ mode, user, question, outcome, want string }{
 		{"ok", "one", question, "accepted", "3.2.1 及以前使用旧管理组件"},
 		{"port", "port", "执行 docker exec demo 查 54123 端口，提示没有容器。", "accepted", "旧管理组件"},
+		{"impact", "port", "业务访问正常，只有这条命令报错。", "accepted", "旧管理组件"},
 		{"health", "health", question, "accepted", "核对部署清单"},
 		{"citation", "one", "刚才用命令行检查路由报错，找不到服务", "invalid_citations", "业务"},
 		{"runtime", "two", question, "runtime_error", "业务"},
@@ -369,8 +370,13 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 			require.Contains(t, hint, "及以前")
 		}
 		require.Equal(t, tc.outcome, outcome)
-		require.Equal(t, mode == "ok" || mode == "port" || mode == "health", d.Composed)
+		require.Equal(t, mode == "ok" || mode == "port" || mode == "health" || mode == "impact", d.Composed)
+		if mode == "impact" {
+			require.Contains(t, hint, "本次请求")
+			require.NotContains(t, hint, "端口用途")
+		}
 		if mode == "port" {
+			require.Contains(t, hint, "新旧组件")
 			require.Contains(t, hint, "端口用途")
 			require.Contains(t, hint, "请核对")
 			require.Contains(t, hint, "可用")

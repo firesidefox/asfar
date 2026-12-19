@@ -77,6 +77,7 @@ func accessRepairHint(question string, sections []manualSection) string {
 		return ""
 	}
 	remote := remoteMaintenance.MatchString(question)
+	intranetOnly := strings.Contains(question, "内网") && !remote && !strings.Contains(strings.ToUpper(question), "VPN")
 	handshake := proxy && proxyHandshakeReport.MatchString(question)
 	acceptance := false
 	var hint string
@@ -86,7 +87,9 @@ func accessRepairHint(question string, sections []manualSection) string {
 			text := inlineText(part.Text)
 			if route == "" && strings.Contains(text, "远程运维优先受控管理通道") {
 				route = "按 " + part.ID + " 说明远程运维优先走受控管理通道。"
-				if strings.Contains(text, "L3VPN") {
+				if intranetOnly {
+					route = "按 " + part.ID + " 核实内网允许来源、原管理地址的实际登录结果，以及代理需要解决的问题。不要套用异地维护的优先方案。"
+				} else if strings.Contains(text, "L3VPN") {
 					route += "明确建议优先评估 L3VPN。"
 				}
 			}
@@ -100,7 +103,7 @@ func accessRepairHint(question string, sections []manualSection) string {
 				example = part.ID
 			}
 		}
-		if route == "" || remote && tunnel != "" {
+		if !intranetOnly && (route == "" || remote && tunnel != "") {
 			route = tunnel
 		}
 		if route != "" {
@@ -127,6 +130,9 @@ func accessRepairHint(question string, sections []manualSection) string {
 				hint += "仅在解释限定来源的内网国密访问时，按 " + example + " 保留反代后端示例 HTTPS 60443，不写成现场已核实的端口。"
 			}
 		}
+	}
+	if management && passwordMethod.MatchString(question) {
+		hint += "已说明使用口令，直接写“按原认证方式登录”，不要复述认证字段、重复询问方式或索取凭据。"
 	}
 	if management && unpublishedResource.MatchString(question) {
 		hint += "尚未发布资源，先核对最小授权、原管理地址与实际端口的连通和回程，再按原认证方式验证管理员登录并做一次管理台只读查询。不推断其他业务状态。"
@@ -294,15 +300,28 @@ func (tools *turnTools) accessBeforeVersion(p modelInput, items []codex.AnswerIt
 	return codex.AnswerItem{Kind: "clarify", Field: "version", Question: accessVersionAsk}, true
 }
 
+var beforeAccessChange = regexp.MustCompile(`(?:先|前.{0,6})(?:要|需|应)?(?:查|核对|确认|检查|核实)`)
+var accessIncident = regexp.MustCompile(`故障|异常|报错|失败|无法|不通|超时|打不开|登录不了|连不上`)
+
+// A preflight question about an existing intranet path needs a baseline,
+// not a recommendation to deploy a remote access channel.
+func (tools *turnTools) intranetPreflight() bool {
+	q := tools.question
+	return len(tools.answers) == 0 && strings.Contains(q, "内网") && managementAccess.MatchString(q) &&
+		accessDestination.MatchString(q) && passwordMethod.MatchString(q) && beforeAccessChange.MatchString(q) &&
+		!accessIncident.MatchString(q) && !pageFailure.MatchString(q) && !remoteMaintenance.MatchString(q) &&
+		!strings.Contains(strings.ToLower(q), "ukey") && !proxySetupRequested.MatchString(q)
+}
+
 func (tools *turnTools) planningAccess(p modelInput) bool {
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
 	// A short answer to an access question supplies the scope or login
 	// stage without repeating the original request for a recommendation.
 	progress := accessProposal.MatchString(tools.question) && remoteLocal.MatchString(inputs) &&
 		(accessScopeAnswer(tools.message) || keyStage.MatchString(tools.message))
+	remote := remoteMaintenance.MatchString(inputs) && (accessAcceptance.MatchString(inputs) || accessChoice.MatchString(inputs) || progress)
 	return needsAccessVersion(tools.site) && tools.probe == unspecified && managementAccess.MatchString(tools.question) &&
-		remoteMaintenance.MatchString(inputs) && (accessAcceptance.MatchString(inputs) || accessChoice.MatchString(inputs) || progress) &&
-		!proxySetupRequested.MatchString(inputs) && !tools.skipRecovery(p)
+		(remote || tools.intranetPreflight()) && !proxySetupRequested.MatchString(inputs) && !tools.skipRecovery(p)
 }
 
 // A version clarification has no selection. A repaired draft must retain
@@ -319,6 +338,12 @@ func (tools *turnTools) accessDirection(selected []string, lastReply string) (co
 		if c.item.ApplicableTo != "all" || !strings.Contains(s, "远程运维优先受控管理通道") ||
 			!strings.Contains(s, "管理页面作为 L3VPN 资源") || !strings.Contains(s, "限定来源的内网国密访问再评估反代") {
 			continue
+		}
+		if tools.intranetPreflight() {
+			text := "**先在允许访问的内网终端验证原管理入口，保留现有管理通道。**\n\n" +
+				"核对原管理地址、实际端口和允许来源。按原认证方式登录，做一次只读查询，记录登录结果和管理台显示的状态。\n\n" +
+				"再确认新增代理要解决什么问题。限定来源的内网国密访问是评估反代的一种场景，内网访问本身不要求改走反代。"
+			return codex.AnswerItem{Kind: "guidance", Text: text, EvidenceIDs: []string{id}}, true
 		}
 		if tools.openAccessProposal() {
 			text := "**先确认管理台的访问范围，避免把管理入口直接暴露到公网。**\n\n" +
@@ -496,11 +521,22 @@ func (p *modelInput) accessRequest(observations string) string {
 	return ""
 }
 
-// Only a question in the delivered body may invite these short answers.
-// A document title or a passing mention of authentication is insufficient.
+var originalEntrance = regexp.MustCompile(`原(?:有)?(?:管理)?(?:入口|地址)`)
+
+// Only the delivered body can invite this feedback. A document title or
+// a passing mention of authentication is insufficient.
 func accessFeedback(original, reply, answer string) bool {
 	if !managementAccess.MatchString(original) {
 		return false
+	}
+	// A report about the same endpoint can include a question about
+	// changing the access network. Generic login outcomes are ambiguous.
+	body, _, _ := strings.Cut(reply, "〔")
+	if strings.Contains(original, "内网") && originalEntrance.MatchString(body) &&
+		originalEntrance.MatchString(answer) && strings.Contains(answer, "登录") &&
+		strings.Contains(answer, "同一台") && !deviceLabel.MatchString(strings.ReplaceAll(answer, "同一台", "")) &&
+		(accessChoice.MatchString(answer) || remoteMaintenance.MatchString(answer)) {
+		return true
 	}
 	asked := requestedAccessFacts(reply)
 	return asked.scope && accessScopeAnswer(answer) || asked.method && accessMethod.MatchString(answer) ||

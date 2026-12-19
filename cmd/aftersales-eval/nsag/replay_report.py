@@ -54,7 +54,7 @@ VALIDATION = {
                     "support_title", "support_role", "support_question", "support_negative",
                     "compatibility", "login", "version", "release"},
     "operation_check": {"service_state", "destructive", "force", "bypass", "command"},
-    "management_check": {"premature_promise", "tcp_mandate", "public_exposure",
+    "management_check": {"already_given", "premature_promise", "tcp_mandate", "public_exposure",
                          "authentication_inference", "scope_missing", "certificate_change", "intranet_inference",
                          "unconfirmed_port", "unpublished_resource", "unrequested_proxy", "unrequested_change", "route_target"},
 }

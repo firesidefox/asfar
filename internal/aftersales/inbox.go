@@ -29,9 +29,9 @@ func (s *Service) sanitizeMessage(text string) string {
 }
 
 // The credential filter treats 登录 immediately after 密码 or 口令 as a
-// possible value. Only normalize a standalone method or a complete final
-// clause. Every part of the message still goes through the usual filter.
-var passwordLoginMethod = regexp.MustCompile(`(^|[，,；;。])[ \t]*(?:使用|用)?(?:口令|密码)登录[。.]?[ \t]*$`)
+// possible value. Normalize only a complete method ending a sentence
+// or message. Every part still goes through the usual credential filter.
+var passwordLoginMethod = regexp.MustCompile(`(^|[，,；;。])[ \t]*(管理员)?(?:使用|用)?(?:口令|密码)登录(?:[。.]?[ \t]*$|。)`)
 
 func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, error) {
 	b := s.cfg.Binding
@@ -48,7 +48,7 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 		return Receipt{}, ErrInput
 	}
 	if s.cfg.ComposeGuidance {
-		m.Text = passwordLoginMethod.ReplaceAllString(m.Text, "${1}用口令。")
+		m.Text = passwordLoginMethod.ReplaceAllString(m.Text, "${1}${2}用口令。")
 	}
 	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil {
 		m.Text = privacy.ProblemText(m.Text)

@@ -13,7 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
 
-var remoteMaintenance = regexp.MustCompile(`(?:^|[，,。；;！？?\s])(?:假如是|如果是|用于|需要|打算|想|从|在)?(?:远程|外地|异地)(?:实施(?:人员?)?)?(?:临时)?(?:维护|运维|访问)`)
+var remoteMaintenance = regexp.MustCompile(`(?:^|[，,。；;！？?\s]|换成|改为)(?:假如是|如果是|用于|需要|打算|想|从|在)?(?:远程|外地|异地)(?:实施(?:人员?)?|同事)?(?:临时)?(?:维护|运维|访问)`)
 var accessHeading = regexp.MustCompile(`(?m)^ {0,3}#{1,6}[ \t]+`)
 
 // A long description of the site can miss the access recommendation
@@ -59,7 +59,7 @@ func (tools *turnTools) includeManagementRoute(ctx context.Context, q retrieval.
 	if selected == nil || selected.MatchStart < 1 || selected.DocumentID == "" {
 		return nil
 	}
-	if q.Version == "" && needsAccessVersion(tools.site) && (remoteMaintenance.MatchString(inputs) || tools.openAccessProposal()) {
+	if q.Version == "" && needsAccessVersion(tools.site) && (remoteMaintenance.MatchString(inputs) || tools.openAccessProposal() || tools.intranetPreflight()) {
 		// Open only the all-version recommendation. The linked configuration
 		// page can belong to a specific release and must wait for a version.
 		begin := time.Now()

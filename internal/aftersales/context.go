@@ -305,7 +305,7 @@ var (
 	siteBasis         = regexp.MustCompile(`^(?:以|沿用|保留)?(?:主机|备机|主节点|备节点)(?:的?配置)?(?:为准)?[。.]?$`)
 	explicitBasis     = regexp.MustCompile(`[，,；;]\s*以(?:主机|备机|主节点|备节点)(?:的?配置)?为准[。.]?$`)
 	accessOrigin      = regexp.MustCompile(`外地|远程|异地|公网|内网|本地`)
-	accessDestination = regexp.MustCompile(`(?:本机|本台|这台|另一台|对端)(?:的)?` + managementPage)
+	accessDestination = regexp.MustCompile(`(?i)(?:本机|本台|这台|另一台|对端)[ \t]*(?:NSAG[ \t]*)?的?` + managementPage)
 )
 
 // Only these specific host questions can accept a short site description.
