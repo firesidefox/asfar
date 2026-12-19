@@ -458,6 +458,44 @@ func TestEchoReplyDecisionLinksMatchingResponseToFailedNode(t *testing.T) {
 	}
 }
 
+func TestProbeNeedsASharedWindowForBothGateways(t *testing.T) {
+	const q = "两台NSAG网关由7.0.29.1升级至7.0.29.2版本后，对后端同一个资源进行网络检测时发现，主机无法ping通，但是备机可ping通"
+	const one = "请同一时刻在主机管理台看请求是否发出。请后端核对同一时段是否收到请求。"
+	require.Contains(t, applicationEndpoint.afterChange(q, one), "同一时段对同一后端 IP 做相同检测")
+	const both = "请两台网关在同一时段测试同一后端，分别回传完整结果。"
+	require.Equal(t, 1, strings.Count(applicationEndpoint.afterChange(q, both), "同一时段"))
+}
+
+func TestEchoAbsenceDoesNotEstablishNontransmission(t *testing.T) {
+	const history = "两台网关 ping 同一后端，主机不通，备机能通。\n后端已收到主机请求。\n之前看到的是备机响应。\n我想对照后端出口和主机入口的同一条回包，如果中间有地址转换，两边的源地址和目的地址该怎么比？"
+	// Complete v96 delivered prose, before the host appends the source.
+	const body = `**同一条回包在两处对照时，报文方向不变：回包的源地址对源地址、目的地址对目的地址；中间有地址转换时，要按回程的实际地址映射逐段换算，不能要求两处记录的地址逐一相同。**
+
+1. 后端出口：请记录这条 Echo Reply 的源地址、目的地址、ICMP 标识符与序号、时间。这是转换前的值：源地址是后端地址，目的地址是回程到达后端时看到的网关侧地址。
+
+2. 主机入口：同一方向的对照中，源地址是网关侧回程发包时使用的地址，目的地址是主机本次探测的实际地址。请先向承担转换的设备核对本次报文回程转换前后的实际地址对，再把后端出口的这条回包按该映射换算成主机入口应看到的值，然后配对。
+
+3. ICMP 没有端口，地址转换设备可能改写标识符；关联请求与响应要以实际地址、回程映射、序号和时间为主，不能只凭标识或序号判定归属，也不能因为两处标识不同就否定是同一条回包。上一轮后端看到的回包属于备机，仍未确认后端是否回复了主机这次探测。
+
+复测时请两处先开始采集，再由主机单独向同一目标发起一次探测，网关侧采集接口要覆盖业务回程经过的接口。回传脱敏对照即可：后端出口请求与回包的地址、标识、序号、时间，主机入口的同一对记录，以及核实到的回程转换映射。主机入口未见匹配回包时，先核对采集范围，再判断为未发出。`
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection(inlineText(body), history))
+	for _, text := range []string{
+		"入口未见匹配回包，先核实采集条件，再判定后端没有发出响应。",
+		"确认覆盖到位仍无匹配，才说明后端侧未发出该响应。",
+		"在入口没抓到应答时，核对时间范围后就可以认定为后端没发包。",
+	} {
+		require.Equal(t, "probe_capture", applicationEndpoint.rejection(text, history), text)
+	}
+	for _, text := range []string{
+		"主机入口未见匹配回包时，先核对采集范围，再判断后端是否发出。",
+		"主机入口没看到响应，不能据此判定为后端未发出。",
+		"入口未见响应，先核对采集范围，也不能直接判断后端没有发出响应。",
+		"入口未见应答。后端人员确认本次没有发送响应。",
+	} {
+		require.Empty(t, applicationEndpoint.rejection(text, history), text)
+	}
+}
+
 func TestEchoCaptureAdviceDistinguishesSameAndOppositePackets(t *testing.T) {
 	for _, s := range []string{"回包的源地址和目的地址须与请求方向对应，即源对源、目的对目的。", "同一点对照请求和响应，源对源、目的对目的。"} {
 		require.True(t, wrongEchoDirection(s), s)

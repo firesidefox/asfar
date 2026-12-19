@@ -428,6 +428,22 @@ func captureAction(text string, action *regexp.Regexp) bool {
 	return false
 }
 
+// A check of capture settings can intervene between the observation and
+// the conclusion. Assess the whole sentence before adding any guidance.
+var noSendConclusion = regexp.MustCompile(`(?:判断|断定|判定|认定|确定|说明|证明)(?:为|是)?(?:(?:后端|服务器|目标端)侧?)?(?:未|没(?:有)?)(?:发出|发包|发送|回包|回复)`)
+
+func infersNoSend(text string) bool {
+	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;！？?\n", r) }) {
+		for _, m := range noSendConclusion.FindAllStringIndex(sentence, -1) {
+			before := sentence[:m[0]]
+			if (captureMiss.MatchString(before) || strings.Contains(before, "无匹配")) && !uncertainVerdict.MatchString(before) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // A probe outcome cannot establish the route or return path. Reject direct
 // deductions, not a question, hypothesis or warning about that same inference.
 func (target probeTarget) rejection(text, question string) string {
@@ -470,7 +486,7 @@ func (target probeTarget) rejection(text, question string) string {
 				return "probe_capture"
 			}
 		}
-		if captureVerdict.MatchString(text) || ingressVerdict.MatchString(text) || lateCapture.MatchString(text) || routeImpliesSend.MatchString(text) {
+		if captureVerdict.MatchString(text) || infersNoSend(text) || ingressVerdict.MatchString(text) || lateCapture.MatchString(text) || routeImpliesSend.MatchString(text) {
 			return "probe_capture"
 		}
 		if pairedProbe.MatchString(question) {
@@ -753,7 +769,15 @@ func (target probeTarget) afterChange(question, body string) string {
 		ask = "用户经网关（如 VPN）实际访问该资源是否也受影响？请和网关本机探测结果分开记录。"
 	}
 	if paired {
-		window, output := probeWindow.MatchString(context), probeOutput.MatchString(context)
+		// Timing for a backend capture alone says nothing about whether
+		// the gateways performed comparable tests in the same window.
+		window, output := false, probeOutput.MatchString(context)
+		for _, step := range strings.FieldsFunc(context, func(r rune) bool { return strings.ContainsRune("。；;\n", r) }) {
+			if probeWindow.MatchString(step) && (pairedProbe.MatchString(step) || strings.Contains(step, "两端")) {
+				window = true
+				break
+			}
+		}
 		switch {
 		case !window && !output:
 			ask += "请两端在同一时段对同一后端 IP 做相同检测，按角色回传完整结果，包括报错或丢包。"
