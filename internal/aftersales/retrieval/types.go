@@ -107,6 +107,14 @@ type Query struct {
 	ObjectRef        string   `json:"object_ref,omitempty"`
 }
 
+// OriginalSpan locates a returned passage in a single authorized, sanitized
+// original. Unread text is for checking boundaries only, never for citation.
+type OriginalSpan struct {
+	Source           string `json:"-"`
+	Text             string `json:"-"`
+	Start, End, Part int    `json:"-"` // byte range [Start, End), one-based part
+}
+
 type Evidence struct {
 	ID             string   `json:"evidence_id,omitempty"`
 	SourceType     string   `json:"source_type"`
@@ -126,6 +134,8 @@ type Evidence struct {
 	ItemID         string   `json:"item_id,omitempty"`
 	IndexRevision  string   `json:"index_revision,omitempty"`
 	ContentHash    string   `json:"content_hash,omitempty"`
+
+	OriginalSpan *OriginalSpan `json:"-"`
 }
 
 // GroupAudit is for operator diagnostics. Model responses contain only the

@@ -76,7 +76,7 @@ func TestClientGuidanceRequiresScopedRead(t *testing.T) {
 	var stages []string
 	c.Observe = func(d a.Diagnostic) {
 		if d.Stage == "client_search" || d.Stage == "client_read" {
-			stages = append(stages, d.Stage+" "+d.Outcome)
+			stages = append(stages, d.Origin+"/"+d.Stage+" "+d.Outcome)
 		}
 	}
 	allowed := true
@@ -125,7 +125,7 @@ func TestClientGuidanceRequiresScopedRead(t *testing.T) {
 	answer := deliver(t, s, "sent")
 	require.True(t, answer.Composed)
 	require.Contains(t, answer.Text, "客户端现场检查")
-	require.Equal(t, []string{"client_search guidance_found", "client_search leads_only", "client_search empty", "client_read reference_only", "client_read ok"}, stages)
+	require.Equal(t, []string{"mcp/client_search guidance_found", "mcp/client_search leads_only", "mcp/client_search empty", "mcp/client_read reference_only", "mcp/client_read ok"}, stages)
 	allowed = false
 	receive(t, s, message("second", "two", "NSAG 7.0.28.2 SSLClient 如何检查连接？", 200))
 	process(t, s)

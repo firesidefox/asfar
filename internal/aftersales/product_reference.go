@@ -71,7 +71,7 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 	begin := time.Now()
 	search := req.Params.Name == "search_product_references"
 	path := req.GetString("path", "")
-	d := Diagnostic{Stage: "reference_read", Outcome: "unavailable"}
+	d := Diagnostic{Stage: "reference_read", Outcome: "unavailable", Origin: "mcp"}
 	if search {
 		d.Stage = "reference_search"
 	} else if strings.HasSuffix(path, "/SKILL.md") {

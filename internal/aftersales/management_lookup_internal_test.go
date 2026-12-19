@@ -104,6 +104,11 @@ func TestManagementProcedureFollowsScopedAnchorOnly(t *testing.T) {
 			}
 			tools := turnTools{service: &Service{cfg: Config{Knowledge: engine}}, site: catalog.Observations{o}, question: question}
 			r := retrieval.Result{Status: "ok", Verification: "clear", Evidence: []retrieval.Evidence{hit}}
+			tools.service.cfg.Observe = func(d Diagnostic) {
+				if d.Stage == "management_procedure" || d.Stage == "management_direction" || d.Stage == "management_authentication" {
+					require.Equal(t, "host", d.Origin, "%s/%s", d.Stage, d.Outcome)
+				}
+			}
 			steps := tools.includeManagementRoute(t.Context(), q, &r)
 			if name != "linked" {
 				require.Empty(t, steps)

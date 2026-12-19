@@ -48,6 +48,40 @@ func TestDiagnosticsNeverIncludeInputOrDraft(t *testing.T) {
 	}
 }
 
+func TestProbeDiagnosticsSeparatePrefetchFromMCP(t *testing.T) {
+	c := probePublication(t)
+	var mu sync.Mutex
+	var events []a.Diagnostic
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "retrieval" || d.Stage == "read_document" {
+			mu.Lock()
+			defer mu.Unlock()
+			events = append(events, d)
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		search := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "网络配置全量"})
+		require.Contains(t, search, "network")
+		read := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": "network"})
+		require.Contains(t, read, "独立配置")
+		return ask("purpose", "请提供实际检测结果。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("paired", "one", "两台NSAG网关由7.0.29.1升级至7.0.29.2版本后，对后端同一个资源进行网络检测时发现，主机无法ping通，但是备机可ping通", 100))
+	process(t, s)
+	mu.Lock()
+	raw, err := json.Marshal(events)
+	mu.Unlock()
+	require.NoError(t, err)
+	var trace []struct{ Origin, Stage string }
+	require.NoError(t, json.Unmarshal(raw, &trace))
+	var order []string
+	for _, event := range trace {
+		order = append(order, event.Origin+"/"+event.Stage)
+	}
+	require.Equal(t, []string{"host/retrieval", "host/read_document", "mcp/retrieval", "mcp/read_document"}, order)
+}
+
 func TestSDKFailureDiagnostic(t *testing.T) {
 	c := setup(t)
 	var outcome string

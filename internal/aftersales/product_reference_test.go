@@ -199,6 +199,7 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 	require.Equal(t, "available", trace[0].Outcome)
 	require.Equal(t, "skill_catalog", trace[1].Stage)
 	require.Equal(t, "skill_read", trace[2].Stage)
+	require.Equal(t, "mcp", trace[2].Origin)
 	require.Equal(t, "ok", trace[2].Outcome)
 	require.Equal(t, []string{fmt.Sprintf("%x", sha256.Sum256([]byte(skillPath)))[:16]}, trace[2].Sources)
 	require.Equal(t, "reference_read", trace[3].Stage)
@@ -229,6 +230,7 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 	deliver(t, s, "sent")
 	require.Len(t, trace, 1)
 	require.Equal(t, "skill_read", trace[0].Stage)
+	require.Equal(t, "mcp", trace[0].Origin)
 	require.Equal(t, "unavailable", trace[0].Outcome)
 	require.Empty(t, trace[0].Sources)
 }

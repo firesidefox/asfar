@@ -673,6 +673,7 @@ func TestDeploymentInterfaceFromSearchPositionStaysInChapter(t *testing.T) {
 					Interface *struct{ Text string } `json:"interface_passage"`
 				}
 				require.NoError(t, json.Unmarshal([]byte(raw), &page))
+				require.Contains(t, raw, `"previous_start":4`)
 				require.Equal(t, 6, page.Next)
 				require.NotContains(t, raw, "其他章节")
 				if tc.want {

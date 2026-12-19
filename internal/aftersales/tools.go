@@ -197,7 +197,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			}
 		}
 		if engine == nil {
-			tools.activity("retrieval", "unconfigured")
+			tools.mcpActivity("retrieval", "unconfigured")
 			return mcp.NewToolResultError("无可用知识库"), nil
 		}
 		if len(s.cfg.Products) > 0 {
@@ -235,7 +235,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		start := time.Now()
 		result, err := engine.Search(ctx, q)
 		if err != nil || s.current(ctx, tools.turn) != nil {
-			tools.activity("retrieval", "unavailable")
+			tools.mcpActivity("retrieval", "unavailable")
 			return mcp.NewToolResultError("产品或资料不可用"), nil
 		}
 		var omitted int
@@ -254,7 +254,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			}
 			omitted = compactGitHits(&result, tools.probe)
 		}
-		tools.documentsRead("retrieval", retrievalOutcome(result, omitted), start, result.Evidence, len(result.Leads), omitted)
+		tools.mcpDocumentsRead("retrieval", retrievalOutcome(result, omitted), start, result.Evidence, len(result.Leads), omitted)
 		tools.mu.Lock()
 		defer tools.mu.Unlock()
 		images := map[string][]string{}

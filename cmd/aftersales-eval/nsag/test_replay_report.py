@@ -471,6 +471,55 @@ class ReplayReportTest(unittest.TestCase):
             self.assertEqual(result["references"]["skills_read"], ["nsag-client-support"])
             self.assertNotIn("citations", result)
 
+    def test_prefetch_is_not_an_mcp_search_or_original_read(self):
+        row = self.row(0)
+        original, other = "a"*16, "b"*16
+        row["trace"][0]["sources"] = [original]
+        row["trace"][:0] = [
+            dict(stage="retrieval", outcome="ok", origin="host", sources=[original]),
+            dict(stage="read_document", outcome="ok", origin="host", sources=[original]),
+            dict(stage="skill_catalog", outcome="available"),
+            dict(stage="skill_read", outcome="ok", origin="mcp", sources=["76ad5f1e123fb358"]),
+            dict(stage="retrieval", outcome="ok", origin="mcp", sources=[original, other]),
+            dict(stage="read_document", outcome="ok", origin="mcp", sources=[other]),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["references"]["first_skill"], "after_search")
+        self.assertEqual(result["knowledge_activity"], {
+            "host": ["retrieval", "read_document"], "mcp": ["skill_read", "retrieval", "read_document"]})
+        self.assertEqual(result["citations"], {
+            "draft": 1, "accepted": 1, "in_search": 1, "in_read": 1,
+            "in_host_search": 1, "in_host_read": 1, "in_mcp_search": 1, "in_mcp_read": 0})
+        del row["trace"][3:6]
+        self.assertEqual(audit.outcome(row)["knowledge_activity"]["mcp"], [])
+
+    def test_old_mixed_and_unknown_origin_are_not_attributed_to_the_host(self):
+        row = self.row(0)
+        row["trace"][0]["sources"] = ["a"*16]
+        read = dict(stage="read_document", outcome="ok", sources=["a"*16])
+        row["trace"].insert(0, read)
+        self.assertEqual(audit.outcome(row)["knowledge_activity"], "unknown")
+        row["trace"].insert(0, dict(stage="retrieval", outcome="ok", origin="mcp"))
+        for origin in (None, "private-origin", ["invalid"]):
+            read["origin"] = origin
+            result = audit.outcome(row)
+            self.assertEqual(result["knowledge_activity"], "unknown")
+            self.assertEqual(result["citations"], {"draft": 1, "accepted": 1, "in_read": 1, "in_search": 0})
+            self.assertNotIn("private-", json.dumps(result))
+
+    def test_client_and_skill_order_excludes_failed_and_reference_only_reads(self):
+        row = self.row(0, "fallback")
+        row["trace"][:0] = [
+            dict(stage="skill_read", outcome="invalid_path", origin="mcp"),
+            dict(stage="client_search", outcome="guidance_found", origin="mcp"),
+            dict(stage="client_read", outcome="reference_only", origin="mcp"),
+            dict(stage="skill_read", outcome="partial", origin="mcp", sources=["76ad5f1e123fb358"]),
+            dict(stage="read_document", outcome="unavailable", origin="mcp"),
+            dict(stage="client_read", outcome="ok", origin="mcp", sources=["a"*16]),
+        ]
+        self.assertEqual(audit.outcome(row)["knowledge_activity"],
+                         {"host": [], "mcp": ["client_search", "skill_read", "client_read"]})
+
     def test_reference_read_failures_and_path_reasons_are_separate(self):
         row = self.row(0)
         for stage, values in (

@@ -159,7 +159,7 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 		begin := time.Now()
 		hits, err := cfg.ClientKnowledge.Search(ctx, client, query, 8)
 		if err != nil || client != "" && slices.ContainsFunc(hits, func(h clientkb.Hit) bool { return h.Product != client }) {
-			tools.activity("client_search", "unavailable")
+			tools.mcpActivity("client_search", "unavailable")
 			return mcp.NewToolResultError("无法检索当前客户端"), nil
 		}
 		outcome := "leads_only"
@@ -173,7 +173,7 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 				break
 			}
 		}
-		tools.documentsRead("client_search", outcome, begin, nil, len(hits), 0)
+		tools.mcpDocumentsRead("client_search", outcome, begin, nil, len(hits), 0)
 		tools.mu.Lock()
 		defer tools.mu.Unlock()
 		for _, h := range hits {
@@ -202,10 +202,13 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 	begin := time.Now()
 	page, err := cfg.ClientKnowledge.Read(ctx, client, id, start)
 	if err != nil || page.Product != client || page.ID != id {
-		tools.activity("client_read", "unavailable")
+		tools.mcpActivity("client_read", "unavailable")
 		return mcp.NewToolResultError("未找到所选客户端资料或页码"), nil
 	}
 	result := map[string]any{"page": page, "reference_only": true}
+	if start > 1 {
+		result["previous_start"] = start - 1
+	}
 	if clientGuidance(page.Hit) && page.Text != "" {
 		// Isolate each client from other clients and version-specific gateway
 		// excerpts. Only this page can support an operational explanation.
@@ -214,14 +217,19 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 			SourceType: "client", Title: client + " · " + page.Title, Excerpt: page.Text,
 			ReviewStatus: "client_guidance", ApplicableTo: "client:" + client, Readable: true,
 		}
-		tools.documentsRead("client_read", "ok", begin, []retrieval.Evidence{e}, 0, 0)
+		tools.mcpDocumentsRead("client_read", "ok", begin, []retrieval.Evidence{e}, 0, 0)
+		if text, from, to, part := page.OriginalSpan(); part == start && e.Excerpt == text[from:to] {
+			e.OriginalSpan = &retrieval.OriginalSpan{
+				Source: key + "\x00" + q.Version, Text: text, Start: from, End: to, Part: part,
+			}
+		}
 		tools.mu.Lock()
 		tools.retainOriginal(q, &e)
 		tools.mu.Unlock()
 		result["evidence_id"] = e.ID
 		result["reference_only"] = false
 	} else {
-		tools.documentsRead("client_read", "reference_only", begin, nil, 1, 0)
+		tools.mcpDocumentsRead("client_read", "reference_only", begin, nil, 1, 0)
 		result["next_step"] = "本页仅作线索，不能引用 id。优先用 read_client_document 读取同一客户端中直接相关且 answerable=true 的资料，有 match_start 时传给 start。" +
 			"如没有相关资料或正文未覆盖，沿用当前范围，用客户端名和问题关键词调用 search_product_knowledge（product_id=nsag），再用 read_document 读 Git 原文。" +
 			"只引用实际读到的一类正式资料。仍缺现场条件时用 clarify 针对性追问。"

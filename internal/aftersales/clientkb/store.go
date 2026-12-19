@@ -38,8 +38,23 @@ type Hit struct {
 
 type Page struct {
 	Hit
-	Text string `json:"text"`
-	Next int    `json:"next,omitempty"`
+	Text   string `json:"text"`
+	Next   int    `json:"next,omitempty"`
+	origin *pageOrigin
+}
+
+type pageOrigin struct {
+	text             string
+	start, end, part int
+}
+
+// OriginalSpan locates this page in its redacted original for boundary
+// checks only. Pages without a store-backed origin return a zero part.
+func (p Page) OriginalSpan() (text string, start, end, part int) {
+	if p.origin == nil {
+		return "", 0, 0, 0
+	}
+	return p.origin.text, p.origin.start, p.origin.end, p.origin.part
 }
 
 type Store struct {
@@ -266,15 +281,28 @@ func (s *Store) Read(ctx context.Context, product, id string, start int) (Page, 
 		return Page{}, unavailable
 	}
 	p.Title = privacy.RepositoryText(p.Title)
-	body := []rune(privacy.RepositoryText(p.Text))
+	body := privacy.RepositoryText(p.Text)
 	offset := (start - 1) * pageSize
-	if offset >= len(body) {
+	// Page numbers count runes, while citations use UTF-8 byte offsets.
+	from, to := -1, len(body)
+	n := 0
+	for i := range body {
+		if n == offset {
+			from = i
+		}
+		if n == offset+pageSize {
+			to = i
+			p.Next = start + 1
+			break
+		}
+		n++
+	}
+	if from < 0 {
 		return Page{}, unavailable
 	}
-	end := min(offset+pageSize, len(body))
-	p.Text = string(body[offset:end])
-	if end < len(body) {
-		p.Next = start + 1
+	p.Text = body[from:to]
+	if p.Answerable {
+		p.origin = &pageOrigin{text: body, start: from, end: to, part: start}
 	}
 	return p, nil
 }

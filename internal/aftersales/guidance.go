@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -701,9 +702,12 @@ var switchAction = regexp.MustCompile(`(?:切换|倒换)主备|(?:执行|进行|
 
 // A failover can disrupt traffic. Preserve the entire cited instruction,
 // including any prerequisites. A title or a warning is insufficient.
-func verifiedSwitchover(answer, reviewed string) bool {
-	sources := strings.FieldsFunc(reviewed, operationBoundary)
-	for _, sentence := range strings.FieldsFunc(answer, operationBoundary) {
+func (tools *turnTools) verifiedSwitchover(answer string, ids []string) bool {
+	var sources []string
+	for _, span := range tools.operationSources(ids) {
+		sources = append(sources, operationSentences(span)...)
+	}
+	for _, sentence := range operationSentences(retrieval.OriginalSpan{Text: answer, End: len(answer)}) {
 		step := manualSentence(sentence)
 		if switchAction.MatchString(withoutChangeWarnings(step)) && !slices.ContainsFunc(sources, func(line string) bool {
 			return manualSentence(line) == step
@@ -969,13 +973,13 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		}
 		return "", "unsafe_operation"
 	}
-	if switchAction.MatchString(actions) && (tools.probe != unspecified || !verifiedSwitchover(plain, reviewed)) {
+	if switchAction.MatchString(actions) && (tools.probe != unspecified || !tools.verifiedSwitchover(plain, item.EvidenceIDs)) {
 		if tools.service != nil {
 			tools.activity("operation_check", "service_state")
 		}
 		return "", "unsafe_operation"
 	}
-	if op := unsupportedOperation(actions, passages...); op != "" {
+	if op := tools.unsupportedOperation(actions, item.EvidenceIDs); op != "" {
 		if tools.service != nil {
 			tools.activity("operation_check", operationCategory(op))
 		}

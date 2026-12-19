@@ -1,12 +1,110 @@
 package aftersales
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestOperationChecksOriginalScope(t *testing.T) {
+	const lead = "以下操作仅限已确认的维护窗口。\n"
+	const step = "1. 重启服务。"
+	const guarded = "以下操作仅限已确认的维护窗口：\n- 请重启服务。"
+	for name, change := range map[string]func(*citation){
+		"product":  func(c *citation) { c.product = "aisg" },
+		"role":     func(c *citation) { c.role = "target" },
+		"object":   func(c *citation) { c.object = "two" },
+		"version":  func(c *citation) { c.item.ApplicableTo = "7.0.29.1" },
+		"binding":  func(c *citation) { c.item.OriginalSpan.Source = "other/doc" },
+		"document": func(c *citation) { c.item.DocumentID = "other" },
+		"gap":      func(c *citation) { c.item.OriginalSpan.Part++; c.item.MatchStart++ },
+		"part":     func(c *citation) { c.item.MatchStart++ },
+		"revision": func(c *citation) { c.item.OriginalSpan.Text += "其他版本" },
+		"unread":   func(c *citation) { c.original = false },
+		"search":   func(c *citation) { c.item.OriginalSpan = nil; c.original = false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			tools := turnTools{evidence: map[string]citation{}}
+			q := retrieval.Query{ProductID: "nsag", VersionRole: "current", ObjectRef: "one"}
+			var ids []string
+			offset := 0
+			for i, text := range []string{lead, step} {
+				item := retrieval.Evidence{ID: string("ab"[i]), DocumentID: "doc", MatchStart: i + 1, Readable: true, ReviewStatus: "approved", ApplicableTo: "7.0.29.2", SourceType: "document", Excerpt: text}
+				search := item
+				item.OriginalSpan = &retrieval.OriginalSpan{Text: lead + step, Start: offset, End: offset + len(text), Part: i + 1, Source: "kb/doc"}
+				tools.retainOriginal(q, &item)
+				tools.retainEvidence(q, &search)
+				require.Equal(t, item.ID, search.ID)
+				ids = append(ids, item.ID)
+				offset += len(text)
+			}
+			require.Empty(t, tools.unsupportedOperation(guarded, ids))
+			require.Equal(t, "重启", tools.unsupportedOperation("请重启服务。", ids[1:]))
+			c := tools.evidence[ids[1]]
+			change(&c)
+			tools.evidence[ids[1]] = c
+			require.Equal(t, "重启", tools.unsupportedOperation(guarded, ids))
+			require.Equal(t, "重启", tools.unsupportedOperation("请重启服务。", ids))
+		})
+	}
+}
+
+func TestOperationChecksOriginalOrderAndBothBoundaries(t *testing.T) {
+	const opening = "核对诊断日志。"
+	const lead = "以下操作仅限已确认的维护窗口。\n"
+	const step = "1. 重启服务。"
+	const bare = "请重启服务。"
+	const guarded = "以下操作仅限已确认的维护窗口：\n- 请重启服务。"
+	for _, tc := range []struct {
+		name, before, selected, after, answer, cite string
+		allow                                       bool
+	}{
+		{"lead omitted", lead, step, "", bare, "b", false},
+		{"lead cited backwards", lead, step, "", bare, "ba", false},
+		{"complete reordered", lead, step, "", guarded, "ba", true},
+		{"cannot cite the hidden condition", lead, step, "", guarded, "b", false},
+		{"negative prefix", "请勿", "重启服务。", "", bare, "b", false},
+		{"hidden suffix", "", "重启服务", "前必须确认维护窗口。", bare, "b", false},
+		{"split action", "重", "启服务。", "", bare, "ba", true},
+		{"switch restriction", lead, "1. 切换主备。", "", "切换主备。", "b", false},
+		{"switch full", lead, "1. 切换主备。", "", "以下操作仅限已确认的维护窗口：\n- 切换主备。", "ba", true},
+		{"split word", "仅在维护窗", "口内，重启服务。", "", "仅在维护窗口内，重启服务。", "ab", true},
+		{"independent following step", "请勿执行以下操作。\n- 删除配置。\n## 新步骤\n", step, "", bare, "b", true},
+		{"list continuation", lead + "1. 记录日志。\n", "2. 重启服务。", "", bare, "b", false},
+		{"blank gap", lead, "1. 记录日志。\n", "2. 重启服务。", guarded, "ac", false},
+		{"unseen separate action", "重启服务。", "查看登录日志。", "", bare, "b", false},
+		{"closing clause", "检查设备，\n", "重启服务。", "", bare, "b", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parts := []string{tc.before, tc.selected, tc.after}
+			full := strings.Join(parts, "")
+			tools := turnTools{question: "如何排查？", evidence: map[string]citation{"intro": {product: "nsag", item: retrieval.Evidence{Excerpt: opening}}}}
+			offset := 0
+			for i, s := range parts {
+				span := &retrieval.OriginalSpan{Source: "kb/doc", Part: i + 1, Text: full, Start: offset, End: offset + len(s)}
+				tools.evidence[string("abc"[i])] = citation{product: "nsag", role: "current", object: "one", original: true, item: retrieval.Evidence{
+					DocumentID: "doc", Readable: true, MatchStart: i + 1, SourceType: "document", ApplicableTo: "7.0.29.2", ReviewStatus: "approved", Excerpt: s, OriginalSpan: span,
+				}}
+				offset += len(s)
+			}
+			ids := append([]string{"intro"}, strings.Split(tc.cite, "")...)
+			_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**" + opening + "**\n\n" + tc.answer, EvidenceIDs: ids})
+			if tc.allow {
+				require.Empty(t, reason)
+			} else {
+				require.Contains(t, []string{"unsafe_operation", "passage_not_used"}, reason)
+				if switchAction.MatchString(tc.answer) {
+					require.False(t, tools.verifiedSwitchover(tc.answer, ids))
+				} else {
+					require.Equal(t, "重启", tools.unsupportedOperation(tc.answer, ids))
+				}
+			}
+		})
+	}
+}
 
 func TestPublishedDisruptiveOperations(t *testing.T) {
 	const opening = "核对诊断日志。"

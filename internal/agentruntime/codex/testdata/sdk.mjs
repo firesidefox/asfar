@@ -115,7 +115,7 @@ export class Codex {
           assert.match(policy, /locations.*path.*start.*分别.*行号/)
           assert.doesNotMatch(policy, /先用 search_product_knowledge 定位资料|产品明确的操作问题先用|客户端问题先用它定位/)
           assert.match(policy, /源码核验.*资料.*本轮/)
-          for (const field of ["readable", "read_document", "related_documents", "next_start", "passages", "product_guide", "product_skills", "read_product_reference", "search_product_references", "related_references", "reference_only"]) {
+          for (const field of ["readable", "read_document", "related_documents", "previous_start", "next_start", "passages", "product_guide", "product_skills", "read_product_reference", "search_product_references", "related_references", "reference_only"]) {
             assert.ok(policy.includes(field), field)
           }
         }

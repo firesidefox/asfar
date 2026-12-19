@@ -128,7 +128,7 @@ func (tools *turnTools) preloadProbe(ctx context.Context, p *modelInput, capture
 			start = time.Now()
 			page, err := s.cfg.Knowledge.ReadGitDocument(ctx, q, hit.DocumentID, hit.MatchStart)
 			if err != nil || len(page.Passages) == 0 || s.current(ctx, tools.turn) != nil || !s.publicationCurrent(ctx) {
-				tools.activity("read_document", "unavailable")
+				tools.documentsRead("read_document", "unavailable", time.Time{}, nil, 0, 0)
 				return
 			}
 			original := page.Passages[0]
@@ -354,6 +354,10 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 	// Only an identical search hit and original share a handle. Opening
 	// another page or a different overlapping excerpt must not boost it.
 	prev := tools.evidence[e.ID]
+	if prev.original && e.OriginalSpan == nil {
+		// A later identical search result must not erase read boundaries.
+		e.OriginalSpan = prev.item.OriginalSpan
+	}
 	opened := prev.openedHit || e.Readable && len(e.MatchedBy) == 0 && len(prev.item.MatchedBy) != 0
 	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef, passageID: passageID, sourceHash: ref, openedHit: opened, original: prev.original}
 	// replyLink needs the exact masked marker in the retained citation.
@@ -410,10 +414,10 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 	begin := time.Now()
 	page, err := tools.service.cfg.Knowledge.ReadGitDocument(ctx, q, id, start)
 	if err != nil {
-		tools.activity("read_document", "unavailable")
+		tools.mcpActivity("read_document", "unavailable")
 		return mcp.NewToolResultError("当前版本或分页没有可读原文"), nil
 	}
-	tools.documentsRead("read_document", "ok", begin, page.Passages, 0, 0)
+	tools.mcpDocumentsRead("read_document", "ok", begin, page.Passages, 0, 0)
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
 	type passage struct {
@@ -427,9 +431,13 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 		InterfacePassage *passage                    `json:"interface_passage,omitempty"`
 		Passages         []passage                   `json:"passages"`
 		Images           map[string][]string         `json:"images_by_evidence,omitempty"`
+		Previous         int                         `json:"previous_start,omitempty"`
 		Next             int                         `json:"next_start,omitempty"`
 		Related          []retrieval.RelatedDocument `json:"related_documents,omitempty"`
 	}{Title: gitTitle(q, page.Title), ID: id, Next: page.Next, Related: page.Related, Images: map[string][]string{}}
+	if start > 1 {
+		res.Previous = start - 1
+	}
 	var mode string
 	if q.ProductID == "nsag" && q.VersionRole == "current" && len(tools.site) <= 1 {
 		mode = deploymentMode(tools.question)

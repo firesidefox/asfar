@@ -85,6 +85,33 @@ func TestGitCitationUsesConfirmedDiagnosticTitle(t *testing.T) {
 	}
 }
 
+func TestGitOriginalBoundariesArePrivateAndUseUnrepeatedText(t *testing.T) {
+	a := gitPart("a", "steps", "docs/steps.md", "前一段未读。请勿")
+	b := gitPart("b", "steps", "docs/steps.md", "重启服务。")
+	a.GitPart, b.GitPart = 1, 2
+	b.Content = "请勿" + b.Original
+	q := r.Query{ProductID: "nsag", Purpose: "answer"}
+	page, err := catalog(t, []r.Item{a, b}).ReadGitDocument(t.Context(), q, "steps", 2)
+	require.NoError(t, err)
+	require.Len(t, page.Passages, 1)
+	ev := page.Passages[0]
+	require.Equal(t, b.Original, ev.Excerpt)
+	raw, err := json.Marshal(ev)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "未读")
+	require.NotContains(t, string(raw), "请勿")
+	span := ev.OriginalSpan
+	require.NotNil(t, span)
+	require.NotEmpty(t, span.Source)
+	require.Equal(t, 2, span.Part)
+	require.Equal(t, a.Original+b.Original, span.Text)
+	require.Equal(t, ev.Excerpt, span.Text[span.Start:span.End])
+	a.Approved = false
+	page, err = catalog(t, []r.Item{a, b}).ReadGitDocument(t.Context(), q, "steps", 1)
+	require.NoError(t, err)
+	require.Nil(t, page.Passages[0].OriginalSpan, "incomplete original cannot prove operation context")
+}
+
 func TestRelatedDocumentStartsAtFirstHeadingAcrossChunks(t *testing.T) {
 	const heading = "### 自定义 Host 与 X-Forwarded-Proto 生效验证"
 	const anchor = "自定义-host-与-x-forwarded-proto-生效验证"

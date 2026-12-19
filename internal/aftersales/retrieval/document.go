@@ -85,10 +85,14 @@ func (e *Engine) ReadGitDocument(ctx context.Context, q Query, id string, start 
 			continue
 		}
 		var parts []*Item
+		complete := true
 		byPath := map[string][]*Item{}
 		for j := range b.Items {
 			doc := allowed[b.Items[j].ID]
 			if doc == nil || doc.GitPath == "" || doc.Kind != "document" {
+				if b.Items[j].Kind == "document" && b.Items[j].DocumentID == id {
+					complete = false
+				}
 				continue
 			}
 			byPath[doc.GitPath] = append(byPath[doc.GitPath], doc)
@@ -103,9 +107,11 @@ func (e *Engine) ReadGitDocument(ctx context.Context, q Query, id string, start 
 		var body strings.Builder
 		size := 0
 		for j, doc := range parts {
-			if len(parts[0].GitLinks) == 0 {
-				body.WriteString(doc.Original)
+			if doc.GitPart != j+1 || doc.GitPath != parts[0].GitPath || doc.Original == "" {
+				complete = false
 			}
+			offset := body.Len()
+			body.WriteString(doc.Original)
 			if j < start-1 || page.Next != 0 {
 				continue
 			}
@@ -115,10 +121,24 @@ func (e *Engine) ReadGitDocument(ctx context.Context, q Query, id string, start 
 			}
 			ev := e.reference(q, hit{row: row{binding: b, item: doc, source: doc}}, true)
 			ev.Excerpt = doc.Original
+			ev.OriginalSpan = &OriginalSpan{Source: b.ref(id), Start: offset, End: body.Len(), Part: j + 1}
 			page.Passages = append(page.Passages, ev)
 			size += len(doc.Original)
 		}
-		page.Related = linkedDocuments(parts[0], []byte(body.String()), byPath)
+		// Only the returned parts receive grants. All share one immutable
+		// string so verification can detect a condition outside a page.
+		for j := range page.Passages {
+			if complete {
+				page.Passages[j].OriginalSpan.Text = body.String()
+			} else {
+				page.Passages[j].OriginalSpan = nil
+			}
+		}
+		var markdown []byte
+		if len(parts[0].GitLinks) == 0 {
+			markdown = []byte(body.String())
+		}
+		page.Related = linkedDocuments(parts[0], markdown, byPath)
 		return page, nil
 	}
 	return DocumentPage{}, unavailable

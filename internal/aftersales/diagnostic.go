@@ -19,6 +19,7 @@ type Diagnostic struct {
 	Turn       string   `json:"turn"`
 	Stage      string   `json:"stage"`
 	Outcome    string   `json:"outcome"`
+	Origin     string   `json:"origin,omitempty"` // host lookup or explicit MCP operation, absent on legacy events
 	Sources    []string `json:"sources,omitempty"`
 	Evidence   int      `json:"evidence,omitempty"`
 	Leads      int      `json:"leads,omitempty"`
@@ -48,6 +49,10 @@ func (s *Service) observePhase(t turn, stage string, start time.Time, err error)
 
 func (tools *turnTools) activity(stage, status string) {
 	tools.service.observe(tools.turn, time.Time{}, Diagnostic{Stage: stage, Outcome: status})
+}
+
+func (tools *turnTools) mcpActivity(stage, status string) {
+	tools.service.observe(tools.turn, time.Time{}, Diagnostic{Stage: stage, Outcome: status, Origin: "mcp"})
 }
 
 // A clarification can withhold an otherwise complete answer. Record the
@@ -237,10 +242,20 @@ func sourceHash(e retrieval.Evidence) string {
 }
 
 func (tools *turnTools) documentsRead(stage, status string, start time.Time, items []retrieval.Evidence, leads, omitted int) {
+	tools.recordDocuments("host", stage, status, start, items, leads, omitted)
+}
+
+// Only the requested operation is an MCP read. Extra lookups performed by
+// the host within the same request retain their own origin.
+func (tools *turnTools) mcpDocumentsRead(stage, status string, start time.Time, items []retrieval.Evidence, leads, omitted int) {
+	tools.recordDocuments("mcp", stage, status, start, items, leads, omitted)
+}
+
+func (tools *turnTools) recordDocuments(origin, stage, status string, start time.Time, items []retrieval.Evidence, leads, omitted int) {
 	if tools.service.cfg.Observe == nil {
 		return
 	}
-	d := Diagnostic{Stage: stage, Outcome: status, Evidence: len(items), Leads: leads, Omitted: omitted}
+	d := Diagnostic{Stage: stage, Outcome: status, Origin: origin, Evidence: len(items), Leads: leads, Omitted: omitted}
 	for _, e := range items[:min(len(items), 12)] {
 		d.Sources = append(d.Sources, sourceHash(e))
 	}
@@ -254,6 +269,9 @@ func (tools *turnTools) citations(stage, status string, start time.Time, ids []s
 		return
 	}
 	d := Diagnostic{Stage: stage, Outcome: status}
+	if stage == "deployment_rows" {
+		d.Origin = "host"
+	}
 	for _, id := range ids {
 		if ref := tools.evidence[id].sourceHash; ref != "" && !slices.Contains(d.Sources, ref) {
 			d.Sources = append(d.Sources, ref)

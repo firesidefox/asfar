@@ -2,6 +2,7 @@ package clientkb_test
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,6 +39,36 @@ func fixture(t *testing.T) string {
 	require.NoError(t, db.Close())
 	require.NoError(t, os.Chmod(path, 0400))
 	return path
+}
+
+func TestClientPageOriginalSpanUsesRedactedTextAndByteOffsets(t *testing.T) {
+	store, err := clientkb.Open(fixture(t))
+	require.NoError(t, err)
+	defer store.Close()
+	var full string
+	var offset int
+	for part := 1; part <= 4; part++ {
+		page, err := store.Read(t.Context(), "scp", "ffffffffffffffffffffffff", part)
+		require.NoError(t, err)
+		text, start, end, n := page.OriginalSpan()
+		if part == 1 {
+			full = text
+			require.NotContains(t, full, "invisiblemarker")
+			require.Contains(t, full, "检查客户端状态。")
+		}
+		require.Equal(t, full, text)
+		require.Equal(t, part, n)
+		require.Equal(t, offset, start)
+		require.Equal(t, start+len(page.Text), end)
+		require.Equal(t, page.Text, text[start:end])
+		offset = end
+		payload, err := json.Marshal(page)
+		require.NoError(t, err)
+		if part != 3 {
+			require.NotContains(t, string(payload), "检查客户端状态。")
+		}
+	}
+	require.Equal(t, len(full), offset)
 }
 
 func TestScopedClientSearchFindsTheTopicAndReadsItsPage(t *testing.T) {

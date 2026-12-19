@@ -148,6 +148,8 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 
 `references` 区分技能目录可用、技能读取和普通参考资料读取。有监测标记时，`skills_read` 列出工具成功读取的已知技能，`unknown_skills` 只统计其他技能数量。`skill_failures` 仅按工具返回的失败类别计数。若同时观察到技能读取成功与正式检索或客户端检索，`first_skill` 标出首次成功读取在首次检索之前或之后。事件按完成顺序记录，无法反推工具发起顺序。`pages_read`、`searches` 分别统计普通参考非空页和有结果的参考检索。旧回放缺少监测事件时省略整项，不能推断没有使用技能。读取记录既不能证明模型采纳了内容，也不计正式引用。
 
+`knowledge_activity.host` 记录服务自动查阅，`knowledge_activity.mcp` 记录模型通过工具发起的查阅。两列分别按完成顺序列出正式检索及客户端检索尝试、成功读取的技能和打开的正式原文。判断模型是否先读技能时只看 `mcp`，旧指标 `first_skill` 包含服务预读。若记录缺少来源或无法核实，整项显示 `unknown`。最终引用的去重段落数分别计入 `citations.in_host_search`、`in_host_read`、`in_mcp_search`、`in_mcp_read`。同一段落可多次命中，不能把四项相加。客户端搜索只给线索，实际打开的可答正文才参与引用统计。
+
 `management_check` 只记录首个被拦的管理接入建议类别，区分提前承诺发布、限定 TCP 为唯一方案、公网暴露、登录推断、从内网访问目标臆断协议或反代需求、发布范围不明及改变认证或导出私钥。日志不保存模型草稿。此前只有 `management_access` 的记录无法追溯到具体类别。
 
 `management_procedure/matched` 表示服务实际读到了同一章节的管理台接入和验收原文。`citations.management_procedure` 记录展示、初稿选用和定稿采信的段落数。与普通原文阅读重合的段落在 `in_read` 中只计一次。关联缺失、歧义、读取失败或章节不完整时，报告保留对应原因，不把导航摘要计入已读原文。

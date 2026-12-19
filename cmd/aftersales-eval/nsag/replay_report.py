@@ -176,10 +176,31 @@ def reference_counts(events):
         return summary
 
 
-def citation_counts(events, accepted_by):
+def knowledge_activity(events):
+    # Per-origin completion order, never inferred from the catalog or timing.
+    # Like first_skill, count search attempts but only successful skill reads.
+    # An unavailable page or a client lead is not an opened original.
+    order = {"host": [], "mcp": []}
+    observed = False
+    for event in events:
+        stage, status = event["stage"], event["outcome"]
+        if stage not in ("retrieval", "client_search", "skill_read") and stage not in ORIGINAL_READS:
+            continue
+        origin = event.get("origin")
+        if origin not in ("host", "mcp"):
+            return None  # Historical or mixed traces cannot establish attribution.
+        observed = True
+        if (stage in ("retrieval", "client_search") or
+                (stage == "skill_read" and status in ("ok", "partial")) or ORIGINAL_READS.get(stage) == status):
+            order[origin].append(stage)
+    return order if observed else None
+
+
+def citation_counts(events, accepted_by, activity):
     # A digest can occur in both a search excerpt and the original page.
     # Count only observed matches. Older traces lack the selection entirely.
     groups = {stage: set() for stage in ("retrieval", *ORIGINAL_READS, *ACCEPTANCE_STAGES)}
+    by_origin = {(origin, kind): set() for origin in activity or () for kind in ("search", "read")}
     selected = set()
     for event in events:
         stage = event["stage"]
@@ -192,7 +213,11 @@ def citation_counts(events, accepted_by):
             continue
         if stage == "retrieval" and event["outcome"] not in ("ok", "partial"):
             continue
-        groups[stage].update(source_digests(event))
+        sources = source_digests(event)
+        groups[stage].update(sources)
+        if by_origin and (stage == "retrieval" or stage in ORIGINAL_READS):
+            kind = "search" if stage == "retrieval" else "read"
+            by_origin[event["origin"], kind].update(sources)
     # A reconstructed candidate is checked by guidance too. Its citations
     # belong to the new candidate, not the discarded model response.
     rebuilt = any(e["stage"] in ("structure_repair", "citation_repair") and
@@ -221,6 +246,9 @@ def citation_counts(events, accepted_by):
         client = groups["client_read"]
         counts.update(accepted=len(final), in_search=len(final & groups["retrieval"]),
                       in_read=len(final & originals))
+        # The same passage may be present in both origins. Counts overlap.
+        for (origin, kind), shown in by_origin.items():
+            counts[f"in_{origin}_{kind}"] = len(final & shown)
         if client:
             counts["in_client_read"] = len(final & client)
         if accepted_by != "guidance" and draft:
@@ -355,7 +383,9 @@ def outcome(row):
             reference_pages=stages.count(("client_read", "reference_only")),
             guidance_pages=stages.count(("client_read", "ok")),
         )
-    citations = citation_counts(events, result.get("accepted_by"))
+    activity = knowledge_activity(events)
+    result["knowledge_activity"] = activity or "unknown"
+    citations = citation_counts(events, result.get("accepted_by"), activity)
     if citations:
         result["citations"] = citations
     return result

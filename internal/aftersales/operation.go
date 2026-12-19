@@ -1,8 +1,13 @@
 package aftersales
 
 import (
+	"cmp"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 )
 
 // Keep questions and conditional clauses attached to the instruction.
@@ -45,58 +50,137 @@ func operationInstruction(step string) string {
 	return operationComma.ReplaceAllString(strings.TrimPrefix(manualSentence(step), "请"), "，")
 }
 
-// Bind an explicit restriction to its immediately following list. Do this
-// separately per excerpt, since citation order does not imply adjacency.
-func operationSentences(text string) []string {
-	lines := strings.FieldsFunc(operationWrap.ReplaceAllString(text, "$1"), operationBoundary)
+// Collect only complete sentences inside the cited byte range. Parse from
+// the beginning so a list can inherit a restriction from an earlier page.
+// A hidden restriction can disqualify a step, never authorize one.
+func operationSentences(span retrieval.OriginalSpan) []string {
+	var lines []string
 	var limit string
-	first := false
-	for i, raw := range lines {
+	var first, visibleLimit bool
+	body := span.Text
+	start := 0
+	emit := func(stop int) {
+		raw := body[start:stop]
 		line := strings.TrimSpace(raw)
-		// A colon followed by a line break was joined by operationWrap.
+		if line == "" {
+			return
+		}
+		offset := start + strings.Index(raw, line)
+		visible := offset >= span.Start && offset+len(line) <= span.End
+		line = inlineText(operationWrap.ReplaceAllString(line, "$1"))
 		lead, rest, _ := strings.Cut(strings.Replace(line, ":", "：", 1), "：")
 		if operationList.MatchString(lead) && operationLimit.MatchString(lead) {
-			limit, first = manualSentence(lead), true
+			limit, first, visibleLimit = manualSentence(lead), true, visible
 			line = strings.TrimSpace(rest)
 			if line == "" {
+				if visible {
+					lines = append(lines, lead)
+				}
+				return
+			}
+		}
+		if limit != "" {
+			listed := manualListPrefix.MatchString(line)
+			if listed || first && !strings.HasPrefix(line, "#") {
+				line = limit + "：" + operationInstruction(line)
+				visible = visible && visibleLimit
+			}
+			if !listed {
+				limit = ""
+			}
+			first = false
+		}
+		if visible {
+			lines = append(lines, line)
+		}
+	}
+	for i, r := range body {
+		if i > span.End {
+			break
+		}
+		if !operationBoundary(r) {
+			continue
+		}
+		if r == '\n' {
+			prefix := strings.TrimRight(body[start:i], " \t\r")
+			if last, _ := utf8.DecodeLastRuneInString(prefix); strings.ContainsRune("，,：:；;", last) {
 				continue
 			}
 		}
-		if limit == "" {
-			continue
-		}
-		// A single unnumbered instruction may follow the lead directly.
-		listed := manualListPrefix.MatchString(line)
-		if listed || first && !strings.HasPrefix(line, "#") {
-			lines[i] = limit + "：" + operationInstruction(line)
-		}
-		if !listed {
-			limit = ""
-		}
-		first = false
+		emit(i)
+		start = i + utf8.RuneLen(r)
+	}
+	if start < span.End && span.End == len(body) {
+		emit(span.End)
 	}
 	return lines
+}
+
+// Only contiguous, cited parts of the same published source can jointly
+// support an operation. Never infer adjacency from model-provided order.
+func (tools *turnTools) operationSources(ids []string) []retrieval.OriginalSpan {
+	type scope struct{ product, role, object, version, kind, source, doc string }
+	groups := map[scope][]retrieval.OriginalSpan{}
+	var out []retrieval.OriginalSpan
+	for _, id := range ids {
+		c := tools.evidence[id]
+		e := c.item
+		span := e.OriginalSpan
+		if span == nil {
+			if !e.Readable || e.SourceType != "document" && e.SourceType != "client" {
+				out = append(out, retrieval.OriginalSpan{Text: e.Excerpt, End: len(e.Excerpt)})
+			}
+			continue
+		}
+		if e.SourceType == "document" && span.Part != e.MatchStart {
+			continue
+		}
+		if !c.original || span.Source == "" || span.Part < 1 || span.Start < 0 || span.Start >= span.End || span.End > len(span.Text) || span.Text[span.Start:span.End] != e.Excerpt {
+			continue
+		}
+		k := scope{c.product, c.role, c.object, e.ApplicableTo, e.SourceType, span.Source, e.DocumentID}
+		groups[k] = append(groups[k], *span)
+	}
+	for _, parts := range groups {
+		slices.SortFunc(parts, func(a, b retrieval.OriginalSpan) int { return cmp.Compare(a.Part, b.Part) })
+		current := parts[0]
+		for _, next := range parts[1:] {
+			if current.Part+1 == next.Part && current.End == next.Start && current.Text == next.Text {
+				current.End, current.Part = next.End, next.Part
+			} else if next.Part != current.Part {
+				out = append(out, current)
+				current = next
+			}
+		}
+		out = append(out, current)
+	}
+	return out
 }
 
 // A verb in a prohibition or a maintenance note for a different device
 // cannot authorize an action. Preserve the object and prerequisite clauses.
 // Unrelated prose and list formatting need not reproduce the source.
-func unsupportedOperation(actions string, passages ...string) string {
+func (tools *turnTools) unsupportedOperation(actions string, ids []string) string {
 	if !riskyOperation.MatchString(actions) {
 		return ""
 	}
 	sources := make(map[string]bool)
 	mentioned := make(map[string]bool)
-	for _, passage := range passages {
-		reviewed := inlineText(passage)
+	for _, id := range ids {
+		reviewed := inlineText(tools.evidence[id].item.Excerpt)
 		for _, op := range riskyOperation.FindAllString(reviewed, -1) {
 			mentioned[op] = true
 		}
-		for _, line := range operationSentences(reviewed) {
+	}
+	for _, span := range tools.operationSources(ids) {
+		for _, op := range riskyOperation.FindAllString(span.Text[span.Start:span.End], -1) {
+			mentioned[op] = true
+		}
+		for _, line := range operationSentences(span) {
 			sources[operationInstruction(line)] = true
 		}
 	}
-	for _, sentence := range operationSentences(actions) {
+	for _, sentence := range operationSentences(retrieval.OriginalSpan{Text: actions, End: len(actions)}) {
 		step := manualSentence(sentence)
 		for _, part := range probeClause.FindAllString(step, -1) {
 			clause := strings.TrimSpace(part)

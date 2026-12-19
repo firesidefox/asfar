@@ -67,7 +67,7 @@ func (tools *turnTools) includeManagementRoute(ctx context.Context, q retrieval.
 		if err != nil || len(page.Passages) == 0 || page.Passages[0].ID != selected.ID ||
 			!approvedNSAGDocument(q.ProductID, &page.Passages[0]) || page.Passages[0].ApplicableTo != "all" ||
 			!strings.Contains(page.Passages[0].Excerpt, "远程运维优先受控管理通道") {
-			tools.activity("management_direction", "unavailable")
+			tools.documentsRead("management_direction", "unavailable", begin, nil, 0, 0)
 			return nil
 		}
 		tools.documentsRead("management_direction", "matched", begin, page.Passages[:1], 0, 0)
@@ -104,7 +104,7 @@ func (tools *turnTools) managementAuthentication(ctx context.Context, q retrieva
 		q.Query = "后端 HTTPS 管理端口 硬件 UKey TCP 透传"
 		result, err := tools.service.cfg.Knowledge.Search(ctx, q)
 		if err != nil || result.Status != "ok" || result.Verification != "clear" || result.NoEligibleSources {
-			tools.activity("management_authentication", "unavailable")
+			tools.documentsRead("management_authentication", "unavailable", begin, nil, 0, 0)
 			return nil
 		}
 		hits = result.Evidence
@@ -118,7 +118,7 @@ func (tools *turnTools) managementAuthentication(ctx context.Context, q retrieva
 			return &page.Passages[0]
 		}
 	}
-	tools.activity("management_authentication", "no_exact_row")
+	tools.documentsRead("management_authentication", "no_exact_row", begin, nil, 0, 0)
 	return nil
 }
 
@@ -138,7 +138,7 @@ func (tools *turnTools) managementProcedure(ctx context.Context, q retrieval.Que
 	engine := tools.service.cfg.Knowledge
 	page, err := engine.ReadGitDocument(ctx, q, hit.DocumentID, hit.MatchStart)
 	if err != nil || len(page.Passages) == 0 || page.Passages[0].ID != hit.ID {
-		tools.activity("management_procedure", "unavailable")
+		tools.documentsRead("management_procedure", "unavailable", begin, nil, 0, 0)
 		return nil
 	}
 	if !accessTunnel(page.Passages[0].Excerpt) {
@@ -146,19 +146,19 @@ func (tools *turnTools) managementProcedure(ctx context.Context, q retrieval.Que
 		for _, link := range page.Related {
 			if link.Start > 0 && strings.Contains(link.Anchor, "管理页面") && strings.Contains(strings.ToLower(link.Anchor), "l3vpn") {
 				if target.DocumentID != "" {
-					tools.activity("management_procedure", "ambiguous")
+					tools.documentsRead("management_procedure", "ambiguous", begin, nil, 0, 0)
 					return nil
 				}
 				target = link
 			}
 		}
 		if target.DocumentID == "" {
-			tools.activity("management_procedure", "no_link")
+			tools.documentsRead("management_procedure", "no_link", begin, nil, 0, 0)
 			return nil
 		}
 		page, err = engine.ReadGitDocument(ctx, q, target.DocumentID, target.Start)
 		if err != nil {
-			tools.activity("management_procedure", "unavailable")
+			tools.documentsRead("management_procedure", "unavailable", begin, nil, 0, 0)
 			return nil
 		}
 	}
@@ -187,7 +187,7 @@ func (tools *turnTools) managementProcedure(ctx context.Context, q retrieval.Que
 			break
 		}
 	}
-	tools.activity("management_procedure", "incomplete")
+	tools.documentsRead("management_procedure", "incomplete", begin, nil, 0, 0)
 	return nil
 }
 
