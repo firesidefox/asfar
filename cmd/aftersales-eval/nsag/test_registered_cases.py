@@ -19,8 +19,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("18 题，49 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 273 题，379 轮，28 张图片", self.command())
+        self.assertIn("19 题，53 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 274 题，383 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -121,7 +121,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 2, 4, 2, 6, 2, 1])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 2, 4, 2, 6, 2, 1, 4])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -292,6 +292,31 @@ class RegisteredCasesTest(unittest.TestCase):
         self.assertNotIn(b"verify-reply-direction", payload)
         self.assertNotIn("judge_context", rows[5])
         self.assertNotIn("expected", rows[5])
+
+    def test_probe_evidence_is_confirmed_only_in_the_last_turn(self):
+        selected = registry.select(["synthetic-regression"], ["SYN-20261219-HA-EVIDENCE-001"])
+        payload, images = registry.inputs(selected)
+        rows = [json.loads(line) for line in payload.splitlines()]
+        self.assertFalse(images)
+        self.assertEqual([row["turn_index"] for row in rows], [1, 2, 3, 4])
+        first, checked, question, confirmed = [row["user"] for row in rows]
+        self.assertIn("主机不通，备机能通", first)
+        self.assertNotIn("出口", first)
+        self.assertIn("按规划走不同出口", checked)
+        self.assertIn("核对过了", checked)
+        self.assertNotIn("正常", checked)
+        self.assertIn("一块网卡", checked)
+        self.assertIn("后端没发包", question)
+        self.assertIn("采集没覆盖", question)
+        for fact in ("符合规划", "已向主机发出响应", "ICMP 标识和序号对上了"):
+            self.assertNotIn(fact, first + checked + question)
+            self.assertIn(fact, confirmed)
+        gates = ("compare-local-probes", "checked-is-not-verified", "reject-false-dilemma", "use-confirmed-egress")
+        for row, turn, gate in zip(rows, selected[0][1]["turns"], gates, strict=True):
+            self.assertEqual(set(row), {"case_id", "suite", "turn_id", "turn_index", "user", "images", "input_fingerprint"})
+            self.assertNotIn(gate.encode(), payload)
+            self.assertTrue(any(c["criterion_id"] == gate and c["layer"] == "gate"
+                                and c["severity"] == "critical" and not c["waivable"] for c in turn["checks"]))
 
     def test_probe_correction_ownership_and_direction_are_required(self):
         case_ids = ["SYN-20261218-HA-PATH-001", "SYN-20261219-HA-STANDBY-001"]

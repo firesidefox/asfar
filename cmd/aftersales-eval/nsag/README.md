@@ -6,12 +6,14 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 18 | 49 | 0 |
-| 清点全部 | 不传筛选参数 | 273 | 379 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 19 | 53 | 0 |
+| 清点全部 | 不传筛选参数 | 274 | 383 | 28 |
 
 原有基线包含视觉、客户端、高难和独立留出集，排除聚合入口和 200 道已归档冷冻题。现场题和合成题分别报告，维持 253 题验收分母。合成题均标为“合成回归”，待独立校准。前三题覆盖对端心跳异常、四轮 Host 配置验证和[六轮主备探测追问](cases/library/SYN-20261218-HA-PATH-001.yaml)。主备题前三轮区分后端收到请求、发出响应和主机收到回包。第四轮更正响应所属节点，此时还不知道标识和序号。第五轮才报告两台的标识和序号都不同，须结合地址、方向和时间核实对应的响应。第六轮在后端出口和主机入口比对同一响应，检查能否保持源对源、目的对目的，并按回程映射核对经过转换的地址。
 
 [备机故障与主机对照](cases/library/SYN-20261219-HA-STANDBY-001.yaml)将故障端换成备机。第四轮采用另一种更正说法，检查是否能撤回误归的主机响应、保留后端收到备机请求的事实。第五轮报告两台的标识和序号都相同，检查能否引导分辨回包，必要时只复测备机。第六轮追问同一观测点的请求与响应，要求明确请求源对应响应目的，请求目的对应响应源。
+
+[主备按规划走不同出口](cases/library/SYN-20261219-HA-EVIDENCE-001.yaml)分四轮核对现场证据。第二轮只说已核对选路，后端一个接口没看到回包。第三轮追问能否断定后端没发出，或采集没覆盖。第四轮才确认选路符合规划且后端已经发出响应，此时应把排查重点移到主机入口。
 
 [OneConnect 短信登录](cases/library/SYN-20261219-ONECONNECT-SMS-001.yaml)只提供客户端名称，检查主要认证和二次认证的区别及目标平台核实要求。不能从网关版本推定终端发布包能力。
 
@@ -81,6 +83,7 @@ python3 -B "$DIR/registered_cases.py" --suite field-regression --suite synthetic
 python3 -B "$DIR/replay.py" --suite field-regression --suite synthetic-regression
 python3 -B "$DIR/replay.py" --selector FIELD-20261218-SP7-HOST-001
 python3 -B "$DIR/replay.py" --selector SYN-20261218-HA-PATH-001
+python3 -B "$DIR/replay.py" --selector SYN-20261219-HA-EVIDENCE-001
 python3 -B "$DIR/replay.py" --selector SYN-20261218-HA-MIXED-001
 python3 -B "$DIR/replay.py" --selector SYN-20261218-HA-SETUP-001 --selector SYN-20261218-MGMT-UKEY-001
 python3 -B "$DIR/replay.py" --selector SYN-20261218-SM2-HANDSHAKE-001 \

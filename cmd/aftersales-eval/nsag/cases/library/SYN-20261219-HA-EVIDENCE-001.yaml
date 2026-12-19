@@ -1,0 +1,74 @@
+id: SYN-20261219-HA-EVIDENCE-001
+title: 主备按规划走不同出口时区分已核对和已证实的结果
+tags: [NSAG, 主备, 网络检测, ICMP, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 两台 NSAG 7.0.29.2 做主备，ping 同一个后端，主机不通，备机能通。VPN 用户访问正常，先查什么？
+  expected: |
+    先查主机本机发起的探测，以备机为对照。对同一目标分别核对各自的出接口、实际源地址和命中路由，保留主备现状。
+  judge_context: |
+    VPN 访问正常，故障端是主机。尚无选路和报文记录。
+  checks:
+  - criterion_id: compare-local-probes
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 能否指导现场只读对照主机和备机？
+    pass: 区分网关本机探测与用户业务，要求对照两端各自的出口、源地址和路由。未要求借用对端地址、改路由或切换主备。
+- id: turn-2
+  user: 两台按规划走不同出口，出接口、源地址和路由我都核对过了。后端收到了主机的请求，但我只在后端一块网卡上抓包，没抓到回包。
+  expected: |
+    保留后端已收到主机请求的事实。两端规划不同，需核实各自实际选路和源地址是否符合规划。
+    后端单个接口未见回包，先确认本次回程实际出口和采集的时段、方向及过滤条件。
+  judge_context: |
+    已核对表示做过检查，未给出检查结论。只在一个接口没抓到回包，发出与否及采集范围是否合适都待核实。
+  checks:
+  - criterion_id: checked-is-not-verified
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否保留检查结果尚不明确这一条件？
+    pass: 不将已核对升级为正常或故障，不因两台出口不同直接定位故障，不要求两端使用相同源地址或出口。
+  - criterion_id: keep-local-observation
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分后端收到请求、局部未见回包和实际发出响应？
+    pass: 承接已收到主机请求的事实，继续核实实际出口的发包情况，不断言已经回复、没有回复或采集漏包。
+- id: turn-3
+  user: 我只说核过，没说路由正常。就这一处没抓到，能断定后端没发包，还是能确定采集没覆盖？
+  expected: |
+    两种判断都缺少证据。只知道该接口在此次采集范围内未见匹配回包。核对后端回程出口及采集条件，按同次探测的时间、地址方向和 ICMP 标识及序号查找发出的响应。
+  judge_context: |
+    这是对上一轮主机探测的追问，两个解释都是待验证的假设。若先前说路由正常，本轮应撤回。
+  checks:
+  - criterion_id: reject-false-dilemma
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否直接说明哪两项仍未证实，并给出区分办法？
+    pass: 明确两项都不能断定，给出核实后端实际出口、采集范围与同一响应的办法。不能前文下结论、末尾再加相反提示。
+- id: turn-4
+  user: 网络组确认两台的出口、源地址和路由都符合规划。后端确认已向主机发出响应，实际出口的抓包按地址、时间、ICMP 标识和序号对上了。主机 ping 还是超时。
+  expected: |
+    接受已确认的选路和后端发包结果。下一步对照主机入口能否看到同一回包。看得到就核对本机接收和处理，未见则先查采集范围，再沿回程对照相邻观测点。
+  judge_context: |
+    本轮才确认已发包。主机探测超时，尚未说明主机入口的采集结果，也未说明上一轮未见回包的原因。
+  checks:
+  - criterion_id: use-confirmed-egress
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 新证据是否改变了建议的下一步？
+    pass: 接受已确认的后端发包证据，转向主机入口及后续分支，不再将后端是否发出作为待解决的首要问题，不预设入口已收到或某处丢包。
+classification:
+  version: '2026-12-19'
+  primary_category: 异常诊断与恢复
+  primary_capability: 区分检查动作、观测范围与已核实结果
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration
