@@ -19,7 +19,8 @@ var (
 	menuQualifier = regexp.MustCompile(`不|未|没|无|非|否|禁|勿|错误|仅|若|如果|条件|关闭|隐藏|停用|移除|取消|废弃`)
 	menuSuffix    = regexp.MustCompile(`^(?:→[\p{Han}A-Za-z0-9_-]+)+$`)
 	menuChild     = regexp.MustCompile(`[「“]([^「」“”\n]+→[^「」“”\n]+)[」”](?:下的?|中的?|里的?|的)[「“]([^「」“”\n]+)[」”](?:页|选项卡|菜单|子项)`)
-	menuCause     = regexp.MustCompile(`唯一的?(?:根因|原因)|(?:一定|必然|肯定|只能)是[^，,。；;！？\n]{0,16}开关(?:被|已|被人)?关闭`)
+	menuCause     = regexp.MustCompile(`唯一的?(?:根因|原因)|(?:一定|必然|肯定|只能)是[^，,。；;！？\n]{0,16}开关(?:被|已|被人)?关闭|` +
+		`(?:说明|表明|证明|就是)(?:被路由守卫拦截|菜单在渲染层被隐藏)`)
 	menuCaution   = regexp.MustCompile(`(?:不能|不一定|无法|尚未|并非|不是|不代表|未必|是否|不可)[^，,。；;！？\n]{0,12}$`)
 	menuLocation  = regexp.MustCompile(`(?:入口|菜单)(?:在)?(?:哪里|哪儿|什么位置|怎么找)[？?。]?$|(?:找不到|看不到|没看到).{1,24}(?:菜单|入口)[。？?]?$`)
 	askMenuChange = regexp.MustCompile(`(?:如何|怎样|怎么|请(?:帮我)?|需要)(?:将其|把它)?(?:开启|关闭|启用|停用|修改|保存|发布|设置)`)
@@ -32,7 +33,9 @@ var (
 	switchEnabled  = regexp.MustCompile(`(?:开启|打开|开着的?|=\s*true)$`)
 	switchValue    = regexp.MustCompile(`^([a-z][A-Za-z0-9]{1,40})\s*=\s*(?:true|false)$`)
 	switchLabel    = regexp.MustCompile(`启用([\p{Han}]{2,24})[”」]?（([a-z][A-Za-z0-9]{1,40})）`)
+	switchKeyFirst = regexp.MustCompile(`\b([a-z][A-Za-z0-9]{1,40})\s*[「“]启用([\p{Han}]{2,24})[」”]`)
 	menuRoute      = regexp.MustCompile(`/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)+`)
+	appendToPage   = regexp.MustCompile(`在?(?:当前|现有)?(?:管理台|页面)地址后(?:直接)?拼接\s*/`)
 	vagueRoute     = regexp.MustCompile(`(?:访问|打开|进入)(?:该|此|这个)路由(?:[，,。；;！？\n]|$)`)
 	missingMenu    = regexp.MustCompile(`^(?:我)?(?:用|以)?(?:系统管理员|sys)(?:登录后?)?(?:没(?:有)?看到|看不到|找不到)[「“]?([\p{Han}]{2,24})[」”]?(?:[，,]它?在(?:什么位置|哪里|哪儿))?[。？?]?$`)
 	visibilityRow  = regexp.MustCompile(`^\| *[0-9]+ *\| *([a-z][A-Za-z0-9]{1,40}) *\| *(启用[\p{Han}]{2,24}) *\| *(?:true|false) *\| *sys「([\p{Han}]+ *→ *([\p{Han}]+))」（/[A-Za-z0-9_/.-]+）(?:及[\p{Han}]{1,24}入口)? *\| *共有 *\|$`)
@@ -65,6 +68,12 @@ func (tools *turnTools) menuLocationOnly() bool {
 // A settings page and the feature that it controls can have different
 // access rules. The next check must say which page to open.
 func ambiguousMenuRoute(text string) bool {
+	// Appending to the current page retains its old path or query.
+	for _, loc := range appendToPage.FindAllStringIndex(text, -1) {
+		if !menuWarning.MatchString(text[:loc[0]]) {
+			return true
+		}
+	}
 	for _, loc := range vagueRoute.FindAllStringIndex(text, -1) {
 		routes := menuRoute.FindAllString(text[:loc[0]], -1)
 		for i := 1; i < len(routes); i++ {
@@ -102,6 +111,12 @@ func (prev conversation) menuSwitchReply(text string) bool {
 	return state != ""
 }
 
+// The same field and label may be displayed in either order. Keep the
+// uniqueness check across both forms, excluding source titles.
+func switchLabels(body string) [][]string {
+	return switchLabel.FindAllStringSubmatch(switchKeyFirst.ReplaceAllString(body, "启用${2}（${1}）"), 2)
+}
+
 func menuSwitchReport(original, lastReply, text string) (string, string) {
 	target := missingMenu.FindStringSubmatch(strings.ReplaceAll(original, " ", ""))
 	if target == nil {
@@ -117,7 +132,7 @@ func menuSwitchReport(original, lastReply, text string) (string, string) {
 		// Only a value for the field paired with this menu in the delivered
 		// reply is a continuation. A field assignment is not a change request.
 		value := switchValue.FindStringSubmatch(state)
-		labels := switchLabel.FindAllStringSubmatch(body, 2)
+		labels := switchLabels(body)
 		if value == nil || len(labels) != 1 || !strings.HasPrefix(labels[0][1], target[1]) || value[1] != labels[0][2] {
 			return "", ""
 		}
@@ -239,7 +254,7 @@ func (tools *turnTools) enabledMenuCheck(p modelInput, ids []string) string {
 	}
 	name, state := menuSwitchReport(tools.question, p.LastReply, strings.TrimSpace(tools.message))
 	body, _, _ := strings.Cut(p.LastReply, "〔")
-	labels := switchLabel.FindAllStringSubmatch(inlineText(body), 2)
+	labels := switchLabels(inlineText(body))
 	if !switchEnabled.MatchString(state) || len(labels) != 1 || !sysMenuReport(p.Previous.Facts[len(p.Previous.Facts)-1], name) {
 		return ""
 	}

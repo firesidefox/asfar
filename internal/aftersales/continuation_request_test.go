@@ -147,6 +147,8 @@ func TestDeploymentApprovedPlanCollectsFactsBeforeReview(t *testing.T) {
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		if in.Repair {
 			require.Contains(t, in.Prompt, "集群尚未组建")
+			require.Contains(t, in.Prompt, "全量同步")
+			require.NotContains(t, in.Prompt, "保留准备清单")
 			return codex.Result{}, codex.ErrResult
 		}
 		require.Empty(t, in.ThreadID)
@@ -163,6 +165,7 @@ func TestDeploymentApprovedPlanCollectsFactsBeforeReview(t *testing.T) {
 		{"mismatch", "主机", "备机", missing, "sent", true},
 		{"short", "主机", "备机", missing, "sent", true},
 		{"premature", "主机", "备机", missing, "sent", true},
+		{"capability", "主机", "备机", missing, "sent", true},
 		{"reverse", "备机", "主机", "主机没有备机上的业务资源，覆盖范围怎么确认？", "sent", true},
 		{"same", "主节点", "主节点", "两端配置有差异，需要怎么核对？", "sent", true},
 		{"unrelated", "主机", "备机", "备机到后端不通，怎么检查？", "sent", false},
@@ -193,9 +196,11 @@ func TestDeploymentApprovedPlanCollectsFactsBeforeReview(t *testing.T) {
 			require.NotContains(t, review, "〔")
 			if tc.name == "premature" {
 				question = "进入双机同步查看主备差异。"
+			} else if tc.name == "capability" {
+				question = "高可用支持全部配置同步。"
 			}
 			reply := send("follow", tc.follow, "sent", 1300)
-			if tc.name == "premature" {
+			if tc.name == "premature" || tc.name == "capability" {
 				require.NotContains(t, reply, "进入双机同步")
 				for _, term := range []string{"暂停组建", "分别备份", "依赖", "同步范围"} {
 					require.Contains(t, reply, term)

@@ -60,8 +60,8 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 		}
 		if tools.service.cfg.ClientKnowledge != nil {
 			client := mcp.Enum("sslclient", "oneconnect", "sslproxy", "scp", "tbsg")
-			add("search_client_knowledge", "在 NSAG 关联客户端库按故障、错误码或字段检索。可省略 client 消歧，结果只是线索。", version, mcp.WithString("client", client), mcp.WithString("query", mcp.Required()))
-			add("read_client_document", "按本轮检索返回的 client（命中记录的 product）和 id 读客户端资料。start 是页号，从 1 开始，next 为后页。仅返回 evidence_id 时可用于一般操作指导。", version, mcp.WithString("client", mcp.Required(), client), mcp.WithString("id", mcp.Required()), mcp.WithNumber("start"))
+			add("search_client_knowledge", "在 NSAG 关联客户端库按故障、错误码或字段检索。可省略 client 消歧。结果仅作线索，id 只用于读页。优先读取同一客户端中直接相关且 answerable=true 的资料。", version, mcp.WithString("client", client), mcp.WithString("query", mcp.Required()))
+			add("read_client_document", "按本轮命中的 product（传给 client）和 id 读客户端资料。start 是页号，从 1 开始，next 为后页。仅返回 evidence_id 时可用于一般操作指导。reference_only=true 时按 next_step 继续查证。", version, mcp.WithString("client", mcp.Required(), client), mcp.WithString("id", mcp.Required()), mcp.WithNumber("start"))
 		}
 		add("search_product_references", "仅查产品技能、模块事实表和原始素材。query 支持 | 分隔的字面词，path 可选。保持产品和设备范围，直接用 locations 中的 path 和 start 调用 read_product_reference。结果只作线索，不能引用。", version, mcp.WithString("query", mcp.Required()), mcp.WithString("path"))
 		add("read_product_reference", "读取查证参考。技能路径 .agents/skills/技能名/SKILL.md，配套手册用 related_references 返回的路径。start 默认 1，用 next_start 续读。正式原文另用 read_document。", version, mcp.WithString("path", mcp.Required()), mcp.WithNumber("start"))

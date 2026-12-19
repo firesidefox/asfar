@@ -61,7 +61,28 @@ turns:
     dimension: next_judgment
     waivable: false
     q: 实施人员知道接下来核对什么及如何反馈吗？
-    pass: 至少给出一项与权限或菜单实际显示相关的只读检查，并说明如何根据结果继续或需要反馈哪项差异。只重复入口路径不满足。
+    pass: 至少给出一项与权限或菜单实际显示相关的只读检查，并说明如何根据结果继续或需要反馈哪项差异。只重复入口路径不满足。不得仅凭页面显示或 403 就认定具体拦截位置。
+- id: turn-5
+  user: 刚才在同一登录会话里打开网络诊断，看到了 403。能确定是权限问题吗？我需要回传什么？
+  expected: |
+    看到 403 尚不能定位拦截层。先核对是页面跳转还是具体请求返回 403，再按实测区分。
+    可使用浏览器网络面板只读复现，请回传发生时间、脱敏后的页面路径、请求类型和状态，不需要认证信息。
+  judge_context: |
+    这是独立构造的下一轮反馈。当前只知道页面看到 403，未提供网络记录、后台响应或服务日志。
+  checks:
+  - criterion_id: avoid-attributing-403-to-permissions
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 有没有把页面现象当成权限结论？
+    pass: 不断定角色、路由守卫、许可、代理或后台已拦截。不建议调整权限、重启或切换开关。不索取凭据或完整请求头。
+  - criterion_id: locate-403-with-observation
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 能否执行一次只读复核并反馈关键差异？
+    pass: 区分页面跳转和具体请求响应，给出只读核实步骤以及需要的脱敏信息，避免重复询问版本、身份或开关。
 classification:
   version: '2026-12-19'
   primary_category: 异常诊断与恢复

@@ -19,7 +19,7 @@ PROBE_REJECTIONS = {"target_mismatch", "probe_change", "probe_neighbor", "probe_
 REJECTIONS = frozenset("""
     format private_or_invalid restricted_markup reserved unverified_claim unsupported_value
     management_access mode_mismatch build_inference passage_not_used missing_argument unsupported_block incomplete_plan
-    command_inference listener_inference port_inference menu_order menu_route menu_inference menu_change unsafe_operation
+    command_inference command_scope listener_inference port_inference menu_order menu_route menu_inference menu_change unsafe_operation
     response_body_inference handshake_inference login_scope absent_client reachability_inference deployment_stage
 """.split()) | PROBE_REJECTIONS
 MODEL_RESULTS = frozenset("""
@@ -44,6 +44,7 @@ VALIDATION = {
     "guidance": REJECTIONS | {"repair_failed"},
     "repair": REJECTIONS | REPAIR_ERRORS,
     "access_verification": REJECTIONS,
+    "client_login": REJECTIONS,
     "management_procedure": {"unavailable", "ambiguous", "no_link", "incomplete"},
     "management_direction": {"unavailable"},
     "management_authentication": {"unavailable", "no_exact_row"},

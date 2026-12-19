@@ -87,11 +87,23 @@ func TestClientGuidanceRequiresScopedRead(t *testing.T) {
 			require.NotContains(t, raw, "evidence_id")
 		}
 		require.Equal(t, "error", read("oneconnect", "manual"))
-		require.NotContains(t, read("sslclient", "hint"), "evidence_id")
+		raw := read("sslclient", "hint")
+		require.NotContains(t, raw, "evidence_id")
+		var lead struct {
+			ReferenceOnly bool   `json:"reference_only"`
+			NextStep      string `json:"next_step"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &lead))
+		require.True(t, lead.ReferenceOnly)
+		for _, part := range []string{"answerable=true", "read_client_document", "search_product_knowledge", "read_document", "clarify"} {
+			require.Contains(t, lead.NextStep, part)
+		}
 		var doc struct {
 			ID string `json:"evidence_id"`
 		}
-		require.NoError(t, json.Unmarshal([]byte(read("sslclient", "manual")), &doc))
+		raw = read("sslclient", "manual")
+		require.NotContains(t, raw, "next_step")
+		require.NoError(t, json.Unmarshal([]byte(raw), &doc))
 		require.NotEmpty(t, doc.ID)
 		r := guide(doc.ID)
 		r.AnswerItems[0].Text = "**先检查客户端的实际连接状态。**"
@@ -108,6 +120,30 @@ func TestClientGuidanceRequiresScopedRead(t *testing.T) {
 	receive(t, s, message("second", "two", "NSAG 7.0.28.2 SSLClient 如何检查连接？", 200))
 	process(t, s)
 	deliver(t, s, "sent")
+}
+
+func TestClientReferenceIDCannotAuthorizeAnswer(t *testing.T) {
+	c := scopedClient(t)
+	rejections := verificationLog(&c)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.False(t, in.Repair)
+		search := toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": "连接"})
+		require.Contains(t, search, "manual")
+		page := toolResult(t, in, "read_client_document", map[string]any{"product_id": "nsag", "client": "sslclient", "id": "hint"})
+		require.Contains(t, page, `"reference_only":true`)
+		r := guide("hint")
+		r.AnswerItems[0].Text = "**不能发送这条草稿。**"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("first", "one", "NSAG 7.0.29.2 SSLClient 如何检查连接？", 100))
+	_, err := s.Process(t.Context())
+	require.ErrorIs(t, err, a.ErrUnverified)
+	require.Equal(t, []string{"evidence_format"}, rejections())
+	reply := deliver(t, s, "sent")
+	require.False(t, reply.Composed)
+	require.NotContains(t, reply.Text, "草稿")
+	require.NotContains(t, reply.Text, "hint")
 }
 
 func TestClientRecoveryRequiresOneOpenedSource(t *testing.T) {

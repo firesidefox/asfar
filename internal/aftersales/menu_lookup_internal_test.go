@@ -6,6 +6,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,6 +29,27 @@ func TestEnabledMenuCheckNeedsReportedRoleSwitchAndCurrentEvidence(t *testing.T)
 		return tools.enabledMenuCheck(p, []string{"x"})
 	}
 	require.Contains(t, check(prior, delivered, feedback), "已开启", "the observed value overrides a default of false")
+	const fieldFirst = "由 OEM 中的 `linkTest`「启用链路检测」开关控制。请查看「启用链路检测」的当前状态。"
+	require.Contains(t, check(prior, fieldFirst, feedback), "菜单权限")
+	require.Contains(t, check(prior, fieldFirst, "linkTest=true"), "实际显示")
+	for _, last := range []string{"otherSwitch「启用链路检测」", fieldFirst + "启用其他（otherSwitch）", "otherSwitch「启用其他」" + fieldFirst} {
+		require.Empty(t, check(prior, last, feedback))
+	}
+	tools.message = feedback
+	tools.answers = []string{prior, feedback}
+	p := modelInput{Previous: &previousCase{Original: lookupQuestion, Facts: []string{prior}}, LastReply: fieldFirst}
+	for _, draft := range []string{
+		"**请再次确认启用链路检测的开关是否已开启。**",
+		"**请核对启用链路检测。** 若打开后进入 403 或无权限页，说明被路由守卫拦截。",
+	} {
+		body, _, _ := tools.composePublished(t.Context(), p, codex.Input{Repair: true}, []codex.AnswerItem{
+			{Kind: "guidance", EvidenceIDs: []string{"x"}, Text: draft},
+		})
+		require.Contains(t, body, "已开启")
+		require.Contains(t, body, "菜单权限")
+		require.Contains(t, body, "实际显示")
+		require.NotContains(t, body, "被路由守卫拦截")
+	}
 	for _, report := range []string{"", "还是看不到链路检测。", "登录的是 admin，还是看不到链路检测。", "登录的是 sys，还是看不到其他菜单。"} {
 		require.Empty(t, check("后台输出里 upgradeVersion 是 7.0.29.2。"+report, delivered, feedback), report)
 	}
@@ -40,6 +62,26 @@ func TestEnabledMenuCheckNeedsReportedRoleSwitchAndCurrentEvidence(t *testing.T)
 	row.object = "nsag-2"
 	tools.evidence["x"] = row
 	require.Empty(t, check(prior, delivered, feedback))
+}
+
+func TestMenuDirectRouteDoesNotIdentifyTheCause(t *testing.T) {
+	tools := turnTools{question: lookupQuestion, message: "开关已开启，还是看不到链路检测。", evidence: map[string]citation{
+		"x": {product: "nsag", role: "current", item: retrieval.Evidence{Excerpt: lookupRow, SourceType: "document", Readable: true, ReviewStatus: "approved", ApplicableTo: "all"}},
+	}}
+	for _, tc := range []struct{ draft, reason string }{
+		{"若打开后进入 403 或无权限页，说明被路由守卫拦截。", "menu_inference"},
+		{"若页面能正常打开，说明菜单在渲染层被隐藏。", "menu_inference"},
+		{"直接在当前管理台地址后拼接 /check/link。", "menu_route"},
+		{"不要在当前管理台地址后拼接 /check/link。", ""},
+		{"不要在当前管理台地址后拼接 /check/link。请在页面地址后直接拼接 /check/link。", "menu_route"},
+		{"保留当前管理台的协议、主机和端口，将路径和查询参数替换为 /check/link。", ""},
+		{"如果显示 403，请先核对是页面跳转还是接口返回。", ""},
+		{"仅凭 403 不能说明被路由守卫拦截。", ""},
+		{"若页面正常打开，仍需核对菜单权限。", ""},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**请核对启用链路检测。** " + tc.draft, EvidenceIDs: []string{"x"}})
+		require.Equal(t, tc.reason, reason, tc.draft)
+	}
 }
 
 func TestMenuLookupRecoversExactRowBeforeCompactionOnce(t *testing.T) {

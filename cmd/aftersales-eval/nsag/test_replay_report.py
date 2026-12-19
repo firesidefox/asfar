@@ -120,6 +120,13 @@ class ReplayReportTest(unittest.TestCase):
                          ["markup_check/version_comparison", "privacy_check/placeholder", "claim_check/usage_phrase",
                           "guidance/command_inference", "repair/command_inference"])
 
+    def test_repair_does_not_hide_scope_or_stage_rejections(self):
+        for stage, reason in (("guidance", "command_scope"), ("repair", "deployment_stage"),
+                              ("client_login", "login_scope")):
+            row = self.row(0, "fallback")
+            row["trace"][:0] = [dict(stage=stage, outcome=reason), dict(stage=stage, outcome="raw-answer")]
+            self.assertEqual(audit.outcome(row).get("validation"), [f"{stage}/{reason}"])
+
     def test_rejected_draft_and_invalid_model_results_keep_only_fixed_reasons(self):
         row = self.row(0, "fallback")
         row["trace"][:0] = [

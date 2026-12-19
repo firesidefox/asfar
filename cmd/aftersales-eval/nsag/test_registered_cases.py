@@ -19,8 +19,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("18 题，44 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 273 题，374 轮，28 张图片", self.command())
+        self.assertIn("18 题，45 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 273 题，375 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -88,13 +88,16 @@ class RegisteredCasesTest(unittest.TestCase):
         selected = registry.select(["synthetic-regression"], ["SYN-20261219-MENU-SWITCH-001"])
         payload, _ = registry.inputs(selected)
         rows = [json.loads(line) for line in payload.splitlines()]
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 5)
         baseline = registry.select(["baseline"], ["SKILL-CASE-001"])[0][1]["turns"]
         self.assertEqual([row["user"] for row in rows[:3]], [turn["user"] for turn in baseline])
         self.assertNotIn("7.0.29.2", rows[1]["user"])
         self.assertIn("7.0.29.2", rows[2]["user"])
         self.assertNotIn("已开启", "".join(row["user"] for row in rows[:3]))
         self.assertEqual(rows[3]["user"], "开关已开启，还是看不到网络诊断。")
+        self.assertNotIn("403", "".join(row["user"] for row in rows[:4]))
+        self.assertIn("403", rows[4]["user"])
+        self.assertNotIn("路由守卫", rows[4]["user"])
         self.assertNotIn(b"networkDiagnosis", payload)
 
     def test_sp7_host_question_keeps_the_screenshot_answer_out_of_replay(self):
@@ -118,7 +121,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 4, 2, 2, 2, 2, 2, 3, 2, 1, 4, 2, 4, 2, 4, 2, 1])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 4, 2, 2, 2, 2, 2, 3, 2, 1, 5, 2, 4, 2, 4, 2, 1])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]

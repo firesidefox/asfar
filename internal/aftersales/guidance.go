@@ -285,6 +285,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			return checked, 0, nil
 		}
 	}
+	if checked := tools.enabledMenuCheck(p, item.EvidenceIDs); checked != "" {
+		return checked, 0, nil
+	}
 	if body != "" {
 		tools.citations("guidance", "accepted", time.Time{}, item.EvidenceIDs)
 		return body, tools.replyLink(item.EvidenceIDs, item.Text), item.EvidenceIDs
@@ -292,17 +295,14 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if body := tools.menuCheck(item.EvidenceIDs); body != "" {
 		return body, 0, nil
 	}
-	if body := tools.enabledMenuCheck(p, item.EvidenceIDs); body != "" {
-		return body, 0, nil
-	}
 	if req.Repair {
 		return tools.checkedAfterRepair(p, item, reason), 0, nil
 	}
 	switch reason {
 	case "menu_route":
-		p.RepairHint = "菜单入口和开关设置页是两个页面。若要打开页面，写明具体页面名。不要用“该路由”指代多个页面，也不要把通用的路由检查说成某一页必然执行的步骤。"
+		p.RepairHint = "菜单入口和开关设置页是两个页面。若要打开页面，写明具体页面名，保留协议、主机和端口，替换路径和查询参数。不要用“该路由”指代多个页面，也不要把通用的路由检查说成某一页必然执行的步骤。"
 	case "menu_inference", "menu_change":
-		p.RepairHint = "按同一条原文保留角色、完整菜单路径和开关。只说明显示条件与只读核对方法，不从菜单缺失推断开关状态，不把一个条件当成唯一原因。"
+		p.RepairHint = "按同一条原文保留角色、完整菜单路径和开关。沿用已反馈的状态，不从菜单缺失推断开关状态。只读核对当前菜单权限和实际显示，说明应回传的差异。不能单凭 403 或页面能打开就推断拦截原因或渲染故障。"
 	case "build_inference":
 		p.RepairHint = "选段含相邻版本反例或源码分支的交付限制。省略自动校验和报错预测，只写进场前要逐台核对的字段和停止条件。"
 	case "management_access":
@@ -354,7 +354,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		}
 	}
 	if tools.beforeStandbyJoin() {
-		p.RepairHint += "集群尚未组建。先停止组建，分别备份，逐项只读核对现网资源与依赖。按所引原文区分同步项和独立保留项，未核实部分明确待确认。不要要求进入双机同步页面或直接查库。交代变更窗口、回退和业务复验。"
+		// The follow-up needs a scope check, not a second installation plan.
+		if reason == "unverified_claim" {
+			p.RepairHint = "仅按所选原文描述核对项，架构简称 HA，不作能力承诺。"
+		}
+		p.RepairHint += "集群尚未组建。先暂停组建，分别备份并保留现网。按全量同步原文列明与本次缺口相关的资源或配置类别，分开说明节点独立项和未核实的范围。请实施分别只读比对两端业务资源、绑定、策略和依赖，确认同步方向、回退条件及原业务复验办法。不要引用建成后的页面、配置对比结果或研发查库步骤。"
 	}
 	if tools.simpleMenuDisplay() {
 		p.RepairHint += "本轮只解释右上角展示值的局限，给一个核实实际版本的最短查法。不重复确认登录身份，不要求补丁清单。"
@@ -385,6 +389,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return "", 0, nil
 	}
 	item = res.AnswerItems[0]
+	if checked := tools.enabledMenuCheck(p, item.EvidenceIDs); checked != "" {
+		return checked, 0, nil
+	}
 	body, reason = tools.publishedGuidance(item)
 	if body != "" {
 		reason = "accepted"
