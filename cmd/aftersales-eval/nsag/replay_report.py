@@ -136,7 +136,7 @@ def source_digests(event, limit=12):
     return values
 
 
-def reference_counts(events):
+def reference_counts(events, activity=None):
     # Report observed reads only. A skill's path digest is never a passage ID.
     skills = set()
     failures = {"skill_read": Counter(), "reference_read": Counter(), "reference_path": Counter()}
@@ -176,6 +176,13 @@ def reference_counts(events):
         # Events record completion order, not initiation or model intent.
         if first_skill is not None and first_search is not None:
             summary["first_skill"] = "before_search" if first_skill < first_search else "after_search"
+        # A preloaded page can precede every model call. Compare only
+        # successful MCP skill reads with MCP searches when origins are known.
+        if activity and "skill_read" in activity["mcp"]:
+            mcp = activity["mcp"]
+            search = next((i for i, stage in enumerate(mcp) if stage in ("retrieval", "client_search")), None)
+            if search is not None:
+                summary["first_mcp_skill"] = "before_search" if mcp.index("skill_read") < search else "after_search"
         return summary
 
 
@@ -197,6 +204,29 @@ def knowledge_activity(events):
                 (stage == "skill_read" and status in ("ok", "partial")) or ORIGINAL_READS.get(stage) == status):
             order[origin].append(stage)
     return order if observed else None
+
+
+def skill_activity(events, activity, diagnostic_lookup):
+    # Count calls, including unsuccessful attempts. A partial page followed
+    # by the last page is two calls, but remains one entry in skills_read.
+    catalog = any(e["stage"] == "skill_catalog" and e["outcome"] == "available" for e in events)
+    reads = [e for e in events if e["stage"] == "skill_read"]
+    if not activity:
+        return {"catalog_available": True} if catalog and not reads else None
+    if not catalog and not reads:
+        return None
+    calls = [e["outcome"] for e in reads if e["origin"] == "mcp"]
+    summary = dict(catalog_available=catalog, host_reads=sum(s in ORIGINAL_READS for s in activity["host"]),
+                   mcp_attempts=len(calls), mcp_ok=calls.count("ok"), mcp_partial=calls.count("partial"))
+    # Host reads inside a later tool call cannot prove a preload.
+    if diagnostic_lookup == "matched":
+        for event in events:
+            if event["stage"] == "diagnostic_lookup":
+                break
+            if (event["stage"], event["outcome"], event.get("origin")) == ("read_document", "ok", "host"):
+                summary["diagnostic_preload"] = True
+                break
+    return summary
 
 
 def citation_counts(events, accepted_by, activity):
@@ -302,6 +332,7 @@ CHECKS = {
     "source": {"matched", "no_match", "missing_snapshot", "no_source_files", "unavailable"},
     "source_reply": {"locations", "status"},
     "issue_lookup": {"no_match"},
+    "issue_index": {"matched", "no_match", "unavailable"},
     "issue_status": {"index_only", "read", "forbidden", "unavailable"},
     "issue_body": READ_STATES,
     "issue_attachment": READ_STATES,
@@ -390,9 +421,14 @@ def outcome(row):
     checks = [f"{k}/{v}" for k, v in stages if v in VALIDATION.get(k, ())]
     if checks:
         result["validation"] = checks
-    references = reference_counts(events)
+    activity = knowledge_activity(events)
+    result["knowledge_activity"] = activity or "unknown"
+    references = reference_counts(events, activity)
     if references:
         result["references"] = references
+        skills = skill_activity(events, activity, result.get("diagnostic_lookup"))
+        if skills:
+            result["skill_activity"] = skills
     # Tool discovery, read attempts and a rendered notice are distinct.
     # Count retries, not unique tickets. Missing historical data is unknown.
     checks = {}
@@ -407,8 +443,6 @@ def outcome(row):
             reference_pages=stages.count(("client_read", "reference_only")),
             guidance_pages=stages.count(("client_read", "ok")),
         )
-    activity = knowledge_activity(events)
-    result["knowledge_activity"] = activity or "unknown"
     citations = citation_counts(events, result.get("accepted_by"), activity)
     if citations:
         result["citations"] = citations

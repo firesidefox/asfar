@@ -6,8 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 36 | 92 | 0 |
-| 清点全部 | 不传筛选参数 | 291 | 422 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 39 | 98 | 0 |
+| 清点全部 | 不传筛选参数 | 294 | 428 | 28 |
+
+[SPA 返回登录页](cases/library/SYN-20261220-SPA-WEB-001.yaml)、[国密模式复查](cases/library/SYN-20261220-SM2-RECHECK-001.yaml)和[自负载单次请求取证](cases/library/SYN-20261220-SELFLOAD-VERIFY-001.yaml)各含两轮独立于原题的问法。先核对首轮判断范围，再核对新增观察能否支持结论。第二轮需另查会话是否接续、原文是否重新读取、答复由谁形成。
 
 [两种客户端的连接状态](cases/library/SYN-20261220-CLIENT-COMPARE-001.yaml)要求分别核对 OneConnect 和 SSLClient 的原文与操作，检查每项建议能否追溯到对应客户端。[交付单中的 TBSG GCH 和标准 SSLProxy](cases/library/SYN-20261220-CLIENT-IDENTITY-001.yaml)要求保留交付产品身份和原文限定条件，分别记录网关和客户端版本。两题独立回放，检索结果、实际打开的原文和最终引用分开核对。
 
@@ -269,6 +271,8 @@ python3 -B -m unittest discover -s "$DIR" -p 'test_replay_report.py'
 - `sent` 只统计模拟发送端的回执。执行失败后发出固定提示也可能有回执。`failed` 统计执行或投递失败的轮次，与发送和合成计数可能交叠。
 - 执行失败时，`failure_reply` 区分通用重试、承载节点、菜单版本、接入条件和报文核对。模型服务失败时，`probe_check` 表示售后服务依据本轮已核实的原文组织了主备对照步骤，`packet` 表示根据现场反馈继续追问。即使成功送达，模型执行仍计失败。旧记录没有该字段时保留未知。管理台接入方式和证书限制的原文在修订中是否保留，可分别核对 `citations` 下的 `management_direction` 和 `management_authentication`。
 - `deployment_lookup` 记录热备部署章节补查，`interface_lookup` 记录相邻页接口核对。只有实际读到并核验适用原文，才可能给出带来源的答复。`clarification/unrelated_page` 表示无关页面追问已由适用原文对应的答复替换。
+- `references.first_mcp_skill` 仅在能区分调用方，且模型成功读过技能并执行过检索时，按完成顺序标记 `before_search` 或 `after_search`。`skill_activity` 区分技能目录可见、服务读取原文次数、模型读取技能的尝试和完整或部分成功次数。服务在诊断命中前打开原文才标记 `diagnostic_preload`。旧记录缺项不能当作零次。
+- `checks.issue_index` 区分指定工单本地索引的 `matched`、`no_match` 和 `unavailable`，只统计明确单号的首页查询。索引匹配不能证明已读取正文或附件。
 - `checks.issue_lookup.no_match` 表示在适用项目中按明确单号查询成功，但当前可查范围没有匹配记录，不能据此判断实时状态或访问权限。
 - 逐轮的 `checks` 按事件次数统计。`source_tool` 标识可用的源码工具，`source` 区分命中、已查无可显示位置、已配置快照无可检索源码文本（`no_source_files`）、缺快照和读取失败。`issue_status`、`issue_body`、`issue_attachment` 分别记录工单查证、正文和附件状态。`source_reply`、`issue_reply` 只说明选用了位置或状态说明，仍需另看投递结果和回答是否解决问题。未记录的状态为未知。报告只输出约定的状态和计数。
 - `composed` 同时要求本轮执行结果为合成、回放合成标志为真且有一条接受记录。`accepted_by` 区分初稿（`guidance`）、模型修订稿（`repair`）以及服务端核验原文后形成的版本查法（`version_check`）、菜单核对（`menu_check`）、部署准备（`deployment_check`）、主备网关独立配置核对（`probe_check`）、管理台接入判断（`access_intake`）、接入验收（`access_verification`）和客户端认证说明（`client_login`）。仅继承旧答复的标志记为 `unconfirmed`。`fallback` 依据明确的退回事件，追问及普通记录单列。缺行记为 `missing`，诊断或回复不完整记为 `incomplete`。

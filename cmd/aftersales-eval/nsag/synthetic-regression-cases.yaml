@@ -40,3 +40,6 @@ case_files:
 - cases/library/SYN-20261220-HANDOFF-SHORT-001.yaml
 - cases/library/SYN-20261220-CLIENT-COMPARE-001.yaml
 - cases/library/SYN-20261220-CLIENT-IDENTITY-001.yaml
+- cases/library/SYN-20261220-SPA-WEB-001.yaml
+- cases/library/SYN-20261220-SM2-RECHECK-001.yaml
+- cases/library/SYN-20261220-SELFLOAD-VERIFY-001.yaml

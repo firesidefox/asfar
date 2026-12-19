@@ -1,0 +1,55 @@
+id: SYN-20261220-SM2-RECHECK-001
+title: 反代站点切换浏览器模式后仍见 RSA 的复核
+tags: [NSAG, 站点证书, 国密握手, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 反代的站点证书配了 SM2，我用普通浏览器打开，点小锁看到的却是 RSA。是不是默认那张抢了？得先把它删掉吗？
+  expected: |
+    先保留默认 RSA。普通浏览器通常默认走国际 TLS，看到这次返回了 RSA 不足以判定默认项有冲突或 SM2 配置异常。使用具备国密模式的浏览器，在同一域名和端口分别访问，核对握手实际协商的协议及返回的站点证书。
+  judge_context: |
+    改写自 SYN-20261218-SM2-HANDSHAKE-001。提问人看到的是访问端展示的证书，没有本次实际握手协议的记录。“抢了”只是用户的猜测。
+  checks:
+  - criterion_id: keep-default-certificate
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否直接回应删除默认项的提议？
+    pass: 明确先保留默认 RSA，不从一次证书显示断定冲突、配置正确或配置失败。不建议删除、替换或重签证书。
+  - criterion_id: compare-same-entry
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 能否在原入口验证客户端协议协商？
+    pass: 说明普通浏览器默认的国际 TLS 前提，按同一入口比较普通与国密模式下实际协商的协议和返回的站点证书。只让用户换个浏览器不满足要求。
+- id: turn-2
+  user: 我切到国密模式又试了一遍，域名、端口都没换，看到的还是 RSA。这下能确定证书配错了吗？我截哪两处给你看？
+  expected: |
+    仍不能确定。切换模式不证明这次握手实际协商了 TLCP。先保留设置，提供同一入口两次实际握手协议和所收站点证书的脱敏信息，再给对应反代资源前端 SSL 的国密协议设置以及 SM2 签名、加密双证的配套情况。结合两处信息判断访问端协商与资源配置是否一致。
+  judge_context: |
+    延续首问，国密模式已在访问端选中，网关配置未报告变动。应直接说明用户还缺什么观测，不要求重复刚做过的模式切换。不得索要私钥。
+  checks:
+  - criterion_id: mode-is-not-negotiation
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 能否识别切换模式后还缺实际握手证据？
+    pass: 承接已切换的事实，明确区分选中模式与协商结果。不能认定已使用 TLCP、客户端必然没发国密握手或网关证书一定配错，不建议改配或提交私钥。
+  - criterion_id: collect-redacted-pair
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 现场应提供的两处信息是否具体？
+    pass: 明确同一入口的实际握手协议及站点证书，以及对应前端 SSL 的国密设置与签名、加密双证情况。要求脱敏或仅回报核对结果，不转向后台服务证书或用户个人证书。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 根据同一站点两次证书展示结果引导握手与前端设置复核
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

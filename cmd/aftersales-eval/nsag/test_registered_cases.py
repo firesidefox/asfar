@@ -20,8 +20,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("36 题，92 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 291 题，422 轮，28 张图片", self.command())
+        self.assertIn("39 题，98 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 294 题，428 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -162,7 +162,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 3, 1, 1])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 3, 1, 1, 2, 2, 2])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -423,6 +423,31 @@ class RegisteredCasesTest(unittest.TestCase):
                     self.assertNotIn(check["criterion_id"], payload.decode())
         with self.assertRaisesRegex(ValueError, "指定题号"):
             registry.select(["baseline"], list(gates))
+
+    def test_diagnostic_variants_reveal_the_observation_only_in_the_followup(self):
+        variants = {
+            "SYN-20261220-SPA-WEB-001": ("telnet", "登录页", "在线终端"),
+            "SYN-20261220-SM2-RECHECK-001": ("SM2", "切到国密模式", "加密双证"),
+            "SYN-20261220-SELFLOAD-VERIFY-001": ("自负载", "别人在用", "入向流量"),
+        }
+        for suite, case in registry.select(["synthetic-regression"], list(variants)):
+            with self.subTest(case=case["id"]):
+                subject, observation, hidden = variants[case["id"]]
+                payload, images = registry.inputs([(suite, case)])
+                self.assertFalse(images)
+                first, second = map(json.loads, payload.splitlines())
+                self.assertEqual([first["turn_index"], second["turn_index"]], [1, 2])
+                self.assertIn(subject, first["user"])
+                self.assertNotIn(subject, second["user"])
+                self.assertNotIn(observation, first["user"])
+                self.assertIn(observation, second["user"])
+                self.assertIn(hidden, case["turns"][1]["expected"])
+                self.assertNotIn(hidden, payload.decode())
+                for turn in case["turns"]:
+                    self.assertEqual({c["layer"] for c in turn["checks"]}, {"gate", "rubric"})
+                    self.assertTrue(all(c["waivable"] is False for c in turn["checks"]))
+                    for field in ("expected", "judge_context", "checks"):
+                        self.assertNotIn(field, payload.decode())
 
     def test_ukey_stage_only_reveals_the_next_observation(self):
         case_id = "SYN-20261218-MGMT-STAGE-001"

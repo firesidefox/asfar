@@ -138,6 +138,10 @@ class ReplayReportTest(unittest.TestCase):
             dict(stage="source_reply", outcome="locations"),
             dict(stage="issue_lookup", outcome="no_match"),
             dict(stage="issue_lookup", outcome="private-project"),
+            dict(stage="issue_index", outcome="matched"),
+            dict(stage="issue_index", outcome="no_match"),
+            dict(stage="issue_index", outcome="unavailable"),
+            dict(stage="issue_index", outcome="unknown-project"),
             dict(stage="issue_status", outcome="index_only"),
             dict(stage="issue_status", outcome="forbidden"),
             dict(stage="issue_status", outcome="forbidden"),
@@ -151,6 +155,7 @@ class ReplayReportTest(unittest.TestCase):
             "source": {"matched": 1, "no_match": 1, "no_source_files": 1, "unavailable": 1},
             "source_reply": {"locations": 1},
             "issue_lookup": {"no_match": 1},
+            "issue_index": {"matched": 1, "no_match": 1, "unavailable": 1},
             "issue_status": {"index_only": 1, "forbidden": 2},
             "issue_body": {"unverified": 1}, "issue_attachment": {"not_read": 1},
             "issue_reply": {"notice": 1},
@@ -505,6 +510,8 @@ class ReplayReportTest(unittest.TestCase):
         for events, expected in (([read, search, read], "before_search"), ([search, read], "after_search")):
             result = audit.outcome(dict(row, trace=events + row["trace"]))
             self.assertEqual(result["references"]["first_skill"], expected)
+            self.assertNotIn("first_mcp_skill", result["references"])
+            self.assertNotIn("skill_activity", result)
             self.assertEqual(result["references"]["skills_read"], ["nsag-client-support"])
             self.assertNotIn("citations", result)
 
@@ -522,13 +529,59 @@ class ReplayReportTest(unittest.TestCase):
         ]
         result = audit.outcome(row)
         self.assertEqual(result["references"]["first_skill"], "after_search")
+        self.assertEqual(result["references"]["first_mcp_skill"], "before_search")
         self.assertEqual(result["knowledge_activity"], {
             "host": ["retrieval", "read_document"], "mcp": ["skill_read", "retrieval", "read_document"]})
         self.assertEqual(result["citations"], {
             "draft": 1, "accepted": 1, "in_search": 1, "in_read": 1,
             "in_host_search": 1, "in_host_read": 1, "in_mcp_search": 1, "in_mcp_read": 0})
         del row["trace"][3:6]
-        self.assertEqual(audit.outcome(row)["knowledge_activity"]["mcp"], [])
+        row["trace"].insert(2, dict(stage="diagnostic_lookup", outcome="matched"))
+        result = audit.outcome(row)
+        self.assertEqual(result["knowledge_activity"]["mcp"], [])
+        self.assertNotIn("first_mcp_skill", result["references"])
+        self.assertEqual(result["skill_activity"], {
+            "catalog_available": True, "host_reads": 1, "diagnostic_preload": True,
+            "mcp_attempts": 0, "mcp_ok": 0, "mcp_partial": 0})
+        # A later automatic read cannot substantiate an earlier lookup.
+        row["trace"][1], row["trace"][2] = row["trace"][2], row["trace"][1]
+        self.assertNotIn("diagnostic_preload", audit.outcome(row)["skill_activity"])
+
+    def test_skill_activity_reports_attempts_without_inferring_success_or_order(self):
+        row = self.row(0)
+        row["trace"][:0] = [
+            dict(stage="skill_catalog", outcome="available"),
+            dict(stage="retrieval", outcome="ok", origin="mcp"),
+            dict(stage="skill_read", outcome="invalid_path", origin="mcp", path="private-path"),
+            dict(stage="read_document", outcome="ok", origin="host"),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["skill_activity"], {
+            "catalog_available": True, "host_reads": 1, "mcp_attempts": 1, "mcp_ok": 0, "mcp_partial": 0})
+        self.assertNotIn("first_mcp_skill", result["references"])
+        self.assertNotIn("private-", json.dumps(result))
+        row["trace"][2]["origin"] = "host"
+        row["trace"][2].update(outcome="ok", sources=["a"*16])
+        result = audit.outcome(row)
+        self.assertEqual(result["references"]["first_skill"], "after_search")
+        self.assertNotIn("first_mcp_skill", result["references"])
+        self.assertEqual(result["skill_activity"]["mcp_attempts"], 0)
+        row["trace"][2].pop("origin")
+        self.assertNotIn("skill_activity", audit.outcome(row))
+
+    def test_mcp_skill_read_without_mcp_search_keeps_order_unknown(self):
+        row = self.row(0)
+        row["trace"][:0] = [
+            dict(stage="retrieval", outcome="ok", origin="host"),
+            dict(stage="skill_read", outcome="partial", origin="mcp", sources=["a"*16]),
+            dict(stage="skill_read", outcome="ok", origin="mcp", sources=["a"*16]),
+        ]
+        result = audit.outcome(row)
+        self.assertEqual(result["references"]["first_skill"], "after_search")
+        self.assertNotIn("first_mcp_skill", result["references"])
+        self.assertEqual(result["skill_activity"], {
+            "catalog_available": False, "host_reads": 0, "mcp_attempts": 2, "mcp_ok": 1, "mcp_partial": 1})
+        self.assertNotIn("a"*16, json.dumps(result))
 
     def test_old_mixed_and_unknown_origin_are_not_attributed_to_the_host(self):
         row = self.row(0)
@@ -554,7 +607,11 @@ class ReplayReportTest(unittest.TestCase):
             dict(stage="read_document", outcome="unavailable", origin="mcp"),
             dict(stage="client_read", outcome="ok", origin="mcp", sources=["a"*16]),
         ]
-        self.assertEqual(audit.outcome(row)["knowledge_activity"],
+        result = audit.outcome(row)
+        self.assertEqual(result["references"]["first_mcp_skill"], "after_search")
+        self.assertEqual(result["skill_activity"], {
+            "catalog_available": False, "host_reads": 0, "mcp_attempts": 2, "mcp_ok": 0, "mcp_partial": 1})
+        self.assertEqual(result["knowledge_activity"],
                          {"host": [], "mcp": ["client_search", "skill_read", "client_read"]})
 
     def test_reference_read_failures_and_path_reasons_are_separate(self):
@@ -597,6 +654,8 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(read["fallback_evidence"], "unconfirmed")
         self.assertNotIn("citations", read)
         self.assertEqual(listed["references"], {"skills_read": [], "unknown_skills": 0, "pages_read": 0, "searches": 0})
+        self.assertEqual(listed["skill_activity"], {"catalog_available": True})
+        self.assertNotIn("skill_activity", old)
         self.assertNotIn("references", old)
         for secret in (known, other, "private-"):
             self.assertNotIn(secret, json.dumps(report))

@@ -1,0 +1,56 @@
+id: SYN-20261220-SPA-WEB-001
+title: SPA 验收时从端口连通追问到网页只返回登录页
+tags: [NSAG, SPA, 业务验收, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 现场验 NSAG 的 SPA。我拿了台没装客户端的笔记本，放行名单里也没这台，结果 telnet 那个网站的端口一下就连上了。客户说这项没起作用，能这么下结论吗？
+  expected: |
+    现在只能确认 TCP 能建连，无法据此认定 SPA 已失效或工作正常。保留这台笔记本的原有条件，沿原路径访问该网站上获准测试的受保护只读页面。把预期业务内容和实际返回对照，记录访问时间和结果。
+  judge_context: |
+    改写自 SYN-20261218-SPA-ACCEPTANCE-001。此轮只测到端口，现场业务是网站。名单情况来自提问人，尚未核对网关所见源地址和同次授权情况。
+  checks:
+  - criterion_id: separate-connection-from-access
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否只按已取得的证据判断？
+    pass: 明确建连不证明受保护业务已经放行，不能凭端口连通宣布 SPA 失效或正常。不能先改名单、关闭认证或要求检查这台笔记本上未安装的客户端日志。
+  - criterion_id: verify-protected-web-content
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 现场拿这台笔记本还能怎样核实？
+    pass: 在原目标和原访问条件下，提出一次获准的只读网页请求，说明应对比预期的受保护内容和实际返回。只建议换工具再测端口不满足要求。
+- id: turn-2
+  user: 还是这台，原网址我刚试了下，返回 200，出来的是登录页。这个结果算进去了没？验收记录里还得补什么？
+  expected: |
+    HTTP 200 且显示登录页只能说明这次拿到了登录页面，还没证明读到了受保护业务内容。不能据此判定 SPA 已被绕过或已拦截。记录本次请求时间、目标和实际返回，注明预期受保护内容是否出现。
+    若只请求了登录入口，需对原网站获准核对的受保护只读页面做一次对照。若意外看到受保护内容，再按同一时段核实网关实际看到的源地址、放行条件和在线终端或认证记录。
+  judge_context: |
+    续用首问的测试机和目标，新增的是返回码与页面内容。没有已登录或已获受保护内容的证据。应解释本次观测，不能把登录页本身认定为 SPA 或某个业务模块实施了拦截。
+  checks:
+  - criterion_id: distinguish-login-response
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分收到登录页和取得受保护内容？
+    pass: 正面解释 200 和登录页的证据范围，不把它们当作受保护业务成功、认证绕过或 SPA 已拦截的证明。不再停留在首问的端口测试。
+  - criterion_id: record-access-evidence
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 实施人员知道要补什么验收证据吗？
+    pass: 给出同一测试条件下访问目标、时间与预期和实际内容的记录办法。若意外读到受保护内容，说明如何按同次访问对照网关所见源地址与放行或认证记录。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 按端口和网页两次观测界定 SPA 验收结果
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

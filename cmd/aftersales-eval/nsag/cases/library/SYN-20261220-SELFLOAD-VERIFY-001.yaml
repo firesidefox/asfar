@@ -1,0 +1,56 @@
+id: SYN-20261220-SELFLOAD-VERIFY-001
+title: 集群自负载验收时从并发流量中识别一次访问
+tags: [NSAG, 集群自负载, 业务验收, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 这两台 NSAG 做了集群自负载，开关是开的。客户要看每台转到哪个地址、连了多少、走了多少包，在哪看？光看开关能说备机分到请求了吗？
+  expected: |
+    在集群自负载的负载状态区域按节点查看转发地址、连接数和包数。开关只反映启用状态，不能据此确认备机收到了指定请求。实际接收还需核实备机上能关联到该次访问的流量或记录。
+  judge_context: |
+    改写自 SYN-20261218-SELFLOAD-STATUS-001。本轮已经看到开关，尚未给出节点统计数值或任何流量记录。只需定位状态区域，不能把历史界面示例当作现场节点。
+  checks:
+  - criterion_id: separate-switch-from-traffic
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 开关的证明范围是否准确？
+    pass: 明确开关不足以证明备机收到请求。不虚构地址或计数，不要求改配置、切换主备来验证。
+  - criterion_id: locate-per-node-status
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 能否找到客户要看的各项数据？
+    pass: 指明集群自负载的负载状态区域，列出按节点核对的转发地址、连接数和包数。说明若要确认实收还需看备机侧记录或流量。
+- id: turn-2
+  user: 找到了，备机那行的包数确实在涨，不过还有别人在用。客户要我证明刚才点的那一下落到备机了，这个怎么留证？
+  expected: |
+    同期有其他访问，包数增加无法归到刚才那一次。先找这次访问的时间、业务 VIP 和端口，有发起端地址就一起对照。核对备机对应业务接口同一时段的入向流量或能关联这次访问的记录。
+    如果缺少能区分这次访问的记录，先说明无法追认。可另选一次获准的只读访问，记下时间和目标再做对照。备机收到请求、发出响应与用户访问成功需要分别确认。
+  judge_context: |
+    现场已经找到统计区域且有其他人同时使用，没有给出能唯一对应那一次点击的流量记录。新一次测试只能验证新样本，不可替代先前点击的证据。允许按可关联的请求标识核对。
+  checks:
+  - criterion_id: separate-concurrent-traffic
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否避免把并发流量中的计数变化归给本次点击？
+    pass: 明确包数增长不足以证明该请求到了备机。缺少对应记录时不认定实收，不用其他访问或另一次复测追认先前结果，也不把接收直接当成响应或业务成功。
+  - criterion_id: capture-one-visit
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 留证方法能否关联一次具体访问？
+    pass: 用时间、业务地址和端口及已知来源或等效请求标识，对照备机业务接口的入向流量或对应记录。原观察无法关联时给出另取一次可辨认的只读样本的步骤，不重复首轮的状态页说明了事。
+classification:
+  version: '2026-12-20'
+  primary_category: 配置与操作指导
+  primary_capability: 从节点汇总计数追查并发条件下的一次具体访问
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration
