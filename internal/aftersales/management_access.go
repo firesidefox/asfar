@@ -10,6 +10,7 @@ import (
 )
 
 const managementPage = `管理(?:台|端(?:页面)?|页面?|后台|面|入口|控制台)`
+const selectCertificate = `选(?:择)?\s*(?:(?:硬件\s*)?UKey\s*)?(?:客户端)?证书`
 
 var (
 	managementAccess = regexp.MustCompile(managementPage + `.{0,60}(?:反向代理|反代|接入方式|远程访问)|(?:反向代理|反代|远程访问)(?:本机|这台|另一台|对端)?` + managementPage +
@@ -21,9 +22,9 @@ var (
 	accessMandate = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n]|UKey|证书)\s*(?:只能|必须)(?:改为|改用|采用|通过|使用|用|走)?\s*TCP\s*(?:反代|反向代理|透传)|` +
 		`(?:^|[，,。；;！？\n])\s*(?:请|建议)?(?:直接)?(?:将|把)?` + managementPage + `(?:直接)?(?:反代|发布|开放|暴露)(?:到|至|在|给)公网`)
 	accessMethod   = regexp.MustCompile(`(?i)^(?:(?:管理员)?(?:是|用|使用)?\s*UKey\s*(?:登录)?|(?:用|使用)?(?:口令|密码))[。.]?$`)
-	keyOperation   = regexp.MustCompile(`签名|选(?:择)?证书`)
+	keyOperation   = regexp.MustCompile(`(?i)签名|` + selectCertificate + `(?:[，,。；;、？?\s]|还是|时|$)`)
 	keyTiming      = regexp.MustCompile(`打开页面前|进入登录页前`)
-	keyStage       = regexp.MustCompile(`(?i)^(?:是|在|到了|进入)?(?:登录页(?:面)?|打开页面前|进入登录页前|建连时|(?:TLS\s*)?握手时)(?:签名时)?(?:才|就|需要|要|会|弹出|用\s*UKey\s*){0,4}(?:签名|选(?:择)?证书|证书选择框|用\s*UKey)[。.]?$`)
+	keyStage       = regexp.MustCompile(`(?i)^(?:是|在|到了|进入)?(?:登录页(?:面)?|打开页面前|进入登录页前|建连时|(?:TLS\s*)?握手时)(?:签名时)?(?:才|就|需要|要|会|弹出|用\s*UKey\s*){0,4}(?:签名|` + selectCertificate + `|证书选择框|用\s*UKey)[。.]?$`)
 	scopeAnswer    = regexp.MustCompile(`^(?:只|是|从|在|仅|允许|给)*(?:外地|远程|异地|公网|内网|本地)(?:实施人员?|用户|临时|维护|运维|访问|接入|的|，|,| )*(?:本机|本台|这台|另一台|对端)的?` + managementPage + `[。.]?$`)
 	accessInvite   = regexp.MustCompile(`(?:^|[，,：:\s])(?:请(?:先)?(?:确认|补充|说明|回复|区分|观察)|需先确认|先回复)`)
 	accessJoin     = regexp.MustCompile(`[；;][ \t]*同时确认`)
