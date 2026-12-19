@@ -9,19 +9,20 @@ import (
 // An omitted observation is unknown. Handbooks and previous answers must
 // never establish that a check was performed or that a packet was seen.
 type probeObservations struct {
-	Node        string            `json:"probe_origin"`
-	Path        map[string]string `json:"path_checks,omitempty"`
-	RequestSeen bool              `json:"backend_received_request,omitempty"`
-	ReplySent   bool              `json:"backend_sent_response,omitempty"`
-	OtherReply  string            `json:"corrected_response_owner,omitempty"`
-	MissedAt    string            `json:"response_not_seen_at,omitempty"`
-	Ingress     string            `json:"gateway_ingress_capture,omitempty"`
+	Node         string            `json:"probe_origin"`
+	Path         map[string]string `json:"path_checks,omitempty"`
+	RequestSeen  bool              `json:"backend_received_request,omitempty"`
+	OtherRequest string            `json:"corrected_request_owner,omitempty"`
+	ReplySent    bool              `json:"backend_sent_response,omitempty"`
+	OtherReply   string            `json:"corrected_response_owner,omitempty"`
+	MissedAt     string            `json:"response_not_seen_at,omitempty"`
+	Ingress      string            `json:"gateway_ingress_capture,omitempty"`
 }
 
 const checkedOnly = "已核对，未说明结果"
 
 func (o probeObservations) initial() bool {
-	return !o.RequestSeen && !o.ReplySent && o.Ingress == "" && o.MissedAt == "" && o.OtherReply == "" && len(o.Path) == 0
+	return !o.RequestSeen && o.OtherRequest == "" && !o.ReplySent && o.Ingress == "" && o.MissedAt == "" && o.OtherReply == "" && len(o.Path) == 0
 }
 
 // A healthy VPN access test is a comparison, not the sender of the ping.
@@ -247,6 +248,13 @@ func (o probeObservations) unsupportedClaim(text string) string {
 			}
 		}
 	}
+	if o.OtherRequest != "" {
+		for _, claim := range endpointReceived.FindAllStringSubmatch(text, -1) {
+			if claim[1] == "" || claim[1] == o.Node {
+				return "probe_capture"
+			}
+		}
+	}
 	if (o.Node != "发起端" || o.RequestSeen || o.Ingress == ingressMiss) && !o.ReplySent {
 		for _, claim := range replyAssertion.FindAllStringSubmatch(text, -1) {
 			asserted := claim[1] != "" || claim[2] != "" || claim[4] != ""
@@ -299,12 +307,25 @@ func observeProbe(question string) probeObservations {
 	// Keep the request observed at the backend and allow later confirmation.
 	obs := probeObservations{Node: node}
 	var requestOwner string
+	var addressedReply bool
 	for update := range strings.SplitSeq(question, "\n") {
 		if uncertainPacket.MatchString(update) {
 			continue
 		}
 		correction := correctedReplyOwner(update)
 		if correction == "" && differentProbe.MatchString(update) {
+			continue
+		}
+		if owner := correctedRequestOwner(update); owner != "" && owner != node && node != "发起端" {
+			// Withdraw only the receipt and any response inferred from it.
+			// A separately addressed reply or gateway capture is independent.
+			requestOwner, obs.OtherRequest, obs.RequestSeen = owner, owner, false
+			if !addressedReply {
+				obs.ReplySent = false
+			}
+			if obs.Ingress == "" {
+				obs.MissedAt = ""
+			}
 			continue
 		}
 		point := "未说明采集点"
@@ -345,12 +366,18 @@ func observeProbe(question string) probeObservations {
 			}
 			if source := endpointReceived.FindStringSubmatch(clause); source != nil {
 				requestOwner = source[1]
-				if requestOwner == "" || requestOwner == node {
-					obs.RequestSeen = true
+				if requestOwner == node || requestOwner == "" && obs.OtherRequest == "" {
+					if obs.OtherRequest != "" && renewProbe.MatchString(update) {
+						// A new request cannot inherit a prior round's captures.
+						obs = probeObservations{Node: node, Path: obs.Path}
+						addressedReply = false
+					}
+					obs.RequestSeen, obs.OtherRequest = true, ""
 				}
 			}
 			if response := endpointReplied.FindStringSubmatch(clause); response != nil {
-				if response[1] == node || response[1] == "" && (requestOwner == "" || requestOwner == node) {
+				if response[1] == node || response[1] == "" && obs.OtherRequest == "" && (requestOwner == "" || requestOwner == node) {
+					addressedReply = response[1] == node
 					obs.ReplySent, obs.MissedAt, obs.OtherReply = true, "", ""
 					// A confirmed transmission resolves the server-side question
 					// independently of a capture at the receiving gateway.

@@ -18,6 +18,59 @@ func TestProbeProviderFailurePreservesVerifiedComparison(t *testing.T) {
 	checkProviderProbe(t, probePublication(t), probeUpgradeQuestion)
 }
 
+func TestProbeProviderFailureAfterRequestCorrection(t *testing.T) {
+	checkCorrectedRequest(t, probePublication(t))
+}
+
+func TestPublishedNSAGProbeRequestCorrection(t *testing.T) {
+	checkCorrectedRequest(t, publishedPilot(t)(t))
+}
+
+func checkCorrectedRequest(t *testing.T, c a.Config) {
+	t.Helper()
+	turns := fixtureQuestions(t, "SYN-20261220-HA-REQUEST-OWNER-001")
+	require.Len(t, turns, 4)
+	now := time.Now()
+	c.Clock = func() time.Time { return now }
+	calls := 0
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		if calls == 3 {
+			require.Contains(t, in.Prompt, `"corrected_request_owner":"备机"`)
+			require.NotContains(t, in.Prompt, `"backend_received_request"`)
+			require.Contains(t, in.Prompt, "数据包捕获")
+		} else if calls == 4 {
+			require.NotContains(t, in.Prompt, `"corrected_request_owner"`)
+			require.Contains(t, in.Prompt, `"backend_received_request":true`)
+		}
+		return codex.Result{}, codex.ErrProviderUnavailable
+	})
+	s := open(t, c)
+	for i, text := range turns {
+		now = now.Add(time.Second)
+		receive(t, s, message(strconv.Itoa(i), "me", text, now.UnixMilli()))
+		_, err := s.Process(t.Context())
+		require.ErrorIs(t, err, codex.ErrProviderUnavailable)
+		require.Equal(t, i+1, calls)
+		d := deliver(t, s, "sent")
+		t.Logf("turn %d, %s", i+1, d.Text)
+		require.Empty(t, d.AtUserIDs)
+		switch i {
+		case 0:
+			require.Contains(t, d.Text, "独立配置")
+		case 1, 3:
+			require.Contains(t, d.Text, "后端已收到主机的请求")
+			require.Contains(t, d.Text, "是否发出响应")
+		case 2:
+			require.NotContains(t, d.Text, "后端已收到主机的请求")
+			for _, key := range []string{"备机", "主机出口", "后端入口", "时间", "地址", "ICMP", "序号", "过滤"} {
+				require.Contains(t, d.Text, key)
+			}
+		}
+		none(t, s)
+	}
+}
+
 func checkProviderProbe(t *testing.T, c a.Config, question string) {
 	t.Helper()
 	now := c.Clock

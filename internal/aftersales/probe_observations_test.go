@@ -89,6 +89,47 @@ func TestProbeObservationUpdatesOnlyReportedFacts(t *testing.T) {
 	require.Equal(t, "probe_inference", perNode.unsupportedClaim("备机路由正常。"))
 }
 
+func TestProbeRequestCorrectionRetractsOnlyMisattributedEvidence(t *testing.T) {
+	for _, pair := range [][2]string{{"主机", "备机"}, {"备机", "主机"}} {
+		node, peer := pair[0], pair[1]
+		first := "两台 NSAG 网关 ping 同一后端，" + node + "不通，" + peer + "能通。"
+		report := "下一跳邻居解析正常。后端收到了" + node + "的请求。后端已发出响应。"
+		history := first + "\n" + report + "\n"
+		owner := "之前看到的请求是" + peer + "的。"
+		correct := "更正，后端收到了" + peer + "的请求，没有收到" + node + "的。"
+		for _, text := range []string{correct, owner, "更正一下，刚才看到的是" + peer + "的请求。下一步怎么查？",
+			"更正，后端收到的是" + peer + "的请求。", correct + "下一步怎么查？"} {
+			require.True(t, probeResult(applicationEndpoint, text), text)
+			updated := history + text
+			o := observeProbe(updated)
+			require.False(t, o.RequestSeen, text)
+			require.False(t, o.ReplySent, text)
+			require.Equal(t, "正常", o.Path["邻居"])
+			require.Equal(t, "probe_capture", applicationEndpoint.rejection("后端已收到"+node+"的请求。", updated))
+			require.Empty(t, applicationEndpoint.rejection("后端收到了"+peer+"的请求。", updated))
+			body := applicationEndpoint.afterChange(updated, "请核对后端是否发出响应。")
+			require.Contains(t, body, node+"出口")
+			require.Contains(t, body, "后端入口")
+			require.False(t, observeProbe(updated+"\n后端已发出响应。").ReplySent)
+			retested := updated + "\n后端已收到" + node + "的请求。"
+			require.True(t, observeProbe(retested).RequestSeen)
+			require.False(t, observeProbe(retested).ReplySent)
+		}
+		for _, text := range []string{"如果" + correct, "另一个后端，" + correct, "后端收到了" + peer + "的请求。",
+			"之前看到的请求是" + peer + "的吗？", "之前看到的请求不是" + peer + "的。", "之前看到的响应是" + peer + "的。"} {
+			require.True(t, observeProbe(history+text).RequestSeen, text)
+		}
+		// An independently directed response stays with the prior probe.
+		directed := history + "后端已向" + node + "发出响应。" + node + "入口已看到匹配回包。\n" + owner
+		require.True(t, observeProbe(directed).ReplySent)
+		require.Equal(t, ingressHit, observeProbe(directed).Ingress)
+		fresh := observeProbe(directed + "\n单独复测，后端已收到" + node + "的请求。")
+		require.True(t, fresh.RequestSeen)
+		require.False(t, fresh.ReplySent)
+		require.Empty(t, fresh.Ingress)
+	}
+}
+
 func TestProbeObservationDoesNotConvertChecksIntoConclusions(t *testing.T) {
 	history := pairedEchoQuestion + "\n" + checkedEchoPaths
 	for _, bad := range []string{

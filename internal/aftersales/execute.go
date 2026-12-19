@@ -320,7 +320,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if s.cfg.Runtime == nil {
 		return output{}, ErrRuntime
 	}
-	if p.Previous != nil && len(m.Images) == 0 && (prior.Question != nil || s.cfg.ImageOCR != nil) {
+	// A follow-up to a delivered step may need the single screen from
+	// that case. Never carry its pixels into a handoff or a new upload.
+	reviewScreen := prior.LastComposed && len(prior.Pictures) == 1 && len(prior.Pictures[0].Data) > 0 &&
+		len(m.QuotedImages) == 0 && !linked && !requestsHandoff(m)
+	if p.Previous != nil && len(m.Images) == 0 && (prior.Question != nil || s.cfg.ImageOCR != nil || reviewScreen) {
 		// Keep replay's SDK resume contract. Free-form guidance must not
 		// inherit the other devices' screenshots from the original thread.
 		choice := p.Previous.Selected
@@ -529,7 +533,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			report := observeProbe(observations)
 			p.ProbeObservations = &report
 			if !request.Handbook && len(next.Pictures)+len(m.Images)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
-				capture := report.RequestSeen || report.ReplySent || report.Ingress != ""
+				capture := report.RequestSeen || report.OtherRequest != "" || report.ReplySent || report.Ingress != ""
 				if capture && p.Previous != nil && prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m) {
 					tools.preloadProbe(ctx, &p, true)
 				} else if !capture && p.Previous == nil && gatewayEcho(observations) {
@@ -549,6 +553,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
 			}
 			if len(next.Pictures) == 0 {
+				if p.Previous == nil || recent && prior.LastComposed {
+					if body := tools.proxyPublication(ctx, &p); body != "" {
+						next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
+						return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+					}
+				}
 				tools.preloadDiagnostic(ctx, &p)
 				if body := tools.commandComparison(p); body != "" {
 					next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
@@ -993,7 +1003,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		next.PendingVersion = &q.slot
 		next.Question = &codex.AnswerItem{Kind: "clarify", Field: "version", Question: q.text}
 	}
+	var screen []picture
 	if next.Question == nil && s.cfg.ImageOCR == nil {
+		// Keep only an original single image or the one selected during
+		// clarification, with its original object, number and expiration.
+		if len(next.Pictures) == 1 && len(m.QuotedImages) == 0 {
+			screen = next.Pictures
+		}
 		next.Pictures = nil
 	}
 	if len(p.Missing) == 0 && !tools.called && !suppressed && next.Question != nil {
@@ -1089,6 +1105,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		next.LastGuidance = out.Body
 		next.LastLinkIndex = out.LinkIndex
 		next.LastComposed = out.Composed
+		if out.Composed && screen != nil {
+			next.Pictures = screen
+		}
 		for _, im := range out.Images {
 			next.LastImageIDs = append(next.LastImageIDs, im.ID)
 		}

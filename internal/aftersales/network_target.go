@@ -123,7 +123,28 @@ const correctionPrefix = `(?:^|[，,：:。；;])\s*(?:之前|刚才|先前|上�
 // A request for the next check may follow a complete correction. Keep
 // both clauses anchored so questions about ownership and other probes
 // cannot retract a confirmed result.
-var correctionWithNextStep = regexp.MustCompile(`^(?:更正(?:一下)?[，,：:]\s*)?([^，,：:。；;？?\n]+)[，,。；;]\s*(?:请问)?(?:下一步|接下来)(?:(?:怎么|如何)(?:查|排查|做)|查(?:哪里|哪儿|什么))?呢?[？?。]?$`)
+const nextStepSuffix = `[，,。；;]\s*(?:请问)?(?:下一步|接下来)(?:(?:怎么|如何)(?:查|排查|做)|查(?:哪里|哪儿|什么))?呢?[？?。]?`
+
+var correctionWithNextStep = regexp.MustCompile(`^(?:更正(?:一下)?[，,：:]\s*)?([^，,：:。；;？?\n]+)` + nextStepSuffix + `$`)
+
+// A second node's request is ordinarily additive. Require an explicit
+// reassignment or a contrast with a missing request from the other node.
+const requestEnd = `(?:[。！!]?|` + nextStepSuffix + `)$`
+
+var correctedRequest = regexp.MustCompile(`^(?:(?:更正(?:一下)?[，,：:]\s*)?(?:之前|刚才|先前|上次)|更正(?:一下)?[，,：:]\s*后端)(?:看到|抓到|收到|说|记录)?的` +
+	`(?:请求(?:其实|实际)?(?:是|来自|属于)(主机|备机)的?|(?:其实|实际)?是(主机|备机)的?请求)` + requestEnd)
+var contrastedRequests = regexp.MustCompile(`^(?:(?:更正(?:一下)?|查到了)[，,：:]\s*)?后端(?:服务器)?(?:只)?(?:收到了?|看到了?|抓到了?)(主机|备机)的?请求[，,。；;]\s*` +
+	`(?:但(?:是)?)?(?:后端)?(?:没(?:有)?|未)(?:收到|看到|抓到|见)(主机|备机)(?:的(?:请求)?|请求)` + requestEnd)
+
+func correctedRequestOwner(text string) string {
+	if m := contrastedRequests.FindStringSubmatch(text); m != nil && m[1] != m[2] {
+		return m[1]
+	}
+	if m := correctedRequest.FindStringSubmatch(text); m != nil {
+		return m[1] + m[2]
+	}
+	return ""
+}
 
 func correctedReplyOwner(text string) string {
 	if m := correctionWithNextStep.FindStringSubmatch(text); m != nil {
@@ -376,7 +397,7 @@ func currentProbe(original string, answers []string) probeTarget {
 // replies with the result alone, without a phrase such as “查到了”.
 func probeResult(target probeTarget, text string) bool {
 	if strings.ContainsAny(text, "？?") {
-		return target == applicationEndpoint && correctedReplyOwner(text) != ""
+		return target == applicationEndpoint && (correctedReplyOwner(text) != "" || correctedRequestOwner(text) != "")
 	}
 	switch target {
 	case bothLinks:
@@ -385,7 +406,7 @@ func probeResult(target probeTarget, text string) bool {
 		if clusterLink.MatchString(text) || uncertainPacket.MatchString(text) {
 			return false
 		}
-		if correctedReplyOwner(text) != "" {
+		if correctedReplyOwner(text) != "" || correctedRequestOwner(text) != "" {
 			return true
 		}
 		return !differentProbe.MatchString(text) && (endpointReceived.MatchString(text) || endpointReplied.MatchString(text) ||
@@ -683,6 +704,11 @@ func nextPacketCheck(question string) (check string, replied bool) {
 		}
 		return check, replied
 	}
+	if echo && obs.OtherRequest != "" && !replied && obs.Ingress != ingressHit {
+		return "之前看到的是" + obs.OtherRequest + "的请求，还不能确认" + node + "的请求到达后端。请按时间、实际源和目标地址、ICMP 标识和序号，对照" +
+			node + "出口和后端入口的同一次请求。未见时先核对采集接口、时段和过滤条件。若出口已发而入口未见，再沿去程逐段对照。后端确认收到后再查响应。如需复测，请两端先开始采集，再由" +
+			node + "单独探测同一目标。", false
+	}
 	if !received && !replied && obs.Ingress == "" {
 		return "", false
 	}
@@ -924,6 +950,12 @@ func (target probeTarget) afterChange(question, body string) string {
 			}
 			if replied && echoOnly(question) {
 				return completeIngressCheck(question, body)
+			}
+			if observeProbe(question).OtherRequest != "" {
+				if !strings.Contains(body, "后端入口") || !strings.Contains(body, probeOrigin(question)+"出口") {
+					return body + "\n\n" + check
+				}
+				return body
 			}
 			if !replied && !checkReply.MatchString(body) {
 				if missing := missingEchoCheck(question, body, check); missing != "" {

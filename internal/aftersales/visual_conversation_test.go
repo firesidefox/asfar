@@ -85,6 +85,11 @@ func TestAgentImageSettingIsLiveAndFailsClosed(t *testing.T) {
 }
 
 func TestVisualFollowupUsesSelectedScreenAcrossDeliveredSteps(t *testing.T) {
+	t.Run("ocr", func(t *testing.T) { testVisualFollowup(t, false) })
+	t.Run("direct", func(t *testing.T) { testVisualFollowup(t, true) })
+}
+
+func testVisualFollowup(t *testing.T, direct bool) {
 	c := setup(t)
 	c.Products = pair(t)
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
@@ -107,13 +112,19 @@ func TestVisualFollowupUsesSelectedScreenAcrossDeliveredSteps(t *testing.T) {
 		require.Equal(t, second, image)
 		return "设备乙 诊断日志\n密码: test-private-value\n10.0.0.1\nNSAG 7.0.29.2", nil
 	}
+	if direct {
+		c.ImageOCR = nil
+	}
 	var calls int
+	var chosen codex.Option
+	var staged []string
 	var diagnostics []a.Diagnostic
 	c.Observe = func(d a.Diagnostic) { diagnostics = append(diagnostics, d) }
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		calls++
-		require.Empty(t, in.Images)
-		require.Empty(t, in.ThreadID)
+		if !direct || calls != 3 {
+			require.Empty(t, in.ThreadID)
+		}
 		require.NotContains(t, in.Prompt, "test-private-value")
 		require.NotContains(t, in.Prompt, "10.0.0.1")
 		var p struct {
@@ -125,11 +136,30 @@ func TestVisualFollowupUsesSelectedScreenAcrossDeliveredSteps(t *testing.T) {
 			Last string `json:"last_delivered_reply"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		if direct {
+			require.NotContains(t, in.Prompt, "ocr_text")
+			require.Len(t, in.Images, len(p.Images))
+			for i, name := range in.Images {
+				staged = append(staged, name)
+				data, err := os.ReadFile(name)
+				require.NoError(t, err)
+				if calls == 1 && i == 0 {
+					require.Equal(t, first, data)
+				} else {
+					require.Equal(t, second, data)
+				}
+			}
+		} else {
+			require.Empty(t, in.Images)
+		}
 		if calls == 1 {
-			require.Contains(t, in.Prompt, "设备甲")
-			require.Contains(t, in.Prompt, "设备乙")
+			if !direct {
+				require.Contains(t, in.Prompt, "设备甲")
+				require.Contains(t, in.Prompt, "设备乙")
+			}
 			require.NotContains(t, in.Prompt, `"observed_version":"7.0.29.2"`)
 			require.Len(t, p.Images, 2)
+			chosen = p.Images[1]
 			r := ask("affected_object", "请确认是图一还是图二？")
 			p.Images[0].Label, p.Images[1].Label = "图一", "图二"
 			r.AnswerItems[0].Options = p.Images
@@ -137,9 +167,12 @@ func TestVisualFollowupUsesSelectedScreenAcrossDeliveredSteps(t *testing.T) {
 		}
 		require.NotContains(t, in.Prompt, "设备甲")
 		if calls <= 4 {
-			require.Contains(t, in.Prompt, "设备乙")
+			if !direct {
+				require.Contains(t, in.Prompt, "设备乙")
+			}
 			require.Len(t, p.Images, 1)
 			require.Equal(t, 2, p.Images[0].ImageNo)
+			require.Equal(t, chosen, p.Images[0])
 			require.NotNil(t, p.Previous)
 			require.Equal(t, "NSAG 登录失败，看哪台的日志？", p.Previous.Original)
 			if calls == 2 {
@@ -182,10 +215,139 @@ func TestVisualFollowupUsesSelectedScreenAcrossDeliveredSteps(t *testing.T) {
 	send("id6", "alice", "/clear")
 	send("id7", "alice", "怎么验证？")
 	require.Equal(t, 6, calls)
+	for _, name := range staged {
+		_, err := os.Stat(name)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	}
 	raw, err := json.Marshal(diagnostics)
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), "设备乙")
 	require.NotContains(t, string(raw), "test-private-value")
+}
+
+func TestDirectScreenRequiresCurrentDeliveredFollowup(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply string
+		keep        bool
+	}{
+		{"single", "怎么验证？", true},
+		{"unselected_pair", "下一步呢？", false},
+		{"new_question", "CA 证书如何导出？", false},
+		{"new_image", "这是刚才的截图", false},
+		{"clear", "下一步呢？", false},
+		{"unknown_delivery", "下一步呢？", false},
+		{"changed_mode", "下一步呢？", false},
+		{"late", "下一步呢？", false},
+		{"expired", "下一步呢？", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := setup(t)
+			c.Products, c.Knowledge, c.ComposeGuidance = pair(t), fixture(t), true
+			c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+			now := int64(1000)
+			c.Clock = func() time.Time { return time.UnixMilli(now) }
+			c.Image = func(_ context.Context, code string) ([]byte, error) {
+				return pngData(t, code[0]), nil
+			}
+			calls := 0
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				calls++
+				require.Empty(t, in.ThreadID)
+				if calls == 1 {
+					require.NotEmpty(t, in.Images)
+					r := guide(lookup(t, in).ID)
+					r.AnswerItems[0].Text = "**请在系统诊断页导出诊断日志。**"
+					return r, nil
+				}
+				if tc.keep || tc.name == "new_image" {
+					want := byte('a')
+					if !tc.keep {
+						want = 'b'
+					}
+					require.Len(t, in.Images, 1)
+					data, err := os.ReadFile(in.Images[0])
+					require.NoError(t, err)
+					require.Equal(t, pngData(t, want), data)
+				} else {
+					require.Empty(t, in.Images)
+					require.NotContains(t, in.Prompt, `"image_no":`)
+				}
+				return ask("fault_time", "请提供报错时间。"), nil
+			})
+			s := open(t, c)
+			m := message("first", "alice", "NSAG 7.0.29.2 登录失败，如何查看日志？", 900)
+			m.Images = []ingress.Image{{Number: 1, Code: "a"}}
+			if tc.name == "unselected_pair" {
+				m.Images = append(m.Images, ingress.Image{Number: 2, Code: "b"})
+			}
+			receive(t, s, m)
+			process(t, s)
+			status := "sent"
+			if tc.name == "unknown_delivery" {
+				status = "unknown"
+			}
+			require.True(t, deliver(t, s, status).Composed)
+			follow := message("next", "alice", tc.reply, 1100)
+			switch tc.name {
+			case "new_image":
+				follow.Images = []ingress.Image{{Number: 1, Code: "b"}}
+			case "clear":
+				receive(t, s, message("reset", "alice", "/clear", 1050))
+				deliver(t, s, "sent")
+			case "changed_mode":
+				c.Snapshot += "/direct_images=false"
+				c.ImageOCR = func(context.Context, []byte) (string, error) { return "不应重新识别", nil }
+				s = open(t, c)
+			case "late":
+				follow.CreatedAt += (10 * time.Minute).Milliseconds()
+			case "expired":
+				// Enqueued promptly, processed after the attachment expired.
+				now += time.Hour.Milliseconds()
+			}
+			receive(t, s, follow)
+			process(t, s)
+			deliver(t, s, "sent")
+			require.Equal(t, 2, calls)
+		})
+	}
+}
+
+func TestDirectScreenHandoffOnlyReusesText(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}})
+	p.c.ProductDB = nil
+	p.c.Products, p.c.Knowledge, p.c.ComposeGuidance = pair(t), fixture(t), true
+	p.c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+	p.c.Image = func(context.Context, string) ([]byte, error) { return pngData(t, 1), nil }
+	const original = "NSAG 7.0.29.2 登录失败，如何查看日志？"
+	calls := 0
+	p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		if calls == 1 {
+			require.Len(t, in.Images, 1)
+			r := guide(lookup(t, in).ID)
+			r.AnswerItems[0].Text = "**请在系统诊断页导出诊断日志。**"
+			return r, nil
+		}
+		require.Empty(t, in.ThreadID)
+		require.Empty(t, in.Images)
+		require.NotContains(t, in.Prompt, `"image_no":`)
+		require.Contains(t, in.Prompt, original)
+		return final(t, decision(register(t, in, "nsag", ""))), nil
+	})
+	s := open(t, p.c)
+	m := message("question", "alice", original, p.now.UnixMilli())
+	m.Images = []ingress.Image{{Number: 1, Code: "screen"}}
+	receive(t, s, m)
+	process(t, s)
+	require.True(t, deliver(t, s, "sent").Composed)
+	receive(t, s, message("escalate", "alice", "刚才这个问题还没解决，请转研发。", p.now.UnixMilli()+1))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Equal(t, []string{"a"}, d.AtUserIDs)
+	require.Empty(t, d.Images)
+	require.Equal(t, 2, calls)
+	none(t, s)
 }
 
 func TestOCRFailureDoesNotRenumberOrExposeScreens(t *testing.T) {
