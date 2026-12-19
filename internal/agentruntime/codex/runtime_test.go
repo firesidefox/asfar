@@ -324,6 +324,9 @@ func TestSDKClassifiesOnlyExplicitProviderFailures(t *testing.T) {
 	require.NoError(t, err)
 	for prompt, reason := range map[string]error{
 		"busy": codex.ErrProviderUnavailable, "plan": codex.ErrProviderUsageLimit, "other-error": codex.ErrTurn,
+		"busy-after-start": codex.ErrTurn, "plan-after-output": codex.ErrTurn,
+		"busy-after-startup-notice": codex.ErrProviderUnavailable,
+		"busy-before-turn":          codex.ErrTurn, "busy-after-turn-error": codex.ErrTurn,
 	} {
 		got, err := rt.Run(t.Context(), codex.Input{Prompt: prompt})
 		require.ErrorIs(t, err, codex.ErrTurn)

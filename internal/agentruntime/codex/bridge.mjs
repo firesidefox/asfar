@@ -340,13 +340,22 @@ function repairOptions() {
 }
 const { events } = await thread.runStreamed(input, repairOptions())
 let threadID, answer, usage
+let turnStarted = false, sawItem = false
 for await (const event of events) {
   if (usage) process.exit(1)
+  if (event.type === "turn.started") {
+    if (turnStarted) process.exit(1)
+    turnStarted = true
+  }
+  // The SDK emits configuration notices as completed errors before
+  // turn.started. Any in-turn item, even a partial one, rules out 73/74.
+  const startupNotice = !turnStarted && event.type === "item.completed" && event.item?.type === "error"
+  if (event.type.startsWith("item.") && !startupNotice) sawItem = true
   if (event.type === "turn.failed" || event.type === "error") {
     // Only a fixed exit code crosses the process boundary. The SDK can
     // replace unrelated HTTP 500 bodies with the same high-demand message.
     const message = event.type === "error" ? event.message : event.error?.message
-    if (remoteProvider && typeof message === "string") {
+    if (turnStarted && !sawItem && remoteProvider && typeof message === "string") {
       if (/^We['’]re currently experiencing high demand\b/.test(message)) process.exit(73)
       if (remoteProvider.name === "MiniMax" && /Token Plan/i.test(message) &&
           message.includes("套餐") && message.includes("用量") && /已达(?:到)?.{0,10}上限/.test(message)) process.exit(74)

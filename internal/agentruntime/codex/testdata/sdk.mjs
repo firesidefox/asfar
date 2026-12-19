@@ -248,7 +248,25 @@ export class Codex {
         if (prompt === "trailing") text += "{}"
         async function* events() {
           yield {type: "thread.started", thread_id: prompt === "changed-thread" ? "other" : id}
+          if (prompt === "busy-after-startup-notice") {
+            yield {type:"item.completed",item:{type:"error",message:"configuration notice"}}
+          }
+          if (prompt === "busy-before-turn") {
+            yield {type:"error",message:"We’re currently experiencing high demand, which may cause temporary errors."}
+          }
           yield {type: "turn.started"}
+          if (prompt === "busy-after-startup-notice" || prompt === "busy-after-turn-error") {
+            if (prompt === "busy-after-turn-error") yield {type:"item.completed",item:{type:"error",message:"turn failed"}}
+            yield {type:"error",message:"We’re currently experiencing high demand, which may cause temporary errors."}
+          }
+          if (prompt === "busy-after-start") {
+            yield {type:"item.started",item:{type:"mcp_tool_call"}}
+            yield {type:"error", message:"We’re currently experiencing high demand, which may cause temporary errors."}
+          }
+          if (prompt === "plan-after-output") {
+            yield {type:"item.completed",item:{type:"agent_message",text:"private-input"}}
+            yield {type:"turn.failed", error:{message:"unexpected status 500: Token Plan 套餐用量已达上限 private-input"}}
+          }
           if (prompt === "busy") yield {type:"error", message:"We’re currently experiencing high demand, which may cause temporary errors."}
           if (prompt === "plan") yield {type:"turn.failed", error:{message:"unexpected status 500: Token Plan 套餐用量已达上限 private-input"}}
           if (prompt === "other-error") yield {type:"error", message:"private-input"}
