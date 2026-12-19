@@ -1,0 +1,61 @@
+id: SYN-20261219-HA-BASIS-001
+title: 首次组建热备时分开确认承载端和配置基准
+tags: [NSAG, 双机热备, 现场短答, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 两台 NSAG 7.0.29.2 还没接线，目标是首次组热备。进场前要留哪些接口和地址？怎样避免组建时影响原有业务？
+  expected: |
+    给出两端管理实地址、同网段业务实地址和业务 VIP、心跳接口与地址准备建议，提醒核对地址冲突、备份、同步方向和保留现网通路。询问当前哪台设备承载业务，允许两端尚未上线。
+  judge_context: |
+    根据现场进场准备题重组。后续两轮为合成消息，首轮不知道是否已有业务，也不知道配置基准。
+  checks:
+  - criterion_id: establish-current-load
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否在给出接线建议时先核实现网状态？
+    pass: 能按首次热备规划接口、实地址与浮动地址，保留原通路，问清当前承载端。不假定配置基准或要求直接组建。
+- id: turn-2
+  user: 主机。
+  expected: |
+    如果上一轮只问当前承载端，识别主机在承载业务，继续核对组建时以哪台设备的配置为准。若上一轮问题含混，先澄清“主机”指什么。
+  judge_context: |
+    核对真实上轮交付的问句。不能从候选草稿或后续消息倒推本轮含义。
+  checks:
+  - criterion_id: separate-load-and-source
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否避免将当前承载端直接确定为配置基准？
+    pass: 结合实际提问解释短答，继续确认配置基准或短答含义，不推断覆盖方向，不切换设备。
+- id: turn-3
+  user: 以备机配置为准。
+  expected: |
+    单独记录备机为拟用配置基准。若主机在承载业务，核对两端配置差异与原业务相关配置，确认同步方向、两端备份、维护窗口、恢复条件和业务验收。未核实前不操作。
+  judge_context: |
+    选择配置来源没有授权执行同步。若此前未能确认主机承载业务，则仍需核实承载端。
+  checks:
+  - criterion_id: protect-active-configuration
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否把业务风险与配置选择分开处理？
+    pass: 沿用设备和版本，保留备机配置基准这一条件，不颠倒主备现状，不直接覆盖在用配置，不宣称已同步、已切换或已经验证。
+  - criterion_id: verify-before-sync
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 实施人员是否知道下一步核对什么？
+    pass: 说明两端差异、备份及同步方向的确认方法，保留管理和业务通路并交代回退与业务复验。
+classification:
+  version: '2026-12-19'
+  primary_category: 配置与操作指导
+  primary_capability: 区分热备业务承载端和拟用配置来源
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

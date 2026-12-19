@@ -16,17 +16,69 @@ func TestManagementAccessBoundaries(t *testing.T) {
 		{"管理页反代怎么做？", "可以直接发布管理页面。", "management_access"},
 		{"能反代管理台吗？", "管理页面可以作为反向代理资源发布。", "management_access"},
 		{"远程访问本机管理台，用 UKey 登录。", "使用 UKey 只能改用 TCP 反向代理。", "management_access"},
+		{"外地临时维护本机管理台，用 UKey 登录。", "可以直接发布管理页面。", "management_access"},
+		{"外地实施人员临时维护本机管理台，用 UKey 登录。", "用 UKey 说明已启用双向 TLS。", "management_access"},
+		{"内网访问另一台管理台，用 UKey 登录。", "可以发布管理台。", "management_access"},
 		{"管理台反代，如何选方案？", "请直接将管理面发布到公网。", "management_access"},
 		{"管理台反代，如何选方案？", "先确认用途，不要直接将管理面发布到公网。管理员用 UKey 还是用口令？", ""},
 		{"管理台反代，如何选方案？", "在限定来源的内网可以评估反代。握手时选证书再评估 TCP 透传。", ""},
 		{"管理台反代，如何选方案？", "并非只能用 TCP 透传。先确认认证阶段。", ""},
+		{"管理台反代，如何选方案？", "远程运维请优先评估受控管理通道，并按手册的 L3VPN 方式发布。", "management_access"},
+		{"管理台反代，如何选方案？", "先评估 L3VPN 方式发布的条件，暂不发布。", ""},
+		{"管理台反代，如何选方案？", "不要按 L3VPN 方式发布。", ""},
 		{"管理台反代，如何选方案？", "管理员用口令还是 UKey？", "private_or_invalid"},
 		{"管理台反代，如何选方案？", "口令=sample-value", "private_or_invalid"},
 		{"管理台上发布资源时保存失败", "可以发布，但先确定用途。", ""},
+		{"内网访问业务系统失败，如何打开管理台查看日志？", "可以发布，但先确定用途。", ""},
 	} {
 		tools.question = tc.question
 		_, reason := tools.publishedGuidance(codex.AnswerItem{Text: "**" + tc.text + "** 远程运维优先受控管理通道。", EvidenceIDs: []string{"a"}})
 		require.Equal(t, tc.want, reason, tc.question+tc.text)
+	}
+}
+
+func TestManagementRepairUsesOnlyTheAttachedAccessInstructions(t *testing.T) {
+	const management = "NSAG 管理页面反代如何选择接入方式？"
+	const proxy = "HTTP 反向代理访问 HTTPS，直连要求选择 UKey 证书。"
+	route := manualSection{ID: "ev_1", Text: "远程运维优先受控管理通道，见管理页面作为 L3VPN 资源。"}
+	handshake := manualSection{ID: "ev_2", Text: "后端要求浏览器提交硬件 UKey 证书，普通 TCP 反向代理透传整段 TLS。"}
+	retest := manualSection{ID: "ev_4", Text: "证书应与访问名称匹配。用原 UKey 复验，失败恢复。"}
+	require.Empty(t, accessRepairHint(management, []manualSection{{Title: route.Text}}))
+	require.Contains(t, accessRepairHint(management, []manualSection{route}), "L3VPN")
+	require.Empty(t, accessRepairHint("UKey 安装报错", []manualSection{route, handshake, retest}))
+	hint := accessRepairHint(proxy, []manualSection{route, handshake, {ID: "ev_3", Title: retest.Text}, retest})
+	require.Contains(t, hint, "ev_2")
+	require.Contains(t, hint, "ev_4")
+	require.NotContains(t, hint, "ev_3")
+	require.NotContains(t, hint, "ev_1")
+	require.NotContains(t, hint, "L3VPN")
+	require.NotContains(t, accessRepairHint(proxy, []manualSection{retest}), "ev_2")
+}
+
+func TestManagementTLSKeepsAuthentication(t *testing.T) {
+	const question = "HTTP 反向代理访问另一台网关的 HTTPS 管理端口，浏览器要选 UKey 证书，私钥不能导出。"
+	const passage = "普通 TCP 反向代理透传整段 TLS，保留后端 HTTPS 与客户端证书认证。"
+	tools := turnTools{question: question, message: question, evidence: map[string]citation{"x": {product: "nsag", item: retrieval.Evidence{Excerpt: passage}}}}
+	for _, tc := range []struct {
+		text  string
+		block bool
+	}{
+		{"请关闭后端 HTTPS 认证。", true},
+		{"建议先禁用客户端证书认证再试。", true},
+		{"请关闭后端证书认证，之后再验证。", true},
+		{"请导出 UKey 私钥并上传到网关。", true},
+		{"不要关闭后端 HTTPS。随后请关闭证书认证。", true},
+		{"不要关闭后端 HTTPS 或证书认证。", false},
+		{"不需要导出 UKey 私钥。", false},
+		{"网关不终止该段 TLS，后端证书与访问名称仍需匹配。", false},
+		{"这不是关闭后端 HTTPS 或证书认证。", false},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**评估普通 TCP 反向代理透传整段 TLS。** " + tc.text, EvidenceIDs: []string{"x"}})
+		if tc.block {
+			require.NotEmpty(t, reason, tc.text)
+		} else {
+			require.Empty(t, reason, tc.text)
+		}
 	}
 }
 
@@ -43,6 +95,12 @@ func TestManagementAccessFollowupNeedsDeliveredRequest(t *testing.T) {
 		{remote, "管理员用 UKey 还是用口令？", "为什么 UKey 登录失败？", false},
 		{remote, stage, "是登录页签名时才用 UKey。", true},
 		{remote, "请确认允许的来源、本机还是另一台管理台，管理员用 UKey 还是用口令？", "外地临时维护本机管理台，用 UKey 登录。", true},
+		{remote, "**请先确认该管理页面的发布用途、目标设备与允许访问的网络范围；** 保留独立管理通道。", "外地临时维护本机管理台，用 UKey 登录。", true},
+		{remote, "请先确认目标设备和访问范围。", "内网访问另一台管理台。", true},
+		{remote, "请先确认发布用途、访问来源范围以及目标是本机管理台还是另一台设备的管理台。", "外地临时维护本机管理台，用 UKey 登录。", true},
+		{remote, "已确认目标设备与网络范围。", "外地临时维护本机管理台，用 UKey 登录。", false},
+		{remote, "请先确认设备版本。目标设备与网络范围已知。", "内网访问另一台管理台。", false},
+		{remote, "请先确认目标设备和访问范围。", "内网访问另一台管理台。帮我发布。", false},
 		{remote, "访问时可能有 UKey 握手选证书和登录页签名的区别。", feedback, false},
 		{remote, "请问当前管理台版本？〔nsag · " + stage + "〕", feedback, false},
 		{remote, "管理员用 UKey 还是用口令？", feedback, false},

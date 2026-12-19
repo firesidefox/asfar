@@ -36,6 +36,9 @@ func TestContinuationAfterDeploymentQuestion(t *testing.T) {
 		var p struct{ Message string }
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
 		if p.Message != original {
+			if p.Message == "换个问题，管理台打不开。" {
+				return codex.Result{}, codex.ErrTurn
+			}
 			prompt = in.Prompt
 			return ask("fault_time", "发生时间？"), nil
 		}
@@ -53,6 +56,22 @@ func TestContinuationAfterDeploymentQuestion(t *testing.T) {
 		keep                         bool
 	}{
 		{"active", question, active, "sent", 1100, true},
+		{"node", question, "主机。", "sent", 1100, true},
+		{"node-clarify", question, "备节点", "sent", 1100, true},
+		{"node-interrupted", question, "主机。", "sent", 1100, false},
+		{"node-not-asked", "请核对地址。", "主机。", "sent", 1100, false},
+		{"node-title-only", "", "主机。", "sent", 1100, false},
+		{"node-basis-only", question, "以主机配置为准。", "sent", 1100, false},
+		{"node-unknown", question, "主机。", "unknown", 1100, false},
+		{"node-late", question, "主机。", "sent", 602000, false},
+		{"node-topic", question, "主机。另一个问题。", "sent", 1100, false},
+		{"node-ambiguous", "哪台设备承载业务？最终以哪台设备配置为准？", "主机。", "sent", 1100, false},
+		{"node-multiple", "哪台设备承载业务？哪台还没接线？", "主机。", "sent", 1100, false},
+		{"node-planned", "组建后计划由哪台设备承载业务？", "主机。", "sent", 1100, false},
+		{"node-combined", "组建时以哪台设备的配置为准，目前哪台设备在承载业务？", "主机。", "sent", 1100, false},
+		{"node-reversed", "目前哪台设备在承载业务，组建时以哪台设备的配置为准？", "主机。", "sent", 1100, false},
+		{"node-offline", "哪台设备没有承载业务？", "主机。", "sent", 1100, false},
+		{"node-not-which", "主机目前是否承载业务？", "备机。", "sent", 1100, false},
 		{"offline", question, "两台都未上线。", "sent", 1100, true},
 		{"not-asked", "请核对地址。", "两台都未上线。", "sent", 1100, false},
 		{"new", "两台设备是否已经承载业务？", "两台都是新设备，暂未承载业务。", "sent", 1100, true},
@@ -66,12 +85,22 @@ func TestContinuationAfterDeploymentQuestion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mode, askText, prompt = tc.name, tc.reply, ""
+			if mode == "node-clarify" || mode == "node-interrupted" {
+				mode = "clarify"
+			}
 			receive(t, s, message("q"+tc.name, tc.name, original, 900))
 			process(t, s)
 			d := deliver(t, s, tc.receipt)
-			require.Equal(t, tc.name != "clarify", d.Composed)
+			require.Equal(t, mode != "clarify", d.Composed)
 			if tc.name == "title-only" {
 				require.Contains(t, d.Text, "〔nsag · "+title+"〕")
+			}
+			if tc.name == "node-interrupted" {
+				receive(t, s, message("gap", tc.name, "换个问题，管理台打不开。", 1000))
+				processed, err := s.Process(t.Context())
+				require.True(t, processed)
+				require.ErrorIs(t, err, codex.ErrTurn)
+				require.Contains(t, deliver(t, s, "sent").Text, "稍后重试")
 			}
 			receive(t, s, message("a"+tc.name, tc.name, tc.answer, tc.at))
 			process(t, s)
@@ -135,6 +164,92 @@ func TestContinuationAfterDeploymentFallbackAdvancesPastKnownFacts(t *testing.T)
 	require.NotContains(t, both, "以哪台")
 	require.NotContains(t, both, "是否承载业务")
 	require.Contains(t, both, "同步方向")
+}
+
+func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *testing.T) {
+	const original = "两台 NSAG 7.0.29.2 还没接线，首次组建热备，进场前应预留哪些接口？"
+	const active = "目前哪台设备在承载业务？"
+	const basis = "组建时以哪台设备的配置为准？"
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+	c.Knowledge = diagnosticDocument(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	var turn int
+	var mode, prompt string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			return codex.Result{}, codex.ErrResult
+		}
+		prompt = in.Prompt
+		if mode == "clarify" && turn == 2 {
+			return ask("affected_object", basis), nil
+		}
+		if mode == "instruction" && turn == 2 {
+			return ask("affected_object", "请先重启主机。"+basis), nil
+		}
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = "**核对诊断日志。** 未核实的草稿声称已支持全部版本。"
+		if mode != "fallback" && turn <= 2 {
+			r.AnswerItems[0].Text = "**核对诊断日志。** " + []string{active, basis}[turn-1]
+		}
+		return r, nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		name, answer, other, status string
+		at                          int64
+		keep                        bool
+	}{
+		{"composed", "备机。", "", "sent", 1200, true},
+		{"clarify", "以备机的配置为准。", "", "sent", 1200, true},
+		{"fallback", "备节点", "", "sent", 1200, true},
+		{"wrong-person", "备机。", "other", "sent", 1200, false},
+		{"unknown", "备机。", "", "unknown", 1200, false},
+		{"late", "备机。", "", "sent", 602000, false},
+		{"new-topic", "换个问题，备机。", "", "sent", 1200, false},
+		{"ambiguous", "是的。", "", "sent", 1200, false},
+		{"instruction", "主机。", "", "sent", 1200, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode, turn = tc.name, 0
+			send := func(id, who, body, status string, at int64) string {
+				t.Helper()
+				turn++
+				receive(t, s, message(tc.name+id, who, body, at))
+				process(t, s)
+				d := deliver(t, s, status)
+				require.Contains(t, prompt, `"message":"`+body+`"`)
+				require.NotContains(t, prompt, "未核实的草稿")
+				return d.Text
+			}
+			require.Contains(t, send("first", tc.name, original, "sent", 900), "承载业务")
+			check := send("second", tc.name, "主机。", tc.status, 1100)
+			require.Contains(t, prompt, original)
+			if mode == "instruction" {
+				require.NotContains(t, check, "重启")
+				require.NotContains(t, check, basis)
+			} else {
+				require.Contains(t, check, basis)
+			}
+			who := tc.name
+			if tc.other != "" {
+				who = tc.other
+			}
+			last := send("third", who, tc.answer, "sent", tc.at)
+			if !tc.keep {
+				require.NotContains(t, prompt, `"previous_case"`)
+				return
+			}
+			require.Contains(t, prompt, original)
+			require.Contains(t, prompt, `"observed_version":"7.0.29.2"`)
+			require.Contains(t, prompt, "当前承载业务的设备：主机。")
+			require.Contains(t, prompt, basis)
+			require.Contains(t, last, "同步方向")
+			require.NotContains(t, last, "以哪台")
+			require.NotContains(t, last, "是否承载业务")
+		})
+	}
 }
 
 func TestContinuationAfterUnverifiedPlanKeepsOnlyRequestedDetails(t *testing.T) {

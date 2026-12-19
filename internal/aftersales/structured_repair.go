@@ -16,6 +16,10 @@ import (
 // approved Git passages seen in this turn, and never infer which product,
 // object or release the model meant if it looked at several.
 func (tools *turnTools) recoveryCitations() []string {
+	return tools.rankRecoveryCitations(false)
+}
+
+func (tools *turnTools) rankRecoveryCitations(originalsOnly bool) []string {
 	if tools.otherCall || len(tools.site) > 1 || len(tools.facts) > 0 || len(tools.sources) > 0 || len(tools.issueNotices) > 0 || len(tools.history) > 0 {
 		return nil
 	}
@@ -27,11 +31,14 @@ func (tools *turnTools) recoveryCitations() []string {
 		if !e.Readable || e.ReviewStatus != "approved" || e.SourceType != "document" || e.Excerpt == "" {
 			return nil
 		}
-		if len(passages) == 0 {
+		if first.item.Excerpt == "" {
 			first = c
 		}
 		if c.product != first.product || c.role != first.role || c.object != first.object || e.ApplicableTo != first.item.ApplicableTo {
 			return nil
+		}
+		if originalsOnly && !c.original {
+			continue
 		}
 		// PassageIndex uses the ID to break equal scores. Prefer an opened
 		// search hit, then stable source and excerpt digests. Keep the exact
@@ -73,28 +80,70 @@ func (tools *turnTools) recoveryCitations() []string {
 	return ids
 }
 
+func (tools *turnTools) singleCurrentNSAG() bool {
+	if len(tools.site) != 1 || tools.probe != unspecified {
+		return false
+	}
+	o := tools.site[0]
+	return o.ProductID == "nsag" && catalog.Role(o.Role) == "current" && o.ObjectRef != "" && o.VersionStatus != "conflict"
+}
+
+// A well-formed but unissued handle cannot identify a passage. Discard
+// the entire answer and select afresh only from originals already read.
+// A document ID, a repair label or any other malformed value is ineligible.
+// Called under tools.mu after the MCP server closes.
+func (tools *turnTools) unissuedCitation(item codex.AnswerItem) bool {
+	if item.Kind != "guidance" || !tools.singleCurrentNSAG() {
+		return false
+	}
+	missing := false
+	for _, id := range item.EvidenceIDs {
+		if _, ok := tools.evidence[id]; ok {
+			continue
+		}
+		if len(id) != len("ev_000000000000000") || !passageHandle.MatchString(id) || tools.missingEvidenceReason(id) != "unknown_evidence" {
+			return false
+		}
+		missing = true
+	}
+	return missing
+}
+
 // Return a candidate to the normal validation pipeline, not a deliverable.
 // No tool can be invoked during the correction, including escalation.
 func (tools *turnTools) recoverStructure(ctx context.Context, p modelInput, req codex.Input) (codex.Result, string) {
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
+	return tools.rebuildAnswer(ctx, p, req, false)
+}
+
+func (tools *turnTools) skipRecovery(p modelInput) bool {
+	text := tools.question + "\n" + tools.message
+	return len(p.Matters) > 0 || len(p.Missing) > 0 || tools.renew || tools.handoffSummary != "" ||
+		strings.Contains(text, "研发") || strings.Contains(text, "转研") || strings.Contains(diagnosticContent(text), "兼容") ||
+		certificateIssuer.MatchString(text) && claimText.MatchString(text)
+}
+
+// Caller holds tools.mu. Neither the rejected draft nor its IDs are inputs.
+func (tools *turnTools) rebuildAnswer(ctx context.Context, p modelInput, req codex.Input, originalsOnly bool) (codex.Result, string) {
 	start := time.Now()
 	outcome := "skipped"
+	stage := "structure_repair"
+	if originalsOnly {
+		stage = "citation_repair"
+	}
 	defer func() {
-		tools.service.observe(tools.turn, start, Diagnostic{Stage: "structure_repair", Outcome: outcome})
+		tools.service.observe(tools.turn, start, Diagnostic{Stage: stage, Outcome: outcome})
 	}()
-	text := tools.question + "\n" + tools.message
-	if len(p.Matters) > 0 || len(p.Missing) > 0 || tools.renew || tools.handoffSummary != "" ||
-		strings.Contains(text, "研发") || strings.Contains(text, "转研") || strings.Contains(diagnosticContent(text), "兼容") ||
-		certificateIssuer.MatchString(text) && claimText.MatchString(text) {
+	if tools.skipRecovery(p) {
 		return codex.Result{}, outcome
 	}
-	ids := tools.recoveryCitations()
+	ids := tools.rankRecoveryCitations(originalsOnly)
 	if len(ids) == 0 {
 		outcome = "no_eligible_passages"
 		return codex.Result{}, outcome
 	}
-	p.RepairHint = "上次应答结构无效。仅根据本轮所附段落回答当前问题，返回一个 guidance。产品步骤以原文为准，现场部署只采用用户确认的情况。不要把资料里的设备数量、主备角色、版本或示例当成现场事实。"
+	p.RepairHint = "仅根据本轮所附段落重新回答当前问题，返回一个 guidance。产品步骤以原文为准，现场部署只采用用户确认的情况。不要把资料里的设备数量、主备角色、版本或示例当成现场事实。"
 	res, failure := tools.repairPublished(ctx, p, req, ids)
 	outcome = failure
 	if outcome == "" {

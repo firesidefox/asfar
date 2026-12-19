@@ -179,7 +179,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			caseID = next.CaseID
 		}
 		out = output{Body: "本轮未能完成排查，请稍后重试。", TicketCaseID: caseID}
-		if failure == "invalid_model_result" && next != nil && accessPrompt(next.ProbeRequest) &&
+		if (failure == "invalid_model_result" || failure == "sdk_turn_failed") && next != nil && accessPrompt(next.ProbeRequest) &&
 			s.accepts(run, next.Snapshot) {
 			out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
 		}

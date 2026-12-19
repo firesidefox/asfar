@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,6 +85,8 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 	const checked = "**远程运维优先受控管理通道。** 请确认 UKey 是打开页面前选证书，还是在登录页签名？"
 	c := setup(t)
 	c.ComposeGuidance = true
+	c.Products = []catalog.Product{{Code: "NSAG", Name: "网关", Enabled: true, Resources: []catalog.Resource{{Kind: "document", Ref: "docs", Purpose: "answer", Scope: catalog.Scope{All: true}}}}}
+	c.Groups = map[string][]string{"room": {"nsag"}}
 	c.Clock = func() time.Time { return time.UnixMilli(1000) }
 	c.Timeout = time.Minute
 	all := retrieval.Scope{All: true}
@@ -127,6 +130,14 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 		var hits retrieval.Result
 		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
 		require.Len(t, hits.Evidence, 1)
+		switch mode {
+		case "sdk-opened", "sdk-unknown", "sdk-transfer", "sdk-search":
+			if mode != "sdk-search" {
+				doc := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": "d"})
+				require.Contains(t, doc, passage)
+			}
+			return codex.Result{}, codex.ErrTurn
+		}
 		if mode == "overclaim" {
 			r := guide(hits.Evidence[0].ID)
 			r.AnswerItems[0].Text = "**可以发布，但只能改用 TCP 反向代理。** 远程运维优先受控管理通道。"
@@ -146,11 +157,15 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 		{"unknown", "unknown", 2, false, true, false},
 		{"forged", "sent", 2, false, false, false},
 		{"handoff", "sent", 1, false, false, false},
+		{"sdk-opened", "sent", 1, false, true, true},
+		{"sdk-unknown", "unknown", 1, false, true, false},
+		{"sdk-transfer", "sent", 1, false, false, false},
+		{"sdk-search", "sent", 1, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mode, next, execution, calls = tc.name, "", "", 0
 			q := original
-			if mode == "handoff" {
+			if mode == "handoff" || mode == "sdk-transfer" {
 				q += "请转研发。"
 			}
 			receive(t, s, message("q"+mode, mode, q, 900))
@@ -159,6 +174,9 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 			require.Equal(t, tc.tries, calls)
 			if tc.composed {
 				require.NoError(t, err)
+			} else if strings.HasPrefix(tc.name, "sdk-") {
+				require.ErrorIs(t, err, codex.ErrTurn)
+				require.Equal(t, "sdk_turn_failed", execution)
 			} else {
 				require.ErrorIs(t, err, codex.ErrResult)
 				require.Equal(t, "invalid_model_result", execution)

@@ -42,6 +42,7 @@ export class Codex {
           assert.match(policy, /应用层签名.*TLS.*客户端证书/)
           assert.match(policy, /管理员用 UKey 还是用口令？.*登录页.*握手选证书/)
           assert.match(policy, /管理台.*本机.*另一台.*访问来源.*认证方式.*公网.*独立管理通道/)
+          assert.match(policy, /浏览器.*证书.*TLS.*七层.*复验/)
           assert.match(policy, /证书.*握手.*协商协议/)
           assert.match(policy, /未安装客户端.*同一终端.*同一目标.*业务请求.*不能证明.*拦截/)
           assert.match(policy, /日志页面.*故障时间.*脱敏.*不展开菜单演进/)

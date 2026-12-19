@@ -40,6 +40,7 @@ VALIDATION = {
     "guidance": REJECTIONS,
     "repair": REJECTIONS | REPAIR_ERRORS,
     "structure_repair": REPAIR_ERRORS | {"no_eligible_passages", "skipped", "valid_structure"},
+    "citation_repair": REPAIR_ERRORS | {"no_eligible_passages", "skipped", "valid_structure"},
     "repair_citations": {"missing", "duplicate", "out_of_order", "outside_selection"},
     "repair_id_form": {"zero", "padded", "out_of_range", "long_handle", "other"},
     "markup_check": {"version_comparison", "square_bracket", "angle_bracket"},
@@ -128,8 +129,13 @@ def citation_counts(events, accepted_by):
         if stage == "retrieval" and event["outcome"] not in ("ok", "partial"):
             continue
         groups[stage].update(source_digests(event))
+    # A reconstructed candidate is checked by guidance too. Its citations
+    # belong to the new candidate, not the discarded model response.
+    rebuilt = any(e["stage"] in ("structure_repair", "citation_repair") and
+                  e["outcome"] == "valid_structure" for e in events)
+    candidate = "rebuilt" if rebuilt else "draft"
     draft = groups["guidance"]
-    counts = {"draft": len(draft)} if draft else {}
+    counts = {candidate: len(draft)} if draft else {}
     final = groups.get(accepted_by)
     if selected:
         counts["selected"] = len(selected)
@@ -137,7 +143,7 @@ def citation_counts(events, accepted_by):
             counts["in_selection"] = len(selected & final)
     highlighted = groups["deployment_rows"]
     if highlighted:
-        counts["deployment"] = {"shown": len(highlighted), "draft": len(highlighted & draft)}
+        counts["deployment"] = {"shown": len(highlighted), candidate: len(highlighted & draft)}
         if final:
             counts["deployment"]["accepted"] = len(highlighted & final)
     if final:

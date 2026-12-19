@@ -114,6 +114,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		// Only the immediately preceding accepted guidance can take feedback.
 		if prior.Question != nil || prior.AcceptedSeq == t.Seq-1 {
 			p.Previous = p.match(m, prior)
+			// An intervening failed turn leaves the old clarification stored.
+			// A bare node cannot identify which question it answers.
+			if !m.Quoted && prior.AcceptedSeq != t.Seq-1 && p.standbyField(m.Text) != "" {
+				p.Previous = nil
+			}
 			if linked {
 				p.Previous = &previousCase{Original: prior.Original, Facts: prior.Facts}
 				// The optional product prefix is not another device.
@@ -196,7 +201,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if p.Previous != nil {
 		next.CaseID, next.Original = prior.CaseID, prior.Original
-		next.Facts = append(prior.Facts, m.Text)
+		answer := m.Text
+		if field := p.standbyField(answer); field != "" && siteNode.MatchString(strings.TrimSpace(answer)) {
+			answer = field + "：" + answer
+		}
+		next.Facts = append(prior.Facts, answer)
 		versionRequested := s.cfg.ComposeGuidance && prior.accessVersionReply(m.Text) ||
 			prior.Question != nil && (prior.Question.Field == "version" || prior.Question.Field == "product_version")
 		if versionRequested && len(next.Site) == 0 && versionAnswer.MatchString(strings.TrimSpace(m.Text)) && (len(prior.Site) == 1 || prior.PendingVersion != nil) {
@@ -319,6 +328,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if reason := codex.ResultFailureReason(err); reason != "" {
 		tools.activity("model_result", reason)
 	}
+	if errors.Is(err, codex.ErrTurn) && ctx.Err() == nil && request.ComposeGuidance && !request.Handbook &&
+		len(res.AnswerItems)+len(res.Escalations)+len(res.Images)+len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
+		if check := tools.failedAccessPrompt(p, observations); check != "" {
+			next.ProbeRequest, next.AcceptedSeq = check, t.Seq
+			return output{Next: &next, Snapshot: s.cfg.Snapshot}, err
+		}
+	}
 	if request.ComposeGuidance && !request.Handbook && len(res.Escalations) == 0 && len(res.Images) == 0 &&
 		errors.Is(err, codex.ErrResult) {
 		if fixed, failure := tools.recoverStructure(ctx, p, request); failure == "" {
@@ -366,6 +382,16 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
+	if request.ComposeGuidance && !request.Handbook && !request.Repair && len(res.AnswerItems) == 1 &&
+		len(res.Escalations)+len(res.Images)+len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) &&
+		tools.unissuedCitation(res.AnswerItems[0]) {
+		tools.activity("verification", "unknown_evidence")
+		fixed, failure := tools.rebuildAnswer(ctx, p, request, true)
+		if failure != "" {
+			return output{}, ErrUnverified
+		}
+		res, request.Repair = fixed, true
+	}
 	used := make(map[string]bool)
 	reported := make(map[string]bool)
 	usages := make(map[string]bool)
@@ -523,7 +549,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				item, res.ThreadID = safe, ""
 			}
 		}
-		next.Question = &item
+		next.Question, next.AcceptedSeq = &item, t.Seq
 		lines = append(lines, item.Question)
 	}
 	if matchedSource {
@@ -566,7 +592,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		if out.Body == "" {
 			access := p.accessRequest(observations)
-			wiring := wiringRequest(tools.question, m.Text, p.LastReply)
+			wiring := p.wiringRequest(tools.question, m.Text)
 			switch {
 			case commandFailure.MatchString(m.Text) && !commandImpact.MatchString(strings.TrimSpace(m.Text)) && !businessResult.MatchString(observations):
 				out.Body = commandCheck

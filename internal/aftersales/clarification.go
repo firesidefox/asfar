@@ -57,6 +57,11 @@ func (p *modelInput) knownCurrentVersion(question, observations string) bool {
 func (p *modelInput) checkedClarification(item codex.AnswerItem, observations string) (codex.AnswerItem, string) {
 	q := inlineText(item.Question)
 	actions := clarificationProgress.ReplaceAllString(q, " ")
+	// “配置为准” asks about the configuration source. Its “置为”
+	// substring is not a change instruction. Check the rest as usual.
+	if basisQuestion.MatchString(q) && deploymentMode(observations) == "热备" {
+		actions = basisQuestion.ReplaceAllString(actions, "哪台设备的配置？")
+	}
 	stageQuestion := managementAccess.MatchString(observations) && strings.Contains(strings.ToLower(q), "ukey") && keyOperation.MatchString(q)
 	if stageQuestion {
 		actions = keyTiming.ReplaceAllString(actions, " ")

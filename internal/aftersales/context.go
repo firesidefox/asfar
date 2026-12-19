@@ -280,6 +280,8 @@ const (
 		"拟接入的设备目前是否承载业务？"
 	wiringBasisCheck = "请继续保留现有管理和业务通路。为核对同步方向，组建时以哪台设备的配置为准？"
 	wiringReview     = "接线方案仍需核实。请保留原有管理和业务通路，核对两端备份、同步方向和回退条件。条件未确认前先不操作。"
+	loadField        = "当前承载业务的设备"
+	basisField       = "组建时的配置基准"
 	accessCheck      = "目前还无法核实具体接入方案。请保留原有管理通道，暂不扩大管理入口的访问范围。请补充访问来源、目标是本机还是另一台管理台，以及管理员用 UKey 还是用口令？"
 	keyCheck         = "请先保留原有管理通道，暂不扩大管理入口的访问范围。为核对 UKey 的认证环节，请确认是打开页面前就要选证书，还是到了登录页才用 UKey 签名？"
 	commandCheck     = "仅凭命令报错还不能判断服务是否异常。请先保留运行状态，核对命令适用的版本和实际部署的组件。\n\n只有这条命令报错，还是管理台登录或业务访问也受影响？"
@@ -291,6 +293,10 @@ var (
 	impactQuestion    = regexp.MustCompile(`(?:管理台登录|业务访问|业务)[^。！？?\n]{0,20}(?:正常|受影响|异常)[？?]`)
 	siteLoad          = regexp.MustCompile(`^(?:目前|现在|现场)?(?:这)?(?:两台|一台|主机|备机|主节点|备节点|两边|设备)[^。？！?！\n]{0,24}(?:在用|在线|承载业务|跑业务|有业务|新设备|没接线|未上线|没上线)[^。？！?！\n]{0,32}[。.]?$`)
 	loadQuestion      = regexp.MustCompile(`(?:哪一?[台端]|是否|有没有|有无)[^，,。；;！？?\n]{0,12}(?:在用|承载(?:现有|现网)?业务|跑业务|有业务)[^。；;！？?\n]{0,30}[？?]`)
+	siteNode          = regexp.MustCompile(`^(?:主机|备机|主节点|备节点)[。.]?$`)
+	nodeQuestion      = regexp.MustCompile(`(?:^|[。！\n])\s*(?:请(?:先)?确认|请问)?(?:目前|现在|当前)?哪一?[台端](?:设备|机器|网关)?(?:目前|现在|当前)?(?:正在|在)?(?:承载(?:现有|现网)?业务|跑业务|在用|有业务)[？?]`)
+	basisQuestion     = regexp.MustCompile(`(?:以|沿用|保留)哪一?[台端](?:设备|机器|网关)?的?配置(?:为准)?[？?]`)
+	basisOnly         = regexp.MustCompile(`(?:^|[。！\n])\s*(?:请(?:先)?确认|请问)?(?:组建时|最终)?` + basisQuestion.String())
 	siteBasis         = regexp.MustCompile(`^(?:以|沿用|保留)?(?:主机|备机|主节点|备节点)(?:的?配置)?(?:为准)?[。.]?$`)
 	explicitBasis     = regexp.MustCompile(`[，,；;]\s*以(?:主机|备机|主节点|备节点)(?:的?配置)?为准[。.]?$`)
 	accessOrigin      = regexp.MustCompile(`外地|远程|异地|公网|内网|本地`)
@@ -315,14 +321,49 @@ func deploymentLoad(original, answer string) bool {
 	return wiringPlan.MatchString(original) && !ambiguousDeployment.MatchString(original) && siteLoad.MatchString(answer)
 }
 
+// A node name alone answers only the specific question that was delivered.
+// Keep the label with the answer when that question drops out of history.
+func standbyReplyField(original, reply, answer string) string {
+	if !siteBasis.MatchString(answer) || deploymentMode(original) != "热备" {
+		return ""
+	}
+	body, _, _ := strings.Cut(reply, "〔")
+	body = inlineText(body)
+	if strings.Count(body, "？")+strings.Count(body, "?") != 1 {
+		return ""
+	}
+	switch {
+	case siteNode.MatchString(answer) && (reply == wiringCheck || nodeQuestion.MatchString(body)):
+		return loadField
+	case reply == wiringBasisCheck || basisOnly.MatchString(body):
+		return basisField
+	}
+	return ""
+}
+
+func (p *modelInput) standbyField(answer string) string {
+	if p.Previous == nil || p.Previous.Selected != nil || len(p.Images) != 0 {
+		return ""
+	}
+	reply := p.LastReply
+	if q := p.Previous.Question; q != nil {
+		if q.Field != "purpose" && q.Field != "affected_object" {
+			return ""
+		}
+		reply = q.Question
+	}
+	return standbyReplyField(p.Previous.Original, reply, strings.TrimSpace(answer))
+}
+
 // Keep the load report separate from permission to use either device as
 // the configuration source. Ask only for the detail still missing.
-func wiringRequest(original, message, lastReply string) string {
+func (p *modelInput) wiringRequest(original, message string) string {
 	text := strings.TrimSpace(message)
+	field := p.standbyField(text)
 	switch {
-	case lastReply == wiringBasisCheck && siteBasis.MatchString(text):
+	case field == basisField || p.LastReply == wiringBasisCheck && siteBasis.MatchString(text):
 		return wiringReview
-	case original != message && deploymentLoad(original, text):
+	case field == loadField || original != message && deploymentLoad(original, text):
 		if explicitBasis.MatchString(text) {
 			return wiringReview
 		}
@@ -339,7 +380,8 @@ func siteFeedback(original, reply, answer string) bool {
 	if commandFailure.MatchString(original) && commandImpact.MatchString(answer) {
 		return strings.Contains(answer, "命令报错") || impactQuestion.MatchString(inlineText(body))
 	}
-	return deploymentLoad(original, answer) && loadQuestion.MatchString(inlineText(body)) ||
+	return standbyReplyField(original, reply, answer) != "" ||
+		deploymentLoad(original, answer) && loadQuestion.MatchString(inlineText(body)) ||
 		accessFeedback(original, reply, answer)
 }
 
@@ -400,7 +442,9 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 	// These prompts were delivered without a verified plan. Accept an
 	// answer to that specific question, not a repeat or a vague next step.
 	if check := siteChecks[prev.ProbeRequest]; check != nil {
-		if len(m.Images)+len(m.QuotedImages) == 0 && check(strings.TrimSpace(m.Text)) {
+		text := strings.TrimSpace(m.Text)
+		if len(m.Images)+len(m.QuotedImages) == 0 &&
+			(check(text) || standbyReplyField(prev.Original, prev.ProbeRequest, text) != "") {
 			return out
 		}
 		return nil

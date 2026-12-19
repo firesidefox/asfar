@@ -433,6 +433,9 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 		}
 		p.Manual = append(p.Manual, manualSection{ID: label, Title: c.item.Title, Text: passage})
 	}
+	if tools.evidence[ids[0]].product == "nsag" {
+		p.RepairHint += accessRepairHint(tools.question+"\n"+strings.Join(tools.answers, "\n"), p.Manual)
+	}
 	p.RepairHint += "本次 evidence_ids 只从 " + strings.Join(labels, "、") + " 中按原顺序选择实际引用的段落。"
 	p.Guide, p.Skills, p.IssueLookup = "", nil, false
 	prompt, err := json.Marshal(p)
@@ -614,9 +617,14 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 			return "", "menu_route"
 		}
 	}
-	if first.product == "nsag" && managementAccess.MatchString(inputs) &&
-		(accessPromise.MatchString(plain) || accessMandate.MatchString(plain) || unverifiedManagementClaim(plain)) {
-		return "", "management_access"
+	if first.product == "nsag" {
+		proxyCert := proxyCertificateQuestion(inputs)
+		if (managementAccess.MatchString(inputs) || proxyCert) &&
+			(accessPromise.MatchString(plain) || accessMandate.MatchString(plain) || unverifiedManagementClaim(plain) ||
+				accessPublish.MatchString(plain) && !(accessOrigin.MatchString(inputs) && accessDestination.MatchString(inputs)) ||
+				proxyCert && changesCertificateLogin(plain)) {
+			return "", "management_access"
+		}
 	}
 	if first.product == "nsag" && strings.Contains(tools.question, "热备") &&
 		!strings.Contains(tools.question, "自负载") && (standbyLVS.MatchString(plain) ||

@@ -35,6 +35,19 @@ class ReplayReportTest(unittest.TestCase):
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
         return path
 
+    def test_rebuilt_citations_are_not_original_draft_or_proof_of_acceptance(self):
+        for stage in ("structure_repair", "citation_repair"):
+            for status in ("composed", "fallback"):
+                row = self.row(0, status)
+                row["trace"][0]["sources"] = ["a"*16]
+                row["trace"][:0] = [dict(stage="repair_passages", outcome="selected", sources=["a"*16]),
+                                    dict(stage=stage, outcome="valid_structure")]
+                result = audit.outcome(row)
+                self.assertEqual(result["output"], status)
+                self.assertNotIn("draft", result["citations"])
+                self.assertEqual(result["citations"]["rebuilt"], 1)
+                self.assertEqual("accepted" in result["citations"], status == "composed")
+
     def test_link_is_a_simulated_delivery_attribute(self):
         row = self.row(0)
         event = dict(stage="published_link", outcome="attached", sources=["a"*16])
@@ -81,6 +94,8 @@ class ReplayReportTest(unittest.TestCase):
         row = self.row(0, "fallback")
         row["trace"][:0] = [
             dict(stage="model_result", outcome="answer_schema"),
+            dict(stage="citation_repair", outcome="valid_structure"),
+            dict(stage="citation_repair", outcome="private-handle"),
             dict(stage="model_result", outcome="unexpected_shape"),
             dict(stage="guidance", outcome="absent_client"),
             dict(stage="guidance", outcome="menu_change"),
@@ -91,7 +106,7 @@ class ReplayReportTest(unittest.TestCase):
             dict(stage="repair_result", outcome="private-response"),
         ]
         self.assertEqual(audit.outcome(row)["validation"], [
-            "model_result/answer_schema", "guidance/absent_client", "guidance/menu_change", "repair/reachability_inference",
+            "model_result/answer_schema", "citation_repair/valid_structure", "guidance/absent_client", "guidance/menu_change", "repair/reachability_inference",
             "repair_result/trailing_data", "repair_result/unexpected_shape", "verification/unknown_evidence",
         ])
 
