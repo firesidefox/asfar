@@ -101,6 +101,9 @@ var (
 	clientInvestigation = regexp.MustCompile(`(?i)客户端(?:侧|的|运行|程序){0,2}日志|客户端.{0,24}(?:发包|发.{0,8}报文|向.{0,8}UDP)|cgroup|BPF\s*挂载`)
 	probeVerdict        = regexp.MustCompile(`(?i)(?:telnet|端口|TCP)\s*(?:连接|建连|连通|能通|通|成功){1,2}[，,]?\s*(?:就)?(?:说明|证明|意味着)\s*SPA\s*(?:已经?)?(?:失效|放行)|` +
 		`(?:超时|复位|被拒绝)[，,]?\s*(?:就)?(?:说明|证明|意味着)\s*(?:请求|业务)?被\s*(?:SPA\s*)?拦截`)
+	// A login prompt is an observable response, not an example of
+	// successfully retrieving protected content.
+	loginAsBusiness = regexp.MustCompile(`(?:业务|受保护的?)(?:内容|页面|数据)\s*[（(，,]?\s*(?:例如|如|比如|包括)[^，,。；;）)\n]{0,20}登录(?:页|表单|界面)`)
 )
 
 // Restrict only the initial connectivity check. A later business result or

@@ -427,7 +427,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint += "有关认证方式的提问，说明本次要用哪种输入。在同一客户端已读原文有明确说明时，逐字保留含主要认证、二次认证的完整句和适用范围。标明对应客户端和新旧版范围，具体界面及起始版本按目标平台发布包核实。不推断具体发行版能力。缺少对应资料时，只问目标客户端的平台与版本。"
 	}
 	if absentClientProbe(tools.message) {
-		p.RepairHint += "测试机没有安装客户端。只回答端口连通能证明什么，再给同一终端向同一目标发起真实业务请求的做法和判据。只看这次是否拿到目标内容。拒绝、复位或超时不能证明是谁拦截。省略菜单、发包、容器和内核检查。"
+		p.RepairHint += "测试机没有安装客户端。只回答端口连通能证明什么，再给同一终端向同一目标发起真实业务请求的做法和判据。核对是否拿到预期的受保护内容。登录页或表单不能作为成功示例。拒绝、复位或超时不能证明是谁拦截。省略菜单、发包、容器和内核检查。"
 	}
 	if tools.commandOnlyFailure() {
 		p.RepairHint += "本轮仅该命令报错。用本轮所引原文简述命令是否适用于实际组件。明确成功只说明本次请求正常，不能判定其他路由或整机状态。不要写“不是故障”。无需因为这条报错改动服务。若原问题查路由，只读核对对应组件、目标路由和该次请求结果。省略命令、端口列表和版本演进。"
@@ -642,7 +642,10 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	}
 	// Only this isolated correction sees positional labels. Never accept
 	// them on the MCP path, or infer a passage from a misspelled ID.
-	if p.DiagnosticFocus != "" && (len(p.Manual) == 0 || !slices.Contains(ids, p.Manual[0].ID)) {
+	// The focused repair policy must not reinterpret a later, unrelated
+	// citation as the second half of the host's original read.
+	if p.DiagnosticFocus != "" && (len(p.Manual) == 0 || ids[0] != p.Manual[0].ID ||
+		len(ids) > 1 && (len(ids) != 2 || len(p.Manual) != 2 || ids[1] != p.Manual[1].ID)) {
 		p.DiagnosticFocus = ""
 	}
 	p.Manual = nil
@@ -878,7 +881,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		return "", "reachability_inference"
 	}
 	if absentClientProbe(tools.message) {
-		if probeVerdict.MatchString(plain) {
+		if probeVerdict.MatchString(plain) || loginAsBusiness.MatchString(plain) {
 			return "", "reachability_inference"
 		}
 		for _, part := range probeClause.FindAllString(plain, -1) {

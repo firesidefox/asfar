@@ -27,8 +27,21 @@ func TestPublishedNSAGModuleDocuments(t *testing.T) {
 		require.False(t, in.Repair)
 		var prompt struct {
 			Skills []retrieval.SkillInfo `json:"product_skills"`
+			Guide  string                `json:"product_guide"`
+			Manual []struct {
+				ID string `json:"evidence_id"`
+			} `json:"manual"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+		require.Len(t, prompt.Manual, 2)
+		require.Zero(t, len(prompt.Guide), "after a scoped original read the workflow guide is available on demand")
+		var info struct {
+			Guide  string                `json:"product_guide"`
+			Skills []retrieval.SkillInfo `json:"product_skills"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, "get_product", map[string]any{"product_id": "nsag"})), &info))
+		require.NotEmpty(t, info.Guide)
+		require.Equal(t, prompt.Skills, info.Skills)
 		i := slices.IndexFunc(prompt.Skills, func(s retrieval.SkillInfo) bool { return s.Name == "nsag-diagnostic-next-action" })
 		require.NotEqual(t, -1, i)
 		type page struct {
