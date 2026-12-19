@@ -42,11 +42,15 @@ func (s testClientKB) Read(ctx context.Context, product, id string, start int) (
 }
 
 func scopedClient(t *testing.T) a.Config {
+	return scopedClientWithScope(t, catalog.Scope{Include: []string{"7.0.29.2"}})
+}
+
+func scopedClientWithScope(t *testing.T, scope catalog.Scope) a.Config {
+	t.Helper()
 	c := setup(t)
 	c.ComposeGuidance = true
 	c.ClientKnowledge = testClientKB{}
 	c.Products = pair(t)
-	scope := catalog.Scope{Include: []string{"7.0.29.2"}}
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: scope}}
 	var err error
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []retrieval.Binding{{
@@ -104,6 +108,130 @@ func TestClientGuidanceRequiresScopedRead(t *testing.T) {
 	receive(t, s, message("second", "two", "NSAG 7.0.28.2 SSLClient 如何检查连接？", 200))
 	process(t, s)
 	deliver(t, s, "sent")
+}
+
+func TestClientRecoveryRequiresOneOpenedSource(t *testing.T) {
+	c := scopedClientWithScope(t, catalog.Scope{All: true})
+	c.Groups = map[string][]string{"room": {"nsag"}, "mixed-default": {"nsag", "ca"}, "wrong-default": {"ca"}}
+	c.Timeout = time.Minute
+	var mode string
+	var repairs int
+	var opened, selected, accepted []string
+	c.Observe = func(d a.Diagnostic) {
+		switch d.Stage {
+		case "read_document", "client_read":
+			if d.Outcome == "ok" {
+				opened = append(opened, d.Sources...)
+			}
+		case "repair_passages":
+			selected = d.Sources
+		case "guidance":
+			if d.Outcome == "accepted" {
+				accepted = d.Sources
+			}
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			repairs++
+			require.Nil(t, in.MCP)
+			require.Empty(t, in.ThreadID)
+			require.NotContains(t, in.Prompt, "无效草稿")
+			r := guide("ev_1")
+			if mode == "git-after-leads" {
+				require.Contains(t, in.Prompt, "查证。")
+				require.NotContains(t, in.Prompt, "客户端现场检查")
+				r.AnswerItems[0].Text = "**请先查证。**"
+			} else {
+				require.Contains(t, in.Prompt, "客户端现场检查")
+				r.AnswerItems[0].Text = "**先检查客户端的实际连接状态。**"
+				if mode == "assertion" {
+					r.AnswerItems[0].Text += "所有版本均支持。"
+				}
+			}
+			return r, nil
+		}
+		search := toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": "连接", "client": "oneconnect"})
+		require.Contains(t, search, "manual")
+		if mode == "git-after-leads" || mode == "search-only" || mode == "mixed" {
+			var result retrieval.Result
+			raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "查证"})
+			require.NoError(t, json.Unmarshal([]byte(raw), &result))
+			require.Len(t, result.Evidence, 1)
+			if mode != "search-only" {
+				original := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": result.Evidence[0].DocumentID})
+				require.Contains(t, original, "查证。")
+			}
+		}
+		doc := "manual"
+		if mode == "git-after-leads" || mode == "search-only" || mode == "history" {
+			doc = "hint"
+		}
+		page := toolResult(t, in, "read_client_document", map[string]any{"product_id": "nsag", "client": "oneconnect", "id": doc})
+		require.Contains(t, page, "客户端现场检查")
+		if mode == "unissued" || mode == "default-unissued" {
+			r := guide("ev_000000000000000")
+			r.AnswerItems[0].Text = "**无效草稿。**"
+			return r, nil
+		}
+		return codex.Result{}, codex.ErrResult
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		name, subject string
+		retry         bool
+	}{
+		{"client", "OneConnect", true},
+		{"unissued", "OneConnect", true},
+		{"default", "OneConnect", true},
+		{"default-unissued", "OneConnect", true},
+		{"no-default", "OneConnect", false},
+		{"mixed-default", "OneConnect", false},
+		{"wrong-default", "OneConnect", false},
+		{"git-after-leads", "OneConnect", true},
+		{"assertion", "OneConnect", true},
+		{"mixed", "OneConnect", false},
+		{"search-only", "OneConnect", false},
+		{"history", "OneConnect", false},
+		{"ambiguous", "OneConnect 和 SSLClient", false},
+		{"unnamed", "客户端", false},
+		{"compatibility", "OneConnect 兼容", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode, repairs, opened, selected, accepted = tc.name, 0, nil, nil, nil
+			question := tc.subject + " 如何查证连接状态？"
+			msg := message(mode, mode, question, 100)
+			switch mode {
+			case "default", "default-unissued":
+				// Only the client was named. Never infer a gateway version.
+			case "no-default", "mixed-default", "wrong-default":
+				msg.ChatID = mode
+			default:
+				msg.Text = "NSAG 7.0.29.2 " + question
+			}
+			receive(t, s, msg)
+			taken, err := s.Process(t.Context())
+			require.True(t, taken)
+			d := deliver(t, s, "sent")
+			require.Empty(t, d.AtUserIDs)
+			require.NotContains(t, d.Text, "所有版本均支持")
+			if !tc.retry {
+				require.Zero(t, repairs)
+				require.ErrorIs(t, err, codex.ErrResult)
+				require.Empty(t, selected)
+				require.False(t, d.Composed)
+				return
+			}
+			require.Equal(t, 1, repairs)
+			require.NoError(t, err)
+			require.Len(t, opened, 1)
+			require.Equal(t, opened, selected)
+			require.Equal(t, mode != "assertion", d.Composed)
+			if d.Composed {
+				require.Equal(t, opened, accepted)
+			}
+		})
+	}
 }
 
 func TestClientSearchUsesNamedClientBeforeRanking(t *testing.T) {

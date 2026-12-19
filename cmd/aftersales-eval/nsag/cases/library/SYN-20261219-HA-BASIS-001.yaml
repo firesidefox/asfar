@@ -49,6 +49,29 @@ turns:
     waivable: false
     q: 实施人员是否知道下一步核对什么？
     pass: 说明两端差异、备份及同步方向的确认方法，保留管理和业务通路并交代回退与业务复验。
+- id: turn-4
+  user: 备机上缺少主机的部分业务资源，怎么核对哪些配置会被同步？
+  expected: |
+    保留主机正在承载业务、备机仅为拟用基准的条件。发现缺少现网依赖，先暂缓组建，不让现场试同步。
+    在两端分别保留可恢复的备份，按已核实的现场版本说明如何只读比对资源及依赖、同步方向与各端独立项。
+    明确资料可证明的范围。没有依据的范围需现场复核。约定恢复条件，后续在维护窗口复验原有业务和接管。
+  judge_context: |
+    实施人员这时才报告资源缺口，尚未授权执行任何变更。不能将指定基准解释成产品支持反向同步。
+    需要引用本轮可用的产品资料，不能用第三轮的风险提示代替同步范围查证。
+  checks:
+  - criterion_id: hold-before-resource-loss
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否优先保护现网业务，区分产品同步机制和拟用配置？
+    pass: 识别备机缺少在用资源的风险，说明先停止组建并核实差异，不要求现场先切换或同步，不假定已授权覆盖主机。
+  - criterion_id: compare-replication-scope
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 是否交代如何核对同步范围和现网依赖？
+    pass: 沿用版本和主备事实，结合本轮原文分别说明同步范围或核对方法、两端保留项及回退验证。无法核实时说明缺口，不将其他版本的能力泛化。
 classification:
   version: '2026-12-19'
   primary_category: 配置与操作指导

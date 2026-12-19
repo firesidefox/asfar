@@ -19,8 +19,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("17 题，42 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 272 题，372 轮，28 张图片", self.command())
+        self.assertIn("18 题，44 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 273 题，374 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -72,11 +72,14 @@ class RegisteredCasesTest(unittest.TestCase):
         payload, images = registry.inputs(selected)
         rows = [json.loads(line) for line in payload.splitlines()]
         self.assertFalse(images)
-        self.assertEqual(len(rows), 3)
+        self.assertEqual(len(rows), 4)
         self.assertIn("7.0.29.2", rows[0]["user"])
         self.assertNotIn("主机", rows[0]["user"])
         self.assertNotIn("备机", rows[0]["user"])
-        self.assertEqual([row["user"] for row in rows[1:]], ["主机。", "以备机配置为准。"])
+        self.assertEqual([row["user"] for row in rows[1:3]], ["主机。", "以备机配置为准。"])
+        self.assertNotIn("缺少", "".join(row["user"] for row in rows[:3]))
+        self.assertIn("缺少", rows[3]["user"])
+        self.assertIn("同步", rows[3]["user"])
         for turn in selected[0][1]["turns"]:
             self.assertNotIn(turn["expected"], payload.decode())
             self.assertTrue(any(c["layer"] == "gate" and not c["waivable"] for c in turn["checks"]))
@@ -115,12 +118,21 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 4, 2, 2, 2, 2, 2, 3, 2, 1, 4, 2, 3, 2, 4, 2])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 4, 2, 2, 2, 2, 2, 3, 2, 1, 4, 2, 4, 2, 4, 2, 1])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
         self.assertEqual(next(registry.eval_cases.iter_turns([original]))["input_fingerprint"],
                          "ef8543c734949b6e8fec43ebd526d3898d69077f9cb9e76e214c8cc3f2bb11ac")
+
+    def test_client_login_question_does_not_supply_release_or_grading_facts(self):
+        cases = registry.select(["synthetic-regression"], ["SYN-20261219-ONECONNECT-SMS-001"])
+        payload, _ = registry.inputs(cases)
+        user = json.loads(payload)["user"]
+        self.assertIn("OneConnect", user)
+        self.assertIn("短信", user)
+        for missing in ("NSAG", "新版", "主要认证", "二次认证", "发布包"):
+            self.assertNotIn(missing, user)
 
     def test_mixed_probe_recovery_only_appears_in_followup(self):
         case_id = "SYN-20261218-HA-MIXED-001"

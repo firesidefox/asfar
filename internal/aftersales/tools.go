@@ -42,6 +42,7 @@ type turnTools struct {
 	displayProduct string
 	called         bool
 	otherCall      bool
+	clientLookup   bool
 	libraryReady   bool
 	history        []Issue
 	issueNotices   map[string]string
@@ -60,7 +61,7 @@ type citation struct {
 	role, object string
 	sourceHash   string
 	openedHit    bool
-	original     bool // this exact grant was returned by read_document
+	original     bool // this exact grant was returned by a scoped original read
 }
 
 func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func(), error) {
@@ -138,6 +139,12 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 	published := tools.service.cfg.ComposeGuidance && tools.service.cfg.Handbook == nil
 	switch req.Params.Name {
 	case "search_product_knowledge", "read_document", "list_files", "read_file", "search_files":
+	case "search_client_knowledge", "read_client_document":
+		if published && tools.service.cfg.ClientKnowledge != nil {
+			tools.clientLookup = true
+		} else {
+			tools.otherCall = true
+		}
 	case "search_issues", "get_issue":
 		if published {
 			tools.otherCall = true

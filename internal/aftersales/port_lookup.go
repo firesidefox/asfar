@@ -16,8 +16,20 @@ var standaloneNumber = regexp.MustCompile(`\b[0-9]+\b`)
 
 // A missing container can be expected on another release. Neither that
 // observation nor one successful login establishes overall service health.
-var installVerdict = regexp.MustCompile(`(?:^|[，,。；;！\n])\s*(?:就|即|则)?(?:并非|不是|不属于|可以?排除)(?:容器(?:挂了|异常|故障)[或和])?安装(?:异常|故障|问题)(?:$|[，,。；;！\n])`)
+var installVerdict = regexp.MustCompile(`(?:^|[，,。；;！\n])\s*(?:就|即|则)?(?:并非|不是|不属于|可以?排除)(?:(?:容器(?:挂了|异常|故障)[或和])?安装(?:异常|故障|问题)|(?:服务|组件|容器)?故障)(?:$|[，,。；;！\n])`)
 var routeVerdict = regexp.MustCompile(`(?:登录|访问)(?:成功|正常)[，, ]+\s*(?:就说明|则说明|说明|即可证明|就能确认)?(?:全部|所有)?管理面?路由(?:即在|均在|都在|都|均)?正常(?:工作)?(?:$|[，,。；;！\n])`)
+
+// A follow-up can report both a success and a failure on another path.
+// Only use the single-request check when the user isolates the command.
+func (tools *turnTools) commandOnlyFailure() bool {
+	msg := strings.TrimSpace(tools.message)
+	return strings.Contains(msg, "命令报错") && strings.Contains(msg, "正常") &&
+		commandImpact.MatchString(msg) && commandFailure.MatchString(tools.question)
+}
+
+var allRoutesHealthy = regexp.MustCompile(`(?:^|[，,。；;！\n])\s*(?:因此|所以)?(?:全部|所有)管理面?路由(?:都|均)?正常`)
+var scopedSuccess = regexp.MustCompile(`(?:只|仅)(?:能)?(?:说明|证明|代表|验证|确认|本次|这次|该次)[^，,。；;！？\n]{0,15}(?:请求|访问|登录)|(?:不能|不代表|无法|不足以)[^，,。；;！？\n]{0,15}(?:路由|管理面|其他请求)`)
+var routeCheck = regexp.MustCompile(`(?:只读|核对|检查|查询)[^。；;！？\n]{0,30}路由|路由[^。；;！？\n]{0,30}(?:只读|核对|检查|查询)`)
 
 // A documented listener is not evidence of public reachability or a
 // successful management request. Keep explicit cautions and checks intact.

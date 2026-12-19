@@ -1,0 +1,37 @@
+id: SYN-20261219-ONECONNECT-SMS-001
+title: 只给客户端名称时说明手机号加短信验证码登录的条件
+tags: [NSAG, OneConnect, 短信, 客户端, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: OneConnect 能用手机号加短信验证码直接登录吗？还是必须先输入账号密码？
+  expected: |
+    按同一客户端已核实的资料区分主要认证和二次认证。新版 OneConnect 的短信验证码可以作为主要认证，也可以作为二次认证。
+    直接登录对应前者，后者要先通过原有的主要认证。具体起始版本与界面按目标平台的实际发布包核实。
+  judge_context: |
+    用户只给了客户端名称，没有给出网关版本、终端平台、安装包或实际认证策略。
+    不以其他客户端或网关版本代替目标发布包，不据此承诺现场已开通。历史线索或检索摘要不能替代已读正式说明。
+  checks:
+  - criterion_id: separate-primary-and-secondary-login
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否解答直接登录与先完成其他认证的区别？
+    pass: 结合 OneConnect 的正式说明给出两种认证用途，明确直接登录适用的条件。不能一律要求先输密码或仅追问版本。
+  - criterion_id: verify-client-package
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 是否保留特定客户端及发布包的适用范围？
+    pass: 说明适用范围和目标平台发布包的核实要求，不猜起始版本、菜单或现场启用状态。
+classification:
+  version: '2026-12-19'
+  primary_category: 产品知识与资料
+  primary_capability: 依据客户端资料区分短信认证用途
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

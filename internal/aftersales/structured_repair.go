@@ -1,6 +1,7 @@
 package aftersales
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -13,28 +14,56 @@ import (
 )
 
 // A malformed SDK answer has no trustworthy list of citations. Rank only
-// approved Git passages seen in this turn, and never infer which product,
-// object or release the model meant if it looked at several.
+// approved passages seen in this turn, and never infer which product,
+// client, object or release the model meant if it looked at several.
 func (tools *turnTools) recoveryCitations() []string {
 	return tools.rankRecoveryCitations(false)
 }
 
 func (tools *turnTools) rankRecoveryCitations(originalsOnly bool) []string {
-	ids, _ := tools.recoverySelection(originalsOnly)
+	ids, _ := tools.recoverySelection(originalsOnly, nil)
 	return ids
 }
 
 // Keep refusal reasons separate from the retriever's hit count. A document
 // can be readable while the combined selection is unsafe to recompose.
-func (tools *turnTools) recoverySelection(originalsOnly bool) ([]string, string) {
+func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string) ([]string, string) {
 	if tools.otherCall || len(tools.site) > 1 || len(tools.facts) > 0 || len(tools.sources) > 0 || len(tools.issueNotices) > 0 || len(tools.history) > 0 {
 		return nil, "mixed_context"
+	}
+	// Client searches can return historical leads with no usable page.
+	// After such a lookup require an actual read, either from the one
+	// named client or from its gateway's Git manual, never a blend.
+	site := tools.site
+	var client string
+	if tools.clientLookup {
+		client = singleClient(tools.clientContext())
+		if client == "" || tools.probe != unspecified {
+			return nil, "mixed_context"
+		}
+		if len(site) == 0 && len(defaults) == 1 && defaults[0] == "nsag" {
+			// Compare against the default publication only. Do not infer
+			// an observed device, version or role from the client name.
+			site = catalog.Observations{{ProductID: "nsag"}}
+		} else if !tools.singleCurrentNSAG() {
+			return nil, "mixed_context"
+		}
+		originalsOnly = true
 	}
 	var first citation
 	for _, c := range tools.evidence {
 		e := c.item
-		if e.ReviewStatus != "approved" || e.SourceType != "document" || e.Excerpt == "" {
+		switch {
+		case e.Excerpt == "":
 			return nil, "ineligible_source"
+		case e.SourceType == "client":
+			if client == "" || !c.original || !e.Readable || e.ReviewStatus != "client_guidance" || e.ApplicableTo != "client:"+client {
+				return nil, "ineligible_source"
+			}
+		case e.ReviewStatus != "approved" || e.SourceType != "document":
+			return nil, "ineligible_source"
+		case tools.clientLookup && e.ApplicableTo != cmp.Or(site[0].Version, "all"):
+			return nil, "mixed_scope"
 		}
 		if first.item.Excerpt == "" {
 			first = c
@@ -74,7 +103,7 @@ func (tools *turnTools) recoverySelection(originalsOnly bool) ([]string, string)
 	if len(passages) == 0 {
 		return nil, "no_passages"
 	}
-	for _, o := range tools.site {
+	for _, o := range site {
 		if o.VersionStatus == "conflict" || o.ProductID != first.product ||
 			o.ObjectRef != first.object || catalog.Role(o.Role) != first.role {
 			return nil, "site_mismatch"
@@ -128,7 +157,9 @@ func (tools *turnTools) singleCurrentNSAG() bool {
 // A document ID, a repair label or any other malformed value is ineligible.
 // Called under tools.mu after the MCP server closes.
 func (tools *turnTools) unissuedCitation(item codex.AnswerItem) bool {
-	if item.Kind != "guidance" || !tools.singleCurrentNSAG() {
+	// An explicit client alone can be scoped by the group's one default.
+	// recoverySelection checks that default before a new call is allowed.
+	if item.Kind != "guidance" || !tools.singleCurrentNSAG() && !(tools.clientLookup && len(tools.site) == 0) {
 		return false
 	}
 	missing := false
@@ -173,13 +204,16 @@ func (tools *turnTools) rebuildAnswer(ctx context.Context, p modelInput, req cod
 	if tools.skipRecovery(p) {
 		return codex.Result{}, outcome
 	}
-	ids, reason := tools.recoverySelection(originalsOnly)
+	ids, reason := tools.recoverySelection(originalsOnly, p.Defaults)
 	if len(ids) == 0 {
 		tools.activity("repair_scope", reason)
 		outcome = "no_eligible_passages"
 		return codex.Result{}, outcome
 	}
 	p.RepairHint = "仅根据本轮所附段落重新回答当前问题，返回一个 guidance。产品步骤以原文为准，现场部署只采用用户确认的情况。不要把资料里的设备数量、主备角色、版本或示例当成现场事实。"
+	if tools.evidence[ids[0]].item.SourceType == "client" {
+		p.RepairHint += "客户端正文只用于该客户端的一般操作指导。网关版本不能证明客户端版本或兼容性。"
+	}
 	res, failure := tools.repairPublished(ctx, p, req, ids)
 	outcome = failure
 	if outcome == "" {

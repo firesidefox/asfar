@@ -83,7 +83,7 @@ class ReplayTest(unittest.TestCase):
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             replay.main(["--suite", "field-regression", "--suite", "synthetic-regression"])
-        self.assertIn("19 题，44 轮", stdout.getvalue())
+        self.assertIn("20 题，46 轮", stdout.getvalue())
         for args in ([], ["--suite", "baseline"], ["--selector", "unknown"],
                      ["--suite", "field-regression", "--out", "unused"],
                      ["--suite", "field-regression", "--live-deepseek", "unused"]):

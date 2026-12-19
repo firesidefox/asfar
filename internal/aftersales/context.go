@@ -340,11 +340,7 @@ func standbyReplyField(original, reply, answer string) string {
 	}
 	switch {
 	case reply == wiringCheck || nodeQuestion.MatchString(body):
-		if siteNode.MatchString(answer) {
-			return loadField
-		}
-		// The optional offline node must differ from the active one.
-		if nodes := standbyLoad.FindStringSubmatch(answer); nodes != nil && (nodes[3] == "" || nodes[3] != nodes[1] && nodes[3] != nodes[2]) {
+		if siteNode.MatchString(answer) || reportedActiveNode(answer) != "" {
 			return loadField
 		}
 	case reply == wiringBasisCheck || basisOnly.MatchString(body):
@@ -355,16 +351,59 @@ func standbyReplyField(original, reply, answer string) string {
 	return ""
 }
 
+// The optional offline node must differ from the active one.
+func reportedActiveNode(text string) string {
+	if nodes := standbyLoad.FindStringSubmatch(strings.TrimSpace(text)); nodes != nil &&
+		(nodes[3] == "" || nodes[3] != nodes[1] && nodes[3] != nodes[2]) {
+		return nodes[1] + nodes[2] + "机"
+	}
+	return ""
+}
+
 func (prev *previousCase) activeNode() string {
 	if len(prev.Facts) != 1 || deploymentMode(prev.Original) != "热备" {
 		return ""
 	}
 	active, labelled := strings.CutPrefix(prev.Facts[0], loadField+"：")
+	if !labelled {
+		return reportedActiveNode(active)
+	}
 	active = strings.TrimSpace(active)
-	if !labelled || !siteNode.MatchString(active) {
+	if !siteNode.MatchString(active) {
 		return ""
 	}
 	return strings.TrimRight(active, "。.")
+}
+
+// After a delivered plan, collecting the two site facts requires no new
+// product claims. Never turn a proposed source into a synchronization order.
+func standbyBasisPrompt(active string) string {
+	return "当前由" + active + "承载业务。请保留现网管理和业务通路。组建时以哪台设备的配置为准？"
+}
+
+const standbyDifferencePrompt = "两端有哪些配置差异？请优先说明现网业务依赖、但另一端缺少的资源或策略。"
+
+var standbyDifference = regexp.MustCompile(`(?:主机|备机|主节点|备节点|两端|两台|主备)[^。！？?\n]{0,50}(?:` +
+	`(?:配置|资源|策略|同步)[^。！？?\n]{0,30}(?:差异|缺|不同|不一致|同步|覆盖)|(?:缺|没有|少了)[^。！？?\n]{0,25}(?:资源|策略|配置))`)
+
+func (p *modelInput) standbyConfirmation(next *conversation, deliveredPlan bool) string {
+	if p.Previous == nil || p.Previous.Question != nil || len(p.Images)+len(p.Missing) != 0 {
+		return ""
+	}
+	switch p.standbyField(p.Message) {
+	case loadField:
+		if deliveredPlan && strings.HasSuffix(strings.TrimSpace(p.LastReply), loadCheck) {
+			report := previousCase{Original: next.Original, Facts: next.Facts}
+			if active := report.activeNode(); active != "" {
+				return standbyBasisPrompt(active)
+			}
+		}
+	case basisField:
+		if active := p.Previous.activeNode(); active != "" && p.LastReply == standbyBasisPrompt(active) {
+			return p.wiringRequest(next.Original, p.Message) + "\n\n" + standbyDifferencePrompt
+		}
+	}
+	return ""
 }
 
 // After a recorded load answer, an explicit configuration choice identifies
@@ -409,9 +448,9 @@ func (p *modelInput) wiringRequest(original, message string) string {
 			}
 			if active != "" && source != nil {
 				return "当前由" + active + "承载业务，拟以" + source[1] + "配置为准。先保留现网管理和业务通路，暂不覆盖配置或切换。\n\n" +
-					"1. 分别备份两端配置，逐项比对管理入口、业务资源和路由差异，确认拟用配置保留了现有业务。\n" +
-					"2. 共同核对同步方向、被覆盖的内容和维护窗口，明确恢复原配置的回退条件。\n" +
-					"3. 约定变更后复验管理登录和原有业务。差异未核清或没有恢复方案时先不操作。"
+					"1. 分别备份两端配置，逐项比对管理入口、业务资源、策略和路由差异，标出现网依赖。\n" +
+					"2. 选择基准不代表已确认同步方向。按现场版本核对哪些配置会同步、哪些需各端保留。拟用配置缺少现网依赖时先停止组建。\n" +
+					"3. 确认维护窗口、回退条件和两端恢复办法，约定变更后复验管理登录、原有业务与接管。"
 			}
 		}
 		return wiringReview
@@ -493,6 +532,16 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 	}
 	// These prompts were delivered without a verified plan. Accept an
 	// answer to that specific question, not a repeat or a vague next step.
+	if prev.ProbeRequest != "" && len(m.Images)+len(m.QuotedImages)+len(p.Site) == 0 {
+		text := strings.TrimSpace(m.Text)
+		if active := out.activeNode(); active != "" && prev.ProbeRequest == standbyBasisPrompt(active) &&
+			standbyReplyField(prev.Original, prev.ProbeRequest, text) == basisField {
+			return out
+		}
+		if strings.HasSuffix(prev.ProbeRequest, standbyDifferencePrompt) && standbyDifference.MatchString(text) {
+			return out
+		}
+	}
 	if check := siteChecks[prev.ProbeRequest]; check != nil {
 		text := strings.TrimSpace(m.Text)
 		if len(m.Images)+len(m.QuotedImages) == 0 &&

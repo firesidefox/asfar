@@ -41,7 +41,7 @@ func TestRecoveryCitationsIgnoreEphemeralHandlesOnTies(t *testing.T) {
 		require.Equal(t, expected, selected)
 		tools.message = "许可到期"
 		require.Empty(t, tools.recoveryCitations(), "opening a passage cannot make it relevant")
-		_, reason := tools.recoverySelection(false)
+		_, reason := tools.recoverySelection(false, nil)
 		require.Equal(t, "no_ranked_match", reason)
 	}
 }
@@ -80,7 +80,7 @@ func TestRecoveryCitationsStayWithinOneReviewedScope(t *testing.T) {
 		other := base
 		change(&other)
 		tools.evidence["B"] = other
-		_, reason := tools.recoverySelection(false)
+		_, reason := tools.recoverySelection(false, nil)
 		require.Contains(t, []string{"mixed_scope", "ineligible_source"}, reason)
 		require.Empty(t, tools.recoveryCitations(), name)
 	}
@@ -119,7 +119,7 @@ func TestRecoveryWithOrdinaryDocumentUsesOnlyRelevantOriginals(t *testing.T) {
 	tools.retainEvidence(q, &hit)
 	tools.retainOriginal(q, &original)
 	for _, onlyOriginals := range []bool{false, true} {
-		ids, reason := tools.recoverySelection(onlyOriginals)
+		ids, reason := tools.recoverySelection(onlyOriginals, nil)
 		require.Empty(t, reason)
 		require.Equal(t, []string{original.ID}, ids)
 	}

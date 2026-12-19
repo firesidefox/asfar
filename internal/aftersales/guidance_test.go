@@ -337,6 +337,9 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 		}
 		r := guide("ev_1")
 		r.AnswerItems[0].Text = "**3.2.1 及以前使用旧管理组件。** 先核对部署清单。"
+		if mode == "impact" {
+			r.AnswerItems[0].Text = "**业务访问成功只说明本次请求正常。** 请按旧管理组件只读核对部署清单。"
+		}
 		return r, nil
 	})
 	s := open(t, c)
@@ -373,6 +376,7 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 		require.Equal(t, mode == "ok" || mode == "port" || mode == "health" || mode == "impact", d.Composed)
 		if mode == "impact" {
 			require.Contains(t, hint, "本次请求")
+			require.Contains(t, d.Text, "本次请求")
 			require.NotContains(t, hint, "端口用途")
 		}
 		if mode == "port" {
@@ -388,6 +392,56 @@ func TestPublishedGuidanceRepairsVersionBoundsAndHandlesCommandErrors(t *testing
 		if mode == "runtime" || mode == "citation" || mode == "plan" || mode == "wiring" {
 			require.NotContains(t, d.Text, "页面")
 			require.NotContains(t, d.Text, "旧管理组件")
+		}
+	}
+}
+
+func TestPublishedGuidanceCommandImpactRepairsOnlyOnce(t *testing.T) {
+	const original = "执行 docker exec demo 查管理路由，提示没有容器。"
+	const feedback = "业务访问正常，只有这条命令报错。"
+	const verdict = "**这条命令报错符合预期，不是故障。** 请查看诊断日志。"
+	const limited = "**仅本次请求成功，不能据此判断其他路由。** 请只读核对目标路由和诊断日志。"
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Knowledge = diagnosticDocument(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	var repair string
+	var attempts int
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			attempts++
+			require.Nil(t, in.MCP)
+			require.Contains(t, in.Prompt, "本次请求")
+			require.Contains(t, in.Prompt, "目标路由")
+			require.NotContains(t, in.Prompt, verdict)
+			r := guide("ev_1")
+			r.AnswerItems[0].Text = repair
+			return r, nil
+		}
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = "**请核对诊断日志。** 业务访问是否正常？"
+		if strings.Contains(in.Prompt, feedback) {
+			r.AnswerItems[0].Text = verdict
+		}
+		return r, nil
+	})
+	s := open(t, c)
+	for i, reply := range []string{limited, verdict} {
+		user := strconv.Itoa(i)
+		attempts, repair = 0, reply
+		receive(t, s, message(user+"first", user, original, 900))
+		process(t, s)
+		require.True(t, deliver(t, s, "sent").Composed)
+		receive(t, s, message(user+"next", user, feedback, 1100))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Equal(t, 1, attempts)
+		require.Equal(t, reply == limited, d.Composed)
+		require.NotContains(t, d.Text, "不是故障")
+		require.Contains(t, d.Text, "本次请求")
+		require.Contains(t, d.Text, "只读")
+		if d.Composed {
+			require.Contains(t, d.Text, limited)
 		}
 	}
 }

@@ -197,7 +197,7 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 		}
 		tools.documentsRead("client_read", "ok", begin, []retrieval.Evidence{e}, 0, 0)
 		tools.mu.Lock()
-		tools.retainEvidence(q, &e)
+		tools.retainOriginal(q, &e)
 		tools.mu.Unlock()
 		result["evidence_id"] = e.ID
 		result["reference_only"] = false

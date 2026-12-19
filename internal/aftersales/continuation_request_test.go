@@ -128,6 +128,66 @@ func TestContinuationAfterDeploymentQuestion(t *testing.T) {
 	}
 }
 
+func TestDeploymentApprovedPlanCollectsFactsBeforeReview(t *testing.T) {
+	const plan = "NSAG 7.0.29.2 两台还没接线，首次组建热备，进场前应预留哪些接口和地址？"
+	const question = "目前哪台设备在承载业务？如果两台都未上线，也请说明。"
+	const missing = "备机上缺少主机的部分业务资源，怎么核对哪些配置会被同步？"
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+	c.Knowledge = diagnosticDocument(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	var prompts []string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.Empty(t, in.ThreadID)
+		prompts = append(prompts, in.Prompt)
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = "**核对诊断日志。** " + question
+		return r, nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		name, load, basis, follow, status string
+		linked                            bool
+	}{
+		{"mismatch", "主机", "备机", missing, "sent", true},
+		{"reverse", "备机", "主机", "主机没有备机上的业务资源，覆盖范围怎么确认？", "sent", true},
+		{"same", "主节点", "主节点", "两端配置有差异，需要怎么核对？", "sent", true},
+		{"unrelated", "主机", "备机", "备机到后端不通，怎么检查？", "sent", false},
+		{"unknown", "主机", "备机", missing, "unknown", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompts = nil
+			send := func(id, text, status string, at int64) string {
+				receive(t, s, message(tc.name+id, tc.name, text, at))
+				process(t, s)
+				return deliver(t, s, status).Text
+			}
+			require.Contains(t, send("plan", plan, "sent", 900), question)
+			load := send("load", tc.load+"。", "sent", 1100)
+			require.Contains(t, load, tc.load+"承载业务")
+			require.Contains(t, load, "以哪台设备的配置为准")
+			basis := "以" + tc.basis + "配置为准。"
+			review := send("basis", basis, tc.status, 1200)
+			require.Len(t, prompts, 1)
+			for _, term := range []string{tc.load + "承载业务", "拟以" + tc.basis + "配置为准", "暂不", "分别备份两端", "差异", "同步方向", "维护窗口", "回退", "复验"} {
+				require.Contains(t, review, term)
+			}
+			require.NotContains(t, review, "将按")
+			require.NotContains(t, review, "〔")
+			send("follow", tc.follow, "sent", 1300)
+			require.Len(t, prompts, 2)
+			if tc.linked {
+				for _, term := range []string{plan, "当前承载业务的设备：" + tc.load, basis, tc.follow, `"observed_version":"7.0.29.2"`} {
+					require.Contains(t, prompts[1], term)
+				}
+			} else {
+				require.NotContains(t, prompts[1], `"previous_case"`)
+			}
+		})
+	}
+}
+
 func TestContinuationAfterDeploymentFallbackAdvancesPastKnownFacts(t *testing.T) {
 	const original = "NSAG 7.0.29.2 两台还没接线，首次组建热备，进场前应预留哪些接口？"
 	const active = "主机在跑业务，备机还没接线。"

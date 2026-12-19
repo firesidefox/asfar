@@ -314,7 +314,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	case "listener_inference":
 		p.RepairHint = "本机监听不证明端口对外开放，也不能判定服务健康。只解释版本、端口用途和只读核对方法，另核对管理请求结果。"
 	case "command_inference":
-		p.RepairHint = "保留有依据的版本分界和命令适用范围。找不到指定容器不足以判断安装状态。即使容器和监听正常也不能排除安装问题。登录成功只验证本次请求，不能推断全部管理路由正常。请核对实际组件和受影响的请求。"
+		p.RepairHint = "找不到指定容器不足以判断安装状态。即使容器和监听正常也不能排除安装问题。登录成功只验证本次请求，不能推断全部管理路由正常。请核对实际组件和受影响的请求。"
 	case "unsupported_value":
 		p.RepairHint = "删去无依据的具体数值、版本号和示例。保留用户已确认的条件和有依据的查法，不补猜参数。"
 	case "restricted_markup":
@@ -362,7 +362,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if absentClientProbe(tools.message) {
 		p.RepairHint += "测试机没有安装客户端。只回答端口连通能证明什么，再给同一终端向同一目标发起真实业务请求的做法和判据。只看这次是否拿到目标内容。拒绝、复位或超时不能证明是谁拦截。省略菜单、发包、容器和内核检查。"
 	}
-	if commandFailure.MatchString(tools.question) && commandImpact.MatchString(strings.TrimSpace(tools.message)) {
+	if tools.commandOnlyFailure() {
+		p.RepairHint += "本轮仅该命令报错。用本轮所引原文简述命令是否适用于实际组件。明确成功只说明本次请求正常，不能判定其他路由或整机状态。不要写“不是故障”。无需因为这条报错改动服务。若原问题查路由，只读核对对应组件、目标路由和该次请求结果。省略命令、端口列表和版本演进。"
+	} else if commandFailure.MatchString(tools.question) && commandImpact.MatchString(strings.TrimSpace(tools.message)) {
 		p.RepairHint += "这是命令报错后的现场反馈。只回答新增结果，沿用本轮原文能验证的组件判断。成功只说明本次请求正常，不能推断其他路由。若只有命令报错，保留服务现状，只读核对对应组件和目标路由。若实际访问也失败，核对该次失败请求。不要复述端口表、命令或已知条件，不评价整体可用性。"
 	} else if commandFailure.MatchString(tools.message) {
 		p.RepairHint += "先写现场版本实际使用的组件和原命令适用范围。原文写明新旧组件的分界时，同时给出旧组件的最后版本和新组件的起始版本，不能自行推算。用“请核对”直接写只读动作，避免“可用”“支持”等措辞，不复制命令或原文里的比较符。"
@@ -718,6 +720,14 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	commandError := commandFailure.MatchString(inputs)
 	if commandError && (routeVerdict.MatchString(plain) || strings.Contains(inputs, "容器") && installVerdict.MatchString(plain)) {
 		return "", "command_inference"
+	}
+	if tools.commandOnlyFailure() {
+		if allRoutesHealthy.MatchString(plain) {
+			return "", "command_inference"
+		}
+		if !scopedSuccess.MatchString(plain) || strings.Contains(tools.question, "路由") && !routeCheck.MatchString(plain) {
+			return "", "command_scope"
+		}
 	}
 	// A version boundary for a component does not rule out a shared port.
 	// Require a cited exclusion even if the number was in the question.

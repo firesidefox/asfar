@@ -673,6 +673,9 @@ func TestGuidanceLocalListenerDoesNotProveExposureOrHealth(t *testing.T) {
 func TestGuidanceCommandFailureRequiresSeparateHealthChecks(t *testing.T) {
 	for _, tt := range []struct{ body, reason string }{
 		{"没有新版容器属预期，不是容器挂了或安装异常。", "command_inference"},
+		{"这条报错来自命令与版本的组件分界不匹配，不是故障。", "command_inference"},
+		{"报错符合预期，不是组件故障的证据。", ""},
+		{"即使命令不适用，也不能断定没有故障。", ""},
 		{"并非安装异常。请对照实际部署的组件。", "command_inference"},
 		{"若本机监听与容器状态正常，就不属于安装异常。", "command_inference"},
 		{"容器在运行且端口有监听，即可排除安装问题。", "command_inference"},
@@ -692,6 +695,33 @@ func TestGuidanceCommandFailureRequiresSeparateHealthChecks(t *testing.T) {
 			_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**旧版使用组件甲。** " + tt.body, EvidenceIDs: []string{"A"}})
 			require.Equal(t, tt.reason, reason, tt.body)
 		}
+	}
+}
+
+func TestGuidanceCommandImpactKeepsRequestScope(t *testing.T) {
+	const original = "执行 docker exec demo 查管理路由，提示没有容器。"
+	const success = "业务访问正常，只有这条命令报错。"
+	const check = "只读核对原管理路由。"
+	const limited = "业务正常只说明本次请求成功。"
+	for _, tc := range []struct{ feedback, body, reason string }{
+		{success, "这条报错符合预期，不是故障。" + check, "command_inference"},
+		{success, limited + "因此全部管理路由均正常。" + check, "command_inference"},
+		{success, "这条报错符合预期。" + check, "command_scope"},
+		{success, "请只读核对目标请求及其路由。", "command_scope"},
+		{success, "旧版使用组件甲。请按部署清单核对。", "command_scope"},
+		{success, "管理路由正常。请查看管理端口。", "command_scope"},
+		{success, limited + "请查看容器清单和本机监听。", "command_scope"},
+		{success, limited + check, ""},
+		{success, "这次业务访问正常，不能据此判断其他路由正常。请按原请求只读检查对应的管理路由。", ""},
+		{"只有命令报错，管理台登录正常。", "登录成功只验证本次登录请求。若仍想查路由，请只读核对目标请求。", ""},
+		{"管理台登录失败，业务访问正常。", "请核对这次登录的实际结果。", ""},
+		{"业务访问正常，管理台登录失败。", "请核对这次登录的实际结果。", ""},
+		{"只有命令报错。", "请核对实际部署的组件。", ""},
+	} {
+		tools := turnTools{question: original, message: tc.feedback, answers: []string{tc.feedback},
+			evidence: map[string]citation{"A": {item: retrieval.Evidence{Excerpt: "旧版使用组件甲。"}}}}
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**旧版使用组件甲。** " + tc.body, EvidenceIDs: []string{"A"}})
+		require.Equal(t, tc.reason, reason, tc.body)
 	}
 }
 

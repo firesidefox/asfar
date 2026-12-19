@@ -375,6 +375,14 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if request.ComposeGuidance {
 		observations = tools.question + "\n" + strings.Join(tools.answers, "\n")
 		tools.probe = currentProbe(tools.question, tools.answers)
+		if !request.Handbook && prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m) &&
+			tools.singleCurrentNSAG() && len(m.Images)+len(m.QuotedImages) == 0 {
+			if prompt := p.standbyConfirmation(&next, prior.LastComposed); prompt != "" {
+				tools.activity("deployment_review", "site_confirmation")
+				next.ProbeRequest, next.AcceptedSeq = prompt, t.Seq
+				return output{Body: prompt, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+			}
+		}
 		p.ProbeTarget = tools.probe.hint(observations)
 		tools.attachGuide(&p)
 	}
@@ -704,9 +712,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			access := p.accessRequest(observations)
 			wiring := p.wiringRequest(tools.question, m.Text)
 			switch {
-			case p.Previous != nil && commandFailure.MatchString(tools.question) && commandImpact.MatchString(strings.TrimSpace(m.Text)) &&
-				strings.Contains(m.Text, "命令报错") && (strings.Contains(m.Text, "业务访问正常") || strings.Contains(m.Text, "管理台登录正常")):
+			case p.Previous != nil && tools.commandOnlyFailure():
 				out.Body = "成功只说明本次请求正常，不能据此判断其他路由。先保留服务现状，不因这一条命令报错做变更。请只读核对命令是否适用于当前版本和实际部署的组件。"
+				if strings.Contains(tools.question, "路由") {
+					out.Body += "若仍需查管理路由，请按实际组件只读核对目标路由与对应请求。"
+				}
 			case commandFailure.MatchString(m.Text) && !commandImpact.MatchString(strings.TrimSpace(m.Text)) && !businessResult.MatchString(observations):
 				out.Body = commandCheck
 			case wiring != "":
