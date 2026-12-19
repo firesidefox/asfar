@@ -1,11 +1,13 @@
 """Fetch knowledge main and only explicitly selected local NSAG mirrors."""
 import argparse
 import concurrent.futures
+from datetime import datetime
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 HOST = "git@git.koal.com:"
 KB = HOST + "gw-cloud/gw-public-kits/agents/nsag-agent-kernel.git"
@@ -26,10 +28,38 @@ SOURCES = {
 }
 
 
+class FetchError(RuntimeError):
+    """A fetch stopped before the offline import could begin."""
+
+
 def git(repo, *args):
     cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
            "-c", "protocol.ssh.allow=always", "--git-dir=" + str(repo), *args]
-    return subprocess.check_output(cmd, timeout=1200).decode().strip()
+    if args[0] != "fetch":
+        return subprocess.check_output(cmd, timeout=1200).decode().strip()
+    # Repeat only a failed SSH connection, never a rejected tag, trust
+    # check, authentication or an interrupted transfer.
+    for attempt in (1, 2):
+        try:
+            return subprocess.check_output(cmd, timeout=1200, stderr=subprocess.PIPE).decode().strip()
+        except subprocess.TimeoutExpired:
+            reason = "process_timeout"
+        except subprocess.CalledProcessError as exc:
+            err = (exc.stderr or b"").lower()
+            if b"host key verification failed" in err:
+                reason = "host_key"
+            elif b"permission denied" in err:
+                reason = "permission"
+            elif re.search(rb"(?m)^ssh: connect to host git\.koal\.com port \d+: (?:operation|connection) timed out\r?$", err):
+                reason = "connect_timeout"
+            else:
+                reason = "git_error"
+        retry = reason == "connect_timeout" and attempt == 1
+        print(datetime.now().astimezone().isoformat(timespec="seconds"),
+              f"stage=fetch repo={repo.stem} attempt={attempt} reason={reason} retry={int(retry)}",
+              file=sys.stderr, flush=True)
+        if not retry:
+            raise FetchError(reason)
 
 
 def prepare(repo):
@@ -107,4 +137,7 @@ if __name__ == "__main__":
     parser.add_argument("--module", action="append", choices=SOURCES, default=[],
                         help="Local mirror to update. Repeat per module. Default: knowledge only.")
     args = parser.parse_args()
-    fetch(args.root.resolve(), args.module)
+    try:
+        fetch(args.root.resolve(), args.module)
+    except FetchError:
+        sys.exit(1)

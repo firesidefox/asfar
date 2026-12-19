@@ -1,10 +1,68 @@
 from contextlib import ExitStack
+import io
 import json
 from pathlib import Path
+import subprocess
 import unittest
 from unittest.mock import patch
 
 import fetch_nsag as sync
+
+
+class FetchTransportTest(unittest.TestCase):
+    timeout = b"ssh: connect to host git.koal.com port 22: Operation timed out\r\n"
+
+    def setUp(self):
+        mocks = ExitStack()
+        self.addCleanup(mocks.close)
+        self.output = mocks.enter_context(patch.object(sync.subprocess, "check_output"))
+        self.log = mocks.enter_context(patch("sys.stderr", new_callable=io.StringIO))
+
+    def failure(self, stderr):
+        return subprocess.CalledProcessError(128, ["git", "private-test-path"], stderr=stderr)
+
+    def test_connect_timeout_retries_identical_fetch_once(self):
+        self.output.side_effect = [self.failure(self.timeout), b"ok\n"]
+        self.assertEqual(sync.git(Path("knowledge.git"), "fetch", sync.KB), "ok")
+        a, b = self.output.call_args_list
+        self.assertEqual(a, b)
+        self.assertEqual(a.kwargs["stderr"], subprocess.PIPE)
+        self.assertRegex(self.log.getvalue(), r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d.*stage=fetch repo=knowledge attempt=1 reason=connect_timeout retry=1")
+
+    def test_persistent_timeout_stops_without_leaking_command(self):
+        self.output.side_effect = self.failure(self.timeout + b"private-test-path")
+        with self.assertRaises(sync.FetchError) as e:
+            sync.git(Path("sources/console.git"), "fetch", "--atomic", "private-test-path")
+        self.assertEqual(self.output.call_count, 2)
+        self.assertIn("repo=console attempt=2 reason=connect_timeout retry=0", self.log.getvalue())
+        self.assertNotIn("private-test-path", self.log.getvalue() + str(e.exception))
+
+    def test_other_failures_do_not_repeat_or_advance(self):
+        for stderr, reason in (
+            (b"Permission denied (publickey).", "permission"),
+            (b"Host key verification failed.", "host_key"),
+            (b"remote: Operation timed out", "git_error"),
+            (b"fatal: ambiguous argument", "git_error"),
+        ):
+            with self.subTest(reason=reason):
+                self.output.reset_mock()
+                self.output.side_effect = self.failure(stderr)
+                with self.assertRaises(sync.FetchError):
+                    sync.git(Path("knowledge.git"), "fetch", sync.KB)
+                self.output.assert_called_once()
+                self.assertIn("reason=" + reason + " retry=0", self.log.getvalue())
+        self.output.reset_mock()
+        self.output.side_effect = self.failure(self.timeout)
+        with self.assertRaises(subprocess.CalledProcessError):
+            sync.git(Path("knowledge.git"), "show", "index")
+        self.output.assert_called_once()
+
+    def test_process_timeout_does_not_restart_a_transfer(self):
+        self.output.side_effect = subprocess.TimeoutExpired("git", 1200)
+        with self.assertRaises(sync.FetchError):
+            sync.git(Path("knowledge.git"), "fetch", sync.KB)
+        self.output.assert_called_once()
+        self.assertIn("reason=process_timeout retry=0", self.log.getvalue())
 
 
 def fixture():

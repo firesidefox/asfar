@@ -40,6 +40,8 @@ python3 -B cmd/aftersales-sync/fetch_nsag.py "$DATA/git" --module console --modu
 
 使用定时器串行运行下列两步。试点使用 macOS 用户 LaunchAgent，每小时一次。定时运行不再传入 `-create-from`。旧任务需升级同步程序并按当前绑定传递 `--module`，否则只会更新知识库镜像。
 
+拉取失败时，`fetch_nsag.py` 在标准错误记录本地时间和时区、`stage=fetch`、仓库标识、尝试次数、失败类别与是否重试。仅在固定主机的 SSH 建连超时时使用相同命令再试一次。主机密钥校验失败、权限不足、进程超时和其他 Git 错误均不重复拉取。任一仓库最终拉取失败时停止本轮导入，继续使用上次成功的发布快照。
+
 ```sh
 python3 -B - "$DATA" "$DB" "$TENANT" <<'PY'
 import json, subprocess, sys
