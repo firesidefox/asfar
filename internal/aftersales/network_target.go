@@ -55,6 +55,11 @@ var (
 	gatewayContext    = regexp.MustCompile(`(?i)(?:在|到|从)\s*(?:主用|备用|主、?备)?\s*(?:网关|NSAG|主机|备机|主用设备|备用设备)`)
 	lateCapture       = regexp.MustCompile(`(?i)(?:^|[。；;\n])\s*请?先[^，,。；;\n]{0,20}\bping\b[^，,。；;\n]{0,12}[，,]\s*再(?:开始|启动|开启)(?:抓包|采集)`)
 	captureVerdict    = regexp.MustCompile(`(?:只见请求|仅见请求|未见|不见|没(?:有)?(?:看到|抓到)|未(?:看到|抓到))[^。；;\n]{0,22}[：:，,]\s*(?:说明|证明|表明|可见|所以)?(?:后端|目标端|服务器)(?:并)?(?:未|没有|没)[^，,。；;\n]{0,12}(?:发出|发送|返回|回复|响应|回包|应答)`)
+	ingressVerdict    = regexp.MustCompile(`入口(?:未见|没(?:有)?(?:看到|抓到)|未(?:看到|抓到))[^。；;，,\n]{0,22}?(?:[：:，,]|则)\s*(?:说明|证明|表明)?(?:断点|丢包点)在`)
+	captureUpload     = regexp.MustCompile(`(?i)(?:pcap|抓包文件|Redmine|工单).{0,12}上传|上传.{0,12}(?:pcap|抓包文件|Redmine|工单)`)
+	captureTicket     = regexp.MustCompile(`(?i)(?:创建|新建|提交|提)\s*(?:Redmine\s*)?工单`)
+	captureContainer  = regexp.MustCompile(`(?i)(?:进入|登录|登入)\s*(?:[a-z0-9_-]+\s*)?容器|docker\s+exec\b`)
+	captureCaution    = regexp.MustCompile(`不要|不得|不应|无需|不用|不需要|不要求|不必|避免|禁止|不建议|勿`)
 	echoProbe         = regexp.MustCompile(`(?i)\b(?:ping|icmp|icmpv6)\b`)
 	connectionProbe   = regexp.MustCompile(`(?i)\b(?:tcp|udp|https?|tls)\b|端口|握手`)
 	connectionRequest = regexp.MustCompile(`(?i)端口|握手|\bport\b`)
@@ -263,6 +268,20 @@ func (target probeTarget) proposesChange(text string) bool {
 	return target != unspecified && operationalChange.MatchString(withoutChangeWarnings(text))
 }
 
+// A capture guide can mention uploading a file or entering a container
+// even when the operator only needs to compare two packet observations.
+func captureAction(text string, action *regexp.Regexp) bool {
+	if !action.MatchString(text) {
+		return false
+	}
+	for _, part := range probeClause.FindAllString(text, -1) {
+		if action.MatchString(part) && !captureCaution.MatchString(part) {
+			return true
+		}
+	}
+	return false
+}
+
 // A probe outcome cannot establish the route or return path. Reject direct
 // deductions, not a question, hypothesis or warning about that same inference.
 func (target probeTarget) rejection(text, question string) string {
@@ -293,8 +312,15 @@ func (target probeTarget) rejection(text, question string) string {
 				return "probe_capture"
 			}
 		}
-		if captureVerdict.MatchString(text) || lateCapture.MatchString(text) {
+		if captureVerdict.MatchString(text) || ingressVerdict.MatchString(text) || lateCapture.MatchString(text) {
 			return "probe_capture"
+		}
+		if pairedProbe.MatchString(question) {
+			for _, action := range []*regexp.Regexp{captureUpload, captureTicket, captureContainer} {
+				if captureAction(text, action) && !captureAction(question, action) {
+					return "probe_capture"
+				}
+			}
 		}
 	}
 	// Packet capture guides cover TCP as well. Do not apply their
@@ -380,7 +406,7 @@ func nextPacketCheck(question string) (check string, replied bool) {
 		key = "时间、实际源和目标地址、ICMP 标识和序号"
 	}
 	if replied {
-		return "请按" + key + "对齐同一次响应，从后端出口沿途核对到" + node + "入口。入口没看到时对照相邻观测点，入口已看到时再查本机接收和处理，暂不能确定具体丢包点。", true
+		return "请按" + key + "对齐同一次响应，从后端出口沿途核对到" + node + "入口。入口没看到时先核对采集接口、时段和过滤条件，再对照相邻观测点。入口已看到时再查本机接收和处理，暂不能确定具体丢包点。", true
 	}
 	check = "后端已收到" + node + "的请求。"
 	if reassigned != "" {
@@ -408,6 +434,9 @@ func (target probeTarget) hint(question string) string {
 		hint = "分开核对心跳和后端探测。保留主备现状，对齐时间、双端角色、心跳接口和收发，再分别比较两台到同一后端的源地址、出口、路由和邻居。单独确认用户实际业务影响，不预设两个异常同因。"
 	default:
 		return ""
+	}
+	if (target == applicationEndpoint || target == bothLinks) && pairedProbe.MatchString(question) {
+		hint += "只需回传脱敏的对照结果。现场未提出时不要要求上传抓包文件、创建工单或进入容器。入口未见响应，先核对采集范围，不据此判定断点。"
 	}
 	if echoOnly(question) {
 		hint += echoHint

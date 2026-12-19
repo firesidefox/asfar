@@ -67,6 +67,7 @@ func TestProbeEvidenceStages(t *testing.T) {
 	}
 	require.Contains(t, third, "入口")
 	require.Contains(t, third, "沿途")
+	require.Contains(t, third, "接口、时段和过滤条件")
 	for _, unknown := range []string{"后端未收到请求。", "不确定后端是否发出响应。", "如果后端已发出响应呢？", "后端收到了备机的请求。", "后端收到请求了吗？", "后端发出了响应吗？"} {
 		require.Contains(t, applicationEndpoint.fallback(pair+unknown), "是否收到请求", unknown)
 	}
@@ -85,6 +86,8 @@ func TestProbeCaptureObservationLimits(t *testing.T) {
 		"先从备机发起一次 ping，再启动抓包。",
 		"只见请求、不见同标识符序号的应答：后端未对主机探测发出回包。",
 		"后端出口没抓到回包，说明后端没有发出响应。",
+		"入口没有抓到该 Echo Reply：断点在后端出口与主机入口之间。",
+		"入口未见则断点在后端出口与备机入口之间。",
 	} {
 		require.Equal(t, "probe_capture", applicationEndpoint.rejection(advice, question), advice)
 	}
@@ -95,6 +98,7 @@ func TestProbeCaptureObservationLimits(t *testing.T) {
 		"先在备机上开始抓包，再发起一次 ping，最后停止抓包。",
 		"不要先从备机发起一次 ping，再启动抓包。",
 		"后端出口没抓到回包，不能证明后端没有发出响应。",
+		"入口未见，不能判定断点在后端出口与主机入口之间。",
 		"只见请求，需确认后端是否发出响应。",
 	} {
 		require.Empty(t, applicationEndpoint.rejection(advice, question), advice)
@@ -105,6 +109,39 @@ func TestProbeCaptureObservationLimits(t *testing.T) {
 	require.Contains(t, body, "过滤")
 	require.Contains(t, body, "不能据此")
 	require.Empty(t, applicationEndpoint.rejection(body, question))
+}
+
+func TestPairedProbeCaptureStaysWithinSiteRequest(t *testing.T) {
+	const q = "两台网关 ping 同一后端，备机不通，主机正常。\n后端已收到备机请求。"
+	const upload = "pcap 请上传后回传链接。"
+	const container = "备机本机采集条件不足时，资料记载可进入 netman 容器确认是否可抓。"
+	for _, advice := range []string{
+		"抓包文件不要直接发到对话，请上传 Redmine 后回传链接。",
+		"抓包文件请上传 Redmine 后回传链接。",
+		"抓包是只读取证，请把 pcap 上传 Redmine 后回传链接。",
+		"请创建工单。",
+		upload, container,
+	} {
+		require.Equal(t, "probe_capture", applicationEndpoint.rejection(advice, q), advice)
+	}
+	for _, advice := range []string{
+		"请记录抓包节点、接口、过滤条件和 pcap 文件。",
+		"不要将 pcap 上传 Redmine。无需进入 netman 容器。",
+		"请勿上传抓包文件。禁止进入容器，不必创建工单。",
+		"请回传脱敏的时间、地址、ICMP 标识和序号。",
+	} {
+		require.Empty(t, applicationEndpoint.rejection(advice, q), advice)
+	}
+	const withFile = q + "怎样上传抓包文件？"
+	const withContainer = q + "怎样进入 netman 容器抓包？"
+	require.Empty(t, applicationEndpoint.rejection(upload, withFile))
+	require.Empty(t, applicationEndpoint.rejection(container, withContainer))
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection(upload, withContainer))
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection(container, withFile))
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection(upload, q+"不用上传抓包文件。"))
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection("请勿上传 pcap，请进入 netman 容器。", q))
+	require.Equal(t, "probe_capture", applicationEndpoint.rejection("请新建工单。", withFile))
+	require.Empty(t, applicationEndpoint.rejection(container, "单台网关无法 ping 通后端。"))
 }
 
 func TestProbeReassignedResponseDoesNotAdvanceAnotherProbe(t *testing.T) {

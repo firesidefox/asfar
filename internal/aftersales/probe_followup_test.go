@@ -310,6 +310,38 @@ func TestProbeCaptureReviewAppliesToDraftAndRepair(t *testing.T) {
 	require.NotContains(t, d.Text, "未对主机探测发出回包")
 }
 
+func TestPairedProbeCaptureRejectsUnrequestedActions(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Knowledge = diagnosticDocument(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	var repairs int
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			repairs++
+			require.Contains(t, in.Prompt, "上传抓包文件")
+			require.Contains(t, in.Prompt, "进入容器")
+			r := guide("ev_1")
+			r.AnswerItems[0].Text = "**请核对诊断日志。** 可进入 netman 容器确认是否可抓。"
+			return r, nil
+		}
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = "**请核对诊断日志。** pcap 请上传后回传链接。"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("pair-capture", "one", "主备 ping 同一后端，备机不通，主机能通。后端确认已发出响应，备机没有收到回包。诊断日志如何核对？", 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Equal(t, 1, repairs)
+	require.False(t, d.Composed)
+	require.Contains(t, d.Text, "备机入口")
+	require.Contains(t, d.Text, "接口、时段和过滤条件")
+	require.NotContains(t, d.Text, "上传")
+	require.NotContains(t, d.Text, "容器")
+	require.Empty(t, d.AtUserIDs)
+}
+
 func TestImageAfterDeliveredGuidanceRetainsQuestionWithoutAssumingDevice(t *testing.T) {
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
