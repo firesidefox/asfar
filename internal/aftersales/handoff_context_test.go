@@ -31,16 +31,24 @@ func TestDirectHandoffFailureIsNotANotification(t *testing.T) {
 		return codex.Result{}, codex.ErrResult
 	})
 	s := open(t, p.c)
-	for i, text := range []string{
-		"NSAG 管理台打不开。请转研发。",
-		"NSAG 管理台打不开。如果还没恢复，请转研发。",
-		"NSAG 管理台打不开。不用转研发。",
-		"NSAG 管理台打不开。请转研发了吗？",
-		"NSAG 和 CA 都打不开。请转研发。",
+	for i, tc := range []struct {
+		text   string
+		direct bool
+	}{
+		{"NSAG 管理台打不开。请转研发。", true},
+		{"NSAG 管理台打不开，请转研发。", true},
+		{"NSAG 管理台打不开\n请转研发。", true},
+		{"NSAG 管理台打不开。如果还没恢复，请转研发。", false},
+		{"NSAG 管理台打不开，若再次出现\n请转研发。", false},
+		{"NSAG 管理台打不开，不要通知研发，请转研发。", false},
+		{"NSAG 刚才这个问题，请转研发。", false},
+		{"NSAG 管理台打不开。不用转研发。", false},
+		{"NSAG 管理台打不开。请转研发了吗？", false},
+		{"NSAG 和 CA 都打不开。请转研发。", false},
 	} {
 		id := strconv.Itoa(i)
 		prompt = ""
-		receive(t, s, message(id, id, text, int64(100+i)))
+		receive(t, s, message(id, id, tc.text, int64(100+i)))
 		worked, err := s.Process(t.Context())
 		require.True(t, worked)
 		require.ErrorIs(t, err, codex.ErrResult)
@@ -48,11 +56,11 @@ func TestDirectHandoffFailureIsNotANotification(t *testing.T) {
 		require.NotEmpty(t, prompt)
 		require.Empty(t, d.AtUserIDs)
 		require.Empty(t, d.ProductID)
-		if i == 0 {
+		if tc.direct {
 			require.Contains(t, d.Text, "未完成转研")
 			require.Contains(t, prompt, "先调用 escalate")
 		} else {
-			require.NotContains(t, prompt, "先调用 escalate", text)
+			require.NotContains(t, prompt, "先调用 escalate", tc.text)
 		}
 		none(t, s)
 	}
@@ -511,19 +519,21 @@ func TestHandoffClarificationCannotInventReceipt(t *testing.T) {
 
 func TestHandoffProviderFailureDoesNotReportPriorIncident(t *testing.T) {
 	const first = "NSAG 7.0.29.2 业务资源超时。请转研发。"
-	const second = "NSAG 7.0.29.2 管理台登录后又回到登录页，换浏览器复测也一样。请转研发。"
 	for _, tc := range []struct {
-		name, receipt string
-		cause         error
-		registered    bool
+		name, receipt, separator string
+		cause                    error
+		registered               bool
 	}{
-		{"down", "sent", codex.ErrProviderUnavailable, false},
-		{"limit", "sent", codex.ErrProviderUsageLimit, false},
-		{"lost", "unknown", codex.ErrProviderUnavailable, false},
-		{"failed", "failed", codex.ErrProviderUnavailable, false},
-		{"after-registration", "sent", codex.ErrProviderUnavailable, true},
+		{"down", "sent", "。", codex.ErrProviderUnavailable, false},
+		{"limit", "sent", "。", codex.ErrProviderUsageLimit, false},
+		{"comma", "sent", "，", codex.ErrProviderUsageLimit, false},
+		{"newline", "sent", "\n", codex.ErrProviderUnavailable, false},
+		{"lost", "unknown", "。", codex.ErrProviderUnavailable, false},
+		{"failed", "failed", "。", codex.ErrProviderUnavailable, false},
+		{"after-registration", "sent", "。", codex.ErrProviderUnavailable, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			second := "NSAG 7.0.29.2 管理台登录后又回到登录页，换浏览器复测也一样" + tc.separator + "请转研发。"
 			p := newPilot(t)
 			p.roster(t, map[string][]string{"nsag": {"a"}})
 			p.c.ComposeGuidance = true
@@ -534,7 +544,9 @@ func TestHandoffProviderFailureDoesNotReportPriorIncident(t *testing.T) {
 					original = reg.EventID
 					return final(t, decision(reg)), nil
 				}
-				require.Contains(t, in.Prompt, second)
+				var input struct{ Message string }
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &input))
+				require.Equal(t, second, input.Message)
 				if tc.registered {
 					blocked = register(t, in, "nsag", "").EventID
 					require.NotEqual(t, original, blocked)

@@ -131,13 +131,14 @@ var linkedImage = regexp.MustCompile(`^(?:(?:按(?:照)?(?:刚才|你|上面)?�
 const transferAction = `(?:转(?:给)?研(?:发)?|联系研发|通知研发|请研发介入)`
 const transferSuffix = `(?:处理|看看|看下|跟进|吧)?`
 const transferRequest = `(?:麻烦|请)?(?:帮(?:我|忙)?)?` + transferAction + transferSuffix + `[。.!！]?$`
+const transferSeparator = `[。！!，,；;\n]`
 
 var linkedTransfer = regexp.MustCompile(`^(?:(?:就)?(?:刚才|上面|之前|前面)(?:的|这个|那个)?(?:问题|故障|情况)|这个问题)[，,\s]*(?:(?:还(?:是)?|仍然?)?(?:没(?:有)?解决|不行|未恢复)[，,\s]*)?` + transferRequest)
 var failedTransfer = regexp.MustCompile(`^(?:还(?:是)?|仍然?)(?:没(?:有)?解决|不行|未恢复)[，,\s]*` + transferRequest)
 var quotedTransfer = regexp.MustCompile(`^` + transferRequest)
-var repeatedTransfer = regexp.MustCompile(`(?s)^(.+)[。！!，,；;\n]\s*(?:` + transferRequest +
+var repeatedTransfer = regexp.MustCompile(`(?s)^(.+)` + transferSeparator + `\s*(?:` + transferRequest +
 	`|(?:请问?)?(?:` + transferStatus + `|` + declineTransfer + `)[？?。！!]?$)`)
-var handoffTail = regexp.MustCompile(`^[ \t]*[。！!，,；;\n]\s*(.+)$`)
+var handoffTail = regexp.MustCompile(`^[ \t]*` + transferSeparator + `\s*(.+)$`)
 
 // Compare the report verbatim. Politeness and punctuation in the final
 // request may change, but a different version, device or symptom must not.
@@ -158,7 +159,8 @@ func repeatedHandoffCommand(original, text string) string {
 
 // Keep a new incident followed by a standalone request separate from a
 // request about the previous turn. This hint never authorizes a delivery.
-var directTransfer = regexp.MustCompile(`^(.+)[。！!]\s*(?:请|麻烦)(?:帮(?:我|忙)?)?` + transferAction + `(?:处理|跟进)?[。.!！]?$`)
+var directTransfer = regexp.MustCompile(`^(.+)` + transferSeparator + `\s*(?:请|麻烦)(?:帮(?:我|忙)?)?` + transferAction + `(?:处理|跟进)?[。.!！]?$`)
+var conditionalTransfer = regexp.MustCompile(`(?:如果|假如|若|要是|假设|一旦|等到|的话)[^。！？!\n]*$`)
 
 func directHandoffReport(m ingress.Message) string {
 	if m.Quoted || len(m.Images)+len(m.QuotedImages) != 0 {
@@ -166,6 +168,10 @@ func directHandoffReport(m ingress.Message) string {
 	}
 	parts := directTransfer.FindStringSubmatch(strings.TrimSpace(m.Text))
 	if parts == nil || !safeHandoffQuote(parts[1]) || strings.Contains(parts[1], "转研") {
+		return ""
+	}
+	// A comma can also end a condition or a reference to the previous case.
+	if _, linked := handoffReference(m); linked || conditionalTransfer.MatchString(parts[1]) || readOnlyTransfer.MatchString(parts[1]) {
 		return ""
 	}
 	return parts[1]
