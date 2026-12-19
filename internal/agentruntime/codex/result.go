@@ -78,8 +78,8 @@ func (r Result) Validate() error {
 		return resultFailure("empty_answer")
 	}
 	for _, item := range r.AnswerItems {
-		if !item.valid() {
-			return resultFailure("answer_item")
+		if err := item.validate(); err != nil {
+			return err
 		}
 	}
 	for _, id := range r.Images {
@@ -101,37 +101,56 @@ func (r Result) Validate() error {
 	return nil
 }
 
-func (item AnswerItem) valid() bool {
-	if item.Kind != "clarify" && (item.Field != "" || item.Question != "" || len(item.Options) > 0) {
-		return false
-	}
-	if item.Kind != "guidance" && (item.Text != "" || len(item.EvidenceIDs) > 0) {
-		return false
-	}
+func (item AnswerItem) validate() error {
+	hasClarification := item.Field != "" || item.Question != "" || len(item.Options) > 0
+	hasGuidance := item.Text != "" || len(item.EvidenceIDs) > 0
+	hasFact := item.VerificationRef != "" || item.Outcome != "" || item.Result != "" || len(item.Conditions) > 0
 	switch item.Kind {
-	case "clarify", "guidance":
-		if item.VerificationRef != "" || item.Outcome != "" || item.Result != "" || len(item.Conditions) > 0 {
-			return false
+	case "guidance":
+		if hasClarification || hasFact {
+			return resultFailure("guidance_mixed_fields")
 		}
-		if item.Kind == "guidance" {
-			for _, id := range item.EvidenceIDs {
-				if strings.TrimSpace(id) == "" {
-					return false
-				}
+		if strings.TrimSpace(item.Text) == "" {
+			return resultFailure("guidance_empty_text")
+		}
+		if len(item.EvidenceIDs) == 0 {
+			return resultFailure("guidance_missing_evidence")
+		}
+		for _, id := range item.EvidenceIDs {
+			if strings.TrimSpace(id) == "" {
+				return resultFailure("guidance_blank_evidence")
 			}
-			return strings.TrimSpace(item.Text) != "" && len(item.EvidenceIDs) > 0
+		}
+	case "clarify":
+		if hasGuidance || hasFact {
+			return resultFailure("clarify_mixed_fields")
+		}
+		if strings.TrimSpace(item.Field) == "" {
+			return resultFailure("clarify_empty_field")
+		}
+		if strings.TrimSpace(item.Question) == "" {
+			return resultFailure("clarify_empty_question")
 		}
 		for _, option := range item.Options {
 			if strings.TrimSpace(option.Label) == "" || option.ImageNo < 0 || option.ImageNo > 4 || option.ImageNo > 0 && option.MessageRef == "" {
-				return false
+				return resultFailure("clarify_invalid_option")
 			}
 		}
-		return strings.TrimSpace(item.Field) != "" && strings.TrimSpace(item.Question) != ""
 	case "", "fact":
-		if strings.TrimSpace(item.VerificationRef) == "" {
-			return false
+		if hasClarification || hasGuidance {
+			return resultFailure("fact_mixed_fields")
 		}
-		return item.Outcome == "verified" && strings.TrimSpace(item.Result) != "" || item.Outcome == "unresolved" && item.Result == ""
+		if strings.TrimSpace(item.VerificationRef) == "" {
+			return resultFailure("fact_missing_ref")
+		}
+		if item.Outcome != "verified" && item.Outcome != "unresolved" {
+			return resultFailure("fact_invalid_outcome")
+		}
+		if item.Outcome == "verified" && strings.TrimSpace(item.Result) == "" || item.Outcome == "unresolved" && item.Result != "" {
+			return resultFailure("fact_invalid_result")
+		}
+	default:
+		return resultFailure("answer_item_kind")
 	}
-	return false
+	return nil
 }

@@ -159,6 +159,20 @@ class ReplayReportTest(unittest.TestCase):
         row["trace"][:0] = [dict(stage=stage, outcome="probe_capture") for stage in ("guidance", "repair")]
         self.assertEqual(audit.outcome(row)["validation"], ["guidance/probe_capture", "repair/probe_capture"])
 
+    def test_model_item_diagnostics_are_bounded_and_backwards_compatible(self):
+        row = self.row(0, "fallback")
+        row["trace"][:0] = [
+            dict(stage="model_result", outcome="answer_item"),
+            dict(stage="model_result", outcome="guidance_missing_evidence"),
+            dict(stage="model_result", outcome="guidance_missing_evidence:private-id"),
+            dict(stage="repair_result", outcome="guidance_empty_text"),
+            dict(stage="repair_result", outcome="clarify_mixed_fields"),
+        ]
+        self.assertEqual(audit.outcome(row)["validation"], [
+            "model_result/answer_item", "model_result/guidance_missing_evidence",
+            "repair_result/guidance_empty_text", "repair_result/clarify_mixed_fields",
+        ])
+
     def test_support_diagnostics_keep_known_categories_only(self):
         row = self.row(0, "fallback")
         categories = ["support", "support_title", "support_role", "support_question", "support_negative"]

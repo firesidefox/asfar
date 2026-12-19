@@ -24,6 +24,9 @@ REJECTIONS = frozenset("""
 """.split()) | PROBE_REJECTIONS
 MODEL_RESULTS = frozenset("""
     envelope answer_json answer_schema trailing_data thread_id missing_lists empty_answer answer_item
+    answer_item_kind guidance_mixed_fields guidance_empty_text guidance_missing_evidence guidance_blank_evidence
+    clarify_mixed_fields clarify_empty_field clarify_empty_question clarify_invalid_option
+    fact_mixed_fields fact_missing_ref fact_invalid_outcome fact_invalid_result
     image_ref escalation unknown
 """.split())
 REPAIR_ERRORS = {"invalid_result", "invalid_citations", "runtime_error", "timeout", "canceled"}
