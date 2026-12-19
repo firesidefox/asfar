@@ -38,6 +38,63 @@ func TestClientLoginCheck(t *testing.T) {
 	require.Equal(t, "client_login", last.Stage)
 	require.Equal(t, "accepted", last.Outcome)
 	require.Equal(t, []string{"hash1"}, last.Sources)
+	t.Run("search and read of the same approved part", func(t *testing.T) {
+		base := original.item
+		base.ID, base.DocumentID, base.MatchStart = "part", "manual", 21
+		base.SourceRef, base.SourceRevision = "kb/chunk", "revision"
+		q := retrieval.Query{ProductID: "nsag", VersionRole: "current", Purpose: "answer"}
+		run := func(t *testing.T, changes ...func(*retrieval.Evidence)) (string, []Diagnostic) {
+			var trace []Diagnostic
+			tt := turnTools{service: &Service{}, message: question, question: question, clientLookup: true, evidence: map[string]citation{}}
+			tt.service.cfg.Observe = func(d Diagnostic) { trace = append(trace, d) }
+			h := base
+			h.Excerpt = "上一段的重叠内容。\n" + base.Excerpt
+			h.MatchedBy = []string{"keyword"}
+			first := h
+			tt.retainEvidence(q, &first)
+			for _, change := range changes {
+				o := base
+				change(&o)
+				tt.retainOriginal(q, &o)
+				require.NotEqual(t, first.ID, o.ID)
+			}
+			tt.retainEvidence(q, &h)
+			require.Equal(t, first.ID, h.ID)
+			draft := codex.AnswerItem{Kind: "guidance", Text: "**OneConnect 新版支持短信认证。**", EvidenceIDs: []string{h.ID}}
+			body, _, _ := tt.composePublished(t.Context(), p, codex.Input{Repair: true}, []codex.AnswerItem{draft})
+			require.False(t, tt.evidence[h.ID].original)
+			require.Equal(t, []string{h.ID}, draft.EvidenceIDs)
+			return body, trace
+		}
+		asRead := func(*retrieval.Evidence) {}
+		body, trace := run(t, asRead)
+		require.Contains(t, body, roles)
+		require.NotContains(t, body, "上一段")
+		require.Equal(t, "accepted", trace[len(trace)-1].Outcome)
+		require.Equal(t, "client_login", trace[len(trace)-1].Stage)
+		require.Equal(t, "opened_overlap", trace[len(trace)-2].Outcome)
+		body, trace = run(t)
+		require.Empty(t, body)
+		require.Equal(t, "client_login_scope", trace[len(trace)-1].Stage)
+		require.Equal(t, "not_opened", trace[len(trace)-1].Outcome)
+		body, trace = run(t, asRead, func(e *retrieval.Evidence) { e.Excerpt = "\n" + e.Excerpt })
+		require.Empty(t, body)
+		require.Equal(t, "ambiguous", trace[len(trace)-1].Outcome)
+		for _, change := range []func(*retrieval.Evidence){
+			func(e *retrieval.Evidence) { e.SourceRef = "other/chunk" },
+			func(e *retrieval.Evidence) { e.SourceRevision = "other" },
+			func(e *retrieval.Evidence) { e.MatchStart++ },
+			func(e *retrieval.Evidence) { e.ApplicableTo = "7.0.29.2" },
+			func(e *retrieval.Evidence) { e.DocumentID = "other" },
+			func(e *retrieval.Evidence) { e.ID = "other" },
+			func(e *retrieval.Evidence) { e.Excerpt = "其他内容。\n" + e.Excerpt },
+			func(e *retrieval.Evidence) { e.Title = "other" },
+			func(e *retrieval.Evidence) { e.ReviewStatus = "draft" },
+		} {
+			body, _ = run(t, change)
+			require.Empty(t, body)
+		}
+	})
 	t.Run("adjacent Git originals", func(t *testing.T) {
 		first, second := original, original
 		first.item.DocumentID, second.item.DocumentID = "doc", "doc"

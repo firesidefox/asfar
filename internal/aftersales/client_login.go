@@ -67,48 +67,111 @@ func adjacentLoginOriginal(a, b citation, client string) bool {
 
 var priorLoginRelease = regexp.MustCompile(`^旧版(?:（如\s*[0-9.]+）)?是否支持及显示哪个入口，(需要单独核对对应发布包。)`)
 
-// Discard the draft. Never look up a more convenient grant in the rest of the turn.
+// A Git search hit may include the end of the preceding part. A read of
+// the same part excludes that overlap and has a different handle. Resolve
+// only the exact, already opened suffix. Never upgrade the search grant.
+func (tools *turnTools) loginOriginal(id string) (string, string) {
+	hit, ok := tools.evidence[id]
+	if !ok {
+		return "", "unknown_selection"
+	}
+	if hit.original {
+		return id, ""
+	}
+	x := hit.item
+	if hit.passageID == "" || hit.role != "current" || !approvedNSAGDocument(hit.product, &x) ||
+		len(x.MatchedBy) == 0 || x.DocumentID == "" || x.SourceRef == "" || x.SourceRevision == "" || x.MatchStart < 1 {
+		return "", "not_opened"
+	}
+	var found string
+	for candidate, c := range tools.evidence {
+		y := c.item
+		if !c.original || c.passageID != hit.passageID || c.object != hit.object || c.role != hit.role ||
+			!approvedNSAGDocument(c.product, &y) || y.DocumentID != x.DocumentID || y.Title != x.Title ||
+			y.SourceRef != x.SourceRef || y.SourceRevision != x.SourceRevision || y.MatchStart != x.MatchStart ||
+			y.ApplicableTo != x.ApplicableTo || y.Excerpt == "" || !strings.HasSuffix(x.Excerpt, y.Excerpt) {
+			continue
+		}
+		if found != "" {
+			return "", "ambiguous"
+		}
+		found = candidate
+	}
+	if found == "" {
+		return "", "not_opened"
+	}
+	return found, ""
+}
+
+// Discard the draft. The final text and its citations must use the same
+// original handles, even when the model selected an overlapping hit.
 func (tools *turnTools) clientLoginCheck(p modelInput, item codex.AnswerItem, reason string) string {
-	if (reason != "login_scope" && reason != "unverified_claim") || item.Kind != "guidance" || len(item.EvidenceIDs) < 1 || len(item.EvidenceIDs) > 2 || tools.skipRecovery(p) ||
-		len(p.Images) != 0 || tools.probe != unspecified || tools.otherCall || len(tools.facts) != 0 || len(tools.sources) != 0 {
+	if (reason != "login_scope" && reason != "unverified_claim") || item.Kind != "guidance" {
 		return ""
 	}
 	client := singleClient(tools.clientContext())
-	c := tools.evidence[item.EvidenceIDs[0]]
-	if client == "" || !c.original || c.product != "nsag" || c.role != "current" || !c.item.Readable {
+	if client == "" {
 		return ""
+	}
+	reject := func(outcome string) string {
+		tools.activity("client_login_scope", outcome)
+		return ""
+	}
+	if len(item.EvidenceIDs) < 1 || len(item.EvidenceIDs) > 2 {
+		return reject("selection_size")
+	}
+	if tools.skipRecovery(p) || len(p.Images) != 0 || tools.probe != unspecified || tools.otherCall || len(tools.facts) != 0 || len(tools.sources) != 0 {
+		return reject("mixed_context")
+	}
+	ids := make([]string, len(item.EvidenceIDs))
+	overlap := false
+	for i, id := range item.EvidenceIDs {
+		original, failure := tools.loginOriginal(id)
+		if failure != "" {
+			return reject(failure)
+		}
+		ids[i] = original
+		overlap = overlap || original != id
+	}
+	item.EvidenceIDs = ids
+	c := tools.evidence[item.EvidenceIDs[0]]
+	if c.product != "nsag" || c.role != "current" || !c.item.Readable {
+		return reject("product_scope")
 	}
 	scope := "all"
 	if len(tools.site) == 0 {
 		if len(p.Defaults) != 1 || p.Defaults[0] != "nsag" || c.object != "" {
-			return ""
+			return reject("product_scope")
 		}
 	} else if tools.singleCurrentNSAG() && tools.site[0].ObjectRef == c.object {
 		scope = cmp.Or(tools.site[0].Version, "all")
 	} else {
-		return ""
+		return reject("product_scope")
 	}
 	git := approvedNSAGDocument(c.product, &c.item) && c.item.ApplicableTo == scope
 	page := c.item.SourceType == "client" && c.item.ReviewStatus == "client_guidance" && c.item.ApplicableTo == "client:"+client
 	if !git && !page {
-		return ""
+		return reject("publication_scope")
 	}
 
 	source := c.item.Excerpt
 	if len(item.EvidenceIDs) == 2 {
 		next := tools.evidence[item.EvidenceIDs[1]]
 		if !git || !adjacentLoginOriginal(c, next, client) {
-			return ""
+			return reject("nonadjacent")
 		}
 		source += next.item.Excerpt
 	}
 	item.Text = loginExplanation(client, cmp.Or(tools.message, tools.question), source)
 	if item.Text == "" {
-		return ""
+		return reject("login_terms")
 	}
 	body, status := tools.publishedGuidance(item)
 	if body != "" {
 		status = "accepted"
+		if overlap {
+			tools.activity("client_login_source", "opened_overlap")
+		}
 	}
 	tools.citations("client_login", status, time.Time{}, item.EvidenceIDs)
 	return body

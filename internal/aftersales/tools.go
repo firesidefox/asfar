@@ -59,6 +59,7 @@ type citation struct {
 	product      string
 	item         retrieval.Evidence
 	role, object string
+	passageID    string // scoped retrieval ID before assignment of a turn-local handle
 	sourceHash   string
 	openedHit    bool
 	original     bool // this exact grant was returned by a scoped original read

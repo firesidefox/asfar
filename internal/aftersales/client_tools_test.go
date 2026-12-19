@@ -302,6 +302,10 @@ func TestClientSearchUsesNamedClientBeforeRanking(t *testing.T) {
 		{"SSLProxy（sslproxy）", "sslproxy"},
 		{"SCP", "scp"},
 		{"TBSG", "tbsg"},
+		{"TBSG 客户端", "tbsg"},
+		{"TBSG 网关", ""},
+		{"OneConnect 经由 TBSG 网关连接", "oneconnect"},
+		{"tbsg网关作为后端，SSLProxy", "sslproxy"},
 		{"客户端", ""},
 		{"OneConnect 和 SSLClient", ""},
 		{"更正，不是 SSLClient，是 OneConnect，短信是主认证还是二次认证？", "oneconnect"},
@@ -345,6 +349,7 @@ func TestClientCorrectionAppliesToSearchAndLoginGuidance(t *testing.T) {
 		{"c", "b", "怎么验证？", "sslclient"},
 		{"d", "c", "更正，不是 SSLClient，是 OneConnect，短信是主认证还是二次认证？", "oneconnect"},
 		{"e", "d", "再说一下怎么验证。", "oneconnect"},
+		{"f", "e", "经由 TBSG 网关连接，怎么验证？", "oneconnect"},
 	} {
 		now += 1000
 		client = step.want

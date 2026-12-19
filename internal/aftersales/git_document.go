@@ -170,7 +170,8 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 	}
 	// The original passage may exclude overlapping lines from the search excerpt.
 	// Keep the two grants independent even if they came from the same chunk.
-	key := e.ID + "\x00" + e.Excerpt
+	passageID := e.ID
+	key := passageID + "\x00" + e.Excerpt
 	// Decimal handles avoid mixed letter/digit transcription errors. These
 	// are opaque labels within one turn's exact grant map, not credentials.
 	for tools.evidenceRefs[key] == "" {
@@ -198,7 +199,7 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 	// another page or a different overlapping excerpt must not boost it.
 	prev := tools.evidence[e.ID]
 	opened := prev.openedHit || e.Readable && len(e.MatchedBy) == 0 && len(prev.item.MatchedBy) != 0
-	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef, sourceHash: ref, openedHit: opened, original: prev.original}
+	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef, passageID: passageID, sourceHash: ref, openedHit: opened, original: prev.original}
 	// replyLink needs the exact masked marker in the retained citation.
 	// Only simplify the copy returned to the model.
 	if approvedGit {

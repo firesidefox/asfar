@@ -32,6 +32,7 @@ func correctionPattern(name *regexp.Regexp) *regexp.Regexp {
 }
 
 func clientsIn(text string) []string {
+	text = tbsgGateway.ReplaceAllString(text, " ")
 	return namedClient.FindAllString(strings.ToLower(text), -1)
 }
 
@@ -42,14 +43,23 @@ func (tools *turnTools) clientContext() []string {
 // A follow-up can identify or correct the client or module. Only use user
 // messages from this case, never the assistant's suggestions or tool queries.
 func (tools *turnTools) latestNames(name, correction *regexp.Regexp) []string {
+	find := func(text string) []string {
+		if name == namedClient {
+			return clientsIn(text)
+		}
+		return name.FindAllString(strings.ToLower(text), -1)
+	}
 	subject := tools.question
+	var names []string
 	for _, answer := range slices.Backward(tools.answers) {
-		if name.MatchString(answer) {
+		if names = find(answer); len(names) > 0 {
 			subject = answer
 			break
 		}
 	}
-	names := name.FindAllString(strings.ToLower(subject), -1)
+	if len(names) == 0 {
+		names = find(subject)
+	}
 	// Narrow only a standalone correction. Keep comparisons and questions
 	// about possible alternatives in the original multi-client scope.
 	if len(names) == 2 && correction.MatchString(subject) {

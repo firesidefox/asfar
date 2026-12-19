@@ -45,6 +45,8 @@ VALIDATION = {
     "repair": REJECTIONS | REPAIR_ERRORS,
     "access_verification": REJECTIONS,
     "client_login": REJECTIONS,
+    "client_login_scope": {"unknown_selection", "not_opened", "ambiguous", "selection_size", "mixed_context",
+                           "product_scope", "publication_scope", "nonadjacent", "login_terms"},
     "management_procedure": {"unavailable", "ambiguous", "no_link", "incomplete"},
     "management_direction": {"unavailable"},
     "management_authentication": {"unavailable", "no_exact_row"},

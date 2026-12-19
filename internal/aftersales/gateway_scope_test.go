@@ -105,6 +105,7 @@ func TestGatewayScopeBeforeNSAGDefault(t *testing.T) {
 	c.Products = []catalog.Product{{Code: "NSAG", Name: "NSAG 网关", Enabled: true}}
 	c.Groups = map[string][]string{"room": {"nsag"}}
 	calls, redirected := 0, 0
+	wantDefault := "ssl-5"
 	c.Observe = func(d a.Diagnostic) {
 		if d.Stage == "product_scope" && d.Outcome == "redirect" {
 			redirected++
@@ -113,8 +114,10 @@ func TestGatewayScopeBeforeNSAGDefault(t *testing.T) {
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		calls++
 		if len(c.Products) == 2 {
-			require.Contains(t, in.Prompt, `"group_default_products":["ssl-5"]`)
-			require.NotContains(t, in.Prompt, `"observed_version"`)
+			require.Contains(t, in.Prompt, `"group_default_products":["`+wantDefault+`"]`)
+			if wantDefault == "ssl-5" {
+				require.NotContains(t, in.Prompt, `"observed_version"`)
+			}
 		}
 		return ask("product", "请确认管理对象。"), nil
 	})
@@ -136,6 +139,8 @@ func TestGatewayScopeBeforeNSAGDefault(t *testing.T) {
 		{"6 系网关如何排障？", "SSL-6"},
 		{"W系列网关的策略怎么查", "SSL-6"},
 		{"SAG-W 的日志怎么导出", "SSL-6"},
+		{"TBSG 网关如何查看策略？", "GA 网关"},
+		{"请问，tbsg网关登录失败", "GA 网关"},
 	} {
 		d := send(tc.question)
 		require.Contains(t, d.Text, tc.family, tc.question)
@@ -146,7 +151,7 @@ func TestGatewayScopeBeforeNSAGDefault(t *testing.T) {
 		require.Empty(t, d.AtUserIDs)
 	}
 	require.Zero(t, calls)
-	require.Equal(t, 8, redirected)
+	require.Equal(t, 10, redirected)
 	for _, q := range []string{
 		"7.0.29.2 代理 5.2.4 SP7 网关 60443 失败", "NSAG 7.0.29.2 代理后端 5 系网关失败",
 		"后端是 5 系网关，代理连接失败", "5 系网关作为后端，前端是 7.0.29.2，请查前端",
@@ -154,12 +159,27 @@ func TestGatewayScopeBeforeNSAGDefault(t *testing.T) {
 		"5.2.4.7 网关地址", "网关 5.2.4.7 的连通性", "日志里显示 5.2.4sp7网关",
 		"5.2.4 SP7", "不是 5 系网关，是 NSAG", "5.2.4sp7网关如何迁移到 NSAG",
 		"网关的 TLS 版本是 5.2.4", "SSL50 页面异常",
+		"TBSG 客户端登录失败", "TBSG 登录失败", "经由 TBSG 网关连接异常",
+		"TBSG 网关作为后端，怎么核对转发？", "TBSG 网关和 AISG 网关都不通",
+		"TBSG 网关的客户端异常", "TBSG 网关与 NSAG 比较", "TBSG 网关经由其他设备连接失败",
+		"TBSG 网关作为业务后端，前端代理报错", "TBSG 网关，SCP 连接失败",
 	} {
 		require.Contains(t, send(q).Text, "请确认管理对象", q)
 	}
 	c.Products = append(c.Products, catalog.Product{Code: "SSL-5", Name: "安全认证网关 5 系列", Enabled: true})
 	s = open(t, c)
 	require.Contains(t, send("5.2.4 SP7 网关反向代理").Text, "请确认管理对象")
+	c.Products[1] = catalog.Product{Code: "SSL-GA", Name: "GA 网关", Enabled: true}
+	wantDefault = "ssl-ga"
+	s = open(t, c)
+	require.Contains(t, send("TBSG 网关如何查看策略？").Text, "请确认管理对象")
+	wantDefault = "nsag"
+	require.Contains(t, send("OneConnect 经由 TBSG 网关连接失败").Text, "请确认管理对象")
+	c.Products[1] = catalog.Product{Code: "edge", Name: "边界设备", Aliases: []string{"TBSG 网关"}, Enabled: true}
+	wantDefault = "edge"
+	s = open(t, c)
+	require.Contains(t, send("TBSG 网关如何查看策略？").Text, "请确认管理对象")
+	require.Contains(t, send("TBSG网关如何查看策略？").Text, "请确认管理对象")
 }
 
 func TestGatewayCorrectionRetiresPreviousGuidance(t *testing.T) {

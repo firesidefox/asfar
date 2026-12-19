@@ -175,6 +175,7 @@ python3 -B -m unittest discover -s "$DIR" -p 'test_replay_report.py'
 
 - `sent` 只统计模拟发送端的回执。执行失败后发出固定提示也可能有回执。`failed` 统计执行或投递失败的轮次，与发送和合成计数可能交叠。
 - `composed` 同时要求本轮执行结果为合成、回放合成标志为真且有一条接受记录。`accepted_by` 区分初稿（`guidance`）、模型修订稿（`repair`）以及服务端核验原文后形成的版本查法（`version_check`）、菜单核对（`menu_check`）、部署准备（`deployment_check`）、管理台接入判断（`access_intake`）、接入验收（`access_verification`）和客户端认证说明（`client_login`）。仅继承旧答复的标志记为 `unconfirmed`。`fallback` 依据明确的退回事件，追问及普通记录单列。缺行记为 `missing`，诊断或回复不完整记为 `incomplete`。
+- `client_login_scope` 仅记录固定的来源、产品范围、选段或认证条件拒绝原因。若检索文本包含前文重叠，服务只接受本轮同对象、同版本、同片段、内容完全对得上的唯一已读原文。此时 `client_login_source/opened_overlap` 表示已用对应原文重新核验。来源摘要相同本身不能证明已经读过原文。
 - `status_changed` 标明同一轮的执行、合成路径或投递状态是否变化。`reply_variants` 统计不同非空回复的数量。若 `snapshot_changed` 为真，先区分模型或资料变化。所有轮次均为 `unscored`，需独立判分才能确认业务正确性。
 - `composition_changes` 逐轮比较相邻两次运行，只记录已模拟送达的成文答复与回退、执行失败或投递失败之间的双向变化。缺轮、回执未知、追问或结果无法确认时中断比较。
 - `citations.deployment` 按段落去重统计阅读工具突出展示的部署模式表格段落（`shown`）、初稿选择的段落（`draft`）和最终采信的段落（`accepted`）。服务端在本轮已读原文中独立核验时，定稿可采用初稿未选中的段落，这些引用归入 `deployment_check`，不计为模型修订成功。没有采信依据时省略末项。该计数覆盖原文分页中排在第 12 段以后的匹配行。不能据此认定答复解释了所有字段。

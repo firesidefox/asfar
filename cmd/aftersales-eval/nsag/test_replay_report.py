@@ -43,6 +43,13 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(result["accepted_by"], "client_login")
         self.assertIn("repair/login_scope", result["validation"])
 
+    def test_client_login_rejection_does_not_disclose_messages(self):
+        row = self.row(0, "fallback")
+        row["trace"][:0] = [dict(stage="client_login_scope", outcome=reason)
+                            for reason in ("not_opened", "private text", "ambiguous", "product_scope")]
+        self.assertEqual(audit.outcome(row).get("validation"),
+                         ["client_login_scope/not_opened", "client_login_scope/ambiguous", "client_login_scope/product_scope"])
+
     def test_site_confirmation_is_distinct_from_generated_guidance(self):
         event = dict(stage="deployment_review", outcome="site_confirmation")
         row = self.row(0, "recorded")
