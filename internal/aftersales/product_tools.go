@@ -27,6 +27,11 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 		args := slices.Concat(common, []mcp.ToolOption{mcp.WithDescription(desc)}, opts)
 		srv.AddTool(mcp.NewTool(name, args...), tools.call)
 	}
+	if cfg := &tools.service.cfg; cfg.ComposeGuidance && cfg.Knowledge != nil && len(cfg.Products) > 0 {
+		add("get_product", "核对产品及适用的 product_skills。多台设备分别传 observations 中的 object_ref 和 version_role，读取技能时沿用同一范围。")
+	} else {
+		srv.AddTool(mcp.NewTool("get_product", readOnly, mcp.WithDescription("核对一个产品 ID"), product), tools.call)
+	}
 	version := mcp.WithString("version")
 	description := "在该产品已审核资料中查证。仅 evidence 可引用。省略版本参数仍使用本对象已确认的版本。"
 	if tools.service.cfg.Handbook != nil {
@@ -161,10 +166,10 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 			}
 		}
 		if req.Params.Name == "get_product" && cfg.ComposeGuidance && cfg.Knowledge != nil {
-			if o, err := tools.site.Resolve(q); err == nil {
-				if guide, skills := tools.productGuide(o); guide != "" || len(skills) > 0 {
-					info["product_guide"], info["product_skills"] = guide, skills
-				}
+			if o, err := tools.site.Resolve(q); err != nil {
+				info["scope_hint"] = "无法确定查证范围。请从 observations 选取同一条记录的 object_ref 和 version_role，不要猜测版本。"
+			} else if guide, skills := tools.productGuide(o); guide != "" || len(skills) > 0 {
+				info["product_guide"], info["product_skills"] = guide, skills
 			}
 		}
 		return toolJSON(info)

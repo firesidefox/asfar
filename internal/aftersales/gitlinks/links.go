@@ -36,24 +36,25 @@ func Key(value string) string {
 // Walk visits relative Markdown links, ignoring images and code samples.
 // Resolve after URL decoding so encoded separators cannot escape the tree.
 func Walk(source string, body []byte, visit func(dest, fragment string)) {
-	walk(source, body, 0, len(body), visit)
+	walk(source, body, 0, len(body), nil, visit)
 }
 
 // PageLinks parses the complete Markdown so a page starting inside a code
 // fence cannot turn a sample into navigation. Only expose links whose label
-// and destination were visible on the requested page.
-func PageLinks(source string, body []byte, begin, end int) []Link {
+// and destination were visible on the requested page. A caller restricting
+// the spelling of relative paths can check it before paths are deduplicated.
+func PageLinks(source string, body []byte, begin, end int, onPath func(relative, target string)) []Link {
 	var links []Link
 	if begin < 0 || end > len(body) || begin >= end {
 		return nil
 	}
-	walk(source, body, begin, end, func(dest, fragment string) {
+	walk(source, body, begin, end, onPath, func(dest, fragment string) {
 		links = append(links, keyLink(dest, fragment))
 	})
 	return links
 }
 
-func walk(source string, body []byte, begin, end int, visit func(dest, fragment string)) {
+func walk(source string, body []byte, begin, end int, onPath, visit func(string, string)) {
 	root := goldmark.DefaultParser().Parse(text.NewReader(body))
 	type destination struct{ path, heading string }
 	seen := map[destination]bool{}
@@ -80,7 +81,14 @@ func walk(source string, body []byte, begin, end int, visit func(dest, fragment 
 		}
 		dest := path.Join(path.Dir(source), u.Path)
 		key := destination{dest, strings.ToLower(u.Fragment)}
-		if dest != source && !seen[key] && dest != ".." && !strings.HasPrefix(dest, "../") {
+		if dest == source || dest == ".." || strings.HasPrefix(dest, "../") {
+			return ast.WalkContinue, nil
+		}
+		if onPath != nil {
+			relative, _, _ := strings.Cut(string(link.Destination), "#")
+			onPath(relative, dest)
+		}
+		if !seen[key] {
 			seen[key] = true
 			visit(dest, u.Fragment)
 		}

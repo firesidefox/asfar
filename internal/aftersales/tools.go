@@ -92,7 +92,6 @@ func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func()
 	}
 	product := mcp.WithString("product_id", mcp.Required(), mcp.Description("已启用的产品 ID"))
 	catalog.AddTool(mcp.NewTool("list_products", readOnly, mcp.WithDescription("列出已启用的售后产品及别名")), tools.call)
-	catalog.AddTool(mcp.NewTool("get_product", readOnly, mcp.WithDescription("核对一个产品 ID"), product), tools.call)
 	tools.registerProducts(catalog, readOnly, product)
 	if tools.libraryReady {
 		tools.registerFiles(catalog, readOnly)

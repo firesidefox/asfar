@@ -13,6 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
 )
 
@@ -111,6 +112,79 @@ func TestPublishedNSAGModuleDocuments(t *testing.T) {
 	require.NotContains(t, d.Text, "_FACTS.toml")
 }
 
+func referenceScope(p catalog.Product, version string) retrieval.Query {
+	q := retrieval.Query{ProductID: p.ID, Purpose: "answer", Version: version, AllowedKBs: []string{}}
+	for _, r := range p.Resources {
+		if r.Kind == "document" && r.Purpose == q.Purpose && r.Scope.Covers(version) {
+			q.AllowedKBs = append(q.AllowedKBs, r.Ref)
+		}
+	}
+	return q
+}
+
+// Follow only the selected reference tree. Each document must be readable
+// at the returned section in the same publication and version.
+func verifyPublishedLinks(t *testing.T, engine *retrieval.Engine, q retrieval.Query, refs []string, follow func(string, string) bool) {
+	t.Helper()
+	roots := len(refs)
+	docs := map[string]bool{}
+	pages, links := 0, 0
+	for i := 0; i < len(refs); i++ {
+		seen := map[retrieval.RelatedDocument]bool{}
+		for start := 1; start != 0; {
+			page, err := engine.ReadGitReference(q, refs[i], start, 120)
+			require.NoError(t, err)
+			require.NotEmpty(t, page.Text)
+			require.True(t, page.NextStart == 0 || page.NextStart > start)
+			start = page.NextStart
+			pages++
+			for _, path := range page.Related {
+				if follow(refs[i], path) && !slices.Contains(refs, path) {
+					refs = append(refs, path)
+				}
+			}
+			for _, d := range page.Documents {
+				if seen[d] {
+					continue
+				}
+				seen[d] = true
+				body, err := engine.ReadGitDocument(t.Context(), q, d.DocumentID, max(1, d.Start))
+				require.NoError(t, err)
+				require.Equal(t, d.Title, body.Title)
+				require.NotEmpty(t, body.Passages)
+				docs[d.DocumentID] = true
+				links++
+			}
+		}
+	}
+
+	require.Greater(t, len(refs), roots)
+	require.NotEmpty(t, docs)
+	t.Logf("roots=%d linked references=%d pages=%d entries=%d originals=%d", roots, len(refs)-roots, pages, links, len(docs))
+}
+
+// Start from the active skill catalog and follow every published guide,
+// including cycles between siblings. Registry navigation is tested below.
+func TestPublishedNSAGSkillIndex(t *testing.T) {
+	c := publishedPilot(t)(t)
+	p, ok := catalog.Find(c.Products, "nsag")
+	require.True(t, ok)
+	for _, version := range []string{"", "7.0.21.27", "7.0.29.2"} {
+		t.Run("version="+version, func(t *testing.T) {
+			q := referenceScope(p, version)
+			_, skills := c.Knowledge.GitWorkflow(q)
+			require.NotEmpty(t, skills)
+			var refs []string
+			for _, s := range skills {
+				refs = append(refs, s.Path)
+			}
+			verifyPublishedLinks(t, c.Knowledge, q, refs, func(_, path string) bool {
+				return strings.HasPrefix(path, ".agents/skills/")
+			})
+		})
+	}
+}
+
 // Check every document entry exposed by the installed module registry.
 // The same document can have different visible sections across releases.
 func TestPublishedNSAGModuleIndex(t *testing.T) {
@@ -119,48 +193,14 @@ func TestPublishedNSAGModuleIndex(t *testing.T) {
 	require.True(t, ok)
 	for _, version := range []string{"", "7.0.x", "7.0.21.26", "7.0.21.27", "7.0.28.9", "7.0.28.10", "7.0.29.0", "7.0.29.1", "7.0.29.2"} {
 		t.Run("version="+version, func(t *testing.T) {
-			q := retrieval.Query{ProductID: p.ID, Purpose: "answer", Version: version, AllowedKBs: []string{}}
-			for _, r := range p.Resources {
-				if r.Kind == "document" && r.Purpose == q.Purpose && r.Scope.Covers(version) {
-					q.AllowedKBs = append(q.AllowedKBs, r.Ref)
+			const registry = "00_产品事实/产品模块/_MODULE_REGISTRY.toml"
+			verifyPublishedLinks(t, c.Knowledge, referenceScope(p, version), []string{registry}, func(source, path string) bool {
+				if source != registry {
+					return false
 				}
-			}
-			refs := []string{"00_产品事实/产品模块/_MODULE_REGISTRY.toml"}
-			docs := map[string]bool{}
-			pages, links := 0, 0
-			for i := 0; i < len(refs); i++ {
-				seen := map[retrieval.RelatedDocument]bool{}
-				for start := 1; start != 0; {
-					page, err := c.Knowledge.ReadGitReference(q, refs[i], start, 120)
-					require.NoError(t, err)
-					require.True(t, page.NextStart == 0 || page.NextStart > start)
-					start = page.NextStart
-					pages++
-					if i == 0 {
-						for _, path := range page.Related {
-							require.True(t, strings.HasSuffix(path, "/_FACTS.toml"))
-							if !slices.Contains(refs, path) {
-								refs = append(refs, path)
-							}
-						}
-					}
-					for _, d := range page.Documents {
-						if seen[d] {
-							continue
-						}
-						seen[d] = true
-						body, err := c.Knowledge.ReadGitDocument(t.Context(), q, d.DocumentID, max(1, d.Start))
-						require.NoError(t, err)
-						require.Equal(t, d.Title, body.Title)
-						require.NotEmpty(t, body.Passages)
-						docs[d.DocumentID] = true
-						links++
-					}
-				}
-			}
-			require.Greater(t, len(refs), 1)
-			require.NotEmpty(t, docs)
-			t.Logf("fact sheets=%d reference pages=%d entries=%d distinct documents=%d", len(refs)-1, pages, links, len(docs))
+				require.True(t, strings.HasSuffix(path, "/_FACTS.toml"))
+				return true
+			})
 		})
 	}
 }
@@ -210,6 +250,86 @@ func TestSkillDocumentNeedsExplicitReadBeforeCitation(t *testing.T) {
 	receive(t, s, message("nav", "one", "NSAG 7.0.29.2 登录失败，应该从哪里核实？", 100))
 	process(t, s)
 	require.True(t, checked)
+}
+
+func TestProductSkillCatalogSelectsObservedDevice(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Products = pair(t)
+	c.Groups = map[string][]string{"room": {"nsag"}}
+	paths := map[string]string{
+		"7.0.29.2": ".agents/skills/nsag-network/SKILL.md",
+		"7.0.29.3": ".agents/skills/nsag-check/SKILL.md",
+	}
+	var bindings []retrieval.Binding
+	for _, version := range []string{"7.0.29.2", "7.0.29.3"} {
+		scope := catalog.Scope{Include: []string{version}}
+		ref := "kb-" + version
+		c.Products[0].Resources = append(c.Products[0].Resources, catalog.Resource{Kind: "document", Ref: ref, Scope: scope})
+		bindings = append(bindings, retrieval.Binding{
+			KBID: ref, Scope: scope,
+			GitReferences: map[string]string{
+				"AGENTS.md":    "查证 " + version,
+				paths[version]: "检测步骤 " + version,
+			},
+			Items: []retrieval.Item{{ID: ref, DocumentID: ref, Title: "检测", Content: "核对源地址", Original: "核对源地址",
+				Approved: true, Revision: "1", Scope: scope, GitPath: "00_产品事实/检测.md"}},
+		})
+	}
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: bindings}})
+	require.NoError(t, err)
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var prompt struct{ Observations catalog.Observations }
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+		require.Len(t, prompt.Observations, 2)
+		require.NotContains(t, in.Prompt, "product_skills")
+
+		raw, status := toolRPC(t, in.MCP, in.MCP.Token, "tools/list", nil)
+		require.Equal(t, 200, status)
+		var list struct{ Result mcp.ListToolsResult }
+		require.NoError(t, json.Unmarshal([]byte(raw), &list))
+		i := slices.IndexFunc(list.Result.Tools, func(tool mcp.Tool) bool { return tool.Name == "get_product" })
+		require.NotEqual(t, -1, i)
+		schema := list.Result.Tools[i].InputSchema
+		require.Equal(t, []string{"product_id"}, schema.Required)
+		for _, field := range []string{"object_ref", "version_role", "evidence_refs"} {
+			require.Contains(t, schema.Properties, field)
+		}
+		for _, args := range []map[string]any{
+			{"product_id": "nsag"},
+			{"product_id": "nsag", "object_ref": "unknown"},
+			{"product_id": "nsag", "evidence_refs": []string{prompt.Observations[0].Source}},
+			{"product_id": "nsag", "object_ref": prompt.Observations[0].ObjectRef, "version_role": "target"},
+			{"product_id": "nsag", "object_ref": prompt.Observations[0].ObjectRef, "version": prompt.Observations[1].Version},
+		} {
+			info := toolResult(t, in, "get_product", args)
+			require.Contains(t, info, `"id":"nsag"`)
+			require.NotContains(t, info, "product_skills")
+			require.NotContains(t, info, "product_guide")
+			require.Contains(t, info, "object_ref")
+		}
+		for i, observation := range prompt.Observations {
+			args := map[string]any{"product_id": "nsag", "object_ref": observation.ObjectRef,
+				"version_role": observation.Role, "evidence_refs": []string{observation.Source}}
+			info := toolResult(t, in, "get_product", args)
+			require.Contains(t, info, "查证 "+observation.Version)
+			var directory struct {
+				Skills []retrieval.SkillInfo `json:"product_skills"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(info), &directory))
+			require.Len(t, directory.Skills, 1)
+			require.Equal(t, paths[observation.Version], directory.Skills[0].Path)
+			args["path"] = directory.Skills[0].Path
+			require.Contains(t, toolResult(t, in, "read_product_reference", args), "检测步骤 "+observation.Version)
+			args["object_ref"] = prompt.Observations[1-i].ObjectRef
+			require.Equal(t, "error", toolResult(t, in, "read_product_reference", args))
+		}
+		return ask("time", "什么时候发生？"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("pair", "member", "两台 NSAG 主机 7.0.29.2，备机 7.0.29.3，网络检测异常", 100))
+	process(t, s)
 }
 
 func TestProductReferencesAreScopedHintsOnly(t *testing.T) {

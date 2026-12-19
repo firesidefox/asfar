@@ -31,7 +31,12 @@ func callMCP(t *testing.T, ep *codex.Endpoint, token, product string) (string, i
 }
 func callTool(t *testing.T, ep *codex.Endpoint, token, name string, args map[string]any) (string, int) {
 	t.Helper()
-	payload, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+	return toolRPC(t, ep, token, "tools/call", map[string]any{"name": name, "arguments": args})
+}
+
+func toolRPC(t *testing.T, ep *codex.Endpoint, token, method string, params map[string]any) (string, int) {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 	require.NoError(t, err)
 	req, err := http.NewRequest("POST", ep.URL, bytes.NewReader(payload))
 	require.NoError(t, err)

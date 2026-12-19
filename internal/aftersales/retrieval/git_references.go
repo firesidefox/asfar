@@ -91,7 +91,7 @@ func (e *Engine) GitWorkflow(q Query) (root string, skills []SkillInfo) {
 		return "", nil
 	}
 	for _, file := range lib.paths {
-		if name := gitSkill(file); name != "" {
+		if name := gitSkill(file); name != "" && lib.files[file].readableLine(1) {
 			skills = append(skills, SkillInfo{Name: name, Path: file, Description: skillDescription(name, lib.files[file].text)})
 		}
 	}
@@ -221,8 +221,8 @@ func (l *Library) linkFactDocument(page *ReferencePage, dest string) {
 // Only a skill entry can link to sibling skills. Guides can reference
 // Markdown files in their own directory. Tool inputs still reject parents.
 var (
-	skillLink = regexp.MustCompile(`\]\(((?:\.\./nsag-[a-zA-Z0-9_-]{1,96}/)?references/[a-zA-Z0-9_-]+\.md)(?:#[^()\s]*)?\)`)
-	guideLink = regexp.MustCompile(`\]\((?:\./)?([a-zA-Z0-9_-]+\.md)(?:#[^()\s]*)?\)`)
+	skillLink = regexp.MustCompile(`^(?:\.\./nsag-[a-zA-Z0-9_-]{1,96}/)?references/[a-zA-Z0-9_-]+\.md$`)
+	guideLink = regexp.MustCompile(`^(?:\./)?[a-zA-Z0-9_-]+\.md$`)
 )
 
 func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, error) {
@@ -247,7 +247,7 @@ func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, e
 	case gitSkill(file) != "":
 		page.SkillPath = file
 	case path.Base(dir) == "references" && path.Ext(file) == ".md" &&
-		gitSkill(path.Join(path.Dir(dir), "SKILL.md")) != "" && l.files[path.Join(path.Dir(dir), "SKILL.md")].text != "":
+		gitSkill(path.Join(path.Dir(dir), "SKILL.md")) != "" && l.files[path.Join(path.Dir(dir), "SKILL.md")].readableLine(1):
 		links = guideLink
 	default:
 		return page, nil
@@ -258,7 +258,14 @@ func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, e
 		begin += len(line) + 1
 	}
 	end := begin + len(strings.Join(f.lines[start-1:next-1], "\n"))
-	page.targets = gitlinks.PageLinks(file, []byte(f.text), begin, end)
+	page.targets = gitlinks.PageLinks(file, []byte(f.text), begin, end, func(relative, target string) {
+		if links.MatchString(relative) {
+			owner := path.Join(path.Dir(path.Dir(target)), "SKILL.md")
+			if l.files[owner].readableLine(1) {
+				l.addReference(&page, target)
+			}
+		}
+	})
 	// The module registry is a navigation reference, never an original.
 	registry := gitlinks.Key(moduleRegistry)
 	page.targets = slices.DeleteFunc(page.targets, func(link gitlinks.Link) bool {
@@ -268,13 +275,6 @@ func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, e
 		l.addReference(&page, moduleRegistry)
 		return true
 	})
-	for _, link := range links.FindAllStringSubmatch(text, -1) {
-		target := path.Join(dir, link[1])
-		owner := path.Join(path.Dir(path.Dir(target)), "SKILL.md")
-		if target != file && l.files[owner].text != "" && l.files[target].text != "" && !slices.Contains(page.Related, target) {
-			page.Related = append(page.Related, target)
-		}
-	}
 	return page, nil
 }
 

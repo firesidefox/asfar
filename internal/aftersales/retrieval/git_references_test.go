@@ -42,6 +42,62 @@ func TestGitReferencePageFollowsPublishedSkillLinksOnly(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestReferenceGuidesFollowVisibleMarkdownOnly(t *testing.T) {
+	const dir = ".agents/skills/nsag-admin/"
+	const target = dir + "references/check.md"
+	for _, tc := range []struct{ file, prefix string }{
+		{dir + "SKILL.md", "references/"},
+		{dir + "references/guide.md", "./"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			link := "[核对](" + tc.prefix + "check.md)"
+			files := map[string]string{dir + "SKILL.md": "入口", target: "检查项"}
+			files[tc.file] = strings.Join([]string{
+				"~~~", link, "~~~", "`" + link + "`", "!" + link,
+				"缺少标签](" + tc.prefix + "check.md)", "\\" + link,
+				"[越界](../references/check.md) `" + link + "`",
+				link, link + " " + link,
+			}, "\n")
+			lib, err := r.NewLibrary(files)
+			require.NoError(t, err)
+			for start := 2; start <= 10; start++ {
+				page, err := lib.ReadReference(tc.file, start, 1)
+				require.NoError(t, err)
+				if start < 9 {
+					require.Empty(t, page.Related, "unexpected navigation on line %d", start)
+				} else {
+					require.Equal(t, []string{target}, page.Related)
+				}
+			}
+		})
+	}
+}
+
+func TestReferenceCatalogAndGuidesRequireReadableEntrypoints(t *testing.T) {
+	const dir = ".agents/skills/nsag-admin/"
+	const peer = ".agents/skills/nsag-peer/"
+	b := gitReferenceBinding("git")
+	oversized := strings.Repeat("甲", 12000)
+	b.GitReferences[dir+"SKILL.md"] = "[太长](references/long.md) [同级](references/ok.md) [其他](../nsag-peer/references/other.md)"
+	b.GitReferences[dir+"references/long.md"] = oversized
+	b.GitReferences[dir+"references/ok.md"] = "正常"
+	b.GitReferences[peer+"SKILL.md"] = oversized
+	b.GitReferences[peer+"references/other.md"] = "正常"
+	e, err := r.New([]r.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []r.Binding{b}}})
+	require.NoError(t, err)
+	q := r.Query{ProductID: "nsag", Purpose: "answer"}
+	t.Run("catalog", func(t *testing.T) {
+		_, skills := e.GitGuide(q)
+		require.Equal(t, []string{"nsag-admin"}, skills)
+		require.Equal(t, skills, e.GitPublication().Skills)
+	})
+	t.Run("targets", func(t *testing.T) {
+		page, err := e.ReadGitReference(q, dir+"SKILL.md", 1, 120)
+		require.NoError(t, err)
+		require.Equal(t, []string{dir + "references/ok.md"}, page.Related)
+	})
+}
+
 func TestGitReferenceSkillOpensModuleRegistryOnVisiblePageOnly(t *testing.T) {
 	const skill = ".agents/skills/nsag-diagnostic-next-action/SKILL.md"
 	const registry = "00_产品事实/产品模块/_MODULE_REGISTRY.toml"
