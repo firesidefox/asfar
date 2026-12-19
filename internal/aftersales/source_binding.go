@@ -3,12 +3,40 @@ package aftersales
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"regexp"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/clientsource"
 	"github.com/Tencent/WeKnora/internal/aftersales/source"
 )
+
+// SupplementRevisions records the versions opened by this process, independent
+// of any later change to the active directory or source manifests.
+type SupplementRevisions struct {
+	Client, Scope, ClientSources, GatewaySources string
+}
+
+var supplementDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+// Version matches refresh_snapshots.py's digest of the sorted projection map.
+func (r SupplementRevisions) Version() string {
+	versions := map[string]string{"client": r.Client, "scope": r.Scope}
+	if r.ClientSources != "" {
+		versions["client_sources"] = r.ClientSources
+	}
+	if r.GatewaySources != "" {
+		versions["gateway_sources"] = r.GatewaySources
+	}
+	for _, v := range versions {
+		if !supplementDigest.MatchString(v) {
+			return ""
+		}
+	}
+	raw, _ := json.Marshal(versions)
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
 
 // BindSourceSnapshots pins the optional gateway and client inventories.
 // Configured directories must contain valid manifests.
@@ -20,6 +48,7 @@ func (c *Config) BindSourceSnapshots(gatewayRoot, clientRoot string) error {
 		}
 		c.ModuleSource = reader.Lookup
 		c.ModuleCoverage = reader.Coverage
+		c.Supplements.GatewaySources = reader.Revision()
 		c.Snapshot += "/module-source/" + reader.Revision()
 	}
 	if clientRoot != "" {
@@ -29,6 +58,7 @@ func (c *Config) BindSourceSnapshots(gatewayRoot, clientRoot string) error {
 		}
 		c.ClientSource = reader.Lookup
 		c.ClientCoverage = reader.Coverage
+		c.Supplements.ClientSources = reader.Revision()
 		c.Snapshot += "/client-source/" + reader.Revision()
 	}
 	return nil

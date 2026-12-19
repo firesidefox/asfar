@@ -42,6 +42,67 @@ func TestGitReferencePageFollowsPublishedSkillLinksOnly(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestGitReferencePageLinksPublishedGuidesWithinOneSkill(t *testing.T) {
+	const skill = ".agents/skills/nsag-version-capability-verification/"
+	const refs = skill + "references/"
+	const playbook = refs + "claim-evidence-playbook.md"
+	const release = refs + "source-and-release-identity.md"
+	const acquire = refs + "version-evidence-acquisition.md"
+	lib, err := r.NewLibrary(map[string]string{
+		skill + "SKILL.md": "版本核查",
+		playbook: "[身份](source-and-release-identity.md) [重复](source-and-release-identity.md)\n" +
+			"[身份](source-and-release-identity.md) [补丁](version-evidence-acquisition.md#某个补丁是否安装过)",
+		release: "[取证](version-evidence-acquisition.md) [部署](claim-evidence-playbook.md#部署安装与升级能力) " +
+			"[重复](claim-evidence-playbook.md#共同-git-取证) [重复](claim-evidence-playbook.md)",
+		acquire: "[组件](source-and-release-identity.md#设备当前组件)",
+	})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		file string
+		want []string
+	}{
+		{playbook, []string{release, acquire}},
+		{release, []string{acquire, playbook}},
+		{acquire, []string{release}},
+	} {
+		page, err := lib.ReadReference(tc.file, 1, 120)
+		require.NoError(t, err)
+		require.Empty(t, page.SkillPath)
+		require.Equal(t, tc.want, page.Related)
+	}
+	first, err := lib.ReadReference(playbook, 1, 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{release}, first.Related)
+	require.Equal(t, 2, first.NextStart)
+}
+
+func TestGitReferenceGuideLinksRejectOtherScopesAndUnpublishedFiles(t *testing.T) {
+	const dir = ".agents/skills/nsag-admin/references/"
+	const peer = ".agents/skills/nsag-peer/"
+	const link = "[同级](./check.md)"
+	lib, err := r.NewLibrary(map[string]string{
+		".agents/skills/nsag-admin/SKILL.md": "入口",
+		dir + "guide.md": "[自身](guide.md) [缺失](missing.md) [空](empty.md) [脚本](tool.sh) " +
+			"[越界](../SKILL.md) [跨技能](../../nsag-peer/references/peer.md) " +
+			"[子目录](sub/check.md) [返回](../references/check.md)",
+		dir + "other.md": link, dir + "check.md": "已发布", dir + "empty.md": "",
+		dir + "tool.sh": link, dir + "sub/guide.md": link, dir + "sub/check.md": "子目录",
+		peer + "SKILL.md": "另一个技能", peer + "references/peer.md": "其他手册",
+		".agents/skills/nsag-orphan/references/guide.md": link,
+		".agents/skills/nsag-orphan/references/check.md": "无技能入口",
+	})
+	require.NoError(t, err)
+	for _, file := range []string{dir + "guide.md", dir + "tool.sh", dir + "sub/guide.md",
+		".agents/skills/nsag-orphan/references/guide.md"} {
+		page, err := lib.ReadReference(file, 1, 120)
+		require.NoError(t, err)
+		require.Empty(t, page.Related, file)
+	}
+	page, err := lib.ReadReference(dir+"other.md", 1, 120)
+	require.NoError(t, err)
+	require.Equal(t, []string{dir + "check.md"}, page.Related)
+}
+
 func TestGitReferencePageResumesAtFirstOmittedLine(t *testing.T) {
 	long := strings.Repeat("甲", 11995)
 	lib, err := r.NewLibrary(map[string]string{"guide": long + "\r\n内容\n\n末尾", "exact": strings.Repeat("文", 11998) + "\n"})

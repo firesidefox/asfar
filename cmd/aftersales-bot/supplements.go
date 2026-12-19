@@ -47,6 +47,7 @@ func (o options) supplements() (aftersales.Config, func(), error) {
 			return c, nil, err
 		}
 		c.ReadIssues = index.Read
+		c.Supplements.Scope = index.Revision()
 		c.Snapshot += "/issues/" + index.Revision()
 		if o.kws != "" {
 			if o.issueEvidence {
@@ -70,6 +71,7 @@ func (o options) supplements() (aftersales.Config, func(), error) {
 			return c, nil, err
 		}
 		c.ClientKnowledge = kb
+		c.Supplements.Client = kb.Revision()
 		closeSources = func() { _ = kb.Close() }
 		c.Snapshot += "/client/" + kb.Revision()
 	}

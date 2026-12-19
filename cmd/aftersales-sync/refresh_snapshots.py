@@ -1,8 +1,9 @@
 """Publish a pair of read-only client and issue projections.
 
 Refresh with --root DIR --vm USER@HOST --client-sources DIR --gateway-sources DIR.
-Resolve DIR/current once when starting the bot. Run --root DIR --ack-loaded SHA
-after a successful reload, or --root DIR --status to inspect the last run.
+Resolve DIR/current once when starting the bot. After a successful reload use
+--root DIR --ack-loaded SHA with the same source directories as the published
+snapshot. Use --root DIR --status to inspect the last run.
 """
 
 import argparse
@@ -135,11 +136,17 @@ def publish(root, stage, versions, state):
 
 
 def run(root, vm=None, client_sources=None, gateway_sources=None, *, ack_loaded=None):
+    sources = (
+        ("client_sources", client_sources, mirrors.CLIENTS),
+        ("gateway_sources", gateway_sources, mirrors.GATEWAY),
+    )
     paths = [root]
     if vm is not None:
         if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9][a-zA-Z0-9_.-]*", vm):
             raise ValueError("invalid VM")
         paths += [client_sources, gateway_sources]
+    elif ack_loaded is not None:
+        paths.extend(directory for _, directory, _ in sources if directory is not None)
     if any(p is None or not p.is_absolute() or ".." in p.parts or p.is_symlink() for p in paths):
         raise ValueError("absolute paths required")
     if vm is not None:
@@ -161,10 +168,18 @@ def run(root, vm=None, client_sources=None, gateway_sources=None, *, ack_loaded=
         if ack_loaded is not None:
             versions = state.get("versions", {})
             active = root / "current"
-            if (not ack_loaded or state.get("version") != ack_loaded or digest(versions) != ack_loaded
+            if (not isinstance(versions, dict) or not {"client", "scope"} <= versions.keys()
+                    or not ack_loaded or state.get("version") != ack_loaded or digest(versions) != ack_loaded
                     or not active.is_symlink() or not active.is_dir()
-                    or os.readlink(active) != digest(projection_pair(versions))
-                    or any(revision(active, k) != v for k, v in projection_pair(versions).items())):
+                    or os.readlink(active) != digest(projection_pair(versions))):
+                raise ValueError("wrong loaded version")
+            # The source inventories live outside current and can change independently.
+            # Compare the complete set so omitting a mounted source cannot skip its check.
+            actual = {key: revision(active, key) for key in projection_pair(versions)}
+            for key, directory, projects in sources:
+                if directory is not None:
+                    actual[key] = verify_sources(directory, projects, [])
+            if actual != versions:
                 raise ValueError("wrong loaded version")
             return save(root, {**state, "loaded_version": ack_loaded, "loaded_at": timestamp()})
         if vm is None:
@@ -182,10 +197,7 @@ def run(root, vm=None, client_sources=None, gateway_sources=None, *, ack_loaded=
                     fetch(source, vm, stage)
                     versions[source] = revision(stage, source)
                 state["source_gaps"] = gaps
-                for source, directory, projects in (
-                    ("client_sources", client_sources, mirrors.CLIENTS),
-                    ("gateway_sources", gateway_sources, mirrors.GATEWAY),
-                ):
+                for source, directory, projects in sources:
                     versions[source] = verify_sources(directory, projects, gaps)
                 source = "storage"
                 return publish(root, stage, versions, state)
@@ -212,7 +224,7 @@ def main():
                     ack_loaded=args.ack_loaded)
     except BlockingIOError:
         state = {"error_source": "busy"}
-    except (OSError, ValueError, sqlite3.Error, TypeError, KeyError):
+    except (OSError, subprocess.SubprocessError, ValueError, sqlite3.Error, TypeError, KeyError):
         state = {"error_source": "configuration"}
     print(json.dumps(state, sort_keys=True))
     return int(not state.get("version") or bool(state.get("error_source")))

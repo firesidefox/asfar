@@ -13,6 +13,8 @@ import tempfile
 
 import fetch_nsag
 
+FETCH_ERRORS = ("connect_timeout", "process_timeout", "host_key", "permission", "git_error")
+
 
 def timestamp():
     return datetime.now().astimezone().isoformat(timespec="seconds")
@@ -47,8 +49,23 @@ def previous_success(path, binding, now):
             return {}
         sha = previous["last_success_commit"]
         when = datetime.fromisoformat(previous["last_success_at"])
-        if (previous["state"] not in ("ready", "started", "failed") or not re.fullmatch("[0-9a-f]{40}", sha)
-                or when.tzinfo is None or when > datetime.fromisoformat(now)):
+        attempted = datetime.fromisoformat(previous["attempted_at"])
+        if (not re.fullmatch("[0-9a-f]{40}", sha) or when.tzinfo is None or attempted.tzinfo is None
+                or max(when, attempted) > datetime.fromisoformat(now)):
+            return {}
+        # Match the admin API's state transitions. An invalid record must
+        # not regain a trusted success timestamp on the next failed fetch.
+        state = previous["state"]
+        stage, reason = previous.get("stage", ""), previous.get("reason", "")
+        if state == "ready":
+            if stage != "" or reason != "" or when < attempted:
+                return {}
+        elif state in ("started", "failed"):
+            if when > attempted or stage not in ("list_source_modules", "fetch_knowledge", "fetch_sources", "publish_full"):
+                return {}
+            if reason not in (("",) if state == "started" else FETCH_ERRORS + ("invalid", "failed")):
+                return {}
+        else:
             return {}
         return {"last_success_at": when.isoformat(), "last_success_commit": sha}
     except (ValueError, KeyError, TypeError, RecursionError):
@@ -77,7 +94,8 @@ def attempt(home, path, binding):
         if not re.fullmatch("[0-9a-f]{40}", sha):
             raise ValueError()
         stage("publish_full")
-        output = subprocess.check_output([*cmd, "-root", str(root), "-kb", binding["kb_id"], "-publish-full"])
+        output = subprocess.check_output([*cmd, "-root", str(root), "-kb", binding["kb_id"],
+                                          "-expected-commit", sha, "-publish-full"])
         report = json.loads(output)
         # A successful no-op also verifies the full publication. A different
         # local HEAD (e.g. a concurrent import) must not count for this fetch.
@@ -88,7 +106,7 @@ def attempt(home, path, binding):
             raise ValueError()
     except fetch_nsag.FetchError as exc:
         reason = str(exc)
-        if reason not in ("connect_timeout", "process_timeout", "host_key", "permission", "git_error"):
+        if reason not in FETCH_ERRORS:
             reason = "failed"
     except subprocess.TimeoutExpired:
         reason = "process_timeout"

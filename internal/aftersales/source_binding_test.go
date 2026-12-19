@@ -14,6 +14,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSupplementVersionMatchesRefreshSnapshots(t *testing.T) {
+	// Expected values from refresh_snapshots.py digest(), independent of Go.
+	v := a.SupplementRevisions{Client: strings.Repeat("a", 64)}
+	require.Empty(t, v.Version())
+	v.Scope = strings.Repeat("b", 64)
+	require.Equal(t, "c7b1842e4b282ef16945414fe8158e090923564167492a37b90dece4c5788fe5", v.Version())
+	v.ClientSources = strings.Repeat("c", 64)
+	require.Equal(t, "a9f75fc212add0ef5edd71cce13a64d4decca718917f73e00706295e449dd3b4", v.Version())
+	v.GatewaySources = strings.Repeat("d", 64)
+	require.Equal(t, "5f15aafcf42a96e28e70377a5ccb01c5f6949253bfe5e405e0c8d12d54610b1a", v.Version())
+	v.GatewaySources = "bad"
+	require.Empty(t, v.Version())
+}
+
 func TestReplaySourceSnapshots(t *testing.T) {
 	root := t.TempDir()
 	load := func() a.Config {
@@ -36,6 +50,8 @@ func TestReplaySourceSnapshots(t *testing.T) {
 	}
 	pin("client-sources", "sslclient", "a")
 	client := load()
+	require.NotEmpty(t, client.Supplements.ClientSources)
+	require.Empty(t, client.Supplements.GatewaySources)
 	require.NotNil(t, client.ClientSource)
 	require.Nil(t, client.ModuleSource)
 	require.Contains(t, client.Snapshot, "/client-source/")
@@ -47,6 +63,8 @@ func TestReplaySourceSnapshots(t *testing.T) {
 
 	pin("gateway-sources", "apisix", "c")
 	both := load()
+	require.NotEqual(t, client.Supplements.ClientSources, both.Supplements.ClientSources)
+	require.NotEmpty(t, both.Supplements.GatewaySources)
 	require.NotNil(t, both.ModuleSource)
 	require.Contains(t, both.Snapshot, "/module-source/")
 	coverage, err = both.ModuleCoverage("apisix")
@@ -55,6 +73,7 @@ func TestReplaySourceSnapshots(t *testing.T) {
 	_, err = both.ClientCoverage("apisix")
 	require.Error(t, err)
 	pin("gateway-sources", "apisix", "d")
+	require.NotEqual(t, both.Supplements.GatewaySources, load().Supplements.GatewaySources)
 	require.NotEqual(t, both.Snapshot, load().Snapshot)
 }
 

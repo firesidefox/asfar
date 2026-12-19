@@ -35,6 +35,8 @@ class ScheduledNSAGTest(unittest.TestCase):
             self.assertEqual(self.read()["stage"], "list_source_modules")
             return b'["console"]'
         self.assertIn("-publish-full", cmd)
+        self.assertIn("-expected-commit", cmd)
+        self.assertEqual(cmd[cmd.index("-expected-commit") + 1], self.fetch.return_value)
         self.assertEqual(self.read()["stage"], "publish_full")
         return json.dumps(self.report).encode()
 
@@ -84,8 +86,11 @@ class ScheduledNSAGTest(unittest.TestCase):
         self.fetch.side_effect = sources
         failed("fetch_sources", "permission")
         self.fetch.side_effect = None
+        self.fetch.return_value = "b" * 40
         self.output.side_effect = [b'[]', subprocess.CalledProcessError(1, "private detail")]
         failed("publish_full", "failed")
+        cmd = self.output.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("-expected-commit") + 1], "b" * 40)
         self.output.side_effect = subprocess.TimeoutExpired("private detail", 30)
         failed("list_source_modules", "process_timeout")
         self.assertNotIn("private", self.status.read_text() + self.err.getvalue())
@@ -96,6 +101,25 @@ class ScheduledNSAGTest(unittest.TestCase):
             with self.subTest(fields=fields), patch.dict(self.report, fields):
                 self.assertFalse(self.sync())
                 self.assertEqual(self.read()["reason"], "invalid")
+                self.assertNotIn("last_success_at", self.read())
+
+    def test_invalid_history_cannot_restore_a_success_on_failure(self):
+        self.assertTrue(self.sync())
+        good = self.read()
+        self.now.return_value = "2026-12-19T10:00:00+08:00"
+        self.fetch.side_effect = job.fetch_nsag.FetchError("connect_timeout")
+        for updates in ({"attempted_at": "2026-12-19T09:00:00+08:00"},
+                        {"attempted_at": "2026-12-19T07:00:00"}, {"attempted_at": None},
+                        {"stage": "publish_full"}, {"reason": "failed"},
+                        {"state": "started"}, {"state": "started", "stage": "fetch_sources", "reason": "failed"},
+                        {"state": "failed", "stage": "publish_full", "reason": "unexpected"},
+                        {"state": "failed", "stage": "fetch_knowledge", "reason": "permission",
+                         "attempted_at": "2026-12-19T07:00:00+08:00"}):
+            with self.subTest(updates=updates):
+                self.status.write_text(json.dumps({**good, **updates}))
+                self.assertFalse(self.sync())
+                self.assertEqual(self.read()["reason"], "connect_timeout")
+                self.assertNotIn("last_success_commit", self.read())
                 self.assertNotIn("last_success_at", self.read())
 
     def test_no_success_inherited_from_previous_binding(self):

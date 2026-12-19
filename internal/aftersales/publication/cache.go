@@ -101,8 +101,10 @@ func inputKey(tx *gorm.DB, tenant uint64, group string, products []catalog.Produ
 	for _, table := range tables {
 		switch table {
 		case "support_git_documents":
-			queries = append(queries, `SELECT json_array(kb_id,path,knowledge_id) FROM support_git_documents
-		 WHERE tenant_id=? AND kb_id IN ? ORDER BY kb_id,path`)
+			queries = append(queries, `SELECT json_array(g.kb_id,g.path,g.knowledge_id,CAST(k.metadata AS TEXT),CAST(k.custom_metadata AS TEXT))
+		 FROM support_git_documents g LEFT JOIN knowledges k
+		 ON k.tenant_id=g.tenant_id AND k.knowledge_base_id=g.kb_id AND k.id=g.knowledge_id
+		 WHERE g.tenant_id=? AND g.kb_id IN ? ORDER BY g.kb_id,g.path`)
 		case "support_git_references":
 			queries = append(queries, `SELECT json_array(kb_id,path,blob,content,fingerprint) FROM support_git_references
 		 WHERE tenant_id=? AND kb_id IN ? ORDER BY kb_id,path`)

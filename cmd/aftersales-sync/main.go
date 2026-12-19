@@ -36,8 +36,11 @@ import (
 
 const indexPath = ".agents/skills/nsag-version-capability-verification/references/release-component-index.json"
 
+var fullCommit = regexp.MustCompile("^[0-9a-f]{40}$")
+
 type options struct {
 	path, root, kb, template string
+	expectedCommit           string
 	tenant                   uint64
 	publishFull              bool
 	refreshLinks             bool
@@ -51,6 +54,13 @@ func main() {
 	var o options
 	flag.StringVar(&o.path, "db", "", "Existing SQLite database")
 	flag.StringVar(&o.root, "root", "", "Absolute path containing knowledge.git and sources/")
+	flag.Func("expected-commit", "Require knowledge.git main to match this fetched full SHA-1", func(sha string) error {
+		if !fullCommit.MatchString(sha) {
+			return errors.New("请提供完整的 Git 提交 SHA-1")
+		}
+		o.expectedCommit = sha
+		return nil
+	})
 	flag.Uint64Var(&o.tenant, "tenant", 0, "NSAG tenant ID")
 	flag.StringVar(&o.kb, "kb", "", "Dedicated Git document knowledge base UUID")
 	flag.StringVar(&o.template, "create-from", "", "First run only: bound NSAG document KB to copy storage and model settings from")
@@ -81,11 +91,14 @@ func readGit(ctx context.Context, repo string, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
-func resolveMain(ctx context.Context, repo string) (string, error) {
+func resolveMain(ctx context.Context, repo, expected string) (string, error) {
 	raw, err := readGit(ctx, repo, "rev-parse", "--verify", "refs/heads/main^{commit}")
 	sha := strings.TrimSpace(string(raw))
-	if err != nil || !regexp.MustCompile("^[0-9a-f]{40}$").MatchString(sha) {
+	if err != nil || !fullCommit.MatchString(sha) {
 		return "", errors.New("未找到知识库 main 快照")
+	}
+	if expected != "" && sha != expected {
+		return "", errors.New("知识库 main 已更新，请重试")
 	}
 	return sha, nil
 }
@@ -126,7 +139,7 @@ func run(ctx context.Context, o options) error {
 		return errors.New("请指定 -db、-root 绝对路径、-tenant 和独立的 -kb UUID")
 	}
 	repo := filepath.Join(o.root, "knowledge.git")
-	sha, err := resolveMain(ctx, repo)
+	sha, err := resolveMain(ctx, repo, o.expectedCommit)
 	if err != nil {
 		return err
 	}
@@ -169,14 +182,11 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 	syncOnce := func(tx *gorm.DB) error {
 		// A document-only publication leaves the product revision unchanged.
 		// Recheck main after acquiring the writer slot so a delayed job
-		// cannot undo a newer publication or withdrawal.
-		if !checkOnly {
-			head, err := resolveMain(ctx, repo)
-			if err != nil {
+		// cannot undo a newer publication or withdrawal. Scheduled runs
+		// must also verify the fetched snapshot on a read-only no-op.
+		if !checkOnly || o.expectedCommit != "" {
+			if _, err := resolveMain(ctx, repo, sha); err != nil {
 				return err
-			}
-			if head != sha {
-				return errors.New("知识库 main 已更新，请重试")
 			}
 		}
 		current, err := product(ctx, tx, o.tenant)
@@ -250,14 +260,27 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 			return errors.New("Git 目录没有可导入的文档，拒绝清空知识库")
 		}
 		if o.publishFull {
+			// Reuse the normal reference filters and blob comparisons. The
+			// transaction holds one SQLite connection, so only changes made
+			// by SyncReferences contribute to this counter difference.
+			var beforeRefs int64
 			if o.refreshLinks {
-				refs, readErr := gitknowledge.ReadReferences(ctx, tx, o.tenant, o.kb)
-				referenceCount, err = len(refs), readErr
-			} else {
-				referenceCount, err = gitknowledge.SyncReferences(ctx, tx, o.tenant, o.kb, repo, sha, o.refresh...)
+				if err := tx.Raw("SELECT total_changes()").Scan(&beforeRefs).Error; err != nil {
+					return err
+				}
 			}
+			referenceCount, err = gitknowledge.SyncReferences(ctx, tx, o.tenant, o.kb, repo, sha, o.refresh...)
 			if err != nil {
 				return fmt.Errorf("同步 Git 参考资料: %w", err)
+			}
+			if o.refreshLinks {
+				var changed bool
+				if err := tx.Raw("SELECT total_changes() <> ?", beforeRefs).Scan(&changed).Error; err != nil {
+					return err
+				}
+				if changed {
+					return errors.New("Git 参考资料有变化，请去掉 -refresh-links 后执行 -publish-full")
+				}
 			}
 			publicationChanged, err = publication.PublishGitDocuments(ctx, tx, p.ID, o.kb, priorIDs, docs.Paths)
 			if err != nil {
@@ -265,6 +288,11 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 			}
 		}
 		_, err = publication.Load(ctx, tx, o.tenant, "D")
+		if err == nil && o.expectedCommit != "" {
+			// Check before returning to GORM so a mid-sync fetch rolls back
+			// documents, references and publication in the same transaction.
+			_, err = resolveMain(ctx, repo, o.expectedCommit)
+		}
 		return err
 	}
 	// The default SQLite transaction takes the WAL writer slot immediately.

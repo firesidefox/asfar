@@ -40,6 +40,8 @@ python3 -B cmd/aftersales-sync/fetch_nsag.py "$DATA/git" --module console --modu
 
 已启用 NSAG 全文发布的试点服务通过 macOS 用户 LaunchAgent 每小时运行一次 `service.py sync`，调用仓库中的 `scheduled_nsag.py`。定时任务共用服务的数据目录，使用其中的 `bin/aftersales-sync`、`state/weknora.sqlite` 和 `git/`。仍使用摘录审核时沿用下方流程。
 
+升级时先更新 `bin/aftersales-sync`，再启用配套调度脚本。脚本把本次拉取的完整提交号作为 `-expected-commit` 传给发布程序。程序在读取、进入事务和结束事务前核对本地 `main`，即使没有增量也会核对。检查发现分支移动时本次发布失败，待下次重新拉取。手动发布可以同样指定已核实的 40 位提交号。
+
 定时任务在私有目录 `$DATA/state/git-sync` 原子更新 `status.json`。每次依次记录枚举本地模块、拉取知识、按需更新源码、全文发布。仅当拉取成功、发布程序正常退出、报告中的知识库和提交与本次操作一致，且包含全文发布和参考资料统计时，才更新最后成功时间和提交号。零变更也算成功。任一步失败保留同一租户、频道、产品和知识库上次成功的信息。手动发布本地镜像、审核文档和刷新独立资料卷不会更新这份记录。
 
 管理服务通过以下环境变量读取记录，试点启动器已从现有配置注入。售后发布状态接口的 `data.git_sync` 只返回 NSAG 状态、时间、提交前 12 位和预定义阶段及错误类别。首次调度前为 `unknown`，不会用旧日志补写。若显示 `started`，仅说明已经开始且尚未记录结束。检查尝试时间和定时任务日志后再判断进程是否仍在运行。
@@ -92,6 +94,7 @@ PY
 - 只发布当前 NSAG 专用 Git 文档库中由本次快照追踪并通过校验的文档。**原有 Git 摘录会扩展为全文，未审核的 Git 文档也会发布**。已有审批记录保留原适用范围，其余文档继承绑定范围。检索时仍执行脱敏。手工添加的资料、FAQ、Wiki 和其他库的审批不变。
 - 同步和发布共用一次事务。文档更新后重算指纹，删除时撤回，内容和审批均未变化时不改写审批记录。发布失败会回滚本轮同步。移除开关仅关闭后续自动发布，已发布的内容需在产品中心调整或撤回。
 - 启用时 JSON 额外返回 `published_git_documents`（当前发布的 Git 文档总数）和 `publication_changed`（本轮是否更新审批记录）。`revision` 仍表示产品修订号。
+- `-refresh-links -publish-full` 仅用于同一快照的链接回补。如果版本、正式文档或查证资料发生变化，回补会回滚。去掉 `-refresh-links` 后重新同步。仅更新查证资料时，`publication_changed` 可以为假。
 
 ### 重新处理未变更的 Git 文件
 
@@ -159,11 +162,17 @@ python3 -B cmd/aftersales-sync/refresh_snapshots.py --root "$ROOT" --status
 CURRENT="$(cd "$ROOT/current" && pwd -P)"
 ```
 
-一次解析 `current`，将 `$CURRENT/knowledge.sqlite` 与 `$CURRENT/nsag-redmine.json` 分别交给同一机器人进程。刷新失败保留上个可用版本，查看 `error_source`。若 `needs_reload` 为假且启动配置未变，无需打断服务。若为真，在无处理中消息时使用上述路径执行预检并重载。确认服务已连接、两份投影与两份源码清单均匹配实际加载的版本后，执行以下命令。传入重载时记录的完整版本，避免刷新期间误确认新版本。
+一次解析 `current`，将 `$CURRENT/knowledge.sqlite` 与 `$CURRENT/nsag-redmine.json` 分别交给同一机器人进程。刷新失败保留上个可用版本，查看 `error_source`。若 `needs_reload` 为假且启动配置未变，无需打断服务。若为真，在无处理中消息时使用上述路径执行预检并重载。
+
+机器人成功连接 Stream 后才记录 `support_snapshot epoch=… binding_revision=… version=…`。在本次启动追加的日志中核对频道的连接序号和绑定修订号。将该行的完整 64 位 `version` 赋给 `LOADED_VERSION`。它来自进程实际打开的两份投影和已配置的源码清单。不要用预检、管理页上的缩写、磁盘目录名或 `status.json` 的目标版本代填。
 
 ```sh
-python3 -B cmd/aftersales-sync/refresh_snapshots.py --root "$ROOT" --ack-loaded "${LOADED_VERSION:?填入已核实版本}"
+python3 -B cmd/aftersales-sync/refresh_snapshots.py --root "$ROOT" \
+  --ack-loaded "${LOADED_VERSION:?填入本次连接的完整版本}" \
+  --client-sources "$DATA/git/client-sources" --gateway-sources "$DATA/git/gateway-sources"
 ```
+
+确认命令仅在本地复核投影、清单和对应的 Git 对象。历史快照如未挂载某一类源码，应省略对应参数。漏传已挂载的目录、清单发生变化或镜像缺失时，命令保留原有加载记录。先核对实际版本和镜像，再决定是否重载。
 
 管理服务设置 `WEKNORA_SUPPORT_SNAPSHOT_ROOT`、`WEKNORA_SUPPORT_SNAPSHOT_TENANT` 和 `WEKNORA_SUPPORT_SNAPSHOT_CHANNEL` 后，匹配频道的管理员可在「售后中心 → 发布与来源」查看快照刷新与重载记录。未绑定时不读私有状态。确认记录不代表实时在线。
 

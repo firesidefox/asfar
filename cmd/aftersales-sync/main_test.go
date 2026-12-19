@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/center"
@@ -38,7 +39,7 @@ func TestRefreshLinksRequiresExplicitPublicationOnly(t *testing.T) {
 func TestSyncExistingTenant(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(root, "sources"), 0700))
-	o := options{path: filepath.Join(root, "tmp-20261217-nsag.db"), root: root, tenant: 42, kb: uuid.NewString(), template: uuid.NewString()}
+	o := options{path: filepath.Join(root, time.Now().Format("tmp-20060102-nsag.db")), root: root, tenant: 42, kb: uuid.NewString(), template: uuid.NewString()}
 	require.NoError(t, database.RunMigrationsWithOptions("sqlite3://unused", database.MigrationOptions{SQLiteDBPath: o.path}))
 	db, err := database.OpenSQLite(o.path, &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
@@ -173,6 +174,9 @@ func TestSyncExistingTenant(t *testing.T) {
 			require.NoError(t, err)
 			var report map[string]any
 			require.NoError(t, json.NewDecoder(r).Decode(&report))
+			if opt.expectedCommit != "" {
+				require.Equal(t, opt.expectedCommit, report["commit"])
+			}
 			require.Equal(t, changed, report["publication_changed"])
 			require.EqualValues(t, count, report["published_git_documents"])
 			require.EqualValues(t, 1, report["git_references"])
@@ -226,6 +230,11 @@ func TestSyncExistingTenant(t *testing.T) {
 		original := checkGuide("referenceonly")
 		put("AGENTS.md", "updatedguide")
 		change()
+		opt.refreshLinks = true
+		require.ErrorContains(t, run(ctx, opt), "参考资料有变化")
+		require.Equal(t, "referenceonly", refs()["AGENTS.md"])
+		require.Equal(t, original, checkGuide("referenceonly"))
+		opt.refreshLinks = false
 		publish(false, 1)
 		require.NotEqual(t, original, checkGuide("updatedguide"))
 		put("AGENTS.md", "referenceonly")
@@ -233,15 +242,70 @@ func TestSyncExistingTenant(t *testing.T) {
 		publish(false, 1)
 		require.Equal(t, original, checkGuide("referenceonly"))
 
+		published := git("knowledge", "", "rev-parse", "refs/heads/main")
+		assertOldPublication := func(t *testing.T) {
+			t.Helper()
+			snap, err := publication.Load(ctx, db, opt.tenant, "D")
+			require.NoError(t, err)
+			require.Equal(t, original, snap.ID)
+			q := retrieval.Query{ProductID: p.ID, Purpose: "answer", Version: "7.0.21.1"}
+			page, err := snap.Engine.ReadGitDocument(ctx, q, hits[0].DocumentID, hits[0].MatchStart)
+			require.NoError(t, err)
+			require.NotEmpty(t, page.Passages)
+			require.Contains(t, page.Passages[0].Excerpt, "查看管理页面的运行状态。")
+			require.Len(t, search("运行状态", "7.0.21.1"), 1)
+			require.Empty(t, search("addedtext", ""))
+		}
 		const extra = "10_现场支持/second.md"
 		put(extra, "addedtext")
 		put("20_研发工作/private.md", "excludedtext")
 		put("00_产品事实/guide.md", "revisedtext")
 		change()
+		candidate := git("knowledge", "", "rev-parse", "refs/heads/main")
+		t.Run("a concurrent fetch cannot substitute another commit", func(t *testing.T) {
+			pinned := opt
+			pinned.expectedCommit = published
+			require.ErrorContains(t, syncSnapshot(ctx, pinned, filepath.Join(root, "knowledge.git"), published), "知识库 main 已更新")
+			require.ErrorContains(t, run(ctx, pinned), "知识库 main 已更新")
+			assertOldPublication(t)
+		})
+		// Change main while Git references are being read, after the fast
+		// check or write transaction has already verified the document tree.
+		for _, tc := range []struct{ name, start, moved string }{
+			{"read-only check", published, candidate},
+			{"write rollback", candidate, published},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				git("knowledge", "", "update-ref", "refs/heads/main", tc.start)
+				defer git("knowledge", "", "update-ref", "refs/heads/main", candidate)
+				realGit, err := exec.LookPath("git")
+				require.NoError(t, err)
+				dir := t.TempDir()
+				script := filepath.Join(dir, time.Now().Format("tmp-20060102-git-switch"))
+				wrapper := `#!/bin/sh
+set -e
+if [ "$3" = ls-tree ] && [ "$7" = AGENTS.md ]; then
+  "` + realGit + `" "$1" update-ref refs/heads/main ` + tc.moved + `
+fi
+exec "` + realGit + `" "$@"
+`
+				require.NoError(t, os.WriteFile(script, []byte(wrapper), 0700))
+				require.NoError(t, os.Symlink(script, filepath.Join(dir, "git")))
+				t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+				pinned := opt
+				pinned.expectedCommit = tc.start
+				require.ErrorContains(t, run(ctx, pinned), "知识库 main 已更新")
+				require.Equal(t, tc.moved, git("knowledge", "", "rev-parse", "refs/heads/main"))
+				assertOldPublication(t)
+			})
+		}
 		opt.refreshLinks = true
 		require.ErrorContains(t, run(ctx, opt), "普通同步")
 		opt.refreshLinks = false
+		opt.expectedCommit = candidate
 		publish(true, 2)
+		publish(false, 2)
+		opt.expectedCommit = ""
 		require.Empty(t, search("运行状态", "7.0.21.1"))
 		require.Len(t, search("revisedtext", "7.0.21.1"), 1)
 		require.Empty(t, search("revisedtext", ""))

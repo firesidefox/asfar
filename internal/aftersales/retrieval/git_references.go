@@ -106,9 +106,12 @@ type ReferencePage struct {
 	SkillPath string // canonical catalog entry for diagnostics only
 }
 
-// Resolve only the published skill's own Markdown links and its sibling
-// skills' reference guides. Tool inputs still reject all parent components.
-var skillLink = regexp.MustCompile(`\]\(((?:\.\./nsag-[a-zA-Z0-9_-]{1,96}/)?references/[a-zA-Z0-9_-]+\.md)(?:#[^()\s]*)?\)`)
+// Only a skill entry can link to sibling skills. Guides can reference
+// Markdown files in their own directory. Tool inputs still reject parents.
+var (
+	skillLink = regexp.MustCompile(`\]\(((?:\.\./nsag-[a-zA-Z0-9_-]{1,96}/)?references/[a-zA-Z0-9_-]+\.md)(?:#[^()\s]*)?\)`)
+	guideLink = regexp.MustCompile(`\]\((?:\./)?([a-zA-Z0-9_-]+\.md)(?:#[^()\s]*)?\)`)
+)
 
 func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, error) {
 	text, err := l.ReadCompleteLines(name, start, limit)
@@ -121,14 +124,21 @@ func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, e
 	if next := start + strings.Count(text, "\n") + 1; next <= len(l.files[file].lines) {
 		page.NextStart = next
 	}
-	if gitSkill(file) == "" {
+	dir := path.Dir(file)
+	links := skillLink
+	switch {
+	case gitSkill(file) != "":
+		page.SkillPath = file
+	case path.Base(dir) == "references" && path.Ext(file) == ".md" &&
+		gitSkill(path.Join(path.Dir(dir), "SKILL.md")) != "":
+		links = guideLink
+	default:
 		return page, nil
 	}
-	page.SkillPath = file
-	for _, link := range skillLink.FindAllStringSubmatch(text, -1) {
-		target := path.Join(path.Dir(file), link[1])
+	for _, link := range links.FindAllStringSubmatch(text, -1) {
+		target := path.Join(dir, link[1])
 		owner := path.Join(path.Dir(path.Dir(target)), "SKILL.md")
-		if l.files[owner].text != "" && l.files[target].text != "" && !slices.Contains(page.Related, target) {
+		if target != file && l.files[owner].text != "" && l.files[target].text != "" && !slices.Contains(page.Related, target) {
 			page.Related = append(page.Related, target)
 		}
 	}

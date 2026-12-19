@@ -59,3 +59,56 @@ func TestGitDocumentOnlyReassemblesFullApprovedText(t *testing.T) {
 		require.Equal(t, "自定义字段，保存。发布节点。", page.Passages[0].Excerpt+page.Passages[1].Excerpt)
 	}
 }
+
+func TestGitOriginalRejectsLayoutDriftAfterApproval(t *testing.T) {
+	db, call := reviewAPI(t)
+	require.NoError(t, db.Exec("CREATE TABLE support_git_documents(tenant_id integer,kb_id text,path text,knowledge_id text)").Error)
+	require.NoError(t, db.Exec("INSERT INTO support_git_documents VALUES (1,'git','docs/warning.md','doc')").Error)
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "git", TenantID: 1, Name: "Git", Type: "document"}).Error)
+	const body = "禁止重启\n禁止切换。"
+	meta, err := types.NewManualKnowledgeMetadata(body, types.ManualKnowledgeStatusPublish, 1).ToJSON()
+	require.NoError(t, err)
+	doc := types.Knowledge{ID: "doc", Type: types.KnowledgeTypeManual, FileName: "warning.md", TenantID: 1, KnowledgeBaseID: "git",
+		ParseStatus: "completed", EnableStatus: "enabled", Metadata: meta, CustomMetadata: types.JSON(`{"git_path":"docs/warning.md"}`)}
+	require.NoError(t, db.Create(&doc).Error)
+	for i, c := range []types.Chunk{
+		{ID: "first", Content: "禁止重启\n", StartAt: 0, EndAt: 5},
+		{ID: "second", Content: "表头\n重启\n禁止切换。", StartAt: 2, EndAt: 10},
+	} {
+		c.TenantID, c.KnowledgeID, c.KnowledgeBaseID, c.IndexStatus, c.ChunkType, c.ChunkIndex = 1, "doc", "git", "ready", "text", i
+		require.NoError(t, db.Create(&c).Error)
+	}
+	scope := map[string]bool{"all": true}
+	call("POST", "", map[string]any{"code": "NSAG", "name": "网关", "enabled": true, "resources": []map[string]any{{"kind": "document", "ref": "git", "scope": scope}}}, 200)
+	req := map[string]any{"kb_id": "git", "purpose": "answer"}
+	r := call("POST", "/nsag/review", req, 200)
+	req["revision"], req["fingerprint"], req["items"] = r["revision"], r["fingerprint"], []any{map[string]any{"id": "document:doc", "scope": scope}}
+	call("PUT", "/nsag/review", req, 200)
+
+	var cache publication.Cache
+	ctx := t.Context()
+	approved, err := cache.Load(ctx, db, 1, "D")
+	require.NoError(t, err)
+	q := retrieval.Query{ProductID: "nsag", Purpose: "answer"}
+	page, err := approved.Engine.ReadGitDocument(ctx, q, "doc", 1)
+	require.NoError(t, err)
+	require.Equal(t, body, page.Passages[0].Excerpt+page.Passages[1].Excerpt)
+	for name, sql := range map[string]string{
+		"first segment loses negation":      "UPDATE chunks SET end_at=3 WHERE id='first'",
+		"final segment loses negation":      "UPDATE chunks SET end_at=8 WHERE id='second'",
+		"overlap consumes synthetic header": "UPDATE chunks SET start_at=1 WHERE id='second'",
+		"tracking path":                     "UPDATE support_git_documents SET path='docs/other.md'",
+		"import path":                       "UPDATE knowledges SET custom_metadata=json_set(custom_metadata,'$.git_path','docs/other.md')",
+		"uncovered tail":                    "UPDATE knowledges SET metadata=json_set(metadata,'$.content',json_extract(metadata,'$.content') || '还有后文')",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			defer tx.Rollback()
+			require.NoError(t, tx.Exec(sql).Error)
+			changed, err := cache.Load(ctx, tx, 1, "D")
+			require.ErrorContains(t, err, "请刷新后重新核对")
+			require.Nil(t, changed.Engine)
+		})
+	}
+}

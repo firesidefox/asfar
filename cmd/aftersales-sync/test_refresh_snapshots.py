@@ -1,3 +1,4 @@
+from datetime import date
 import fcntl
 import hashlib
 import json
@@ -13,7 +14,7 @@ import refresh_snapshots as refresh
 
 class RefreshTest(unittest.TestCase):
     def setUp(self):
-        temp = TemporaryDirectory(prefix="tmp-20261218-refresh-")
+        temp = TemporaryDirectory(prefix=date.today().strftime("tmp-%Y%m%d-refresh-"))
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.target = self.root / "snapshots"
@@ -46,6 +47,10 @@ class RefreshTest(unittest.TestCase):
     def run_refresh(self):
         return refresh.run(self.target, self.vm, self.client, self.gateway)
 
+    def ack(self, version):
+        return refresh.run(self.target, client_sources=self.client, gateway_sources=self.gateway,
+                           ack_loaded=version)
+
     def test_publish_and_acknowledge_only_exact_loaded_revision(self):
         first = self.run_refresh()
         self.assertTrue(first["needs_reload"])
@@ -58,7 +63,7 @@ class RefreshTest(unittest.TestCase):
         self.assertEqual(self.run_refresh()["version"], first["version"])
         self.assertEqual(active.lstat().st_ino, initial)
         self.assertTrue(refresh.run(self.target)["needs_reload"])
-        loaded = refresh.run(self.target, ack_loaded=first["version"])
+        loaded = self.ack(first["version"])
         self.assertFalse(loaded["needs_reload"])
         self.assertFalse(self.run_refresh()["needs_reload"])
         self.generation = 2
@@ -66,8 +71,80 @@ class RefreshTest(unittest.TestCase):
         self.assertNotEqual(new["version"], first["version"])
         self.assertTrue(new["needs_reload"])
         with self.assertRaises(ValueError):
-            refresh.run(self.target, ack_loaded=first["version"])
+            self.ack(first["version"])
         self.assertTrue(refresh.run(self.target)["needs_reload"])
+
+    def test_ack_rechecks_each_manifest_before_recording_a_reload(self):
+        first = self.run_refresh()
+        self.fetch.reset_mock()
+        for directory, name in [(self.client, "SSLProxy"), (self.gateway, "apisix")]:
+            manifest = directory / "manifest.json"
+            original = manifest.read_bytes()
+            for change in ("changed", "missing", "invalid"):
+                with self.subTest(source=name, change=change):
+                    if change == "missing":
+                        manifest.unlink()
+                    else:
+                        sha = "e" * 40 if change == "changed" else "short"
+                        manifest.write_text(json.dumps({name: sha}))
+                    with self.assertRaises(ValueError):
+                        self.ack(first["version"])
+                    self.assertEqual(refresh.run(self.target), first)
+                manifest.write_bytes(original)
+        self.assertFalse(self.ack(first["version"])["needs_reload"])
+        self.fetch.assert_not_called()
+
+    def test_ack_rejects_omitted_or_unsafe_mounted_sources(self):
+        first = self.run_refresh()
+        for client, gateway in [(None, None), (None, self.gateway), (self.client, None),
+                                (self.client, Path("relative")), (self.gateway, self.client)]:
+            with self.subTest(client=client, gateway=gateway):
+                with self.assertRaises(ValueError):
+                    refresh.run(self.target, client_sources=client, gateway_sources=gateway,
+                                ack_loaded=first["version"])
+                self.assertEqual(refresh.run(self.target), first)
+
+    def test_ack_rechecks_pinned_repositories_even_if_the_manifest_is_unchanged(self):
+        first = self.run_refresh()
+        for missing in (self.client, self.gateway):
+            with self.subTest(missing=missing):
+                def unavailable(repo, sha):
+                    if repo.parent == missing:
+                        raise ValueError("missing pinned repository")
+
+                self.verify.side_effect = unavailable
+                with self.assertRaises(ValueError):
+                    self.ack(first["version"])
+                self.assertEqual(refresh.run(self.target), first)
+
+    def test_ack_requires_exactly_the_sources_in_the_published_version(self):
+        first = self.run_refresh()
+        for client, gateway in [(None, None), (None, self.gateway), (self.client, None)]:
+            with self.subTest(client=client, gateway=gateway):
+                versions = first["versions"].copy()
+                if client is None:
+                    del versions["client_sources"]
+                if gateway is None:
+                    del versions["gateway_sources"]
+                version = refresh.digest(versions)
+                refresh.save(self.target, {**first, "versions": versions, "version": version})
+                with self.assertRaises(ValueError):
+                    self.ack(version)
+                loaded = refresh.run(self.target, client_sources=client, gateway_sources=gateway,
+                                     ack_loaded=version)
+                self.assertFalse(loaded["needs_reload"])
+
+    def test_ack_rejects_bad_digest_even_with_matching_aggregate(self):
+        first = self.run_refresh()
+        for source in ("client_sources", "gateway_sources"):
+            for bad in (None, "", "0" * 64):
+                with self.subTest(source=source, bad=bad):
+                    versions = {**first["versions"], source: bad}
+                    version = refresh.digest(versions)
+                    state = refresh.save(self.target, {**first, "versions": versions, "version": version})
+                    with self.assertRaises(ValueError):
+                        self.ack(version)
+                    self.assertEqual(refresh.run(self.target), state)
 
     def test_retain_the_previous_pair_on_either_export_failure(self):
         initial = self.run_refresh()
@@ -114,7 +191,7 @@ class RefreshTest(unittest.TestCase):
 
     def test_only_local_inventory_changes_require_reload_without_replacing_data(self):
         first = self.run_refresh()
-        refresh.run(self.target, ack_loaded=first["version"])
+        self.ack(first["version"])
         active = (self.target / "current").lstat().st_ino
         (self.gateway / "manifest.json").write_text(json.dumps({"apisix": "e" * 40}))
         updated = self.run_refresh()
@@ -163,4 +240,4 @@ class RefreshTest(unittest.TestCase):
         state = self.run_refresh()
         (self.target / "current").unlink()
         with self.assertRaises(ValueError):
-            refresh.run(self.target, ack_loaded=state["version"])
+            self.ack(state["version"])

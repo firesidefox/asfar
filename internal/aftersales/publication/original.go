@@ -2,9 +2,11 @@ package publication
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 )
 
@@ -16,14 +18,16 @@ func (s sheet) attachOriginals(tx *gorm.DB, tenant uint64) error {
 		return nil
 	}
 	type segment struct {
-		ID, Path, Content string
-		Metadata          []byte
-		StartAt, EndAt    int
+		ID, Path, Content, SourceType string
+		Metadata, Imported, Origin    []byte
+		StartAt, EndAt, ChunkIndex    int
 	}
 	var rows []segment
 	if err := tx.Table("support_git_documents AS g").
-		Select("c.id,g.path,c.content,c.start_at,c.end_at,c.metadata").
+		Select(`c.id,g.path,c.content,c.start_at,c.end_at,c.chunk_index,c.metadata,
+			k.type AS source_type,k.metadata AS imported,k.custom_metadata AS origin`).
 		Joins("JOIN chunks AS c ON c.tenant_id=g.tenant_id AND c.knowledge_base_id=g.kb_id AND c.knowledge_id=g.knowledge_id").
+		Joins("LEFT JOIN knowledges AS k ON c.chunk_index=0 AND k.tenant_id=g.tenant_id AND k.knowledge_base_id=g.kb_id AND k.id=g.knowledge_id").
 		Where("g.tenant_id=? AND g.kb_id=? AND c.deleted_at IS NULL AND c.chunk_type='text'", tenant, s.binding.KBID).
 		Scan(&rows).Error; err != nil {
 		return err
@@ -32,22 +36,52 @@ func (s sheet) attachOriginals(tx *gorm.DB, tenant uint64) error {
 	for _, row := range rows {
 		chunks[row.ID] = row
 	}
-	ends := map[string]int{}
-	parts := map[string]int{}
+	// ReadDraft orders a document's chunks together. Load its sanitized
+	// import once as a consistency check, never as an answer source.
+	var document string
+	var original []rune
+	end, part := 0, 0
 	for i := range s.binding.Items {
 		item := &s.binding.Items[i]
 		seg, ok := chunks[item.ID]
 		if !ok || item.Kind != "document" || !item.Approved || s.entries[key(*item)].Excerpt != "" {
 			continue
 		}
-		end := ends[item.DocumentID]
 		raw := []rune(seg.Content)
+		if item.DocumentID != document {
+			if original != nil && end != len(original) {
+				return errChanged
+			}
+			// The first chunk cannot have a repeated header.
+			if seg.ChunkIndex != 0 || seg.EndAt != len(raw) {
+				return errChanged
+			}
+			document, end, part, original = item.DocumentID, 0, 0, nil
+			// Git imports are manual documents. Keep legacy non-manual
+			// records without a stored Markdown body readable.
+			if seg.SourceType == types.KnowledgeTypeManual || len(seg.Imported) > 0 {
+				var meta types.ManualKnowledgeMetadata
+				var origin struct {
+					Path string `json:"git_path"`
+				}
+				if json.Unmarshal(seg.Imported, &meta) != nil || json.Unmarshal(seg.Origin, &origin) != nil || origin.Path != seg.Path {
+					return errChanged
+				}
+				original = []rune(meta.Content)
+			}
+		}
 		if seg.StartAt < 0 || seg.StartAt > end || seg.EndAt <= end || seg.EndAt-seg.StartAt > len(raw) {
 			return errChanged
 		}
+		// Only the synthetic table header may precede the recorded span.
+		// Compare the overlap too, before trimming it from the passage.
+		span := raw[len(raw)-(seg.EndAt-seg.StartAt):]
+		if original != nil && (seg.EndAt > len(original) || !slices.Equal(span, original[seg.StartAt:seg.EndAt])) {
+			return errChanged
+		}
 		item.GitPath = seg.Path
-		parts[item.DocumentID]++
-		item.GitPart = parts[item.DocumentID]
+		part++
+		item.GitPart = part
 		// ReadDraft includes the chunk metadata in the approved revision.
 		// Never attach links from an excerpt or an editable document field.
 		if item.GitPart == 1 && len(seg.Metadata) > 0 {
@@ -60,8 +94,11 @@ func (s sheet) attachOriginals(tx *gorm.DB, tenant uint64) error {
 		// Only a fully approved Git document may use the publication
 		// filter. The search chunk keeps its overlapping table headers.
 		item.Content = privacy.PublishedText(seg.Content)
-		item.Original = privacy.PublishedText(string(raw[len(raw)-(seg.EndAt-end):]))
-		ends[item.DocumentID] = seg.EndAt
+		item.Original = privacy.PublishedText(string(span[end-seg.StartAt:]))
+		end = seg.EndAt
+	}
+	if original != nil && end != len(original) {
+		return errChanged
 	}
 	return nil
 }

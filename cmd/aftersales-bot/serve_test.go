@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -35,6 +38,60 @@ type simulatedStream struct {
 
 func (f *simulatedStream) Start(ctx context.Context) error { return f.start(ctx) }
 func (f *simulatedStream) Close()                          { f.closed = true }
+
+func TestStreamSnapshotReportedOnlyAfterSuccessfulStart(t *testing.T) {
+	path, _ := databaseFixture(t)
+	ch := cli(t, path, "provision", "", true)
+	sdk, err := filepath.Abs("testdata/escalate.mjs")
+	require.NoError(t, err)
+	o := testHost(t, sdk, "offline", path, ch.ChannelID)
+	live, err := o.open()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.CloseDB(live) })
+	dir := t.TempDir()
+	o.clientKB = filepath.Join(dir, "tmp-20261220-client.sqlite")
+	client, err := sql.Open("sqlite3", o.clientKB)
+	require.NoError(t, err)
+	_, err = client.Exec(`CREATE TABLE entries(id TEXT, kind TEXT); INSERT INTO entries VALUES('aaaaaaaaaaaaaaaaaaaaaaaa','support')`)
+	require.NoError(t, err)
+	require.NoError(t, client.Close())
+	require.NoError(t, os.Chmod(o.clientKB, 0600))
+	file, err := os.ReadFile(o.clientKB)
+	require.NoError(t, err)
+	o.issueIndex = filepath.Join(dir, "tmp-20261220-scope.json")
+	const rows = `[{"id":1,"role":"support"}]`
+	scope := fmt.Sprintf("%x", sha256.Sum256([]byte(rows)))
+	require.NoError(t, os.WriteFile(o.issueIndex, []byte(fmt.Sprintf(`{"sha256":"%s","rows":%s}`, scope, rows)), 0600))
+	digest := sha256.Sum256([]byte(fmt.Sprintf(`{"client":"%x","scope":"%s"}`, sha256.Sum256(file), scope)))
+	defer log.SetOutput(log.Writer())
+	for _, success := range []bool{false, true} {
+		b, _, err := o.configure(live)
+		require.NoError(t, err)
+		var logs bytes.Buffer
+		log.SetOutput(&logs)
+		ctx, cancel := context.WithCancel(t.Context())
+		connect := func(receiver) stream {
+			return &simulatedStream{start: func(context.Context) error {
+				require.NotContains(t, logs.String(), "support_snapshot")
+				cancel()
+				if !success {
+					return errors.New("offline")
+				}
+				return nil
+			}}
+		}
+		err = o.serve(ctx, live, b, connect, nil, nil)
+		cancel()
+		if !success {
+			require.ErrorContains(t, err, "Stream")
+			require.NotContains(t, logs.String(), "support_snapshot")
+			continue
+		}
+		require.NoError(t, err)
+		require.Contains(t, logs.String(), fmt.Sprintf("support_snapshot epoch=%d binding_revision=%d version=%x", b.Connection+1, b.Revision, digest))
+		require.NotContains(t, logs.String(), dir)
+	}
+}
 
 func TestHostDrainsDuplicateCallbackAndNotifiesOnlyOriginalGroup(t *testing.T) {
 	sdk, err := filepath.Abs("testdata/escalate.mjs")

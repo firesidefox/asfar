@@ -95,6 +95,7 @@ type Config struct {
 	ProductSource   func(context.Context, string, catalog.Resource, catalog.Module, string) (string, []source.Location, error)
 	ReadIssues      func(context.Context, IssueQuery) ([]Issue, error)
 	ClientKnowledge ClientKnowledge
+	Supplements     SupplementRevisions
 	ClientSource    func(context.Context, string, string) ([]clientsource.Hit, error)
 	ModuleSource    func(context.Context, string, string) ([]clientsource.Hit, error)
 	ClientCoverage  func(string) (clientsource.Coverage, error)
