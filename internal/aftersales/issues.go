@@ -133,6 +133,12 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 		if err != nil {
 			return mcp.NewToolResultError("未能完整查询工单"), nil
 		}
+		// A resolved product and a successful empty lookup say nothing
+		// about live access. A reader returning another ID is not a miss.
+		if len(items) == 0 && q.Explicit && o.Source != "" && q.ProductID == "nsag" && q.Project == "nsag-redmine" {
+			tools.activity("issue_lookup", "no_match")
+			return mcp.NewToolResultError("当前可查范围未匹配该工单，无法据此判断工单是否存在、实时状态或访问权限。"), nil
+		}
 		for _, item := range items {
 			if !issueID.MatchString(item.ID) || q.ID != "" && item.ID != q.ID {
 				continue

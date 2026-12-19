@@ -64,6 +64,76 @@ func TestNSAGNamedTicketAndPatchList(t *testing.T) {
 	require.Equal(t, []string{"issue_status/index_only", "issue_reply/notice"}, lookups)
 }
 
+func TestNSAGIssueLookupNoMatch(t *testing.T) {
+	const request = "NSAG 工单 #321 请查看处理记录和附件 a.log"
+	for _, tc := range []struct {
+		name, message, want string
+	}{
+		{"empty", request, "当前可查范围未匹配"},
+		{"disabled", request, "tool not found"},
+		{"failed", request, "未能完整查询工单"},
+		{"different-row", request, "没有适用的工单项目或工单"},
+		{"wrong-project", request, "没有适用的工单项目或工单"},
+		{"wrong-version", "NSAG 7.0.28 工单 #321", "没有适用的工单项目或工单"},
+		{"other-product", "CA 工单 #321", "没有适用的工单项目或工单"},
+		{"multiple", "NSAG 工单 #321 和 #123", "没有适用的工单项目或工单"},
+		{"unrequested", "NSAG 工单 #123", "没有适用的工单项目或工单"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := setup(t)
+			c.Products, c.ComposeGuidance = pair(t), true
+			scope := catalog.Scope{All: true}
+			if tc.name == "wrong-version" {
+				scope = catalog.Scope{Series: []string{"5.x"}}
+			}
+			c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: scope}}
+			var events []string
+			c.Observe = func(d a.Diagnostic) {
+				if strings.HasPrefix(d.Stage, "issue_") {
+					require.Empty(t, d.Sources)
+					events = append(events, d.Stage+"/"+d.Outcome)
+				}
+			}
+			if tc.name != "disabled" {
+				c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+					switch tc.name {
+					case "failed":
+						return nil, context.DeadlineExceeded
+					case "different-row":
+						return []a.Issue{{ID: "123"}}, nil
+					case "wrong-project", "wrong-version":
+						t.Error("unexpected reader call")
+					}
+					return nil, nil
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				if tc.name == "empty" {
+					require.Equal(t, "[]", toolResult(t, in, "search_issues", map[string]any{"product_id": "nsag", "query": "#321"}))
+				}
+				id := "nsag-redmine/321"
+				if tc.name == "wrong-project" {
+					id = "other/321"
+				}
+				raw, _ := callTool(t, in.MCP, in.MCP.Token, "get_issue", map[string]any{"product_id": "nsag", "issue_id": id})
+				require.Contains(t, raw, tc.want)
+				for _, text := range []string{"evidence_id", "status_state", "离线索引", "无权限", "不存在"} {
+					require.NotContains(t, raw, text)
+				}
+				return ask("time", "故障时间？"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("ticket", "one", tc.message, 100))
+			process(t, s)
+			if tc.name == "empty" {
+				require.Equal(t, []string{"issue_lookup/no_match"}, events)
+			} else {
+				require.Empty(t, events)
+			}
+		})
+	}
+}
+
 func TestNSAGIssueDiagnosticsRespectRequestedScope(t *testing.T) {
 	for _, tc := range []struct {
 		request, status, body, file string
