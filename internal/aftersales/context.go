@@ -129,19 +129,23 @@ var failedTransfer = regexp.MustCompile(`^(?:还(?:是)?|仍然?)(?:没(?:有)?�
 var quotedTransfer = regexp.MustCompile(`^` + transferRequest)
 var repeatedTransfer = regexp.MustCompile(`(?s)^(.+)[。！!，,；;\n]\s*(?:` + transferRequest +
 	`|(?:请问?)?(?:` + transferStatus + `|` + declineTransfer + `)[？?。！!]?$)`)
+var handoffTail = regexp.MustCompile(`^[ \t]*[。！!，,；;\n]\s*(.+)$`)
 
 // Compare the report verbatim. Politeness and punctuation in the final
 // request may change, but a different version, device or symptom must not.
-func sameHandoff(original, text string) bool {
-	if strings.TrimSpace(original) == text {
-		return true
-	}
-	current := repeatedTransfer.FindStringSubmatch(text)
-	if current == nil {
-		return false
-	}
+func repeatedHandoffCommand(original, text string) string {
 	previous := repeatedTransfer.FindStringSubmatch(strings.TrimSpace(original))
-	return previous != nil && strings.TrimSpace(previous[1]) == strings.TrimSpace(current[1])
+	if previous == nil {
+		return ""
+	}
+	tail, ok := strings.CutPrefix(text, strings.TrimSpace(previous[1]))
+	if !ok {
+		return ""
+	}
+	if command := handoffTail.FindStringSubmatch(tail); command != nil {
+		return command[1]
+	}
+	return ""
 }
 
 // Keep a new incident followed by a standalone request separate from a

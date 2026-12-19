@@ -398,7 +398,7 @@ func TestT69RenewalRequiresExplicitRequest(t *testing.T) {
 		return ask("time", "请补充备机的报错时间。"), nil
 	})
 	s = open(t, p.c)
-	for _, text := range []string{"不要再次通知研发", "再次转研了吗？", "NSAG 请不要重新联系研发。", "NSAG 再次转研？", "请不要为备机再次通知研发", "NSAG 主机再次转研了吗？"} {
+	for _, text := range []string{"不要再次通知研发", "再次转研了吗？", "NSAG 请不要重新联系研发。", "NSAG 再次转研？", "请不要为备机再次通知研发", "NSAG 主机再次转研了吗？", "NSAG 请再次转给研发了吗？", "NSAG 不要再次通知研发跟进。"} {
 		receive(t, s, message(text, "one", text, p.now.UnixMilli()+1))
 		process(t, s)
 		d := deliver(t, s, "sent")
@@ -423,10 +423,13 @@ func TestT69RenewalRequiresKnownDeviceAndReceipt(t *testing.T) {
 	})
 	s = open(t, p.c)
 	for text, want := range map[string]string{
-		"请重新通知研发":    "回执未知",
-		"请仅为备机再次转研":  "未找到",
-		"请仅为主机再次转研":  "未找到", // an unlabeled device need not be the primary
-		"AISG 请再次转研": "未找到",
+		"请重新通知研发":         "回执未知",
+		"NSAG 请再次转给研发。":   "回执未知",
+		"NSAG 再次通知研发跟进。":  "回执未知",
+		"NSAG：请重新联系研发处理。": "回执未知",
+		"请仅为备机再次转研":       "未找到",
+		"请仅为主机再次转研":       "未找到", // an unlabeled device need not be the primary
+		"AISG 请再次转研":      "未找到",
 	} {
 		receive(t, s, message(text, "one", text, p.now.UnixMilli()+1))
 		process(t, s)

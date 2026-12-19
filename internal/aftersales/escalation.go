@@ -338,10 +338,12 @@ var unsupportedNotice = regexp.MustCompile(`已(?:经)?(?:为您|帮您)?(?:通�
 
 // A firmware upgrade narrative or a question about a previous notification
 // must not grant permission to supersede a matter.
-const repeatEscalation = `(?:再次|重新|再一次)(?:申请)?(?:升级|转研(?:发)?|通知研发|联系研发)`
+const transferPrefix = `(?:([a-z0-9_-]+)[，,：:\s]*)?`
+const repeatEscalation = `(?:再次|重新|再一次)(?:申请)?(?:升级|` + observedTransfer + `)`
 const repeatDevice = `(?:(?:仅|只)?(?:为|给|针对)?(主机|备机))?`
 
-var renewRequest = regexp.MustCompile(`(?i)^(?:([a-z0-9_-]+)[，,\s]*)?(?:请|麻烦)?(?:帮我|帮忙)?` + repeatDevice + repeatEscalation + `[。.!！]?$`)
+var renewRequest = regexp.MustCompile(`(?i)^` + transferPrefix + `(?:请|麻烦)?(?:帮我|帮忙)?` + repeatDevice + repeatEscalation + `[。.!！]?$`)
+var shortTransfer = regexp.MustCompile(`(?i)^` + transferPrefix + transferRequest)
 
 const observedTransfer = transferAction + transferSuffix
 const transferStatus = `(?:(?:已(?:经)?)?` + observedTransfer + `(?:了吗|了没|了没有)|(?:是否已(?:经)?|有没有)` + observedTransfer +
@@ -350,7 +352,7 @@ const declineTransfer = `(?:请)?(?:暂时?|先)?(?:不要|不用|无需|不需�
 
 // “请分别转研” contains “别转研” but explicitly requests multiple handoffs.
 var readOnlyTransfer = regexp.MustCompile(`(?:` + transferStatus + `|(?:^|[^分])` + declineTransfer + `)\s*(?:[，,。.!！?？；;\n]|$)`)
-var statusQuery = regexp.MustCompile(`(?i)^(?:请问\s*)?(?:([a-z0-9_-]+)\s*(?:的)?(?:问题)?)?(?:(?:刚才|上面|之前|前面)?(?:的|这个|那个)?问题[，,\s]*)?(?:` +
+var statusQuery = regexp.MustCompile(`(?i)^(?:请问\s*)?` + transferPrefix + `(?:的)?(?:问题)?(?:(?:刚才|上面|之前|前面)?(?:的|这个|那个)?问题[，,\s]*)?(?:` +
 	transferStatus + `|(` + declineTransfer + `)|(?:研发)?(?:通知了吗|已通知了吗|通知了没|进度如何|处理进度|帮我再看看|再看看|再通知一下|补发|申请补发|再发给研发)|` +
 	`(?:请)?(?:不要|不用|无需|别)` + repeatDevice + repeatEscalation + `|(?:请)?` + repeatDevice + repeatEscalation + `(?:了吗|了没|吗|[？?]))[？?。！!]?$`)
 

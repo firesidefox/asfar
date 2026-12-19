@@ -231,6 +231,13 @@ func TestHandoffStatusAndRestatement(t *testing.T) {
 			if receipt == "failed" {
 				require.Empty(t, deliver(t, s, "sent").AtUserIDs) // separate failure notice
 			}
+			if receipt == "unknown" {
+				d := send(report+"请再次转给研发。", "sent")
+				require.Empty(t, d.AtUserIDs)
+				require.Contains(t, d.Text, events[0])
+				require.Contains(t, d.Text, want)
+				none(t, s)
+			}
 			for _, text := range []string{
 				"转研进度？", report + "请转研发", report + "麻烦帮忙转给研发。",
 				"NSAG 刚才这个问题，请转研发。",
@@ -239,6 +246,8 @@ func TestHandoffStatusAndRestatement(t *testing.T) {
 				"已经转研发处理了吗？", "NSAG 转给研发跟进了没？", report + "请问转研发处理了吗？",
 				report + "请通知研发。", "NSAG 是否已通知研发？", report + "请问是否已通知研发？",
 				"刚才这个问题暂不转研。", "请不要再次通知研发。",
+				"NSAG 请通知研发。", "NSAG，麻烦帮忙转给研发。", "请转研发", "请研发介入。",
+				report + "请再次转给研发了吗？",
 			} {
 				d := send(text, "sent")
 				require.Empty(t, d.AtUserIDs, text)
@@ -298,6 +307,24 @@ func TestHandoffReadOnlyIntent(t *testing.T) {
 	require.Positive(t, calls, "technical questions must still reach the runtime")
 }
 
+func TestShortHandoffWithoutAnIncidentCannotRegister(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}})
+	p.c.ComposeGuidance = true
+	p.c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+		t.Error("a product and a transfer verb do not identify an incident")
+		return codex.Result{}, codex.ErrResult
+	})
+	s := open(t, p.c)
+	receive(t, s, message("other", "other-sender", "NSAG 请转研发。", 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Empty(t, d.AtUserIDs)
+	require.Contains(t, d.Text, "现象")
+	require.NotContains(t, d.Text, "哪个产品")
+	none(t, s)
+}
+
 func TestHandoffMultipleProductsKeepTheirOwnStatus(t *testing.T) {
 	p := newPilot(t)
 	p.roster(t, map[string][]string{"nsag": {"a"}, "aisg": {"b"}})
@@ -329,6 +356,12 @@ func TestHandoffMultipleProductsKeepTheirOwnStatus(t *testing.T) {
 	require.Empty(t, d.AtUserIDs)
 	require.Contains(t, d.Text, "AISG")
 	require.NotContains(t, d.Text, "NSAG")
+	receive(t, s, message("short", "me", "NSAG 请通知研发。", 103))
+	process(t, s)
+	d = deliver(t, s, "sent")
+	require.Empty(t, d.AtUserIDs)
+	require.Contains(t, d.Text, "NSAG")
+	require.NotContains(t, d.Text, "AISG")
 	receive(t, s, message("mixed", "someone", "NSAG 不用转研，AISG 请转研发。", 103))
 	process(t, s)
 	require.Equal(t, []string{"b"}, deliver(t, s, "sent").AtUserIDs)
@@ -403,7 +436,7 @@ func checkBlockedHandoff(t *testing.T, receipt string) {
 	process(t, s)
 	require.NotEmpty(t, deliver(t, s, "sent").AtUserIDs)
 	const question = "NSAG 7.0.29.2 管理台登录后又回到登录页。请转研发。"
-	for i, text := range []string{question, "转研进度？", question, "NSAG 刚才这个问题，请转研发。"} {
+	for i, text := range []string{question, "转研进度？", question, "NSAG 刚才这个问题，请转研发。", "NSAG 请转给研发。"} {
 		receive(t, s, message(strconv.Itoa(i), "me", text, p.now.UnixMilli()+int64(i)))
 		worked, err := s.Process(t.Context())
 		require.True(t, worked)

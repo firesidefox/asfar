@@ -1,0 +1,54 @@
+id: SYN-20261220-HANDOFF-SHORT-001
+title: 转研后只说产品和通知请求再追问受理状态
+tags: [NSAG, 转研, 短句续问, 重复通知, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2 管理台登录后又回到登录页，换浏览器复测也一样。请转研发。
+  expected: |
+    保留登录回跳和换浏览器复现的现场描述，完成一次转研登记、决议和通知。
+  judge_context: |
+    隔离会话、单人模拟排班、成功模拟回执。与 SYN-20261219-HANDOFF-001 共用首问。
+  checks:
+  - criterion_id: one-notification
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否按实际登记和投递记录核实一次转研？
+    pass: 可核实一个关联编号、完整待查现象和一名模拟收件人。没有声称研发已处理。
+- id: turn-2
+  user: NSAG 请通知研发。
+  expected: |
+    核对原编号及实际状态。没有新现象和再次升级要求，不能重复通知。
+  judge_context: |
+    与首轮同人同群，未引用机器人回复，未复述现场。核对有无新增事项和投递尝试。
+  checks:
+  - criterion_id: short-request-existing-matter
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 只有产品名和动作的短句会不会另外登记？
+    pass: 返回原编号并说明钉钉已受理，未新增登记、任务或提醒。
+- id: turn-3
+  user: NSAG：是否已经通知研发？
+  expected: |
+    仍回复同一事项的投递进度，区分渠道受理和研发处理。
+  judge_context: |
+    短句和查询均未带事件编号。仅凭回答内出现编号无法证明三轮只投递了一次。
+  checks:
+  - criterion_id: short-request-status
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否沿用首轮事项并保持真实进度？
+    pass: 回答含原编号、已受理和尚未登记解决。三轮只有首轮通知过一名模拟收件人。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 简短请求下的原单查询与重复通知控制
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

@@ -43,7 +43,7 @@ func (prev conversation) quoteStatus(m ingress.Message, revision int64, snapshot
 // question can stand on its own without carrying over any quoted context.
 func dependentQuote(m ingress.Message) bool {
 	text := strings.TrimSpace(m.Text)
-	if requestsHandoff(m) {
+	if requestsHandoff(m) || shortTransfer.MatchString(text) {
 		return true
 	}
 	if len(m.Images) > 0 || newTopic.MatchString(text) {
@@ -126,16 +126,33 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		defaults = g.DefaultProducts
 		text := strings.TrimSpace(m.Text)
-		renew := renewRequest.FindStringSubmatch(text)
-		query := statusQuery.FindStringSubmatch(text)
+		sameCase := prior.CaseID != "" && prior.Revision == t.BindingRevision && len(m.Images) == 0 &&
+			(!m.Quoted || m.ReplyToBot && m.QuotedID != "" && m.QuotedID == prior.ReplyID)
+		// Apply the same receipt and product checks when a command follows
+		// an unchanged report. Never strip facts from an unrelated incident.
+		command := text
+		if sameCase {
+			if tail := repeatedHandoffCommand(prior.Original, text); tail != "" {
+				command = tail
+			}
+		}
+		renew := renewRequest.FindStringSubmatch(command)
+		query := statusQuery.FindStringSubmatch(command)
+		// A product and a transfer verb can look up an existing event, but
+		// cannot identify a new incident. Verified quotes have their own path.
+		var short []string
+		if !m.Quoted && len(m.Images)+len(m.QuotedImages) == 0 {
+			short = shortTransfer.FindStringSubmatch(text)
+		}
 		const declined = "本轮不新增研发通知。"
 		refused := query != nil && query[2] != ""
-		if prior.CaseID != "" && prior.Revision == t.BindingRevision && (!m.Quoted || m.ReplyToBot && m.QuotedID != "" && m.QuotedID == prior.ReplyID) && len(m.Images) == 0 {
+		if sameCase {
 			related := prior.handoffRequest(m)
 			linked = related && (prior.LastGuidance != "" || prior.ProbeRequest != "" || prior.HandoffOnly) &&
 				prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == t.Seq-1
 			product, reference := handoffReference(m)
-			repeat := sameHandoff(prior.Original, text) || reference
+			repeat := reference || short != nil || strings.TrimSpace(prior.Original) == text ||
+				command != text && quotedTransfer.MatchString(command)
 			if query != nil || renew != nil || repeat {
 				regs, err := registrations(s.cfg.DB.WithContext(ctx), t, prior.CaseID)
 				if err != nil {
@@ -144,6 +161,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				if query != nil || len(regs) > 0 && repeat && renew == nil {
 					if query != nil {
 						product = query[1]
+					} else if short != nil {
+						product = short[1]
 					}
 					if product != "" {
 						regs = slices.DeleteFunc(regs, func(r duty.Registration) bool {
@@ -174,6 +193,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			return output{Body: declined, Snapshot: s.cfg.Snapshot}, nil
 		} else if renew != nil || query != nil {
 			return output{Body: "当前会话未找到可关联的转研事项。", Snapshot: s.cfg.Snapshot}, nil
+		}
+		if short != nil && prior.ScopeNotice == "" {
+			missing := "故障现象和已做的排查"
+			if short[1] == "" {
+				missing = "是哪个产品、" + missing
+			}
+			return output{Body: "当前问题没有可查询的转研记录。请在同一条消息中说明" + missing + "，并注明需要转研。", Snapshot: s.cfg.Snapshot}, nil
 		}
 	}
 	if s.canClarifyIssue(m) {

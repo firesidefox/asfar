@@ -122,6 +122,7 @@ func TestQuotedShortReplyRequiresCurrentReceipt(t *testing.T) {
 		{"other", "bot-reply", "older", "按上述步骤排查后仍报错", "other_message"},
 		{"sender", "bot-reply", "bot-reply", "今天上午十点", "unverified_sender"},
 		{"transfer", "", "bot-reply", "请转研发", "missing_receipt"},
+		{"transfer-product", "", "bot-reply", "NSAG 请通知研发。", "missing_receipt"},
 		{"expired", "bot-reply", "bot-reply", "今天上午十点", "stale"},
 		{"confirmed", "bot-reply", "bot-reply", "今天上午十点", "verified"},
 		{"new-topic", "bot-reply", "bot-reply", "另一个问题，NSAG 代理发布后要怎么验证？", "verified"},

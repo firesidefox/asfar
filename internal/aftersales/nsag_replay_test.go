@@ -114,6 +114,9 @@ func TestPublishedNSAGMenuAndHandoff(t *testing.T) {
 	t.Run("HANDOFF-NOTIFY", func(t *testing.T) {
 		checkHandoffAvailableSteps(t, pilot(t), fixtureQuestions(t, "SYN-20261220-HANDOFF-NOTIFY-001"))
 	})
+	t.Run("HANDOFF-SHORT", func(t *testing.T) {
+		checkHandoffAvailableSteps(t, pilot(t), fixtureQuestions(t, "SYN-20261220-HANDOFF-SHORT-001"))
+	})
 	t.Run("MENU-NETWORK", func(t *testing.T) {
 		c := pilot(t)
 		turns := fixtureQuestions(t, "SYN-20261220-MENU-NETWORK-001")
