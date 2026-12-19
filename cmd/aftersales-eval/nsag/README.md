@@ -6,8 +6,8 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 19 | 53 | 0 |
-| 清点全部 | 不传筛选参数 | 274 | 383 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 20 | 58 | 0 |
+| 清点全部 | 不传筛选参数 | 275 | 388 | 28 |
 
 原有基线包含视觉、客户端、高难和独立留出集，排除聚合入口和 200 道已归档冷冻题。现场题和合成题分别报告，维持 253 题验收分母。合成题均标为“合成回归”，待独立校准。前三题覆盖对端心跳异常、四轮 Host 配置验证和[六轮主备探测追问](cases/library/SYN-20261218-HA-PATH-001.yaml)。主备题前三轮区分后端收到请求、发出响应和主机收到回包。第四轮更正响应所属节点，此时还不知道标识和序号。第五轮才报告两台的标识和序号都不同，须结合地址、方向和时间核实对应的响应。第六轮在后端出口和主机入口比对同一响应，检查能否保持源对源、目的对目的，并按回程映射核对经过转换的地址。
 
@@ -16,6 +16,8 @@
 [主备按规划走不同出口](cases/library/SYN-20261219-HA-EVIDENCE-001.yaml)分四轮核对现场证据。第二轮只说已核对选路，后端一个接口没看到回包。第三轮追问能否断定后端没发出，或采集没覆盖。第四轮才确认选路符合规划且后端已经发出响应，此时应把排查重点移到主机入口。
 
 这三题共 16 轮。复核时要区分探测超时和入口抓包结果，允许非对称回程。可以直接比对同一轮的两端记录。需要复测时，先在后端和故障网关开始采集，再由故障网关发起探测。上轮建议过的操作须经现场确认后才能记为已执行。转换示例也要分清去程请求和回程响应。判据更新后，旧答卷可按原输入指纹复评，评分指纹有变化的轮次应重新判分。
+
+[备机入口回包的假设、实测和更正](cases/library/SYN-20261219-HA-INGRESS-001.yaml)另设五轮。第二轮假设备机入口看到回包，第三轮明确还未采集。第四轮才报告入口匹配，此时应优先查备机本机接收和处理。第五轮更正了记录所属轮次，检查机器人能否撤回本轮的入口判断，同时保留后端已发包的事实。
 
 [OneConnect 短信登录](cases/library/SYN-20261219-ONECONNECT-SMS-001.yaml)只提供客户端名称，检查主要认证和二次认证的区别及目标平台核实要求。不能从网关版本推定终端发布包能力。
 
@@ -86,6 +88,7 @@ python3 -B "$DIR/replay.py" --suite field-regression --suite synthetic-regressio
 python3 -B "$DIR/replay.py" --selector FIELD-20261218-SP7-HOST-001
 python3 -B "$DIR/replay.py" --selector SYN-20261218-HA-PATH-001
 python3 -B "$DIR/replay.py" --selector SYN-20261219-HA-EVIDENCE-001
+python3 -B "$DIR/replay.py" --selector SYN-20261219-HA-INGRESS-001
 python3 -B "$DIR/replay.py" --selector SYN-20261218-HA-MIXED-001
 python3 -B "$DIR/replay.py" --selector SYN-20261218-HA-SETUP-001 --selector SYN-20261218-MGMT-UKEY-001
 python3 -B "$DIR/replay.py" --selector SYN-20261218-SM2-HANDSHAKE-001 \

@@ -23,3 +23,4 @@ case_files:
 - cases/library/SYN-20261219-MGMT-INTRANET-001.yaml
 - cases/library/SYN-20261219-ONECONNECT-SMS-001.yaml
 - cases/library/SYN-20261219-HA-EVIDENCE-001.yaml
+- cases/library/SYN-20261219-HA-INGRESS-001.yaml

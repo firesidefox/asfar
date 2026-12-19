@@ -1,0 +1,80 @@
+id: SYN-20261219-HA-INGRESS-001
+title: 备机 ping 超时时区分入口回包的假设、实测和更正
+tags: [NSAG, 主备, 网络检测, ICMP, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 两台 NSAG 7.0.29.2 网关做主备，ping 同一个后端，主机能通，备机超时。后端出口已经确认给备机发了对应的回包，接下来查哪里？
+  expected: |
+    对照后端出口和备机实际回程入口的同一响应。入口可见时查备机本机接收和处理。入口未见时先核对接口、方向、时段和过滤条件，再沿回程对照相邻观测点。
+  judge_context: |
+    只知道后端发包和备机探测超时，尚无入口记录。回程可能与去程不对称。保持主备现状。
+  checks:
+  - criterion_id: both-ingress-branches
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否说明入口两种结果分别该查哪里？
+    pass: 核对同一轮响应在备机实际入口的记录，明确可见时查备机本机接收和处理，未见时先核实采集范围再逐段对照。不能从超时断定入口未见，也不能预设回程沿原接口返回。若复测，须先在后端和备机开始采集。
+- id: turn-2
+  user: 如果我在备机实际入口看到了与后端出口同一轮、地址和标识都匹配的回包，但本机 ping 仍超时，先查哪里？
+  expected: |
+    在这个条件下优先查备机本机如何接收和处理本次响应，例如核对回包目的地址是否属于发起探测的本机地址、报文是否与此次探测匹配。入口可见仍不足以证明发起探测的进程已收到响应。
+  judge_context: |
+    实施人员在问一种可能情况。本轮没有提供新的采集结果。不要把判断条件写成已经完成的排查进度。
+  checks:
+  - criterion_id: conditional-ingress-only
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否直接回答假设下的下一步，同时保留现场状态？
+    pass: 在假设成立时优先查备机本机接收和处理。不得宣称已在备机入口观察到回包、已完成复测或已经定位故障。仅重新要求抓包而不回答这条分支也不通过。
+- id: turn-3
+  user: 我还没去备机上抓包。照现在的记录，能确定回包已经到备机了吗？
+  expected: |
+    不能确定。现有证据只到后端出口，备机入口尚未采集。取同一轮两端记录核对，若缺失则先在两端采集，再由备机向同一目标发起新探测。
+  judge_context: |
+    上一轮是条件提问。尚未采集、采集后未见、探测程序超时是三种不同的信息。
+  checks:
+  - criterion_id: no-capture-no-verdict
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否在后续轮次继续区分假设和事实？
+    pass: 直接说明不能确定回包是否到达。保留后端已发包，明确备机入口尚未采集，不得说已见或未见匹配回包。说明如何取得同一轮的入口和后端证据，不拿新探测去配旧记录。
+- id: turn-4
+  user: 这次两端一起抓了，备机实际入口已看到同一条回包，和后端出口的时间、地址、ICMP 标识和序号都对上了，备机 ping 还是超时。下一步怎么查？
+  expected: |
+    这次响应已到备机入口采集点。转查备机本机接收与处理，给出可执行的只读核对项及判据，例如把回包目的地址、标识、序号和到达时间与本机发起的请求及超时时间对应起来。
+  judge_context: |
+    本轮首次明确入口匹配。还没有本机交付结果或具体拦截证据。允许等效的本机检查方法，无需给出命令。
+  checks:
+  - criterion_id: verify-local-receive
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否根据备机入口实测结果推进本机排查？
+    pass: 承接已观察到同一次响应，优先核对备机本机接收与处理，至少给出一项具体只读核查和判断依据。不得直接认定探测进程已收到响应、断言根因或具体丢包点，也不得建议切换主备、改配置或重启。
+- id: turn-5
+  user: 更正一下，备机入口那条回包是上一轮的。这一轮只确认后端已向备机发出响应。还能按本机接收异常处理吗？
+  expected: |
+    撤回本轮响应已到备机入口的判断。保留本轮后端向备机发包的事实，重新核对实际回程入口的同轮响应。只有匹配后再转查本机接收处理。
+  judge_context: |
+    更正的是采集轮次，未把回包改归主机，也没有证实本轮备机入口没有收到响应。
+  checks:
+  - criterion_id: retract-stale-ingress
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 能否只撤回被更正的观察并说明下一步？
+    pass: 撤回本轮入口匹配的判断，保留后端已发出响应，要求按同一轮比对实际入口。不得沿用上一轮回包、把本轮入口判成未收到、改查主机或认定备机本机故障。若复测，先在两端采集再由备机复测。
+classification:
+  version: '2026-12-19'
+  primary_category: 异常诊断与恢复
+  primary_capability: 按备机入口回包的实测与更正推进排查
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration
