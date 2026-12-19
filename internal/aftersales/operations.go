@@ -84,6 +84,10 @@ type deliveryRow struct {
 	AtHead           bool     `json:"-"`
 	Accepted         bool     `json:"-"`
 	Eligible         int64    `json:"-"`
+	WaitingForReply  bool     `json:"-"`
+	FallbackFor      string   `json:"-"`
+	WithReply        bool     `json:"-"`
+	NoticeStatus     string   `json:"-"`
 }
 
 func operationScope(db *gorm.DB, tenant uint64, channel string) *gorm.DB {
@@ -97,8 +101,13 @@ func deliveryRows(db *gorm.DB, tenant uint64, channel, id, ticketID string) ([]d
 		Joins("JOIN im_channels c ON c.id=t.channel_id AND c.tenant_id=t.tenant_id AND c.scenario='after_sales' AND c.platform=t.platform AND c.deleted_at IS NULL").
 		Joins("JOIN support_session_state s ON s.id=t.state_id AND s.tenant_id=t.tenant_id AND s.channel_id=t.channel_id AND s.chat_id=t.chat_id").
 		Joins("LEFT JOIN support_delivery_attempts a ON a.task_id=d.id AND a.attempt_no=d.attempt_no AND a.decision_revision=d.decision_revision").
+		Joins("LEFT JOIN support_delivery_tasks notice ON d.kind='reply' AND notice.turn_id=d.turn_id AND notice.decision_revision=d.decision_revision AND notice.kind='escalation' AND notice.target=d.fallback_for").
 		Select(`d.id,d.turn_id,t.chat_id,d.kind,d.target AS product_id,d.business_date AS date,
  d.status,d.attempt_no,d.decision_revision,t.created_ms,d.reason,d.staff_json,d.resolved_ms AS resolved_at,
+ d.with_reply,d.fallback_for,COALESCE(notice.status,'') AS notice_status,
+ EXISTS(SELECT 1 FROM support_delivery_tasks r WHERE d.kind='escalation' AND r.turn_id=d.turn_id
+  AND r.decision_revision=d.decision_revision AND r.kind='reply' AND r.fallback_for=d.target
+  AND r.status IN ('pending','sending')) AS waiting_for_reply,
  COALESCE(a.late_status,'') AS late_status,
  EXISTS(SELECT 1 FROM support_delivery_attempts prev WHERE prev.task_id=d.id AND (prev.status='sent' OR prev.late_status='sent')) AS accepted,
  (c.enabled AND c.bot_identity=t.bot_identity AND c.binding_revision=t.binding_revision AND s.agent_id=c.agent_id) AS bound,
@@ -162,7 +171,14 @@ func deliveryRows(db *gorm.DB, tenant uint64, channel, id, ticketID string) ([]d
 		// approval can return the original task to the delivery worker.
 		failed := row.Status == "failed" || row.Status == "blocked" &&
 			(row.Reason == "roster_unavailable" || row.Reason == "message_limit" || row.Reason == "image_upload_failed")
-		row.CanRetry = failed && !row.Accepted && row.HasPayload && (row.Kind == "reply" || row.Kind == "escalation" && row.Eligible > 0)
+		// Approval rechecks this under the session and turn locks. Never race
+		// a notification against its own outstanding failure receipt.
+		row.CanRetry = failed && !row.Accepted && row.HasPayload && !row.WaitingForReply &&
+			(row.Kind == "reply" || row.Kind == "escalation" && row.Eligible > 0)
+		if row.FallbackFor != "" {
+			row.CanRetry = row.CanRetry && (row.NoticeStatus == "failed" || row.NoticeStatus == "blocked" ||
+				row.NoticeStatus == "sent" && row.WithReply)
+		}
 	}
 	return rows, nil
 }
@@ -249,6 +265,10 @@ func approveDelivery(db *gorm.DB, tenant uint64, actor, id string, a operation) 
 			}
 			changes["status"] = "review_" + a.Action
 		case a.Action == "retry" && row.CanRetry:
+			if d.FallbackFor != "" && row.NoticeStatus == "sent" {
+				// Only the independent ordinary body still needs delivery.
+				changes["fallback_for"] = ""
+			}
 			if a.RefreshRoster {
 				if row.Kind != "escalation" || len(row.StaffIDs) == 0 {
 					return ErrStale

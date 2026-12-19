@@ -678,6 +678,76 @@ func TestT18ClearAtHandoff(t *testing.T) {
 	}
 }
 
+func TestHandoffRetryDoesNotReplayAnOutdatedFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		mixed, review bool
+	}{
+		{"status_only", false, false},
+		{"ordinary_and_status", true, false},
+		{"reviewed_retry", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPilot(t)
+			p.roster(t, map[string][]string{"nsag": {"a"}})
+			s := p.one(t, tc.mixed)
+			require.Equal(t, []string{"a"}, deliver(t, s, "failed").AtUserIDs)
+			retry := func(kind string, allowed bool) {
+				t.Helper()
+				var rows []map[string]any
+				require.NoError(t, json.Unmarshal(p.call(t, "GET", "/deliveries?channel_id=channel", nil, 200), &rows))
+				for _, row := range rows {
+					if row["kind"] != kind {
+						continue
+					}
+					require.Equal(t, allowed, row["can_retry"], kind)
+					req := action("retry")
+					req["attempt_no"] = row["attempt_no"]
+					p.call(t, "POST", "/deliveries/"+row["id"].(string)+"/action", req, map[bool]int{false: 409, true: 200}[allowed])
+					return
+				}
+				t.Fatal("missing delivery", kind)
+			}
+			// The original notice must finish before either side can retry.
+			retry("escalation", false)
+			ok, err := s.Deliver(t.Context(), func(_ context.Context, d a.Delivery) a.Confirmation {
+				require.Contains(t, d.Text, "暂未完成研发通知")
+				require.Empty(t, d.AtUserIDs)
+				retry("escalation", false)
+				return a.Confirmation{Status: "failed"}
+			})
+			require.NoError(t, err)
+			require.True(t, ok)
+			retry("escalation", true)
+			retry("reply", false)
+			outcome := "sent"
+			if tc.review {
+				outcome = "unknown"
+			}
+			recovered := deliver(t, s, outcome)
+			require.Equal(t, []string{"a"}, recovered.AtUserIDs)
+			require.NotContains(t, recovered.Text, "AISG")
+			if tc.review {
+				retry("reply", false)
+				retry("escalation", false)
+				var id string
+				require.NoError(t, p.c.DB.Table("support_delivery_tasks").Where("kind='escalation'").Pluck("id", &id).Error)
+				p.call(t, "POST", "/deliveries/"+id+"/action", action("sent"), 200)
+				retry("reply", false)
+				require.Empty(t, deliver(t, s, "sent").Text)
+			}
+			retry("reply", tc.mixed)
+			if tc.mixed {
+				ordinary := deliver(t, s, "sent")
+				require.Contains(t, ordinary.Text, "AISG")
+				require.NotContains(t, ordinary.Text, "暂未完成")
+				require.Empty(t, ordinary.AtUserIDs)
+			}
+			none(t, s)
+		})
+	}
+}
+
 func TestT74DeliveryOwnershipAndT66Retry(t *testing.T) {
 	for _, outcome := range []string{"no_roster", "failed", "unknown", "sent"} {
 		t.Run(outcome, func(t *testing.T) {

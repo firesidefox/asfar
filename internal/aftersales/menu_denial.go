@@ -14,7 +14,7 @@ var (
 	networkPanel       = regexp.MustCompile(`(?i)F12|\bNetwork\b|XHR|fetch|网络面板|开发者工具|地址栏`)
 	denialMethodPath   = regexp.MustCompile(`(?i)[，, \t]+(?:GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS)[ \t]+/[a-z0-9._~%/-]*[。]?$`)
 	denialQualifier    = regexp.MustCompile(`(?:不|可能|若|如果|假如)$`)
-	denialCause        = regexp.MustCompile(`(?i)(?:说明|表明|证明|确定|确认|就是|属于?|是|由|被)(?:为|是|被)?` +
+	denialCause        = regexp.MustCompile(`(?i)(?:说明|表明|表示|代表|证明|确定|确认|就是|属于?|是因为|是|由|被)(?:为|是|被)?(?:当前|该|这个)?` +
 		`(?:前端|后端|后台|代理|网关|路由|守卫|角色|许可|License|账号|用户|权限)(?:路由|前置|守卫|接口|服务|层|权限|的){0,4}` +
 		`(?:拒绝|拦截|拦下|返回的|不足|不够|导致|问题|限制|异常|(?:没有|无)权限)|(?:角色|许可|License|账号权限)(?:基本|均|都|都已)?(?:正常|没问题|无异常)`)
 )

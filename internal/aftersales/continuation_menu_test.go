@@ -473,6 +473,8 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 		{"readonly-menu-capture", original, report, true},
 		{"readonly-menu-child-only", original, report, true},
 		{"readonly-menu-field", original, report, true},
+		{"readonly-menu-spoken", original, report, true},
+		{"readonly-menu-label", original, report, true},
 		{"direct", original, report, true},
 		{"reversed", original, "我确认登录的是 sys，还是没看到网络诊断，后台输出里 upgradeVersion=7.0.29.2。", true},
 		{"requested", original, "upgradeVersion: 7.0.29.2", true},
@@ -505,8 +507,13 @@ func TestMenuContinuationUsesOnlyObservedUpgradeVersion(t *testing.T) {
 				mode = "readonly-menu"
 			}
 			feedback := "开关已开启，还是看不到网络诊断。"
-			if mode == "checked-menu-field" || mode == "readonly-menu-field" {
+			switch mode {
+			case "checked-menu-field", "readonly-menu-field":
 				mode, feedback = strings.TrimSuffix(mode, "-field"), "networkDiagnosis=true，还是看不到网络诊断。"
+			case "readonly-menu-spoken":
+				mode, feedback = "readonly-menu", "开关已经打开了，还是看不到网络诊断。"
+			case "readonly-menu-label":
+				mode, feedback = "readonly-menu", "“启用网络诊断工具”已经开启了，还是看不到网络诊断。"
 			}
 			for i, question := range []string{first, display, tc.last} {
 				turn = i + 1

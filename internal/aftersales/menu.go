@@ -30,8 +30,8 @@ var (
 	menuWarning    = regexp.MustCompile(`(?:不要|无需|不用|不需要|不建议|不应|不能|禁止|切勿|勿|不必|不)(?:保存|改动|修改|开启|关闭)?(?:或|和|、)?(?:直接|点击|按下)?[「“]?$`)
 	menuAttachment = regexp.MustCompile(`^(?:一张|一份)?(?:脱敏(?:后|的)?)?(?:截图|提示|输出|日志|证据|记录)`)
 	oemRoute       = regexp.MustCompile(`/system/oem[a-zA-Z0-9/_?&=#%.-]*`)
-	switchState    = regexp.MustCompile(`^开关(?:(?:已(?:经)?|是)?(?:开启|打开|关闭)|是?[开关]着的?|读取失败)$`)
-	switchEnabled  = regexp.MustCompile(`(?:开启|打开|开着的?|=\s*true)$`)
+	switchState    = regexp.MustCompile(`^开关(?:(?:已(?:经)?|是)?(?:开启|打开|关闭)了?|是?[开关]着的?|读取失败)$`)
+	switchEnabled  = regexp.MustCompile(`(?:(?:开启|打开)了?|开着的?|=\s*true)$`)
 	switchValue    = regexp.MustCompile(`^([a-z][A-Za-z0-9]{1,40})\s*=\s*(?:true|false)$`)
 	switchLabel    = regexp.MustCompile(`启用([\p{Han}]{2,24})[”」]?（([a-z][A-Za-z0-9]{1,40})）`)
 	switchKeyFirst = regexp.MustCompile(`\b([a-z][A-Za-z0-9]{1,40})\s*[「“]启用([\p{Han}]{2,24})[」”]`)
@@ -138,12 +138,27 @@ func menuSwitchReport(original, lastReply, text string) (string, string) {
 	}
 	state, rest, more := strings.Cut(menuSwitchSeparator.Replace(strings.TrimRight(text, "。！!")), "，")
 	if !switchState.MatchString(state) {
-		// Only a value for the field paired with this menu in the delivered
-		// reply is a continuation. A field assignment is not a change request.
-		value := switchValue.FindStringSubmatch(state)
+		// Only the exact label or field paired with this menu in the
+		// delivered reply can identify a named switch.
 		labels := switchLabels(body)
-		if value == nil || len(labels) != 1 || !strings.HasPrefix(labels[0][1], target[1]) || value[1] != labels[0][2] {
+		if len(labels) != 1 || !strings.HasPrefix(labels[0][1], target[1]) {
 			return "", ""
+		}
+		if value := switchValue.FindStringSubmatch(state); value != nil {
+			if value[1] != labels[0][2] {
+				return "", ""
+			}
+		} else {
+			label := "启用" + labels[0][1]
+			for _, quoted := range []string{"“" + label + "”", "「" + label + "」"} {
+				if suffix, ok := strings.CutPrefix(state, quoted); ok {
+					state = "开关" + strings.TrimPrefix(suffix, "开关")
+					break
+				}
+			}
+			if !switchState.MatchString(state) {
+				return "", ""
+			}
 		}
 	}
 	feedback := menuFeedback.FindStringSubmatch(strings.TrimSpace(rest))

@@ -34,6 +34,7 @@ func TestEnabledMenuCheckNeedsReportedRoleSwitchAndCurrentEvidence(t *testing.T)
 	const nested = "**该入口受“启用链路检测”（`linkTest`）开关控制，默认开启。** 请只读核对开关。"
 	require.Contains(t, check(prior, nested, feedback), "菜单权限")
 	require.Contains(t, check(prior, nested, "linkTest=true"), "实际显示")
+	require.Contains(t, check(prior, nested, "「启用链路检测」开关已经打开了"), "实际显示")
 	require.Empty(t, check(prior, nested+"另有启用其他（otherSwitch）", feedback))
 	require.Empty(t, check(prior, strings.Replace(nested, "linkTest", "otherSwitch", 1), feedback))
 	require.Contains(t, check(prior, fieldFirst, "linkTest=true"), "实际显示")
@@ -61,7 +62,12 @@ func TestEnabledMenuCheckNeedsReportedRoleSwitchAndCurrentEvidence(t *testing.T)
 	for _, last := range []string{"", "请核对启用链路检测。", "启用链路检测（otherSwitch）", "启用链路检测扩展（linkTest）", "请查看状态〔" + delivered + "〕", delivered + "启用其他（otherSwitch）"} {
 		require.Empty(t, check(prior, last, feedback), last)
 	}
-	for _, msg := range []string{"开关读取失败", "开关已关闭", "linkTest=false", "otherSwitch=true", "开关已开启，还是看不到其他菜单。", "开关打开了吗？"} {
+	for _, msg := range []string{
+		"开关读取失败", "开关已关闭", "linkTest=false", "otherSwitch=true", "开关已开启，还是看不到其他菜单。", "开关打开了吗？",
+		"如果开关已经打开了，还是看不到链路检测。", "另一台设备开关已经打开了。", "开关已经打开了？",
+		"“启用链路检测”已关闭了。", "“启用链路检测”已经打开了吗？", "如果“启用链路检测”开关已开启了。",
+		"另一台设备“启用链路检测”已打开了。", "“启用链路检测扩展”已打开了。", "“启用其他”已经打开了。",
+	} {
 		require.Empty(t, check(prior, delivered, msg), msg)
 	}
 	row.object = "nsag-2"
