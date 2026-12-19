@@ -65,10 +65,14 @@ func TestManagementConsultationBeforeConfiguration(t *testing.T) {
 			require.NotContains(t, d.Text, "60443")
 			require.Contains(t, d.Text, "管理员登录")
 			require.Contains(t, d.Text, "登录页出现前")
+			require.NotContains(t, d.Text, "版本号", "ask for the login observation first")
 		case 2:
 			require.Contains(t, d.Text, "本机管理台")
 			require.Contains(t, d.Text, "是否")
 			require.NotContains(t, d.Text, "发生在 TLS")
+			require.Contains(t, d.Text, "管理员登录")
+			require.NotContains(t, d.Text, "收回临时权限", "the prior delivery already gave the maintenance checklist")
+			require.Contains(t, d.Text, "版本号")
 		}
 	}
 }

@@ -64,7 +64,7 @@ var (
 	sitePort            = regexp.MustCompile(`(?i)(?:这台|本机|现场)(?:NSAG|网关|设备)?的?(?:HTTPS)?([0-9]{2,5})管理(?:页|端口|入口|台)`)
 	reportedPort        = regexp.MustCompile(`(?i)(?:HTTPS)?管理端口(?:是|为|[:：])?([0-9]{2,5})(?:[，,。；;\n]|$)`)
 	businessTest        = regexp.MustCompile(`(?:^|[。！？；，,、\n])(?:请|建议|还需|需要|并|同时|最后)*(?:实测|验证|测试)(?:一次)?业务访问`)
-	gmExclusive         = regexp.MustCompile(`(?:只有(?:在|确认是|面向)?(?:限定来源的|访问来源被?限定在)?内网(?:、采用)?国密访问(?:场景)?(?:下|后|时)?|确有国密访问需求时)[，,]?(?:才再?|再)评估(?:新增(?:一个)?)?(?:反代|反向代理)`)
+	proxyExclusive      = regexp.MustCompile(`(?:只有(?:在|确认是|面向)?(?:限定来源的|访问来源受限的|访问来源被?限定在)?内网(?:(?:、采用)?国密)?(?:访问)?(?:场景)?(?:下|后|时)?|确有国密访问需求时)[，,]?(?:才(?:再|可|能)?|再)评估(?:新增(?:一个)?)?(?:反代|反向代理)`)
 	retireResource      = regexp.MustCompile(`(?:下线|停用|删除|禁用)(?:测试|原有|已有|现有|临时|原)?(?:业务|代理)?(?:资源|代理|入口)`)
 	keyTransport        = regexp.MustCompile(`(?i)UKey(?:证书)?登录[，,]?(?:应|建议)?优先(?:采用|评估|使用)TCP(?:反代|反向代理|透传)`)
 	handshakeStage      = regexp.MustCompile(`打开页面前|进入登录页前|握手时|建连时`)
@@ -149,7 +149,7 @@ func managementRejection(inputs, plain string) string {
 		return "route_target"
 	case remoteMaintenance.MatchString(inputs) && !strings.Contains(inputs, "上门") && unverifiedManagementClaim(plain, onsiteAccess):
 		return "scope_missing"
-	case unverifiedManagementClaim(plain, intranetInference) || unverifiedManagementClaim(plain, gmExclusive):
+	case unverifiedManagementClaim(plain, intranetInference) || unverifiedManagementClaim(plain, proxyExclusive):
 		return "intranet_inference"
 	case unpublishedResource.MatchString(inputs) && unverifiedManagementClaim(plain, businessTest):
 		return "unpublished_resource"

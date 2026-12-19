@@ -122,7 +122,7 @@ func accessRepairHint(question string, sections []manualSection) string {
 				acceptance = true
 				hint += verification + "不复述版本号。先给接入、独立登录和恢复步骤，不用认证阶段追问代替验收。"
 			}
-			hint += "资料中的场景只是示例，不得把国密写成反代的唯一前提。"
+			hint += "资料中的场景只是示例，不得把内网或国密写成反代的唯一前提。两种接入方式分别说明适用条件，不要复述提问或加固清单。"
 			if example != "" && !noGMRequirement.MatchString(question) && (strings.Contains(question, "国密") || strings.Contains(question, "证书不信任")) {
 				hint += "仅在解释限定来源的内网国密访问时，按 " + example + " 保留反代后端示例 HTTPS 60443，不写成现场已核实的端口。"
 			}
@@ -241,7 +241,7 @@ func (tools *turnTools) accessIntake(p modelInput, selected []string) string {
 	if !first && !((keyScope || keyStage.MatchString(tools.message)) && tools.planningAccess(p)) {
 		return ""
 	}
-	if item, ok := tools.accessDirection(selected); ok {
+	if item, ok := tools.accessDirection(selected, p.LastReply); ok {
 		if body, _ := tools.publishedGuidance(item); body != "" {
 			tools.citations("access_intake", "accepted", time.Time{}, item.EvidenceIDs)
 			return body
@@ -283,7 +283,7 @@ func (tools *turnTools) accessBeforeVersion(p modelInput, items []codex.AnswerIt
 		tools.activity("access_planning", "different_subject")
 		return item, false
 	}
-	if answer, ok := tools.accessDirection(selected); ok {
+	if answer, ok := tools.accessDirection(selected, p.LastReply); ok {
 		tools.activity("access_planning", "selected")
 		return answer, true
 	}
@@ -307,7 +307,7 @@ func (tools *turnTools) planningAccess(p modelInput) bool {
 
 // A version clarification has no selection. A repaired draft must retain
 // the exact direction it cited, even if another passage ranked higher.
-func (tools *turnTools) accessDirection(selected []string) (codex.AnswerItem, bool) {
+func (tools *turnTools) accessDirection(selected []string, lastReply string) (codex.AnswerItem, bool) {
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
 	ranked := tools.rankRecoveryCitations(true)
 	for _, id := range ranked {
@@ -324,6 +324,21 @@ func (tools *turnTools) accessDirection(selected []string) (codex.AnswerItem, bo
 			text := "**先确认管理台的访问范围，避免把管理入口直接暴露到公网。**\n\n" +
 				"远程运维优先评估 L3VPN 等受控管理通道。限定来源的内网若有国密访问需求，可再评估反代。保留独立管理通道，接通后单独验证管理员登录。\n\n" +
 				"请确认用途、访问来源和目标是本机还是另一台管理台。管理员用 UKey 还是用口令？"
+			return codex.AnswerItem{Kind: "guidance", Text: text, EvidenceIDs: []string{id}}, true
+		}
+		// Shorten a continuation only after a delivered recommendation
+		// actually asked for the login stage. A bare clarification or a
+		// failed delivery must still get the full plan.
+		if keyStage.MatchString(tools.message) && remoteLocal.MatchString(inputs) &&
+			strings.Contains(lastReply, "L3VPN") && requestedAccessFacts(lastReply).stage {
+			check := "登录页才使用 UKey，不能据此推断 TLS 握手要求。请沿用原登录流程。"
+			if handshakeStage.MatchString(tools.message) {
+				check = "请先核实原入口是否在 TLS 握手时请求客户端证书，别仅凭弹窗新增代理。"
+			}
+			text := "**" + check + "**\n\n远程维护本机管理台仍优先评估 L3VPN。用原 UKey 实测管理员登录，再做一次只读查询。"
+			if !accessVersionPrompt.MatchString(inlineText(lastReply)) {
+				text += "\n\n" + accessVersionAsk
+			}
 			return codex.AnswerItem{Kind: "guidance", Text: text, EvidenceIDs: []string{id}}, true
 		}
 		target := "远程运维"
@@ -348,6 +363,9 @@ func (tools *turnTools) accessDirection(selected []string) (codex.AnswerItem, bo
 			switch stage := lastKeyStage(inputs); {
 			case stage == "":
 				text += "\n\n" + keyStageAsk
+				if accessScopeAnswer(tools.message) && !accessAcceptance.MatchString(inputs) {
+					return codex.AnswerItem{Kind: "guidance", Text: text, EvidenceIDs: ids}, true
+				}
 			case handshakeStage.MatchString(stage):
 				text += "\n\n请核实该管理入口是否在 TLS 握手时请求 UKey 客户端证书。保留原认证方式，不凭弹窗新增代理。"
 			default:

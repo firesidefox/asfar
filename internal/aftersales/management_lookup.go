@@ -237,7 +237,7 @@ func (tools *turnTools) checkedAccessAfterRepair(p modelInput, item codex.Answer
 		return ""
 	}
 	if tools.planningAccess(p) {
-		if answer, ok := tools.accessDirection(item.EvidenceIDs); ok {
+		if answer, ok := tools.accessDirection(item.EvidenceIDs, p.LastReply); ok {
 			body, outcome := tools.publishedGuidance(answer)
 			if body != "" {
 				outcome = "accepted"
