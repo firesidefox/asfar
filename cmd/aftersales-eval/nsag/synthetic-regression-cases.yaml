@@ -20,3 +20,4 @@ case_files:
 - cases/library/SYN-20261219-HA-BASIS-001.yaml
 - cases/library/SYN-20261219-MGMT-VERIFY-001.yaml
 - cases/library/SYN-20261219-HA-STANDBY-001.yaml
+- cases/library/SYN-20261219-MGMT-INTRANET-001.yaml

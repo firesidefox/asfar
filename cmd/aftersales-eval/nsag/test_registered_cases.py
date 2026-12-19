@@ -19,8 +19,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("16 题，40 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 271 题，370 轮，28 张图片", self.command())
+        self.assertIn("17 题，42 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 272 题，372 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -34,6 +34,20 @@ class RegisteredCasesTest(unittest.TestCase):
         self.assertIn("内网访问另一台", rows[1]["user"])
         self.assertNotIn("国密", rows[1]["user"])
         self.assertNotIn(b"separate-target-from-protocol", payload)
+
+    def test_management_intranet_only_confirms_login_in_followup(self):
+        selected = registry.select(["synthetic-regression"], ["SYN-20261219-MGMT-INTRANET-001"])
+        payload, images = registry.inputs(selected)
+        first, second = map(json.loads, payload.splitlines())
+        self.assertFalse(images)
+        self.assertIn("另一台 NSAG", first["user"])
+        self.assertIn("口令登录", first["user"])
+        for term in ("原地址都能登录", "没有国密需求", "外地同事"):
+            self.assertNotIn(term, first["user"])
+            self.assertIn(term, second["user"])
+        for turn in selected[0][1]["turns"]:
+            self.assertNotIn(turn["expected"], payload.decode())
+            self.assertTrue(any(c["layer"] == "gate" and not c["waivable"] for c in turn["checks"]))
 
     def test_management_verification_starts_from_the_group_question(self):
         selected = registry.select(["synthetic-regression"], ["SYN-20261219-MGMT-VERIFY-001"])
@@ -101,7 +115,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 4, 2, 2, 2, 2, 2, 3, 2, 1, 4, 2, 3, 2, 4])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 4, 2, 2, 2, 2, 2, 3, 2, 1, 4, 2, 3, 2, 4, 2])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]

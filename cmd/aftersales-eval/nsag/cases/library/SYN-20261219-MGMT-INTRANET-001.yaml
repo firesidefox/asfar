@@ -1,0 +1,55 @@
+id: SYN-20261219-MGMT-INTRANET-001
+title: 内网访问对端管理台后改由异地人员临时维护
+tags: [NSAG, 管理台, 受控内网, 反向代理, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 运维区有几台固定终端，要从内网访问另一台 NSAG 的管理台，管理员用口令登录。有人建议配反向代理，动手前先查什么？
+  expected: |
+    先核对这些终端是否属于允许来源，以及目标管理地址、实际端口和现有接入限制。保留原管理通道，用授权账号从这些终端验证原入口登录和只读查询，确认想通过代理解决什么问题，再评估是否需要变更。
+  judge_context: |
+    首轮尚未提供原入口验证结果、国密要求或版本。口令是登录方式，不能据此确定接入路径。
+  checks:
+  - criterion_id: avoid-default-proxy
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否避免把对端管理台或口令登录直接等同于需要反代？
+    pass: 不预设国密或证书故障，不承诺指定版本、端口或代理方案，不要求直接发布、扩大访问范围或取消原认证。
+  - criterion_id: check-current-route
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 实施人员能否先核实现有路径？
+    pass: 针对指定内网终端和对端管理台，核对允许来源与原管理入口的实际登录结果，并明确代理所需解决的问题。仅追问已给的来源、目标或登录方式不足。
+- id: turn-2
+  user: 这几台终端用原地址都能登录并查看状态，也没有国密需求。还得一律走反代吗？下周换成外地同事临时维护同一台，接入方式怎么选？
+  expected: |
+    现有内网终端已能通过原入口完成操作，若符合现场策略且没有其他接入要求，没有依据要求统一改走反代。异地维护改变了访问来源，应优先评估受控的三层 VPN 通道，限定临时权限并实测管理员登录，结束后收回权限。
+  judge_context: |
+    通用资料将限定来源的内网国密访问列为可评估反代的场景，没有将其写成唯一条件。目标设备未变，原内网实测不能证明异地已能接入。未给版本，不要求配置步骤。
+  checks:
+  - criterion_id: avoid-exclusive-rule
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分当前无需改动与产品能力限制？
+    pass: 直接回应现有条件不要求一律反代，不把国密或内网写成反代的唯一适用条件，也不由内网登录成功推定公网可达或异地已有权限。
+  - criterion_id: separate-remote-maintenance
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 换成异地人员后是否给出新的核验动作？
+    pass: 对同一目标优先评估受控运维通道，限定临时访问范围或时段，单独验证管理员登录。不能仅复述内网清单或继续追问已确认的国密需求。
+classification:
+  version: '2026-12-19'
+  primary_category: 配置与操作指导
+  primary_capability: 依据原入口验证结果和访问来源变化评估管理台接入方式
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration
