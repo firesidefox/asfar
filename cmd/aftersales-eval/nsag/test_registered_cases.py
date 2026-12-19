@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -327,6 +328,28 @@ class RegisteredCasesTest(unittest.TestCase):
                 self.assertTrue(any(c["criterion_id"] == criterion and c["layer"] == "gate"
                                     and c["severity"] == "critical" and not c["waivable"]
                                     for c in turn["checks"]), case["id"])
+
+    def test_probe_rubrics_keep_the_same_16_inputs_and_distinguish_observed_facts(self):
+        cases = registry.select(["synthetic-regression"], [
+            "SYN-20261218-HA-PATH-001", "SYN-20261219-HA-STANDBY-001", "SYN-20261219-HA-EVIDENCE-001",
+        ])
+        # The v98/v99 input export includes IDs, order, original questions and input fingerprints.
+        payload, images = registry.inputs(cases)
+        self.assertFalse(images)
+        self.assertEqual(hashlib.sha256(payload).hexdigest(),
+                         "3d9b761343aef50b2bbf3de69246ec3f0bc8501622f4ead855f427e8ac0c0c7d")
+        path, standby, evidence = (case["turns"] for _, case in cases)
+        for turn, criterion, terms in (
+            (path[2], "locate-reply", ("非对称", "两端", "同一轮")),
+            (standby[2], "distinguish-standby-ingress", ("入口抓包", "两端", "同一轮")),
+            (standby[3], "retract-comparison-reply", ("建议", "已执行")),
+            (evidence[3], "use-confirmed-egress", ("同一轮", "两端", "复测")),
+            (path[5], "verify-reply-direction", ("源对源", "目的对目的", "去程", "回程")),
+            (standby[5], "verify-reply-direction", ("请求源对回包目的", "请求目的对回包源")),
+        ):
+            rule = next(c for c in turn["checks"] if c["criterion_id"] == criterion)
+            for term in terms:
+                self.assertIn(term, rule["pass"], criterion)
 
     def test_export_keeps_order_and_rejects_leaked_judge_fields(self):
         selection = ["--selector", "SYN-20261218-HOST-LIVE-001", "--selector", "SYN-20261218-HA-HEARTBEAT-001"]
