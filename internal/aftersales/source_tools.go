@@ -91,9 +91,27 @@ func (tools *turnTools) sourceTools() (release, client, module bool) {
 }
 
 var sourceRequest = regexp.MustCompile(`(?i)源码|源代码|代码(?:里|中|位置|定位|行号|文件|仓库|路径)|(?:查找|定位|查询|检索)代码|\bsource code\b`)
+var namedModule = regexp.MustCompile(`(?i:\b(?:apisix|pps|vpn|spa)\b)`)
+var moduleCorrection = correctionPattern(namedModule)
+
+const declineLookup = `(?:不(?:要|用|需要|必)?|别|无需|禁止)(?:再)?(?:查(?:询|看|找)?|读取?|检索|定位)(?:一下)?`
+
+var declinedSource = regexp.MustCompile(`(?i)` + declineLookup + `\s*(?:[a-z0-9_.-]+\s*的?)?(?:源码|源代码|代码)|` +
+	`(?:源码|源代码|代码)\s*(?:先|暂时)?` + declineLookup +
+	`|\b(?:do not|don't) (?:search|read|check) (?:the )?source code\b`)
 
 func (tools *turnTools) sourceRequested() bool {
-	return sourceRequest.MatchString(tools.question) || sourceRequest.MatchString(strings.Join(tools.answers, " "))
+	// A later withdrawal overrides the original request. A short reply
+	// with just an error code or a corrected name preserves that decision.
+	for _, answer := range slices.Backward(tools.answers) {
+		if declinedSource.MatchString(answer) {
+			return false
+		}
+		if sourceRequest.MatchString(answer) {
+			return true
+		}
+	}
+	return sourceRequest.MatchString(tools.question) && !declinedSource.MatchString(tools.question)
 }
 
 func (tools *turnTools) querySource(ctx context.Context, req mcp.CallToolRequest, product catalog.Product, q catalog.Selection) (*mcp.CallToolResult, error) {
@@ -157,7 +175,7 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 		if o.Version != "" && !strings.Contains(tools.question, "快照") {
 			return mcp.NewToolResultError("指定版本请查该发布版登记的模块"), nil
 		}
-		named = strings.Contains(strings.ToLower(tools.question+" "+strings.Join(tools.answers, " ")), name)
+		named = slices.Contains(tools.latestNames(namedModule, moduleCorrection), name)
 	} else {
 		// A correction replaces prior clients. A comparison can name several,
 		// but a substring of an error code is not a client selection.

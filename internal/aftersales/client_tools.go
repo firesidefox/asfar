@@ -23,30 +23,36 @@ func clientGuidance(h clientkb.Hit) bool {
 	return h.Answerable && (h.Kind == "catalog" || h.Kind == "support")
 }
 
-const clientName = `(?i:\b(?:OneConnect|SSLClient|SSLProxy|SCP|TBSG)\b)`
-
-var namedClient = regexp.MustCompile(clientName)
-var clientCorrection = regexp.MustCompile(`(?:^|[，,。；;：:\n])\s*不是\s*` + clientName + `\s*[,，]\s*是\s*` + clientName + `\s*(?:[，,。；;！!：:\n]|$)`)
+var namedClient = regexp.MustCompile(`(?i:\b(?:OneConnect|SSLClient|SSLProxy|SCP|TBSG)\b)`)
+var clientCorrection = correctionPattern(namedClient)
 var authRole = regexp.MustCompile(`主要认证|主认证|二次认证`)
+
+func correctionPattern(name *regexp.Regexp) *regexp.Regexp {
+	return regexp.MustCompile(`(?:^|[，,。；;：:\n])\s*不是\s*` + name.String() + `\s*[,，]\s*是\s*` + name.String() + `\s*(?:[，,。；;！!：:\n]|$)`)
+}
 
 func clientsIn(text string) []string {
 	return namedClient.FindAllString(strings.ToLower(text), -1)
 }
 
-// A follow-up can identify or correct the client. Only use user messages
-// from the current case, never the assistant's suggestions or a tool query.
 func (tools *turnTools) clientContext() []string {
+	return tools.latestNames(namedClient, clientCorrection)
+}
+
+// A follow-up can identify or correct the client or module. Only use user
+// messages from this case, never the assistant's suggestions or tool queries.
+func (tools *turnTools) latestNames(name, correction *regexp.Regexp) []string {
 	subject := tools.question
 	for _, answer := range slices.Backward(tools.answers) {
-		if namedClient.MatchString(answer) {
+		if name.MatchString(answer) {
 			subject = answer
 			break
 		}
 	}
-	names := clientsIn(subject)
+	names := name.FindAllString(strings.ToLower(subject), -1)
 	// Narrow only a standalone correction. Keep comparisons and questions
 	// about possible alternatives in the original multi-client scope.
-	if len(names) == 2 && clientCorrection.MatchString(subject) {
+	if len(names) == 2 && correction.MatchString(subject) {
 		return names[1:]
 	}
 	return names
