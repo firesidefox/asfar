@@ -43,7 +43,7 @@ var (
 	probeMissing      = regexp.MustCompile(`还没|尚未|没有拿到|没拿到|未(?:在|确认|提供|检查|核对|查看|拿到|获取)|不确定|不清楚`)
 	neighborCheck     = regexp.MustCompile(`(?i)邻居|\b(?:arp|ndp)\b|ip\s+neigh|ARP表|NDP表`)
 	endpointReceived  = regexp.MustCompile(endpointPrefix + `(?:收到了?|接收到|看到)(?:来自)?(?:(主机|备机)的?|网关的?)?(?:ICMP\s*)?(?:请求包?|探测包)` + endpointEnd)
-	endpointReplied   = regexp.MustCompile(endpointPrefix + `(?:(?:向|给)(主机|备机))?(?:(?:发出了?|发送了?|返回了?)(?:对应的?)?(?:响应包?|应答|回包)|已回包|回包了)` + endpointEnd)
+	endpointReplied   = regexp.MustCompile(endpointPrefix + `(?:(?:向|给)(主机|备机))?(?:(?:发出了?|发了|发送了?|返回了?)(?:对应的?)?(?:响应包?|应答|回包)|已回包|回包了)` + endpointEnd)
 	failedProbeNode   = regexp.MustCompile(`(?i)(?:^|[，,。；;\s])(?:只有|仅|但(?:是)?)?(主机|备机)\s*(?:(?:无法|不能)\s*ping|(?:(?:ping|探测|检测)\s*(?:同一(?:个)?)?(?:后端|目标)?\s*)?(?:不通|超时|不可达|丢包|失败))`)
 	reassignedReply   = regexp.MustCompile(correctionPrefix + `(?:响应包?|应答|回包)(?:其实|实际)?(?:是|来自|属于)(主机|备机|另一次探测)的?[。！!]?$`)
 	reassignedOwner   = regexp.MustCompile(correctionPrefix + `(?:其实|实际)?是(主机|备机|另一次探测)的?(?:响应包?|应答|回包)[。！!]?$`)
@@ -109,7 +109,7 @@ func absentClientProbe(message string) bool {
 
 // Only explicit observations at the target count. Questions, hypotheses
 // and traffic from the working standby must not advance the diagnosis.
-const endpointPrefix = `(?i)(?:^|[，,。；;\n])\s*(?:后端(?:服务器)?|目标端|目标主机)(?:确认|抓包确认)?(?:已经?|确实)?`
+const endpointPrefix = `(?i)(?:^|[，,。；;\n])\s*(?:后端(?:服务器)?|目标端|目标主机)(?:实际)?(?:出口)?(?:已经?)?(?:确认|抓包确认)?(?:已经?|确实)?`
 const endpointEnd = `(?:[，,。；;\n]|$)`
 const replyPacketEnd = `(?:对应的?)?\s*(?:ICMP\s*)?(?:响应包?|应答|回包)` + endpointEnd
 const correctionPrefix = `(?:^|[，,：:。；;])\s*(?:之前|刚才|先前|上次)(?:看到|抓到|说|记录)?的`
@@ -596,7 +596,7 @@ func nextPacketCheck(question string) (check string, replied bool) {
 		}
 		return check, replied
 	}
-	if !received && !replied && obs.Ingress != ingressHit {
+	if !received && !replied && obs.Ingress != ingressHit && obs.Ingress != ingressSeen {
 		return "", false
 	}
 	key := "时间、实际源和目标地址、报文标识"
@@ -604,11 +604,20 @@ func nextPacketCheck(question string) (check string, replied bool) {
 		key = "时间、实际源和目标地址、ICMP 标识和序号"
 	}
 	if obs.Ingress == ingressHit {
-		return node + "入口已看到匹配回包。请按" + key + "核实与本次探测对应，再查本机接收和处理。请回传该次探测结果和脱敏后的入口对照记录。", true
+		return node + "入口已看到匹配回包。请核对本机接收和处理。先确认回包目的地址对应本次探测的本机源地址，再对照同一时刻的本机接收或丢弃记录。入口抓到包还不能证明探测进程收到了它，暂不能判定具体原因。", true
 	}
-	if replied {
+	if replied || obs.Ingress == ingressSeen {
+		last := strings.TrimSpace(question[strings.LastIndexByte(question, '\n')+1:])
+		switch {
+		case captureFor(node, last, earlierCapture):
+			check = "上一轮的回包不能证明本轮已到达" + node + "，也不能据此认定本机接收异常。"
+		case captureFor(node, last, pendingCapture):
+			check = node + "入口还没采集，不能确定回包是否到达。"
+		case obs.Ingress == ingressSeen:
+			check = "入口看到的回包尚未与本次探测配对。"
+		}
 		if echo {
-			check = echoTracking
+			check += echoTracking
 		}
 		return check + "请按" + key + "对齐同一次响应，从后端出口沿途核对到" + node + "入口。先确认实际回程入口，不假定与出接口相同。入口没看到时先核对采集接口、时段和过滤条件，再对照相邻观测点。入口已看到时再查本机接收和处理，暂不能确定具体丢包点。如需复测，请两端先开始采集，再由" + node + "单独探测，不拿旧记录配新请求。", true
 	}
@@ -754,7 +763,35 @@ func missingEchoCheck(question, body, check string) string {
 			return ""
 		}
 	}
-	return check
+	// The pairing criteria are already present. If the decision is
+	// incomplete, ask for the missing confirmation, not the entire checklist.
+	return "请在后端出口核实是否发出响应，确认后再对照" + node + "入口。"
+}
+
+var localReception = regexp.MustCompile(`(?:本机|本地|网关自身|探测进程)(?:的|侧)?(?:收包|接收|处理|丢弃)`)
+
+// Complement only a missing decision branch. A timeout establishes neither
+// capture outcome. When a matching response was actually seen, focus on
+// local delivery and do not ask for a second inconclusive capture.
+func completeIngressCheck(question, body string) string {
+	o := observeProbe(question)
+	if o.Node == "发起端" {
+		return body
+	}
+	var add string
+	if !localReception.MatchString(body) {
+		if o.Ingress != ingressHit {
+			add = "若" + o.Node + "入口能看到本次匹配的回包，"
+		}
+		add += "请核对本机接收和处理，检查回包目的地址与本次探测的本机源地址是否对应。"
+	}
+	if o.Ingress != ingressHit && (!strings.Contains(body, "过滤") || !captureMiss.MatchString(body)) {
+		add += "入口未见时，先核对采集接口、时段和过滤条件，不能据此确定丢包点。"
+	}
+	if add == "" {
+		return body
+	}
+	return body + "\n\n" + add
 }
 
 // Ask for missing observations only. A probe result cannot establish user
@@ -772,6 +809,9 @@ func (target probeTarget) afterChange(question, body string) string {
 					return body + "\n\n" + check
 				}
 				return body
+			}
+			if replied && echoOnly(question) {
+				return completeIngressCheck(question, body)
 			}
 			if !replied && !checkReply.MatchString(body) {
 				if missing := missingEchoCheck(question, body, check); missing != "" {

@@ -318,11 +318,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	case "mode_mismatch":
 		p.RepairHint = "只回答用户指定的热备模式。剔除通用接口表中属于自负载的职责。分别核对承载端和待命端的角色，不能把版本一致写成主备角色一致。逐项说明管理、业务和心跳接口的准备与验收。按原文用途区分浮动地址，不合并名称相近的字段。"
 	case "port_inference":
-		p.RepairHint = "保留原文明确的组件和版本分界。去掉未核实的端口排除结论，说明应独立核对现场监听进程。"
+		p.RepairHint = "只有端口表时不推断当前版本使用的组件。另有版本原文时据此说明标准部署的组件分界，省略无关的组件版本号。仅核对所问端口和管理入口，省略其他表行，独立核对现场监听进程。"
 	case "listener_inference":
 		p.RepairHint = "本机监听不证明端口对外开放，也不能判定服务健康。只解释版本、端口用途和只读核对方法，另核对管理请求结果。"
 	case "command_inference":
-		p.RepairHint = "找不到指定容器不足以判断安装状态。即使容器和监听正常也不能排除安装问题。登录成功只验证本次请求，不能推断全部管理路由正常。请核对实际组件和受影响的请求。"
+		p.RepairHint = "找不到指定容器不足以判断安装状态。即使容器和监听正常也不能排除安装问题。打开页面或登录成功只验证本次请求，不能推断整个管理面或其他路由正常。请核对实际组件和受影响的请求。"
 	case "unsupported_value":
 		p.RepairHint = "删去无依据的具体数值、版本号和示例。保留用户已确认的条件和有依据的查法，不补猜参数。"
 	case "restricted_markup":
@@ -523,7 +523,7 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 				if hasPortRow(tools.evidence[byLabel[label]].item, port) {
 					p.RepairHint += "按 " + label + " 中的端口 " + port + " 表行说明作用和所属组件，与命令的版本分界分别引用。"
 					if listenerLabel != "" && byLabel[label] == tools.listenerPair[0] {
-						p.RepairHint += "另列 " + listenerLabel + " 中的管理 Web/API HTTPS 入口，分别写明两个端口的号码与用途并各引其原文，省略相邻的数据面端口。" +
+						p.RepairHint += "另列 " + listenerLabel + " 中的管理 Web/API HTTPS 入口，分别写明两个端口的号码与用途并各引其原文。用户未问及数据面时省略相邻的数据面端口。" +
 							"若原文明确表中组件分属不同版本，说明这是跨版本汇总，优先核对当前版本标准部署对应组件的监听和目标路由。仅凭端口表无法确定现场组件，不能推断多个组件同时运行。"
 					} else {
 						p.RepairHint += "另有管理页面入口依据时区分两者。"
@@ -804,6 +804,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		// A dotted version ending in two digits is not a port.
 		portText := concreteValue.ReplaceAllString(plain, "…")
 		if local := tools.listenerPair[0]; local != "" {
+			if tools.unsupportedListenerDetail(plain, item.EvidenceIDs) {
+				return "", "port_inference"
+			}
 			if port := tools.recoveryPort(first); port != "" && slices.Contains(standaloneNumber.FindAllString(portText, -1), port) &&
 				(!slices.Contains(item.EvidenceIDs, local) || sharedListenerInference(portText, port, tools.evidence[local].item.Excerpt)) {
 				return "", "port_inference"

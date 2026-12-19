@@ -22,19 +22,48 @@ const checkedOnly = "已核对，未说明结果"
 
 const (
 	ingressMiss = "入口采集未见回包"
+	ingressSeen = "入口见到回包，尚未确认匹配"
 	ingressHit  = "入口采集已见匹配回包"
 )
 
 // A timeout at the test tool is not a capture. Require the operator to
 // identify the gateway, the observation point and the result together.
-var gatewayCapture = regexp.MustCompile(`(?i)(?:^|[，,。；;：:\n])\s*(?:我在|在|已确认)?(主机|备机)(?:侧)?入口(?:处)?(?:抓包确认|抓包|采集)?` +
-	`(?:(未见|(?:没(?:有)?|未)(?:看到|抓到|捕获到))(?:对应的?|匹配的?)?|(?:已经?)?(?:看到|抓到|捕获到)了?(?:对应的?|匹配的?))` +
+const gatewayEntry = `(主机|备机)(?:侧)?(?:实际)?入口(?:处)?`
+
+var gatewayCapture = regexp.MustCompile(`(?i)(?:^|[，,。；;：:\n])\s*(?:我在|在|已确认)?` + gatewayEntry + `(?:抓包确认|确认|抓包|采集)?` +
+	`(?:(未见|(?:没(?:有)?|未)(?:看到|抓到|捕获到))|(?:已经?)?(?:看到|抓到|捕获到)了?)(对应的?|匹配的?|同一条)?` +
 	`\s*(?:回包|应答|响应|echo\s*reply)(?:[，,。；;：:\n]|$)`)
+
+// Stale evidence invalidates this node's capture, not the independently
+// verified transmission at the server. A hypothetical is never a report.
+var earlierCapture = regexp.MustCompile(`(?:^|[，,。；;：:\n])\s*` + gatewayEntry + `(?:看到的|抓到的|的)?(?:那条|这条)?(?:回包|响应|应答)(?:其实|实际)?(?:是|属于|来自)上(?:一)?(?:轮|次)(?:探测)?的?(?:[，,。；;\n]|$)`)
+var pendingCapture = regexp.MustCompile(`(?:还没|尚未|没有|未)(?:有|去|在)?(主机|备机)(?:上|侧|入口)?(?:抓包|采集)`)
+
+// Carry a question about the same capture point without treating it as
+// a measurement. An unrelated endpoint or protocol starts a separate case.
+func ingressFollowup(node, text string) bool {
+	if node == "发起端" || differentProbe.MatchString(text) || connectionProbe.MatchString(text) || otherTest.MatchString(text) {
+		return false
+	}
+	if uncertainPacket.MatchString(text) {
+		return echoQuestion.MatchString(text) && strings.Contains(text, node) &&
+			strings.Contains(text, "入口") && echoReply.MatchString(text) && !pairedProbe.MatchString(text)
+	}
+	return gatewayObservation(node, text) != "" || captureFor(node, text, earlierCapture) || captureFor(node, text, pendingCapture)
+}
+
+func captureFor(node, text string, pattern *regexp.Regexp) bool {
+	m := pattern.FindStringSubmatch(text)
+	return m != nil && m[1] == node
+}
 
 func gatewayObservation(node, text string) string {
 	if m := gatewayCapture.FindStringSubmatch(text); m != nil && m[1] == node {
 		if m[2] != "" {
 			return ingressMiss
+		}
+		if m[3] == "" {
+			return ingressSeen
 		}
 		return ingressHit
 	}
@@ -135,7 +164,7 @@ func (o probeObservations) unsupportedClaim(text string) string {
 	}
 	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;\n", r) }) {
 		// “入口没看到响应，不能据此判定…” explains a limit, not a measurement.
-		if claim := gatewayObservation(o.Node, sentence); claim != "" && claim != o.Ingress &&
+		if claim := gatewayObservation(o.Node, sentence); claim != "" && claim != o.Ingress && !(claim == ingressSeen && o.Ingress == ingressHit) &&
 			!(claim == ingressMiss && strings.Contains(sentence, "不能据此")) {
 			return "probe_capture"
 		}
@@ -193,12 +222,18 @@ func observeProbe(question string) probeObservations {
 			if captureMiss.MatchString(clause) && captureSubject.MatchString(clause) && !uncertainCheck.MatchString(clause) {
 				obs.MissedAt = point
 			}
+			if !strings.ContainsAny(clause, "？?") && (captureFor(node, clause, earlierCapture) || captureFor(node, clause, pendingCapture)) {
+				obs.Ingress = ""
+				if obs.MissedAt == node+"入口" {
+					obs.MissedAt = ""
+				}
+			}
 			if uncertainCheck.MatchString(clause) {
 				continue
 			}
 			if observed := gatewayObservation(node, clause); observed != "" {
 				obs.Ingress = observed
-				if observed == ingressHit && obs.MissedAt == node+"入口" {
+				if observed != ingressMiss && obs.MissedAt == node+"入口" {
 					obs.MissedAt = ""
 				}
 			}
@@ -216,7 +251,7 @@ func observeProbe(question string) probeObservations {
 		}
 		if correction != "" && correction != node {
 			obs.OtherReply, obs.ReplySent = correction, false
-			if obs.Ingress == ingressHit {
+			if obs.Ingress == ingressHit || obs.Ingress == ingressSeen {
 				obs.Ingress = ""
 			}
 		}

@@ -136,6 +136,92 @@ func TestGatewayIngressNeedsAnExplicitSameNodeObservation(t *testing.T) {
 	require.Empty(t, observeProbe(history+"\n如果主机入口已看到匹配回包，下一步查什么？").Ingress)
 }
 
+func TestIngressEvidenceProgressAndCorrections(t *testing.T) {
+	const opening = "两台 NSAG 7.0.29.2 网关做主备，ping 同一个后端，主机能通，备机超时。后端出口已经确认给备机发了对应的回包，接下来查哪里？"
+	const hypothesis = "如果我在备机实际入口看到了与后端出口同一轮、地址和标识都匹配的回包，但本机 ping 仍超时，先查哪里？"
+	const pending = "我还没去备机上抓包。照现在的记录，能确定回包已经到备机了吗？"
+	const matched = "这次两端一起抓了，备机实际入口已看到同一条回包，和后端出口的时间、地址、ICMP 标识和序号都对上了，备机 ping 还是超时。下一步怎么查？"
+	const correction = "更正一下，备机入口那条回包是上一轮的。这一轮只确认后端已向备机发出响应。还能按本机接收异常处理吗？"
+	prev := conversation{Original: opening, LastGuidance: "请核对备机实际入口。", LastComposed: true, AskedAt: 100}
+	follows := func(text string) bool {
+		p := modelInput{}
+		return p.continueGuidance(ingress.Message{Text: text, CreatedAt: 110}, prev) != nil
+	}
+	for _, unrelated := range []string{
+		"如果我在主机入口看到匹配回包，先查哪里？",
+		"另一个后端，备机实际入口看到匹配的回包，下一步呢？",
+		"如果备机入口没抓到 TCP 响应，下一步呢？",
+		"新问题，备机入口看到回包，怎么查？",
+		"我还没去主机上抓包。能确定回包到主机了吗？",
+	} {
+		require.False(t, follows(unrelated), unrelated)
+	}
+	history := opening
+	for _, step := range []struct{ text, status string }{
+		{"", ""}, {hypothesis, ""}, {pending, ""}, {matched, ingressHit}, {correction, ""},
+	} {
+		if step.text != "" {
+			require.True(t, follows(step.text), step.text)
+			prev.Facts = append(prev.Facts, step.text)
+			history += "\n" + step.text
+		}
+		o := observeProbe(history)
+		require.Equal(t, "备机", o.Node)
+		require.True(t, o.ReplySent, step.text)
+		require.Equal(t, step.status, o.Ingress, step.text)
+		answer := applicationEndpoint.fallback(history)
+		require.Contains(t, answer, "本机接收", step.text)
+		if step.status == ingressHit {
+			require.Contains(t, answer, "备机入口已看到匹配回包")
+		} else {
+			require.NotContains(t, answer, "备机入口已看到匹配回包")
+			require.Contains(t, answer, "过滤条件")
+		}
+	}
+}
+
+func TestIngressDoesNotInventAMatchingPacket(t *testing.T) {
+	const sent = pairedEchoQuestion + "\n后端已向主机发出响应。"
+	for _, unlinked := range []string{
+		"主机入口看到回包，还没有核实是哪一次的。",
+		"如果主机入口抓到匹配的响应呢？",
+		"假设这次两端都采集了，主机入口抓到对应回包，要怎么查？",
+		"我在备机入口看到了匹配的回包。",
+		"主机入口看到了匹配回包吗？",
+	} {
+		require.NotEqual(t, ingressHit, observeProbe(sent+"\n"+unlinked).Ingress, unlinked)
+	}
+	for _, update := range []string{"后端出口已给备机发了对应回包。", "如果后端出口确认给主机发了响应呢？", "后端出口能确认给主机发了回包吗？"} {
+		require.False(t, observeProbe(pairedEchoQuestion+"\n"+update).ReplySent, update)
+	}
+	const hit = sent + "\n主机入口确认抓到匹配回包，ping 仍超时。"
+	require.Equal(t, ingressHit, observeProbe(hit).Ingress)
+	require.Equal(t, ingressHit, observeProbe(hit+"\n备机入口的回包是上一轮的。").Ingress)
+	require.Empty(t, observeProbe(hit+"\n主机入口的回包属于上一次探测。").Ingress)
+	require.Empty(t, observeProbe(hit+"\n更正，我还没去主机上抓包。").Ingress)
+	require.Equal(t, ingressHit, observeProbe(hit+"\n如果我还没去主机上抓包，怎么查？").Ingress)
+}
+
+func TestProbeAddsOnlyMissingIngressDecision(t *testing.T) {
+	const history = pairedEchoQuestion + "\n后端已向主机发出响应。"
+	const unseen = "若主机入口未见匹配回包，请先核对采集接口、时段和过滤条件。"
+	const seen = "如果主机入口已看到对应响应，继续核对主机本机接收和处理。"
+	answer := applicationEndpoint.afterChange(history, unseen)
+	require.Contains(t, answer, "本机接收")
+	require.Equal(t, 1, strings.Count(answer, "过滤条件"))
+	require.Equal(t, seen+unseen, applicationEndpoint.afterChange(history, seen+unseen))
+	require.Contains(t, applicationEndpoint.afterChange(history, seen), "过滤条件")
+	withHit := history + "\n主机入口已看到匹配的回包。"
+	next := applicationEndpoint.afterChange(withHit, "请按同次探测核对标识。")
+	require.Contains(t, next, "本机接收")
+	require.NotContains(t, next, "过滤条件")
+	const pair = "两台网关 ping 同一后端，备机不通，主机能通。\n后端已收到备机请求。\n之前看到的是主机响应。"
+	const covered = "后端已收到备机的请求。之前回包属于主机。按时间、地址、ICMP 标识和序号确认这一轮。只有后端确认对备机请求发出响应后，再对照备机入口。"
+	added := applicationEndpoint.afterChange(pair, covered)
+	require.Equal(t, 1, strings.Count(added, "收到备机"))
+	require.Contains(t, added, "后端出口")
+}
+
 func TestEchoComparisonAlreadyCoversDecisionAndRetest(t *testing.T) {
 	const question = pairedEchoQuestion + "\n后端收到了主机的请求。\n之前看到的回包是备机的。\n两台的 ICMP 标识和序号都不同，怎么判断后端有没有回主机？"
 	const body = "请在后端同一采集点按实际地址、时间、ICMP 标识和序号配对。出现这条匹配的 echo reply，说明后端已对主机发出响应，下一步再对照主机入口采集。未见时先核对过滤条件。如需复测，请两端先开启采集，再由主机单独发起一次探测。"

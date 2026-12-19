@@ -88,16 +88,23 @@ func TestCommandPortLookupOpensAdjacentManagementListener(t *testing.T) {
 }
 
 func TestCommandPortRepairUsesAdjacentListenerOnlyWithItsLocalRow(t *testing.T) {
-	for _, mode := range []string{"missing-entry", "already-cited", "component-only", "unsafe-repair"} {
+	for _, mode := range []string{"missing-entry", "already-cited", "component-only", "unsafe-repair", "login-health", "extra-listener", "login-repair"} {
 		t.Run(mode, func(t *testing.T) {
 			c, local, component, entry := commandListenerConfig(t)
 			var draft, selected, opened []string
+			withListener := mode == "already-cited" || mode == "login-health" || mode == "extra-listener"
+			rejection := "unsafe_operation"
+			if mode == "login-health" {
+				rejection = "command_inference"
+			} else if mode == "extra-listener" {
+				rejection = "port_inference"
+			}
 			c.Observe = func(d a.Diagnostic) {
 				switch d.Stage {
 				case "management_listener":
 					opened = d.Sources
 				case "guidance":
-					if d.Outcome == "unsafe_operation" {
+					if d.Outcome == rejection {
 						draft = d.Sources
 					}
 				case "repair_passages":
@@ -120,9 +127,15 @@ func TestCommandPortRepairUsesAdjacentListenerOnlyWithItsLocalRow(t *testing.T) 
 						item.EvidenceIDs = append(item.EvidenceIDs, hits.Evidence[0].ID)
 						item.Text += "核对本机端口 54123。"
 					}
-					if mode == "already-cited" {
+					if withListener {
 						item.EvidenceIDs = append(item.EvidenceIDs, hits.Listener.ID)
 						item.Text += "管理 Web/API HTTPS 入口为 54234。"
+					}
+					if mode == "login-health" || mode == "extra-listener" {
+						item.Text = "**控制组件由版本决定。** 本机端口 54123 是 API 网关管理端口，54234 是管理 Web/API HTTPS 入口，54125 是本机管理数据面。"
+						if mode == "login-health" {
+							item.Text += "管理页面 54234 能正常打开并登录，即说明管理面链路正常。"
+						}
 					}
 					return r, nil
 				}
@@ -139,7 +152,7 @@ func TestCommandPortRepairUsesAdjacentListenerOnlyWithItsLocalRow(t *testing.T) 
 				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
 				require.Len(t, opened, 1)
 				require.NotEmpty(t, draft)
-				require.Equal(t, mode == "already-cited", slices.Contains(draft, opened[0]))
+				require.Equal(t, withListener, slices.Contains(draft, opened[0]))
 				r := guide("ev_1")
 				r.AnswerItems[0].Text = "**控制组件由版本决定。**"
 				if mode == "component-only" {
@@ -159,11 +172,16 @@ func TestCommandPortRepairUsesAdjacentListenerOnlyWithItsLocalRow(t *testing.T) 
 				require.Contains(t, p.Hint, "不断言现场版本")
 				require.NotContains(t, p.Hint, "排除任一组件")
 				require.Contains(t, p.Hint, "省略相邻的数据面端口")
+				if mode == "login-health" {
+					require.Contains(t, p.Hint, "只验证本次请求")
+				}
 				require.Contains(t, selected, opened[0])
 				r.AnswerItems[0].EvidenceIDs = []string{"ev_1", "ev_2", "ev_3"}
 				r.AnswerItems[0].Text += "本机端口 54123 是 API 网关管理端口，管理 Web/API HTTPS 入口为 54234。"
 				if mode == "unsafe-repair" {
 					r.AnswerItems[0].Text += "请重启服务。"
+				} else if mode == "login-repair" {
+					r.AnswerItems[0].Text += "管理页面能打开，说明管理面链路正常。"
 				}
 				return r, nil
 			})
@@ -173,9 +191,11 @@ func TestCommandPortRepairUsesAdjacentListenerOnlyWithItsLocalRow(t *testing.T) 
 			reply := deliver(t, s, "sent")
 			require.NotEmpty(t, selected)
 			require.NotContains(t, reply.Text, "重启")
+			require.NotContains(t, reply.Text, "管理面链路正常")
 			require.NotContains(t, reply.Text, "54125", "adjacent data-plane row must not be appended to the repair")
-			require.Equal(t, mode != "unsafe-repair", reply.Composed, reply.Text)
-			require.Equal(t, mode != "unsafe-repair" && mode != "component-only", strings.Contains(reply.Text, "54234"), reply.Text)
+			wantReply := mode != "unsafe-repair" && mode != "login-repair"
+			require.Equal(t, wantReply, reply.Composed, reply.Text)
+			require.Equal(t, wantReply && mode != "component-only", strings.Contains(reply.Text, "54234"), reply.Text)
 		})
 	}
 }

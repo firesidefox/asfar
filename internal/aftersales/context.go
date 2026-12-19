@@ -594,12 +594,11 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		return out
 	}
 	if target == applicationEndpoint && pairedProbe.MatchString(prev.Original) && echoOnly(prev.Original) && !clusterLink.MatchString(text) {
-		if gatewayCapture.MatchString(text) {
-			if len(p.Site) != 0 || differentProbe.MatchString(text) || uncertainPacket.MatchString(text) ||
-				connectionProbe.MatchString(text) || gatewayObservation(probeOrigin(prev.Original), text) == "" {
-				return nil
-			}
+		if len(p.Site) == 0 && ingressFollowup(probeOrigin(prev.Original), text) {
 			return out
+		}
+		if gatewayCapture.MatchString(text) || earlierCapture.MatchString(text) || pendingCapture.MatchString(text) {
+			return nil
 		}
 		if same, different := reportedEchoFields(text); echoAddressAdvice(text) != "" || echoOnly(text) && (same != 0 || different != 0) {
 			return out

@@ -17,7 +17,10 @@ var standaloneNumber = regexp.MustCompile(`\b[0-9]+\b`)
 // A missing container can be expected on another release. Neither that
 // observation nor one successful login establishes overall service health.
 var installVerdict = regexp.MustCompile(`(?:^|[，,。；;！\n])\s*(?:就|即|则)?(?:并非|不是|不属于|可以?排除)(?:(?:容器(?:挂了|异常|故障)[或和])?安装(?:异常|故障|问题)|(?:服务|组件|容器)?故障)(?:$|[，,。；;！\n])`)
-var routeVerdict = regexp.MustCompile(`(?:登录|访问)(?:成功|正常)[，, ]+\s*(?:就说明|则说明|说明|即可证明|就能确认)?(?:全部|所有)?管理面?路由(?:即在|均在|都在|都|均)?正常(?:工作)?(?:$|[，,。；;！\n])`)
+var routeVerdict = regexp.MustCompile(`(?:(?:登录|访问|打开)(?:成功|正常)|(?:能够?|可以?|正常|成功)(?:正常|成功)?(?:打开|登录|访问)(?:管理页(?:面)?)?(?:并登录)?)` +
+	`[，,。；;\s]*(?:(?:即|就|则|即可|就能|足以|可以)?(?:说明|证明|确认|表明|代表))?(?:整个|全部|所有)?` +
+	`(?:管理面(?:链路|服务|(?:全部|所有)?路由)?|管理链路|管理路由)(?:即在|均在|都在|都|均|整体|全部|运行|是)?` +
+	`(?:正常(?:工作|的)?|没(?:有)?问题|无异常)(?:$|[，,。；;！\n])`)
 
 // A follow-up can report both a success and a failure on another path.
 // Only use the single-request check when the user isolates the command.
@@ -174,6 +177,34 @@ func (tools *turnTools) withPairedListener(ids []string) []string {
 var managementPortQuestion = regexp.MustCompile(`管理(?:面|台|路由|端口|接口|入口|页面)`)
 var listenerContainer = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)*$`)
 var exclusiveListener = regexp.MustCompile(`(?i)(?:只|仅)(?:属于?|对|适用于|由|是)?\s*([a-z0-9_.-]+)|属于?\s*([a-z0-9_.-]+)\s*版本线|([a-z0-9_.-]+)\s*(?:的)?(?:专属|独有)`)
+var dataPlaneRow = regexp.MustCompile(`本机端口 ([1-9][0-9]{0,4})\s*\|\s*API 网关本机管理数据面端口\s*\|`)
+var versionOwner = regexp.MustCompile(`(?i)(?:(?:当前|本|该|此|这个)版本|\b\d+(?:\.\d+){3}\b)\s*(?:的?管理(?:面|网关))?\s*(?:使用|对应|采用|部署)(?:的是|的|了)?\s*([a-z][a-z0-9_-]*)`)
+
+// The adjacent row is context for the management entry. The listener table
+// alone cannot select an owner for the installed release.
+func (tools *turnTools) unsupportedListenerDetail(body string, ids []string) bool {
+	if !strings.Contains(tools.message, "数据面") {
+		numbers := standaloneNumber.FindAllString(concreteValue.ReplaceAllString(body, "…"), -1)
+		requested := standaloneNumber.FindAllString(concreteValue.ReplaceAllString(tools.message, "…"), -1)
+		for _, id := range tools.listenerPair {
+			for _, row := range dataPlaneRow.FindAllStringSubmatch(tools.evidence[id].item.Excerpt, -1) {
+				if slices.Contains(numbers, row[1]) && !slices.Contains(requested, row[1]) {
+					return true
+				}
+			}
+		}
+	}
+	for _, claim := range versionOwner.FindAllStringSubmatch(strings.ToLower(body), -1) {
+		if !slices.ContainsFunc(ids, func(id string) bool {
+			text := tools.evidence[id].item.Excerpt
+			return !slices.Contains(tools.listenerPair[:], id) && strings.Contains(strings.ToLower(text), claim[1]) &&
+				(packageRelease.MatchString(text) || strings.Contains(text, "版本"))
+		}) {
+			return true
+		}
+	}
+	return false
+}
 
 // The version of a command can differ from the scope of its port.
 // Check only the requested local row and stop before another port's claim.

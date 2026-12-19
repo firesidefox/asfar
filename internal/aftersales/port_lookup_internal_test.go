@@ -154,13 +154,61 @@ func TestCommandPortSharedRowLimitsOwnershipClaims(t *testing.T) {
 		{"本机端口 51323 仅属于 proxyB。", "port_inference"},
 		{"本机端口 51323 仅属于 proxyB，不能据此判断服务状态。", "port_inference"},
 		{"51323 是 proxyA 专属端口。", "port_inference"},
-		{"本机端口 51323 在当前版本对应 proxyA。", ""},
+		{"本机端口 51323 在当前版本对应 proxyA。", "port_inference"},
+		{"请核对本机端口 51323 在当前版本是否对应 proxyA。", ""},
 		{"51323 为 proxyA/proxyB 共同使用，51324 仅属于 proxyA。", ""},
 		{"不能说 51323 仅属于 proxyA。", ""},
 		{"本机端口 51323 仅在管理面本机使用。", ""},
 	} {
 		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**请先核对 API 网关管理端口。** " + tc.text, EvidenceIDs: []string{tools.listenerPair[0]}})
 		require.Equal(t, tc.reason, reason, tc.text)
+	}
+	component := retrieval.Evidence{ID: "component", DocumentID: "components", Title: "组件分界",
+		Readable: true, ReviewStatus: "approved", SourceType: "document", ApplicableTo: q.Version,
+		Excerpt: "标准部署 9.2.7.3 使用 proxyA。"}
+	tools.retainOriginal(q, &component)
+	supported := codex.AnswerItem{Kind: "guidance",
+		Text:        "**请先核对 API 网关管理端口。** 标准部署 9.2.7.3 使用 proxyA。本机端口 51323 在当前版本对应 proxyA。",
+		EvidenceIDs: []string{tools.listenerPair[0], component.ID}}
+	_, reason := tools.publishedGuidance(supported)
+	require.Empty(t, reason)
+	supported.Text = strings.ReplaceAll(supported.Text, "proxyA", "proxyB")
+	_, reason = tools.publishedGuidance(supported)
+	require.Equal(t, "port_inference", reason)
+}
+
+func TestCommandPortDataPlaneScope(t *testing.T) {
+	tools := turnTools{message: "管理入口怎么查？", listenerPair: [2]string{"local", "entry"},
+		evidence: map[string]citation{"entry": {item: retrieval.Evidence{
+			Excerpt: "| 本机端口 53456 | API 网关本机管理数据面端口 | old/new | svc | | |",
+		}}}}
+	const text = "本机管理数据面端口为 53456。"
+	require.True(t, tools.unsupportedListenerDetail(text, nil))
+	require.False(t, tools.unsupportedListenerDetail("当前版本 9.1.53456.0。", nil))
+	tools.message += "也请解释 53456 的用途。"
+	require.False(t, tools.unsupportedListenerDetail(text, nil))
+	tools.message = "请一并说明管理数据面。"
+	require.False(t, tools.unsupportedListenerDetail(text, nil))
+}
+
+func TestCommandPortPageSuccessOnlyVerifiesOneRequest(t *testing.T) {
+	for _, text := range []string{
+		"管理页面 54234 能正常打开并登录，即说明管理面链路正常。",
+		"管理页面能打开，说明整个管理面正常。",
+		"管理台登录成功即可证明全部管理路由正常。",
+		"管理页面打开正常，所有管理面路由都正常。",
+		"登录成功说明管理面所有路由都没问题。",
+		"正常打开管理页面，就说明管理链路是正常的。",
+	} {
+		require.True(t, routeVerdict.MatchString(text), text)
+	}
+	for _, text := range []string{
+		"管理页面能正常打开并登录，只说明本次登录请求成功。",
+		"登录成功也不能证明管理面链路正常。",
+		"页面能打开，请核对目标管理路由是否正常。",
+		"登录成功，说明本次登录经过的路由正常。",
+	} {
+		require.False(t, routeVerdict.MatchString(text), text)
 	}
 }
 
