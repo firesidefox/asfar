@@ -62,6 +62,11 @@ func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (
 	if _, ok := catalog.Find(s.cfg.Products, r.ProductID); !ok {
 		return mcp.NewToolResultError("责任产品未启用"), nil
 	}
+	// A repeat request authorizes replacement of one server-selected matter.
+	// Omitting its reference must not turn the request into a new registration.
+	if tools.renewRef != "" && r.MatterRef != tools.renewRef {
+		return mcp.NewToolResultError("请引用本次指定的原事项"), nil
+	}
 	// Different release roles of one device must not create different matters.
 	objects := map[string]bool{}
 	for _, o := range tools.site {
@@ -105,10 +110,10 @@ func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (
 			return err
 		}
 		var old string
-		if tools.renew && r.MatterRef != "" {
+		if tools.renewRef != "" {
 			for i, m := range regs {
-				if m.Mode == "existing" && m.ProductID == r.ProductID && m.MatterRef == r.MatterRef &&
-					(m.Status == "failed" || m.Status == "sent" || m.Status == "resolved" || m.Status == "cancelled") && (r.ObjectRef == "" || m.ObjectRef == r.ObjectRef) {
+				if renewable(m) && m.ProductID == r.ProductID && m.MatterRef == r.MatterRef &&
+					(r.ObjectRef == "" || m.ObjectRef == r.ObjectRef) {
 					old = m.MatterRef
 					r.MatterRef, r.ObjectRef = "", m.ObjectRef
 					regs = slices.Delete(regs, i, i+1)
@@ -268,8 +273,57 @@ func (tools *turnTools) validateDetails(events []duty.Event, regs []duty.Registr
 
 var pendingQuestion = regexp.MustCompile(`(?:是否|能否)(?:支持|兼容|适配|可用|登录|修复)`)
 var unsupportedNotice = regexp.MustCompile(`已(经)?(通知|转交|转研|联系|提及|发送给)|已@|@所有人|@全体`)
-var renewRequest = regexp.MustCompile(`(再次|重新|再一次)(申请)?(升级|转研|通知研发|联系研发)`)
-var statusQuery = regexp.MustCompile(`(?i)^(?:请问\s*)?(?:([a-z0-9_-]+)\s*(?:的)?(?:问题)?)?(?:研发)?(?:通知了吗|已通知了吗|通知了没|通知研发了吗|转研发了吗|转研了吗|转研进度|转研状态|进度如何|处理进度|帮我再看看|再看看|再通知一下|补发|申请补发|再发给研发)[？?。！!]?$`)
+
+// A firmware upgrade narrative or a question about a previous notification
+// must not grant permission to supersede a matter.
+const repeatEscalation = `(?:再次|重新|再一次)(?:申请)?(?:升级|转研(?:发)?|通知研发|联系研发)`
+const repeatDevice = `(?:(?:仅|只)?(?:为|给|针对)?(主机|备机))?`
+
+var renewRequest = regexp.MustCompile(`(?i)^(?:([a-z0-9_-]+)[，,\s]*)?(?:请|麻烦)?(?:帮我|帮忙)?` + repeatDevice + repeatEscalation + `[。.!！]?$`)
+var statusQuery = regexp.MustCompile(`(?i)^(?:请问\s*)?(?:([a-z0-9_-]+)\s*(?:的)?(?:问题)?)?(?:研发)?(?:通知了吗|已通知了吗|通知了没|通知研发了吗|转研发了吗|转研了吗|转研进度|转研状态|进度如何|处理进度|帮我再看看|再看看|再通知一下|补发|申请补发|再发给研发|` +
+	`(?:请)?(?:不要|不用|无需|别)` + repeatDevice + repeatEscalation + `|(?:请)?` + repeatDevice + repeatEscalation + `(?:了吗|了没|吗|[？?]))[？?。！!]?$`)
+
+func renewable(m duty.Registration) bool {
+	return m.Mode == "existing" && (m.Status == "failed" || m.Status == "sent" || m.Status == "resolved" || m.Status == "cancelled")
+}
+
+func renewalTarget(products []catalog.Product, regs []duty.Registration, original, product, node string) ([]duty.Registration, string) {
+	var matches []duty.Registration
+	for _, r := range regs {
+		if product == "" && r.ProductID != regs[0].ProductID {
+			return nil, "原事项涉及多个产品。请在再次转研请求前注明产品代号。"
+		}
+		if product != "" && !strings.EqualFold(product, r.ProductID) {
+			continue
+		}
+		if node != "" {
+			// A bare product uses the same object reference as its primary.
+			// Another product's role label is not evidence for this device.
+			if node == "主机" && !regexp.MustCompile(`(?i)(?:^|[^a-z0-9_-])`+regexp.QuoteMeta(r.ProductID)+`[\s,，、:：]*主机`).MatchString(original) {
+				continue
+			}
+			// Reuse catalog device mapping only to select a stored matter.
+			// Never add the result to the observed devices or their releases.
+			scope := catalog.Observe(products, r.ProductID+" "+node, "", 0)
+			if len(scope) != 1 || scope[0].ProductID != r.ProductID || scope[0].ObjectRef != r.ObjectRef {
+				continue
+			}
+		}
+		matches = append(matches, r)
+	}
+	switch len(matches) {
+	case 0:
+		return nil, "当前问题未找到对应转研事项，请核对产品和设备。"
+	case 1:
+		if !renewable(matches[0]) {
+			return nil, progress(matches)
+		}
+		return matches, ""
+	default:
+		code := strings.ToUpper(matches[0].ProductID)
+		return nil, "该产品有多个原事项。请明确设备，例如“" + code + " 请仅为主机再次转研”或“" + code + " 请仅为备机再次转研”。"
+	}
+}
 
 func progress(regs []duty.Registration) string {
 	if len(regs) == 0 {

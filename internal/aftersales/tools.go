@@ -24,7 +24,7 @@ import (
 type turnTools struct {
 	caseID         string
 	handoffSummary string
-	renew          bool
+	renewRef       string
 	imageText      map[string]string
 	wiki           map[wikiGrant]bool
 	documents      map[wikiGrant]bool

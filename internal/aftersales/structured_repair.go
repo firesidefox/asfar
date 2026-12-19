@@ -205,7 +205,7 @@ func (tools *turnTools) recoverStructure(ctx context.Context, p modelInput, req 
 
 func (tools *turnTools) skipRecovery(p modelInput) bool {
 	text := tools.question + "\n" + tools.message
-	return len(p.Matters) > 0 || len(p.Missing) > 0 || tools.renew || tools.handoffSummary != "" ||
+	return len(p.Matters) > 0 || len(p.Missing) > 0 || tools.renewRef != "" || tools.handoffSummary != "" ||
 		strings.Contains(text, "研发") || strings.Contains(text, "转研") || strings.Contains(diagnosticContent(text), "兼容") ||
 		certificateIssuer.MatchString(text) && claimText.MatchString(text)
 }

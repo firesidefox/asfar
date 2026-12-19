@@ -371,6 +371,118 @@ func TestT18ReopenOnlyBeforeHandoff(t *testing.T) {
 	none(t, s)
 }
 
+func TestT69RenewalRequiresExplicitRequest(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}})
+	s := p.one(t, false)
+	deliver(t, s, "sent")
+	p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.Contains(t, in.Prompt, "重新升级到 7.0.29.2 后")
+		require.NotContains(t, in.Prompt, "existing_matters")
+		require.NotContains(t, in.Prompt, "5.1.0")
+		return ask("time", "请补充备机的报错时间。"), nil
+	})
+	s = open(t, p.c)
+	for _, text := range []string{"不要再次通知研发", "再次转研了吗？", "NSAG 请不要重新联系研发。", "NSAG 再次转研？", "请不要为备机再次通知研发", "NSAG 主机再次转研了吗？"} {
+		receive(t, s, message(text, "one", text, p.now.UnixMilli()+1))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Contains(t, d.Text, "钉钉已受理")
+		require.Empty(t, d.AtUserIDs)
+		none(t, s)
+	}
+	receive(t, s, message("upgrade", "one", "NSAG 备机重新升级到 7.0.29.2 后仍然报错，怎么查？", p.now.UnixMilli()+2))
+	process(t, s)
+	require.Contains(t, deliver(t, s, "sent").Text, "报错时间")
+	none(t, s)
+}
+
+func TestT69RenewalRequiresKnownDeviceAndReceipt(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}})
+	s := p.one(t, false)
+	deliver(t, s, "unknown")
+	p.c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+		t.Fatal("未知回执或无匹配事项不得重开")
+		return codex.Result{}, nil
+	})
+	s = open(t, p.c)
+	for text, want := range map[string]string{
+		"请重新通知研发":    "回执未知",
+		"请仅为备机再次转研":  "未找到",
+		"请仅为主机再次转研":  "未找到", // an unlabeled device need not be the primary
+		"AISG 请再次转研": "未找到",
+	} {
+		receive(t, s, message(text, "one", text, p.now.UnixMilli()+1))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Contains(t, d.Text, want)
+		require.Empty(t, d.AtUserIDs)
+		none(t, s)
+	}
+	receive(t, s, message("new", "other", "NSAG 请再次转研", p.now.UnixMilli()+2))
+	process(t, s)
+	require.Contains(t, deliver(t, s, "sent").Text, "未找到")
+	none(t, s)
+}
+
+func TestT69RenewalRequiresRoleOnSelectedProduct(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}, "aisg": {"b"}})
+	p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		return final(t, decision(register(t, in, "nsag", "")), decision(register(t, in, "aisg", ""))), nil
+	})
+	s := open(t, p.c)
+	receive(t, s, message("initial", "one", "NSAG 主机和 AISG 均登录失败，请分别转研", 100))
+	process(t, s)
+	deliver(t, s, "sent")
+	deliver(t, s, "sent")
+	p.c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+		t.Fatal("不能把 NSAG 主机当作 AISG 主机，也不能代选产品")
+		return codex.Result{}, nil
+	})
+	s = open(t, p.c)
+	for text, want := range map[string]string{"AISG 请仅为主机再次升级": "未找到", "请仅为主机再次升级": "产品"} {
+		receive(t, s, message(text, "one", text, 200))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Contains(t, d.Text, want)
+		require.Empty(t, d.AtUserIDs)
+		none(t, s)
+	}
+}
+
+func TestT69RenewalCannotCreateMatterForAnotherProduct(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}, "aisg": {"b"}})
+	s := p.one(t, false)
+	first := deliver(t, s, "sent")
+	p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var payload struct {
+			Matters []duty.Registration `json:"existing_matters"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &payload))
+		require.Len(t, payload.Matters, 1)
+		ref := payload.Matters[0].MatterRef
+		args := map[string]any{"product_id": "aisg", "reason": "请重新转研", "summary": "登录失败"}
+		require.Equal(t, "error", toolResult(t, in, "escalate", args))
+		args["matter_ref"] = ref
+		require.Equal(t, "error", toolResult(t, in, "escalate", args))
+		args["product_id"] = "nsag"
+		raw := toolResult(t, in, "escalate", args)
+		var next duty.Registration
+		require.NoError(t, json.Unmarshal([]byte(raw), &next), raw)
+		require.NotEqual(t, ref, next.MatterRef)
+		require.NotContains(t, first.Text, next.EventID)
+		return final(t, decision(next)), nil
+	})
+	s = open(t, p.c)
+	receive(t, s, message("repeat", "one", "NSAG 请再一次申请转研发", p.now.UnixMilli()+1))
+	process(t, s)
+	require.Equal(t, []string{"a"}, deliver(t, s, "sent").AtUserIDs)
+	none(t, s)
+}
+
 func TestT69OnlyReplaceConfirmedMatter(t *testing.T) {
 	p := newPilot(t)
 	p.roster(t, map[string][]string{"nsag": {"a", "b"}})
@@ -387,6 +499,14 @@ func TestT69OnlyReplaceConfirmedMatter(t *testing.T) {
 			return final(t, d), nil
 		}
 		require.Contains(t, in.Prompt, spare.MatterRef)
+		require.NotContains(t, in.Prompt, old.MatterRef)
+		for _, invalid := range []map[string]any{
+			{"matter_ref": old.MatterRef}, {"matter_ref": spare.MatterRef, "object_ref": old.ObjectRef},
+			{"object_ref": old.ObjectRef}, {"object_ref": spare.ObjectRef}, {},
+		} {
+			invalid["product_id"], invalid["reason"], invalid["summary"] = "nsag", "请再次转研", "登录仍失败"
+			require.Equal(t, "error", toolResult(t, in, "escalate", invalid))
+		}
 		raw := toolResult(t, in, "escalate", map[string]any{"product_id": "nsag", "matter_ref": spare.MatterRef, "reason": "客户要求再次升级", "summary": "备机仍失败"})
 		var next duty.Registration
 		require.NoError(t, json.Unmarshal([]byte(raw), &next), raw)
@@ -404,6 +524,13 @@ func TestT69OnlyReplaceConfirmedMatter(t *testing.T) {
 	msg := deliver(t, s, "sent")
 	require.Empty(t, msg.AtUserIDs)
 	require.Contains(t, msg.Text, old.EventID)
+	require.Equal(t, 1, runs)
+	receive(t, s, message("ambiguous", "me", "请再次转研", 250))
+	process(t, s)
+	question := deliver(t, s, "sent")
+	require.Contains(t, question.Text, "主机")
+	require.Contains(t, question.Text, "备机")
+	require.Empty(t, question.AtUserIDs)
 	require.Equal(t, 1, runs)
 	receive(t, s, message("repeat", "me", "请仅为备机再次升级", 300))
 	process(t, s)

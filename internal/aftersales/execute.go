@@ -115,21 +115,22 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 	}
 	defaults := s.cfg.Groups[t.ChatID]
-	renew, linked := false, false
+	var renewRef string
+	linked := false
 	if s.cfg.CorpID != "" {
 		g, err := s.group(s.cfg.DB.WithContext(ctx), t.ChatID)
 		if err != nil {
 			return output{}, err
 		}
 		defaults = g.DefaultProducts
+		text := strings.TrimSpace(m.Text)
+		renew := renewRequest.FindStringSubmatch(text)
+		query := statusQuery.FindStringSubmatch(text)
 		if prior.CaseID != "" && prior.Revision == t.BindingRevision && (!m.Quoted || m.ReplyToBot && m.QuotedID != "" && m.QuotedID == prior.ReplyID) && len(m.Images) == 0 {
-			text := strings.TrimSpace(m.Text)
-			renew = renewRequest.MatchString(text)
-			query := statusQuery.FindStringSubmatch(text)
 			related := prior.handoffRequest(m)
 			linked = related && (prior.LastGuidance != "" || prior.ProbeRequest != "" || prior.HandoffOnly) &&
 				prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == t.Seq-1
-			if query != nil || renew || text == prior.Original || related {
+			if query != nil || renew != nil || text == prior.Original || related {
 				regs, err := registrations(s.cfg.DB.WithContext(ctx), t, prior.CaseID)
 				if err != nil {
 					return output{}, err
@@ -141,15 +142,25 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 						}
 					}
 				}
-				if query != nil || len(regs) > 0 && (text == prior.Original || related) && !renew {
+				if query != nil || len(regs) > 0 && (text == prior.Original || related) && renew == nil {
 					return output{Body: progress(regs), Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
 				}
-				if renew && len(regs) > 0 && prior.Snapshot == s.cfg.Snapshot {
-					p.Matters = regs
-					next.CaseID = prior.CaseID
-					p.Site = prior.Site.Merge(p.Site)
+				if renew != nil {
+					if prior.Snapshot != s.cfg.Snapshot {
+						return output{Body: progress(regs), Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
+					}
+					targets, notice := renewalTarget(s.cfg.Products, regs, prior.Original, renew[1], renew[2])
+					if notice != "" {
+						return output{Body: notice, Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
+					}
+					p.Matters = targets
+					renewRef = targets[0].MatterRef
+					next.CaseID, next.Original = prior.CaseID, prior.Original
+					p.Site = prior.Site
 				}
 			}
+		} else if renew != nil || query != nil {
+			return output{Body: "当前会话未找到可关联的转研事项。", Snapshot: s.cfg.Snapshot}, nil
 		}
 	}
 	if s.cfg.Knowledge != nil || len(s.cfg.Products) > 0 {
@@ -333,7 +344,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	next.Site.Annotate(s.cfg.Products)
 	p.Site = next.Site
-	tools := turnTools{caseID: next.CaseID, renew: renew, imageText: imageText, site: next.Site, answers: next.Facts, previousUsage: p.PreviousUsage, facts: make(map[string]fact), service: s, turn: t, question: next.Original, evidence: make(map[string]citation)}
+	tools := turnTools{caseID: next.CaseID, renewRef: renewRef, imageText: imageText, site: next.Site, answers: next.Facts, previousUsage: p.PreviousUsage, facts: make(map[string]fact), service: s, turn: t, question: next.Original, evidence: make(map[string]citation)}
 	tools.message = m.Text
 	if p.Previous != nil && p.LastReply != "" && prior.LastComposed &&
 		displayReply.MatchString(strings.TrimSpace(m.Text)) && len(m.Images)+len(m.QuotedImages) == 0 &&
