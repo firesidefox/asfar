@@ -63,6 +63,7 @@ export class Codex {
           assert.match(policy, /日志页面.*故障时间.*脱敏.*不展开菜单演进/)
           assert.match(policy, /客户端登录方式.*主要认证.*二次认证.*发布包/)
           assert.match(policy, /现网.*备份.*同步方向.*回退/)
+          assert.match(policy, /当前承载端.*配置基准.*选择配置来源不代表授权覆盖或切换/)
           assert.match(policy, /承载业务.*实地址.*浮动地址.*心跳/)
           assert.match(policy, /主备角色.*规划.*一致.*其他版本/)
           assert.match(policy, /相邻版本反例.*自动拦截/)

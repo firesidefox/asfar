@@ -278,7 +278,8 @@ const (
 		"1. 分别记录两端管理口和业务口的接口、实地址与掩码，标出空闲接口。\n" +
 		"2. 确认心跳走哪条链路，是否需要独立接口和浮动地址。核对拟用地址是否冲突。\n" +
 		"3. 确认配置备份、同步方向、变更窗口和回退条件。条件未确认前先不操作。\n\n" +
-		"拟接入的设备目前是否承载业务？"
+		loadCheck
+	loadCheck        = "目前哪台设备在承载业务？如果两台都未上线，也请说明。"
 	wiringBasisCheck = "请继续保留现有管理和业务通路。为核对同步方向，组建时以哪台设备的配置为准？"
 	wiringReview     = "接线方案仍需核实。请保留原有管理和业务通路，核对两端备份、同步方向和回退条件。条件未确认前先不操作。"
 	loadField        = "当前承载业务的设备"
@@ -296,13 +297,13 @@ var (
 	siteLoad    = regexp.MustCompile(`^(?:目前|现在|现场)?(?:这)?(?:两台|一台|主机|备机|主节点|备节点|两边|设备)[^，,；;。？！?！\s]{0,24}(?:在用|在线|承载业务|跑业务|有业务|新设备|没接线|未上线|没上线)[^。？！?！\n]{0,32}[。.]?$`)
 	standbyLoad = regexp.MustCompile(`^(?:目前|现在|当前)?(?:业务(?:目前|现在|当前)?(?:跑)?在(主|备)(?:机|节点)上?|(主|备)(?:机|节点)(?:目前|现在|当前)?(?:正在|在)跑)` +
 		`(?:[，,；;]\s*(主|备)(?:机|节点)(?:还)?(?:没|未)(?:上线|接线))?[。.]?$`)
-	standbyBasis      = regexp.MustCompile(`^以(?:主机|备机|主节点|备节点)的为准[。.]?$`)
+	standbyBasis      = regexp.MustCompile(`^以(主机|备机|主节点|备节点)的为准[。.]?$`)
 	loadQuestion      = regexp.MustCompile(`(?:哪一?[台端]|是否|有没有|有无)[^，,。；;！？?\n]{0,12}(?:在用|承载(?:现有|现网)?业务|跑业务|有业务)[^。；;！？?\n]{0,30}[？?]`)
 	siteNode          = regexp.MustCompile(`^(?:主机|备机|主节点|备节点)[。.]?$`)
 	nodeQuestion      = regexp.MustCompile(`(?:^|[。！\n])\s*(?:请(?:先)?确认|请问)?(?:目前|现在|当前)?哪一?[台端](?:设备|机器|网关)?(?:目前|现在|当前)?(?:正在|在)?(?:承载(?:现有|现网)?业务|跑业务|在用|有业务)[？?]`)
 	basisQuestion     = regexp.MustCompile(`(?:以|沿用|保留)哪一?[台端](?:设备|机器|网关)?的?配置(?:为准)?[？?]`)
 	basisOnly         = regexp.MustCompile(`(?:^|[。！\n])\s*(?:请(?:先)?确认|请问)?(?:组建时|最终)?` + basisQuestion.String())
-	siteBasis         = regexp.MustCompile(`^(?:以|沿用|保留)?(?:主机|备机|主节点|备节点)(?:的?配置)?(?:为准)?[。.]?$`)
+	siteBasis         = regexp.MustCompile(`^(?:以|沿用|保留)?(主机|备机|主节点|备节点)(?:的?配置)?(?:为准)?[。.]?$`)
 	explicitBasis     = regexp.MustCompile(`[，,；;]\s*以(?:主机|备机|主节点|备节点)(?:的?配置)?为准[。.]?$`)
 	accessOrigin      = regexp.MustCompile(`外地|远程|异地|公网|内网|本地`)
 	accessDestination = regexp.MustCompile(`(?i)(?:本机|本台|这台|另一台|对端)[ \t]*(?:NSAG[ \t]*)?的?` + managementPage)
@@ -375,6 +376,21 @@ func (p *modelInput) wiringRequest(original, message string) string {
 	field := p.standbyField(text)
 	switch {
 	case field == basisField || p.LastReply == wiringBasisCheck && siteBasis.MatchString(text):
+		// Only repeat a labelled answer to the delivered load question.
+		// Choosing a basis does not authorize changing the active node.
+		if field == basisField && len(p.Previous.Facts) == 1 {
+			active, labelled := strings.CutPrefix(p.Previous.Facts[0], loadField+"：")
+			source := siteBasis.FindStringSubmatch(text)
+			if source == nil {
+				source = standbyBasis.FindStringSubmatch(text)
+			}
+			if active = strings.TrimSpace(active); labelled && siteNode.MatchString(active) && source != nil {
+				return "当前由" + strings.TrimRight(active, "。.") + "承载业务，拟以" + source[1] + "配置为准。先保留现网管理和业务通路，暂不覆盖配置或切换。\n\n" +
+					"1. 分别备份两端配置，逐项比对管理入口、业务资源和路由差异，确认拟用配置保留了现有业务。\n" +
+					"2. 共同核对同步方向、被覆盖的内容和维护窗口，明确恢复原配置的回退条件。\n" +
+					"3. 约定变更后复验管理登录和原有业务。差异未核清或没有恢复方案时先不操作。"
+			}
+		}
 		return wiringReview
 	case field == loadField || original != message && deploymentLoad(original, text):
 		if explicitBasis.MatchString(text) {

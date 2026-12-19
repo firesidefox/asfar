@@ -25,6 +25,7 @@ var (
 	loginQuestion   = regexp.MustCompile(`(?i)登录(?:的)?(?:身份|账号|账户|用户|角色|是\s*(?:谁|哪|[a-z]))|(?:用|以)(?:.{0,12}(?:账号|用户|管理员|身份|角色).{0,5}|\s*[a-z][\w.-]*\s*)登录`)
 	explicitVersion = regexp.MustCompile(`(?i)(?:\bupgradeVersion\b|(?:当前|安装|现场)版本号?)\s*(?:是|为|[:：])?\s*v?\d+(?:\.\d+){3,}\b`)
 	otherVersion    = regexp.MustCompile(`另一|对端|补丁|客户端|包名|构建|升级包`)
+	otherLoad       = regexp.MustCompile(`另一|对端|主机|备机|主节点|备节点|组建后|计划|拟由`)
 	targetVersion   = regexp.MustCompile(`目标|计划|拟升级|准备升级`)
 )
 
@@ -126,6 +127,10 @@ func (p *modelInput) checkedClarification(item codex.AnswerItem, observations st
 	case clarificationMenu.MatchString(actions) || clarificationChange.MatchString(actions) ||
 		clarificationCommand.MatchString(item.Question) || clarificationCommand.MatchString(q):
 		reason = "instruction"
+	case (item.Field == "purpose" || item.Field == "affected_object") && !requestImage.MatchString(q) &&
+		!otherLoad.MatchString(q) && (loadQuestion.MatchString(q) || strings.Contains(q, "承载现网业务") && len(item.Options) > 0) &&
+		p.standbyField(p.Message) == loadField:
+		return codex.AnswerItem{Kind: "clarify", Field: "affected_object", Question: wiringBasisCheck}, "already_given"
 	case !requestImage.MatchString(q) && (known || stageQuestion && reportedKeyStage(observations) || !deviceLabel.MatchString(q) && loginQuestion.MatchString(q) && loginGiven.MatchString(observations)):
 		reason = "already_given"
 	default:

@@ -28,6 +28,29 @@ func TestDeploymentCheckRequiresOriginalsInOneScope(t *testing.T) {
 		return tools
 	}
 	tools := build()
+	t.Run("planning refusal records only the category", func(t *testing.T) {
+		for _, tc := range []struct {
+			set    func(*turnTools)
+			reason string
+		}{
+			{func(x *turnTools) { x.otherCall = true }, "other_tool"},
+			{func(x *turnTools) { x.site[0].VersionStatus = "conflict" }, "site"},
+			{func(x *turnTools) { delete(x.evidence, "p") }, "missing_rows"},
+			{func(x *turnTools) { delete(x.evidence, "i") }, "missing_interface"},
+		} {
+			x := build()
+			tc.set(x)
+			var got []string
+			x.service.cfg.Observe = func(d Diagnostic) {
+				if d.Stage == "deployment_scope" {
+					got = append(got, d.Outcome)
+				}
+			}
+			body, _ := x.deploymentCheck(codex.AnswerItem{EvidenceIDs: []string{"a"}}, "unverified_claim")
+			require.Empty(t, body)
+			require.Equal(t, []string{tc.reason}, got)
+		}
+	})
 	var accepted []string
 	tools.service.cfg.Observe = func(d Diagnostic) {
 		if d.Outcome == "accepted" {

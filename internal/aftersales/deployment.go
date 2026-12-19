@@ -32,13 +32,26 @@ var (
 // Preserve specific sizing, topology, incident and follow-up answers. A
 // single version for one node isn't evidence for the rest of the pair.
 func (tools *turnTools) standbyPlanning() bool {
-	if tools.message != tools.question || len(tools.site) != 1 || deploymentMode(tools.question) != "热备" ||
-		!planTopics.MatchString(tools.question) || siteConstraints.MatchString(tools.question) ||
-		tools.probe != unspecified || tools.otherCall || len(tools.sources)+len(tools.facts)+len(tools.issueNotices)+len(tools.history) > 0 {
+	if deploymentMode(tools.question) != "热备" || !planTopics.MatchString(tools.question) {
 		return false
 	}
-	o := tools.site[0]
-	return o.ProductID == "nsag" && catalog.Role(o.Role) == "current" && o.ObjectRef != "" && o.VersionStatus == "confirmed" && o.Version != "" && o.Build == "" && o.Branch == ""
+	switch {
+	case tools.message != tools.question || siteConstraints.MatchString(tools.question) || tools.probe != unspecified:
+		tools.activity("deployment_scope", "question")
+	case tools.otherCall:
+		tools.activity("deployment_scope", "other_tool")
+	case len(tools.sources)+len(tools.facts)+len(tools.issueNotices)+len(tools.history) > 0:
+		tools.activity("deployment_scope", "mixed_evidence")
+	default:
+		if len(tools.site) == 1 {
+			o := tools.site[0]
+			if o.ProductID == "nsag" && catalog.Role(o.Role) == "current" && o.ObjectRef != "" && o.VersionStatus == "confirmed" && o.Version != "" && o.Build == "" && o.Branch == "" {
+				return true
+			}
+		}
+		tools.activity("deployment_scope", "site")
+	}
+	return false
 }
 
 const managementRule = "管理口 IP 必须是真实网卡 IP，不应配置为 VRRP VIP"
@@ -151,6 +164,10 @@ func (tools *turnTools) deploymentCheck(draft codex.AnswerItem, reason string) (
 		return "", 0
 	}
 	o := tools.site[0]
+	reject := func(category string) (string, int) {
+		tools.activity("deployment_scope", category)
+		return "", 0
+	}
 
 	var refs []string
 	var role, vip, section, entry, heartbeat, mgmt string
@@ -162,7 +179,7 @@ func (tools *turnTools) deploymentCheck(draft codex.AnswerItem, reason string) (
 		}
 		if c.product != o.ProductID || c.object != o.ObjectRef || c.role != "current" || !e.Readable ||
 			e.ApplicableTo != o.Version || e.SourceType != "document" || e.ReviewStatus != "approved" {
-			return "", 0
+			return reject("original_scope")
 		}
 		used := false
 		lines := strings.Split(inlineText(e.Excerpt), "\n")
@@ -175,12 +192,12 @@ func (tools *turnTools) deploymentCheck(draft codex.AnswerItem, reason string) (
 				} else if m := standbyVIP.FindStringSubmatch(line); m != nil && vip == "" {
 					vip = m[1]
 				} else {
-					return "", 0
+					return reject("topology")
 				}
 			case strings.HasPrefix(line, "NSAG 高可用创建入口按 Console 版本分界"):
 				m := standbyMenu.FindStringSubmatch(line)
 				if m == nil || entry != "" || !inConsoleRange(o.Version, m[1], m[2]) {
-					return "", 0
+					return reject("console")
 				}
 				entry = m[3]
 			case strings.HasPrefix(manualSentence(line), "心跳链路版本分界"):
@@ -189,17 +206,17 @@ func (tools *turnTools) deploymentCheck(draft codex.AnswerItem, reason string) (
 					!slices.Contains(lines, "1. 两台设备版本一致。") ||
 					!slices.Contains(lines, "3. 业务网卡处于同网段，VIP 不与真实管理口 IP 冲突。") ||
 					!slices.Contains(lines, "4. 对端节点的系统管理员账号可用于创建阶段的节点加入。") {
-					return "", 0
+					return reject("heartbeat")
 				}
 				heartbeat = m[3]
 			case strings.HasPrefix(line, "| 管理口 |"):
 				if mgmt != "" || !strings.HasSuffix(line, "| "+managementRule+" |") {
-					return "", 0
+					return reject("interface")
 				}
 				mgmt = managementRule
 			case standbyManual.MatchString(line) && strings.Contains(e.Excerpt, "页面连通性、同步和配置比对正常不能替代真实故障切换与业务验收。"):
 				if section != "" {
-					return "", 0
+					return reject("section")
 				}
 				m := standbyManual.FindStringSubmatch(line)
 				section = m[1] + "“" + m[2] + "”"
@@ -214,14 +231,19 @@ func (tools *turnTools) deploymentCheck(draft codex.AnswerItem, reason string) (
 		source, part, ok := strings.Cut(e.SourceRef, "/")
 		if !ok || source == "" || part == "" || e.DocumentID == "" || e.SourceRevision == "" ||
 			doc != "" && (doc != e.DocumentID || kb != source) {
-			return "", 0
+			return reject("document")
 		}
 		doc, kb = e.DocumentID, source
 		refs = append(refs, id)
 	}
-	if role == "" || vip == "" || section == "" || entry == "" || heartbeat == "" || mgmt == "" ||
-		!slices.ContainsFunc(draft.EvidenceIDs, func(id string) bool { return slices.Contains(refs, id) }) {
-		return "", 0
+	if mgmt == "" {
+		return reject("missing_interface")
+	}
+	if role == "" || vip == "" || section == "" || entry == "" || heartbeat == "" {
+		return reject("missing_rows")
+	}
+	if !slices.ContainsFunc(draft.EvidenceIDs, func(id string) bool { return slices.Contains(refs, id) }) {
+		return reject("uncited")
 	}
 	slices.SortFunc(refs, func(a, b string) int {
 		return strings.Compare(tools.evidence[a].item.SourceRef, tools.evidence[b].item.SourceRef)
@@ -232,10 +254,10 @@ func (tools *turnTools) deploymentCheck(draft codex.AnswerItem, reason string) (
 		"3. **浮动地址**　" + vip + "。分别预留未占用的地址，核对与两端实地址无冲突。\n" +
 		"4. **组建**　在维护窗口进入「" + entry + "」，按部署手册" + section + "核对拓扑，选择热备，核对主备角色和同步方向后再加入对端节点。\n" +
 		"5. **业务验收**　先核对主备状态、同步结果和 VIP 归属，实际访问业务。再按预案实测接管，确认 VIP 漂移后业务仍能访问。接管或业务验证失败时停止变更，按预案回退。\n\n" +
-		"目前哪台设备在承载业务？如果两台都未上线，也请说明。"}
+		loadCheck}
 	body, _ := tools.publishedGuidance(check)
 	if body == "" {
-		return "", 0
+		return reject("guidance_check")
 	}
 	if reason == "" {
 		reason = "incomplete_plan"

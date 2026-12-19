@@ -156,25 +156,25 @@ func TestContinuationAfterDeploymentFallbackAdvancesPastKnownFacts(t *testing.T)
 		require.NotContains(t, prompt, "未核实的草稿")
 		return d.Text
 	}
-	require.Contains(t, send("first", original, 900), "是否承载业务")
+	require.Contains(t, send("first", original, 900), "哪台设备在承载业务")
 	check := send("second", active, 1100)
 	require.Contains(t, prompt, original)
-	require.NotContains(t, check, "是否承载业务")
+	require.NotContains(t, check, "哪台设备在承载业务")
 	require.Contains(t, check, "以哪台")
 	last := send("third", "以主机的配置为准。", 1200)
 	require.Contains(t, prompt, original)
 	require.Contains(t, prompt, active)
 	require.Contains(t, prompt, `"observed_version":"7.0.29.2"`)
 	require.NotContains(t, last, "以哪台")
-	require.NotContains(t, last, "是否承载业务")
+	require.NotContains(t, last, "哪台设备在承载业务")
 	require.Contains(t, last, "同步方向")
-	require.Contains(t, send("fresh", original, 1300), "是否承载业务")
+	require.Contains(t, send("fresh", original, 1300), "哪台设备在承载业务")
 	both := send("both", "主机在跑业务，备机还没接线，以主机配置为准。", 1400)
 	require.Contains(t, prompt, original)
 	require.NotContains(t, both, "以哪台")
-	require.NotContains(t, both, "是否承载业务")
+	require.NotContains(t, both, "哪台设备在承载业务")
 	require.Contains(t, both, "同步方向")
-	require.Contains(t, send("again", original, 1500), "是否承载业务")
+	require.Contains(t, send("again", original, 1500), "哪台设备在承载业务")
 	require.Contains(t, send("load", "主机在跑，备机还没上线。", 1600), "以哪台")
 	review := send("basis", "以备机的为准。", 1700)
 	require.Contains(t, prompt, original)
@@ -206,9 +206,14 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 		if mode == "instruction" && turn == 2 {
 			return ask("affected_object", "请先重启主机。"+basis), nil
 		}
+		if mode == "repeat-load" && turn == 2 {
+			r := ask("purpose", "请确认拟接入这台设备的当前状态。它目前属于空载新设备、已承载现网业务的主用设备，还是仅管理口在线？")
+			r.AnswerItems[0].Options = []codex.Option{{Label: "空载新设备"}, {Label: "承载现网业务"}, {Label: "仅管理口在线"}}
+			return r, nil
+		}
 		r := guide(lookup(t, in).ID)
 		r.AnswerItems[0].Text = "**核对诊断日志。** 未核实的草稿声称已支持全部版本。"
-		if mode != "fallback" && turn <= 2 {
+		if mode != "fallback" && mode != "repeat-load" && turn <= 2 {
 			r.AnswerItems[0].Text = "**核对诊断日志。** " + []string{active, basis}[turn-1]
 		}
 		return r, nil
@@ -225,6 +230,7 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 		{"two-sources", "以主机和备机的为准。", "", "sent", 1200, false},
 		{"modify", "以备机的为准，覆盖主机。", "", "sent", 1200, false},
 		{"fallback", "备节点", "", "sent", 1200, true},
+		{"repeat-load", "以备机配置为准。", "", "sent", 1200, true},
 		{"wrong-person", "备机。", "other", "sent", 1200, false},
 		{"unknown", "备机。", "", "unknown", 1200, false},
 		{"late", "备机。", "", "sent", 602000, false},
@@ -271,8 +277,14 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 			require.Contains(t, prompt, fact)
 			require.Contains(t, prompt, basis)
 			require.Contains(t, last, "同步方向")
+			if mode == "repeat-load" {
+				require.NotContains(t, prompt, "空载新设备")
+				for _, term := range []string{"主机", "备机", "差异", "备份", "现网", "回退", "复验"} {
+					require.Contains(t, last, term)
+				}
+			}
 			require.NotContains(t, last, "以哪台")
-			require.NotContains(t, last, "是否承载业务")
+			require.NotContains(t, last, "哪台设备在承载业务")
 		})
 	}
 }
