@@ -37,6 +37,13 @@ func remoteRef(b catalog.Resource) string {
 	return b.GitRef
 }
 
+// A commit can be shared by several release tags and branches. Bind each
+// verified ref independently, including its namespace. The prefix separates
+// these markers from older caches that only recorded a commit.
+func verifiedRef(ref string) string {
+	return fmt.Sprintf("refs/verified/ref-%x", sha256.Sum256([]byte(ref)))
+}
+
 func online(b catalog.Resource) bool {
 	return b.Kind == "repository" && !b.SourceDisabled && b.Ref != "" && b.GitURL != "" && b.ValidRepository()
 }
@@ -130,10 +137,21 @@ func (r *Reader) Pull(ctx context.Context, tenant uint64, p catalog.Product, b c
 			if sha != expected {
 				return result, errors.New("远端提交与版本登记不符，已保留原快照")
 			}
-			if !verified[sha] {
-				fmt.Fprintf(&publish, "update refs/verified/%s %s\n", sha, sha)
-				verified[sha] = true
-			}
+			marker := verifiedRef(refs[i])
+			fmt.Fprintf(&publish, "update %s %s\n", marker, sha)
+			verified[marker] = true
+		}
+	}
+	// Drop obsolete release grants in the same transaction as the new
+	// branch snapshot. A failed fetch or pin check leaves all grants intact.
+	previous, err := git("for-each-ref", "--format=%(refname)", "refs/verified/")
+	if err != nil {
+		return result, unavailable
+	}
+	for _, marker := range strings.Fields(previous) {
+		key := strings.TrimPrefix(marker, "refs/verified/")
+		if !verified[marker] && commit.MatchString(strings.TrimPrefix(key, "ref-")) {
+			fmt.Fprintf(&publish, "delete %s\n", marker)
 		}
 	}
 	fmt.Fprintf(&publish, "update refs/published/current %s\n", shas[0])
@@ -143,8 +161,8 @@ func (r *Reader) Pull(ctx context.Context, tenant uint64, p catalog.Product, b c
 	return PullResult{Ref: b.Ref, GitRef: refs[0], Commit: shas[0], VerifiedModules: count}, nil
 }
 
-// ReadProduct never contacts the remote. An empty SHA explicitly requests
-// the configured branch/tag snapshot, never a fallback for a missing release.
+// ReadProduct never contacts the remote. Only a repository-only request
+// may use the configured snapshot. A partial release must not fall back.
 func (r *Reader) ReadProduct(ctx context.Context, tenant uint64, productID string, b catalog.Resource, m catalog.Module, query string) (string, []Location, error) {
 	if tenant == 0 || productID == "" || !online(b) || m.RepositoryRef != b.Ref {
 		return "", nil, unavailable
@@ -157,11 +175,11 @@ func (r *Reader) ReadProduct(ctx context.Context, tenant uint64, productID strin
 	ref := "refs/published/current"
 	pin := strings.ToLower(m.CommitSHA)
 	if pin != "" {
-		if !commit.MatchString(pin) {
+		if !catalog.ValidGitRef(m.Ref) || !commit.MatchString(pin) {
 			return "", nil, unavailable
 		}
-		ref = "refs/verified/" + pin
-	} else if !b.Scope.Covers("") {
+		ref = verifiedRef(m.Ref)
+	} else if m.Ref != "" || m.ModuleID != "" || !b.Scope.Covers("") {
 		return "", nil, unavailable
 	}
 	sha, err := r.remoteGit(ctx, repo, "", "rev-parse", "--verify", ref+"^{commit}")

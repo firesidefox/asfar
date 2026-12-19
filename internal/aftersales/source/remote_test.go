@@ -11,7 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPullProductAndVerifyBeforePublishing(t *testing.T) {
+func remoteFixture(t *testing.T) (*Reader, string, catalog.Product, catalog.Resource, catalog.Module) {
+	t.Helper()
 	root, m, _ := fixture(t)
 	r, err := New(root)
 	require.NoError(t, err)
@@ -22,13 +23,15 @@ exec "`+r.git+`" -c protocol.file.allow=always -c "url.file://`+root+`/.insteadO
 `), 0700))
 	r.git = git
 	remote := filepath.Join(root, "nsag.git")
-	tag := func(sha string) {
-		require.NoError(t, exec.Command("git", "--git-dir="+remote, "update-ref", "refs/tags/v1", sha).Run())
-	}
-	tag(m.CommitSHA)
 	m.Ref = "refs/tags/v1"
+	require.NoError(t, exec.Command("git", "--git-dir="+remote, "update-ref", m.Ref, m.CommitSHA).Run())
 	b := catalog.Resource{Kind: "repository", Ref: "nsag", GitURL: "https://git.test/org/nsag.git", GitRef: m.Ref, Scope: catalog.Scope{All: true}}
 	p := catalog.Product{ID: "gateway", Enabled: true, Resources: []catalog.Resource{b}, Versions: []catalog.Version{{Version: "1.0", Status: "published", Modules: []catalog.Module{m}}}}
+	return r, remote, p, b, m
+}
+
+func TestPullProductAndVerifyBeforePublishing(t *testing.T) {
+	r, remote, p, b, m := remoteFixture(t)
 	ctx := t.Context()
 	for _, hosts := range [][]string{nil, {"test"}, {"git.test.other"}} {
 		_, err := r.Pull(ctx, 7, p, b, hosts)
@@ -68,7 +71,7 @@ exec "`+r.git+`" -c protocol.file.allow=always -c "url.file://`+root+`/.insteadO
 	// A moved release tag must not activate the new snapshot.
 	other, err := exec.Command("git", "--git-dir="+remote, "rev-parse", "refs/heads/master").Output()
 	require.NoError(t, err)
-	tag(strings.TrimSpace(string(other)))
+	require.NoError(t, exec.Command("git", "--git-dir="+remote, "update-ref", m.Ref, strings.TrimSpace(string(other))).Run())
 	_, err = r.Pull(ctx, 7, p, b, []string{"git.test"})
 	require.Error(t, err)
 	require.NoError(t, read(7, p.ID, b, head))
@@ -93,4 +96,74 @@ exec "`+r.git+`" -c protocol.file.allow=always -c "url.file://`+root+`/.insteadO
 	require.Equal(t, pSHA, branch.Commit)
 	m.CommitSHA = pSHA
 	require.NoError(t, read(7, p.ID, b, head))
+}
+
+func TestProductSourceRequiresCurrentRefAndCommit(t *testing.T) {
+	r, remote, p, b, release := remoteFixture(t)
+	ctx := t.Context()
+	pull := func() error {
+		_, err := r.Pull(ctx, 7, p, b, []string{"git.test"})
+		return err
+	}
+	read := func(m catalog.Module) error {
+		_, _, err := r.ReadProduct(ctx, 7, p.ID, b, m, "LoginCheck")
+		return err
+	}
+	require.NoError(t, pull())
+	require.NoError(t, read(release))
+	alias := release
+	alias.Ref = "refs/heads/v1"
+	require.Error(t, read(alias), "a tag is not a branch even if it names the same commit")
+	for _, partial := range []catalog.Module{
+		{RepositoryRef: b.Ref, Ref: release.Ref},
+		{RepositoryRef: b.Ref, CommitSHA: release.CommitSHA},
+		{RepositoryRef: b.Ref, ModuleID: release.ModuleID},
+	} {
+		require.Error(t, read(partial), "partial release must not use branch snapshot")
+	}
+
+	// A failed refresh must leave both the previous release and branch intact.
+	p.Versions = append(p.Versions, catalog.Version{Version: "2.0", Modules: []catalog.Module{alias}})
+	require.Error(t, pull())
+	require.NoError(t, read(release))
+	require.NoError(t, read(catalog.Module{RepositoryRef: b.Ref}))
+	require.Error(t, read(alias))
+	require.NoError(t, exec.Command("git", "--git-dir="+remote, "update-ref", alias.Ref, alias.CommitSHA).Run())
+	require.NoError(t, pull())
+	require.NoError(t, read(alias))
+	require.NoError(t, read(release))
+
+	// Removing one release must not remove the other one's grant.
+	p.Versions = p.Versions[1:]
+	require.NoError(t, pull())
+	require.Error(t, read(release))
+	require.NoError(t, read(alias))
+	p.Versions = nil
+	require.NoError(t, pull())
+	require.Error(t, read(alias))
+	require.NoError(t, read(catalog.Module{RepositoryRef: b.Ref}))
+}
+
+func TestLegacyCommitOnlyMarkerCannotValidateATag(t *testing.T) {
+	r, _, p, b, release := remoteFixture(t)
+	ctx := t.Context()
+	p.Versions = nil
+	_, err := r.Pull(ctx, 7, p, b, []string{"git.test"})
+	require.NoError(t, err)
+	repo := filepath.Join(r.root, remoteName(7, p.ID, b)+".git")
+	_, err = r.remoteGit(ctx, repo, "", "update-ref", "refs/verified/"+release.CommitSHA, release.CommitSHA)
+	require.NoError(t, err)
+	_, err = r.remoteGit(ctx, repo, "", "update-ref", "refs/verified/unrelated", release.CommitSHA)
+	require.NoError(t, err)
+	_, _, err = r.ReadProduct(ctx, 7, p.ID, b, release, "LoginCheck")
+	require.Error(t, err)
+	p.Versions = []catalog.Version{{Version: "1.0", Modules: []catalog.Module{release}}}
+	_, err = r.Pull(ctx, 7, p, b, []string{"git.test"})
+	require.NoError(t, err)
+	_, _, err = r.ReadProduct(ctx, 7, p.ID, b, release, "LoginCheck")
+	require.NoError(t, err)
+	_, err = r.remoteGit(ctx, repo, "", "show-ref", "--verify", "refs/verified/"+release.CommitSHA)
+	require.Error(t, err)
+	_, err = r.remoteGit(ctx, repo, "", "show-ref", "--verify", "refs/verified/unrelated")
+	require.NoError(t, err)
 }

@@ -92,6 +92,10 @@ for arg do
       *) exit 1 ;;
     esac ;;
     cat-file) echo 0123456789012345678901234567890123456789; exit 0 ;;
+    for-each-ref) case "$*" in
+      *" for-each-ref --format=%(refname) refs/verified/") exit 0 ;;
+      *) exit 1 ;;
+    esac ;;
     update-ref) exit 0 ;;
   esac
 done
