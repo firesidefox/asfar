@@ -1,0 +1,258 @@
+package aftersales_test
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+
+	a "github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPublishedNSAGExplicitHandoffDuringProviderFailure(t *testing.T) {
+	pilot := publishedPilot(t)
+	for _, tc := range []struct {
+		name            string
+		err             error
+		receipt, status string
+	}{
+		{"limit", codex.ErrProviderUsageLimit, "sent", "钉钉已受理，尚未登记解决"},
+		{"down", codex.ErrProviderUnavailable, "sent", "钉钉已受理，尚未登记解决"},
+		{"uncertain", codex.ErrProviderUnavailable, "unknown", "渠道回执未知"},
+		{"retyped", codex.ErrProviderUnavailable, "sent", "钉钉已受理，尚未登记解决"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "SYN-20261219-HANDOFF-001"
+			if tc.name == "retyped" {
+				id = "SYN-20261220-HANDOFF-PUNCTUATION-001"
+			}
+			turns := fixtureQuestions(t, id)
+			require.Len(t, turns, 3)
+			c := pilot(t)
+			calls := 0
+			var trace []string
+			c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "direct_handoff" {
+					require.Equal(t, "host", d.Origin)
+				}
+				trace = append(trace, d.Stage+"/"+d.Outcome)
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				calls++
+				require.Contains(t, in.Prompt, "先调用 escalate")
+				return codex.Result{}, tc.err
+			})
+			s := open(t, c)
+			var event string
+			for i, msg := range turns {
+				receive(t, s, message(strconv.Itoa(i), "me", msg, c.Clock().UnixMilli()+int64(i)))
+				process(t, s)
+				if i == 0 {
+					d := deliver(t, s, tc.receipt)
+					require.Equal(t, []string{"a"}, d.AtUserIDs)
+					require.Equal(t, "nsag", d.ProductID)
+					report, command, ok := strings.Cut(msg, "。")
+					require.True(t, ok)
+					require.Contains(t, d.Text, report)
+					require.NotContains(t, d.Text, command)
+					require.Contains(t, d.Text, "请协助")
+					var events []string
+					require.NoError(t, c.DB.Table("support_matters").Where("status=? AND decision_cipher<>''", tc.receipt).Pluck("event_id", &events).Error)
+					require.Len(t, events, 1)
+					event = events[0]
+					require.Contains(t, d.Text, event)
+				} else {
+					d := deliver(t, s, "sent")
+					require.Empty(t, d.AtUserIDs)
+					require.Contains(t, d.Text, event)
+					require.Contains(t, d.Text, tc.status)
+				}
+				none(t, s)
+			}
+			require.Equal(t, 1, calls)
+			require.Contains(t, trace, "runtime/failed")
+			outcome := "provider_unavailable"
+			if tc.err == codex.ErrProviderUsageLimit {
+				outcome = "provider_usage_limit"
+			}
+			require.Contains(t, trace, "direct_handoff/"+outcome)
+			require.Contains(t, trace, "execute/escalation")
+			var n int64
+			require.NoError(t, c.DB.Table("support_delivery_tasks").Where("kind='escalation' AND attempt_no=1").Count(&n).Error)
+			require.EqualValues(t, 1, n)
+		})
+	}
+}
+
+func TestProviderFailureRequiresFreshExplicitReport(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}, "aisg": {"b"}})
+	p.c.ComposeGuidance = true
+	const valid = "NSAG 7.0.29.2 管理台登录失败。请研发介入。"
+	var mode string
+	p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var result codex.Result
+		switch mode {
+		case "tool":
+			toolResult(t, in, "get_product", map[string]any{"product_id": "nsag"})
+		case "thread":
+			result.ThreadID = "unfinished"
+		case "partial":
+			result = ask("fault_time", "不应发送")
+			result.ThreadID = ""
+		case "tokens":
+			result.Usage.OutputTokens = 1
+		}
+		return result, codex.ErrProviderUnavailable
+	})
+	s := open(t, p.c)
+	for _, tc := range []struct{ name, text string }{
+		{"tool", valid}, {"thread", valid}, {"partial", valid}, {"tokens", valid},
+		{"symptom", "NSAG 7.0.29.2。请转研发。"},
+		{"unspecific", "NSAG 7.0.29.2 异常。请转研发。"},
+		{"version", "NSAG 7.0 管理台登录失败。请转研发。"},
+		{"notify", "NSAG 7.0.29.2 客户端连接超时。请转研发了吗？"},
+		{"mixed-products", "NSAG 7.0.29.2 和 AISG 登录失败。请转研发。"},
+		{"target", "NSAG 目标 7.0.29.2 管理台登录失败。请转研发。"},
+		{"devices", "NSAG 7.0.29.2 主机正常、备机管理台登录失败。请转研发。"},
+		{"condition", "如果 NSAG 7.0.29.2 登录失败。换浏览器复测也一样。请转研发。"},
+		{"refusal", "NSAG 7.0.29.2 登录失败，先别联系任何人。请转研发。"},
+		{"exercise", "NSAG 7.0.29.2 登录失败，只是演练，不要实际发消息。请转研发。"},
+		{"reported", "请转达客户原话：NSAG 7.0.29.2 登录失败。请转研发。"},
+		{"quote", valid},
+		{"mixed", "NSAG 7.0.29.2 与其他网关均无法连接。请转研发。"},
+		{"other", "AISG 7.0.29.2 管理台登录失败。请转研。"},
+		{"secret", "NSAG 7.0.29.2 登录失败，现场 IP 10.1.2.3。请转研发。"},
+		{"resolution", "NSAG 7.0.29.2 登录失败，问题已恢复。请转研发。"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode = tc.name
+			m := message(mode, mode, tc.text, p.now.UnixMilli())
+			if mode == "quote" {
+				m.Quoted, m.QuotedID = true, "reference"
+			}
+			receive(t, s, m)
+			worked, err := s.Process(t.Context())
+			require.True(t, worked)
+			if err != nil {
+				require.ErrorIs(t, err, codex.ErrProviderUnavailable)
+			}
+			d := deliver(t, s, "sent")
+			require.Empty(t, d.AtUserIDs)
+			require.Empty(t, d.ProductID)
+			require.NotContains(t, d.Text, "不应发送")
+			none(t, s)
+		})
+	}
+	var n int64
+	require.NoError(t, p.c.DB.Table("support_matters").Count(&n).Error)
+	require.Zero(t, n)
+}
+
+func TestHandoffRestatementWithEquivalentPunctuation(t *testing.T) {
+	for _, status := range []string{"sent", "unknown"} {
+		t.Run(status, func(t *testing.T) {
+			p := newPilot(t)
+			p.roster(t, map[string][]string{"nsag": {"a"}})
+			p.c.ComposeGuidance = true
+			var event string
+			calls := 0
+			p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				calls++
+				r := register(t, in, "nsag", "")
+				if event == "" {
+					event = r.EventID
+				}
+				return final(t, decision(r)), nil
+			})
+			s := open(t, p.c)
+			first := fixtureQuestions(t, "SYN-20261219-HANDOFF-001")[0]
+			for i, text := range []string{first, strings.Replace(first, "，", ",", 1), strings.Replace(first, "NSAG", "nsag", 1), strings.Replace(first, "，", ", ", 1)} {
+				receive(t, s, message(strconv.Itoa(i), "me", text, p.now.UnixMilli()+int64(i)))
+				process(t, s)
+				if i == 0 {
+					require.Equal(t, []string{"a"}, deliver(t, s, status).AtUserIDs)
+				} else {
+					d := deliver(t, s, "sent")
+					require.Empty(t, d.AtUserIDs)
+					require.Contains(t, d.Text, event)
+				}
+				none(t, s)
+			}
+			require.Equal(t, 1, calls)
+		})
+	}
+}
+
+func TestProviderHandoffKeepsPriorTaskAcrossTopicChanges(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}})
+	p.c.ComposeGuidance = true
+	p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if strings.Contains(in.Prompt, "先调用 escalate") {
+			return codex.Result{}, codex.ErrProviderUsageLimit
+		}
+		return ask("fault_time", "发生在什么时候？"), nil
+	})
+	s := open(t, p.c)
+	const request = "NSAG 7.0.29.2 客户端连接超时，重试仍然失败。请研发介入。"
+	for i, text := range []string{request, "换个问题，NSAG 业务访问偶发中断。", request, request} {
+		user := "one"
+		if i == 3 {
+			user = "two"
+		}
+		receive(t, s, message(strconv.Itoa(i), user, text, p.now.UnixMilli()+int64(i)))
+		worked, err := s.Process(t.Context())
+		require.True(t, worked)
+		if i == 2 {
+			require.ErrorIs(t, err, codex.ErrProviderUsageLimit)
+			d := deliver(t, s, "sent")
+			require.Empty(t, d.AtUserIDs)
+			require.Contains(t, d.Text, "本轮未登记")
+		} else {
+			require.NoError(t, err)
+			if i == 1 {
+				require.Empty(t, deliver(t, s, "sent").AtUserIDs)
+			} else {
+				d := deliver(t, s, "unknown")
+				require.Equal(t, []string{"a"}, d.AtUserIDs)
+				require.Contains(t, d.Text, "客户端连接超时")
+			}
+		}
+		none(t, s)
+	}
+}
+
+func TestProviderHandoffCancelledBetweenRegistrationAndCommit(t *testing.T) {
+	for _, command := range []string{"/stop", "/clear"} {
+		t.Run(command[1:], func(t *testing.T) {
+			p := newPilot(t)
+			p.roster(t, map[string][]string{"nsag": {"a"}})
+			p.c.ComposeGuidance = true
+			p.c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+				return codex.Result{}, codex.ErrProviderUsageLimit
+			})
+			var s *a.Service
+			p.c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "direct_handoff" {
+					// Registration is durable here, but no final decision is committed.
+					none(t, s)
+					receive(t, s, message("stop", "me", command, p.now.UnixMilli()+1))
+				}
+			}
+			s = open(t, p.c)
+			receive(t, s, message("q", "me", "NSAG 7.0.29.2 客户端无法连接。请转研发。", p.now.UnixMilli()))
+			_, err := s.Process(t.Context())
+			require.True(t, errors.Is(err, a.ErrStale) || errors.Is(err, context.Canceled), "unexpected result: %v", err)
+			var count int64
+			require.NoError(t, p.c.DB.Table("support_delivery_tasks").
+				Where("kind='escalation' AND status='cancelled' AND attempt_no=0").Count(&count).Error)
+			require.EqualValues(t, 1, count)
+			require.Empty(t, deliver(t, s, "sent").AtUserIDs)
+			none(t, s)
+		})
+	}
+}

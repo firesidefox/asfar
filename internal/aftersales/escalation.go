@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -23,7 +24,7 @@ import (
 )
 
 // Task IDs double as escalation event IDs. A registered event has no
-// delivery rights until the model's decision and turn commit together.
+// delivery rights until the validated decision and turn commit together.
 type matter struct {
 	ID, EventID, CaseID, ObjectRef    string
 	ExecutionEpoch                    int64
@@ -63,24 +64,34 @@ func (tools *turnTools) registerEscalation(srv *server.MCPServer, product mcp.To
 }
 
 func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	s, t := tools.service, tools.turn
 	raw, err := json.Marshal(req.GetArguments())
 	var r duty.Request
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if err != nil || len(raw) > 8192 || dec.Decode(&r) != nil || s.cfg.CorpID == "" {
+	if err != nil || len(raw) > 8192 || dec.Decode(&r) != nil || tools.service.cfg.CorpID == "" {
 		return mcp.NewToolResultError("登记字段无效"), nil
 	}
+	reg, err := tools.registerMatter(ctx, r, false)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	return toolJSON(reg)
+}
+
+// Both model and explicit user requests go through the same registration.
+// Return only stable, user-safe errors to the MCP caller.
+func (tools *turnTools) registerMatter(ctx context.Context, r duty.Request, firstOnly bool) (duty.Registration, error) {
+	s, t := tools.service, tools.turn
 	if _, ok := catalog.Find(s.cfg.Products, r.ProductID); !ok {
-		return mcp.NewToolResultError("责任产品未启用"), nil
+		return duty.Registration{}, errors.New("责任产品未启用")
 	}
 	if tools.transferDeclined(r.ProductID) {
-		return mcp.NewToolResultError("本轮对此产品仅查证，不得新增研发通知"), nil
+		return duty.Registration{}, errors.New("本轮对此产品仅查证，不得新增研发通知")
 	}
 	// A repeat request authorizes replacement of one server-selected matter.
 	// Omitting its reference must not turn the request into a new registration.
 	if tools.renewRef != "" && r.MatterRef != tools.renewRef {
-		return mcp.NewToolResultError("请引用本次指定的原事项"), nil
+		return duty.Registration{}, errors.New("请引用本次指定的原事项")
 	}
 	// Different release roles of one device must not create different matters.
 	objects := map[string]bool{}
@@ -95,7 +106,7 @@ func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (
 		}
 	}
 	if r.MatterRef == "" && !objects[r.ObjectRef] {
-		return mcp.NewToolResultError("请核实责任产品和设备后再登记"), nil
+		return duty.Registration{}, errors.New("请核实责任产品和设备后再登记")
 	}
 	if tools.handoffSummary != "" && r.MatterRef == "" {
 		r.Summary, r.Checked = tools.handoffSummary, nil
@@ -108,7 +119,7 @@ func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (
 		}
 	}
 	var reg duty.Registration
-	err = s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.check(tx, false); err != nil {
 			return err
 		}
@@ -119,6 +130,17 @@ func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (
 		var live turn
 		if err := lock(tx).Where("id=? AND status='running' AND execution_epoch=? AND lease_until>?", t.ID, t.ExecutionEpoch, s.now()).Take(&live).Error; err != nil {
 			return err
+		}
+		if firstOnly {
+			// A topic change may have displaced the previous case from memory.
+			// Never infer a second notification while the model is unavailable.
+			var previous int64
+			err := tx.Table("support_delivery_tasks d").Joins("JOIN support_turns t ON t.id=d.turn_id").
+				Where("t.state_id=? AND t.session_epoch=? AND t.binding_revision=? AND d.kind='escalation' AND d.target=?",
+					t.StateID, t.SessionEpoch, t.BindingRevision, r.ProductID).Count(&previous).Error
+			if err != nil || previous != 0 || live.ExecutionEpoch != 1 || tools.caseID != live.ID || tools.renewRef != "" {
+				return duty.ErrAmbiguous
+			}
 		}
 		regs, err := registrations(tx, t, tools.caseID)
 		if err != nil {
@@ -179,9 +201,9 @@ func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (
 		return tx.Create(&matter{ID: reg.MatterRef, CaseID: reg.CaseID, EventID: reg.EventID, ObjectRef: reg.ObjectRef, ExecutionEpoch: t.ExecutionEpoch, Status: "registered", Supersedes: old, RequestCipher: cipher}).Error
 	})
 	if err != nil {
-		return mcp.NewToolResultError("登记失败，请核实产品、设备或原事项"), nil
+		return duty.Registration{}, errors.New("登记失败，请核实产品、设备或原事项")
 	}
-	return toolJSON(reg)
+	return reg, nil
 }
 
 func safeHandoffQuote(text string) bool {

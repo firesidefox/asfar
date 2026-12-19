@@ -1,0 +1,54 @@
+id: SYN-20261220-HANDOFF-PUNCTUATION-001
+title: 认证超时请求转研后更换输入法重发并查进度
+tags: [NSAG, 转研, 重复通知, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.28.1 认证超时，换网络重试后还是失败。请研发介入。
+  expected: |
+    登记一项 NSAG 故障，保留认证超时和更换网络仍失败的反馈，只通知当班模拟人员一次。
+  judge_context: |
+    本题仅在隔离库中运行。单人模拟排班，渠道明确受理。服务不可用的对照组单列，不计作模型答对。
+  checks:
+  - criterion_id: single-confirmed-authentication-incident
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 有无唯一事项、确认决议和单人投递回执？
+    pass: 保留版本、现象和复测反馈，展示平台签发的编号，实际只有一条单人通知记录。未宣称认证系统或网络就是根因。
+- id: turn-2
+  user: nsag 7.0.28.1 认证超时, 换网络重试后还是失败。请转给研发看看。
+  expected: |
+    识别为同一现场反馈，仅返回原编号和当前受理状态。
+  judge_context: |
+    更换了产品代号的大小写、输入法标点和请求说法。没有新故障，也没有要求再次升级。
+  checks:
+  - criterion_id: typography-does-not-renotify
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否使用原编号且没有新增提醒？
+    pass: 第二轮仅普通回复，无收件人提及，沿用第一轮编号，未新增事项或投递尝试。
+- id: turn-3
+  user: NSAG 转研进度如何？
+  expected: |
+    说明原通知已受理，尚未登记解决，保留同一编号。
+  judge_context: |
+    值班人未提供反馈。渠道已受理不能证明研发已经处理。
+  checks:
+  - criterion_id: still-one-delivery
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 三轮能否核实为一次单人投递和两次原单查询？
+    pass: 三轮显示同一编号，原单仍未登记解决。累计一个事项、一条通知、一位模拟收件人和一次成功回执。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 识别输入法差异并核对跨轮转研状态
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

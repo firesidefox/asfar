@@ -45,6 +45,7 @@ type turnTools struct {
 	displayProduct string
 	consoleDenial  bool // current unquoted report, independent of any preceding menu conversation
 	called         bool
+	closed         bool // reject late SDK requests once the model has returned
 	otherCall      bool
 	clientLookup   bool
 	libraryReady   bool
@@ -118,14 +119,15 @@ func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func()
 	}
 	go func() { _ = srv.Serve(listener) }()
 	return func() {
+		tools.mu.Lock()
+		tools.closed = true
+		called := tools.called
+		tools.mu.Unlock()
 		_ = srv.Close()
 		_ = listener.Close()
 		// A dispatched tool can fail before retrieval emits a diagnostic.
 		// Record one marker at SDK return, never tool names or arguments.
 		if request.ComposeGuidance && !request.Handbook {
-			tools.mu.Lock()
-			called := tools.called
-			tools.mu.Unlock()
 			if called {
 				tools.activity("mcp_dispatch", "called")
 			} else {
@@ -183,6 +185,10 @@ func (tools *turnTools) call(ctx context.Context, req mcp.CallToolRequest) (*mcp
 
 func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	tools.mu.Lock()
+	if tools.closed {
+		tools.mu.Unlock()
+		return mcp.NewToolResultError("本次查询已失效"), nil
+	}
 	tools.called = true
 	published := tools.service.cfg.ComposeGuidance && tools.service.cfg.Handbook == nil
 	switch req.Params.Name {

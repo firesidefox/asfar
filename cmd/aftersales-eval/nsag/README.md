@@ -6,8 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 40 | 100 | 0 |
-| 清点全部 | 不传筛选参数 | 295 | 430 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 41 | 103 | 0 |
+| 清点全部 | 不传筛选参数 | 296 | 433 | 28 |
+
+[更换输入法重发转研请求](cases/library/SYN-20261220-HANDOFF-PUNCTUATION-001.yaml)用认证超时和更换网络复测作为首问。第二轮改变代号大小写、逗号和通知措辞，第三轮查进度。三轮只有首轮应产生转研通知。
 
 [SPA 返回登录页](cases/library/SYN-20261220-SPA-WEB-001.yaml)、[国密模式复查](cases/library/SYN-20261220-SM2-RECHECK-001.yaml)和[自负载单次请求取证](cases/library/SYN-20261220-SELFLOAD-VERIFY-001.yaml)各含两轮独立于原题的问法。先核对首轮判断范围，再核对新增观察能否支持结论。第二轮需另查会话是否接续、原文是否重新读取、答复由谁形成。
 
@@ -101,11 +103,14 @@ python3 -B "$DIR/registered_cases.py" --suite field-regression --suite synthetic
 ```sh
 go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGMenuAndHandoff$' ./internal/aftersales
 go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGProbeProviderFailure$' ./internal/aftersales
+go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGExplicitHandoffDuringProviderFailure$' ./internal/aftersales
 ```
 
-未指定数据库时测试会跳过。运行时须核对发布指纹和七个子项的结果。第一条命令只读加载当前发布，按题面回放菜单五轮、独立的 403 补问、网络请求状态两轮，以及原文重发、改写、通知研发和短句四组三轮转研。菜单入口按当轮原文核实，补充网络请求状态后还会校验一条模拟草稿，防止直接归因后端拒绝。每组转研模拟模型决策和一名值班人，检查登记、进度查询及重复提问后是否只有一次通知。测试会话和回执只写入临时数据库。全程不调用外部模型或钉钉，不计入实群成绩。
+未指定数据库时测试会跳过。运行时须核对发布指纹和各子项的结果。第一条命令只读加载当前发布，按题面回放菜单五轮、独立的 403 补问、两组网络请求追问，以及原文重发、改写、通知研发和短句四组三轮转研。菜单入口按当轮原文核实，补充网络请求状态后还会校验一条模拟草稿，防止直接归因后端拒绝。每组转研模拟模型决策和一名值班人，检查登记、进度查询及重复提问后是否只有一次通知。测试会话和回执只写入临时数据库。全程不调用外部模型或钉钉，不计入实群成绩。
 
 第二条命令使用主备探测现场原问，模拟模型用量上限及服务不可用。先核对首轮原文和最终引用，再补充后端已发响应，最后更正回包属于备机。测试要求每轮都保留模型失败记录，连续两轮只根据已送达的上下文和现场反馈核对报文。两次合成补问不改变原题轮数。
+
+第三条命令在供应商未返回任何结果时测试明确的首单申请。对照成功回执、未知回执和输入法变化。报告中 `provider_failure` 记录模型故障类别，`direct_handoff=host` 表示服务按用户的明确申请完成独立决议。仅在转研任务和投递尝试都唯一、模拟收件人与回执一致且回复展示正确编号时，首轮才显示 `handoff_chain=single_notification`。同题连续的后续轮次须展示原单并与首轮匹配，才显示 `same_event`。缺少证据或编号不符时显示 `unconfirmed`。报告不展示关联编号、收件人或私有摘要。
 
 查证资料的定向测试用多词定位事实表，按返回的路径和行号读取，再沿文档入口打开已发布原文。只有正式原文可以支撑答复。工单测试使用[两轮合成题](cases/library/SYN-20261220-ISSUE-WITHDRAW-001.yaml)和模拟索引。首轮只查本地，次轮用户撤回查询，读取器的累计调用数应保持为一次。无需 KWS 凭据。
 

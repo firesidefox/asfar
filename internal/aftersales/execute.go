@@ -132,7 +132,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		// an unchanged report. Never strip facts from an unrelated incident.
 		command := text
 		if sameCase {
-			if tail := repeatedHandoffCommand(prior.Original, text); tail != "" {
+			if tail := repeatedHandoffCommand(prior.Original, text, s.cfg.Products); tail != "" {
 				command = tail
 			}
 		}
@@ -617,6 +617,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if providerFailure(err) && ctx.Err() == nil && request.ComposeGuidance && !request.Handbook && !m.Quoted &&
 		res.ThreadID == "" && len(res.AnswerItems)+len(res.Escalations)+len(res.Images) == 0 &&
 		(p.Previous == nil || prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m)) {
+		if p.HandoffHint != "" && request.ThreadID == "" && res.Usage == (codex.Usage{}) {
+			if out, ok := tools.directHandoff(ctx, m, p, &next, err); ok {
+				return out, nil
+			}
+			return output{}, err
+		}
 		if tools.preloadQuery != "" {
 			if check := tools.providerProbeCheck(ctx, p, observations, next); check != "" {
 				next.AcceptedSeq = t.Seq

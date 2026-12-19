@@ -143,16 +143,32 @@ var repeatedTransfer = regexp.MustCompile(`(?s)^(.+)` + transferSeparator + `\s*
 	`|(?:请问?)?(?:` + transferStatus + `|` + declineTransfer + `)[？?。！!]?$)`)
 var handoffTail = regexp.MustCompile(`^[ \t]*` + transferSeparator + `\s*(.+)$`)
 
-// Compare the report verbatim. Politeness and punctuation in the final
-// request may change, but a different version, device or symptom must not.
-func repeatedHandoffCommand(original, text string) string {
+var handoffComma = regexp.MustCompile(`[ \t]*[,，][ \t]*`)
+
+// Only fold the case of an enabled product code. Keep device names,
+// version strings, and the rest of the report case sensitive.
+func handoffComparison(text string, products []catalog.Product) string {
+	text = handoffComma.ReplaceAllString(strings.TrimSpace(text), ",")
+	id := transferProduct.FindString(text)
+	if _, ok := catalog.Find(products, strings.ToLower(id)); ok {
+		return strings.ToLower(id) + text[len(id):]
+	}
+	return text
+}
+
+func repeatedHandoffCommand(original, text string, products []catalog.Product) string {
 	previous := repeatedTransfer.FindStringSubmatch(strings.TrimSpace(original))
 	if previous == nil {
 		return ""
 	}
 	tail, ok := strings.CutPrefix(text, strings.TrimSpace(previous[1]))
 	if !ok {
-		return ""
+		// Equivalent typography can retrieve a status, never renew an event.
+		current := repeatedTransfer.FindStringSubmatch(text)
+		if current == nil || handoffComparison(previous[1], products) != handoffComparison(current[1], products) {
+			return ""
+		}
+		tail = text[len(current[1]):]
 	}
 	if command := handoffTail.FindStringSubmatch(tail); command != nil {
 		return command[1]
