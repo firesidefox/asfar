@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -13,11 +14,27 @@ import (
 )
 
 const portTablePath = "00_产品事实/系统管理/系统内部网络.md"
-const portFormat = "local-port-v1"
+const portFormat = "local-port-v2"
 
-var localListener = regexp.MustCompile(`(?i)^https?://(?:127\.0\.0\.1|localhost|\[::1\]):([1-9][0-9]{0,4})$`)
+var tableListener = regexp.MustCompile(`(?i)^(?:https?|ssh|grpc|tcp(?:\+ssl)?|udp)://(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|\[::\]):([1-9][0-9]{0,4})$`)
 
-// Extract only a complete loopback listener in the reviewed table. Work on
+// A wildcard describes a bind, never a statement about network exposure.
+// The address column can contain protocols outside generic URL redaction.
+func listenerLabel(cell string) string {
+	match := tableListener.FindStringSubmatch(cell)
+	if match == nil {
+		return types.RedactedMemoryPlaceholder
+	}
+	if _, err := strconv.ParseUint(match[2], 10, 16); err != nil {
+		return types.RedactedMemoryPlaceholder
+	}
+	if match[1] == "0.0.0.0" || match[1] == "[::]" {
+		return "通配监听端口 " + match[2]
+	}
+	return "本机端口 " + match[2]
+}
+
+// Extract only complete listeners in the reviewed table. Work on
 // source offsets so ordinary Markdown and line numbers survive unchanged.
 // The entire result still goes through RepositoryText before indexing.
 func localPorts(body string) string {
@@ -52,15 +69,8 @@ func localPorts(body string) string {
 				continue
 			}
 			span := row.FirstChild().Lines().At(0)
-			match := localListener.FindStringSubmatch(body[span.Start:span.Stop])
-			if match == nil {
-				continue
-			}
-			if _, err := strconv.ParseUint(match[1], 10, 16); err != nil {
-				continue
-			}
 			out.WriteString(body[start:span.Start])
-			out.WriteString("本机端口 " + match[1])
+			out.WriteString(listenerLabel(body[span.Start:span.Stop]))
 			start = span.Stop
 		}
 		out.WriteString(body[start:])

@@ -42,6 +42,41 @@ func TestPortTableOnlyPublishesLocalPort(t *testing.T) {
 	require.NotContains(t, string(f.document(got.Paths[manual]).Metadata), "53127")
 }
 
+func TestPortTableDistinguishesListenerScopeFromReachability(t *testing.T) {
+	const body = portHeader +
+		"| http://127.0.0.1:60000    | API 网关管理端口 | kong/apisix | kong_admin/apisix_admin | | |\n" +
+		"| https://0.0.0.0:60443    | 管理 Web/API HTTPS 入口 | kong/apisix | kong/apisix | | |\n" +
+		"| http://[::]:65535 | 转发 | web | http | | token=never-show |\n" +
+		"| tcp://0.0.0.0:53955 | 服务 | one | tcp | | |\n" +
+		"| udp://0.0.0.0:53955 | 服务 | one | udp | | |\n" +
+		"| udp://127.0.0.1:53127 | 本机接口 | one | udp | | |\n"
+	safe := privacy.RepositoryText(localPorts(body))
+	require.Contains(t, safe, "| 本机端口 60000    | API 网关管理端口 | kong/apisix |")
+	require.Contains(t, safe, "| 通配监听端口 60443    | 管理 Web/API HTTPS 入口 | kong/apisix |")
+	require.Contains(t, safe, "| 通配监听端口 65535 | 转发 |")
+	require.Equal(t, 2, strings.Count(safe, "通配监听端口 53955"))
+	require.Contains(t, safe, "本机端口 53127")
+	for _, v := range []string{"127.0.0.1", "0.0.0.0", "[::]", "://", "never-show", "公网", "对外开放"} {
+		require.NotContains(t, safe, v)
+	}
+	require.NotContains(t, privacy.RepositoryText(body), "60443")
+}
+
+func TestPortTableRejectsAmbiguousWildcardListeners(t *testing.T) {
+	body := portHeader
+	for _, cell := range []string{"0.0.0.0:10000-59999", "tcp://0.0.0.0:53128-53129",
+		"udp://0.0.0.0:65536", "ssh://0.0.0.0:0", "tcp://user:never-show@0.0.0.0:53128",
+		"https://0.0.0.0:53128/", "https://0.0.0.0:53128?token=never-show",
+		"tcp+ssl://[::]:53128#ref", "custom://0.0.0.0:53128", "0.0.0.0.example.org:53128"} {
+		body += "| " + cell + " | 测试 | example | service | | |\n"
+	}
+	body += "| - | https://0.0.0.0:53128 | example | service | | |\n"
+	safe := privacy.RepositoryText(localPorts(body))
+	for _, v := range []string{"通配监听端口", "本机端口", "0.0.0.0", "[::]", "10000", "53128", "never-show"} {
+		require.NotContains(t, safe, v)
+	}
+}
+
 func TestPortTableRequiresExactSectionAndColumns(t *testing.T) {
 	const row = "| https://localhost:53127 | 端口 | component | admin | | |\n"
 	for _, header := range []string{"", "#" + portHeader, "```md\n" + portHeader, "<!--\n" + portHeader,
@@ -107,4 +142,36 @@ func TestPortTableRebuildsOnlyVerifiedLegacyImportOnce(t *testing.T) {
 	var n int64
 	require.NoError(t, f.db.Table("lite_embeddings").Where("knowledge_id=?", id).Count(&n).Error)
 	require.Zero(t, n)
+}
+
+func TestPortTableUpgradesV1WithoutGitChanges(t *testing.T) {
+	f := setup(t)
+	const original = portHeader + "| https://0.0.0.0:60443 | 管理 Web/API HTTPS 入口 | gateway | web | | |\n"
+	f.write(manual, "无关手册")
+	f.write(portPath, original)
+	sha := f.commit()
+	initial, err := f.sync(sha)
+	require.NoError(t, err)
+	id := initial.Paths[portPath]
+	// Restore a verified v1 import, where URL redaction removed the port.
+	old := privacy.RepositoryText(original)
+	require.NoError(t, f.db.Exec("UPDATE knowledges SET custom_metadata=json_set(custom_metadata,'$.git_port_format','local-port-v1'), metadata=json_set(metadata,'$.content',?) WHERE id=?", old, id).Error)
+	require.NoError(t, f.db.Exec("UPDATE chunks SET content=?,source_content=? WHERE knowledge_id=?", old, old, id).Error)
+	var prior source
+	require.NoError(t, f.db.Take(&prior, "knowledge_id=?", id).Error)
+	prior.Fingerprint, err = prior.fingerprint(f.db)
+	require.NoError(t, err)
+	require.NoError(t, f.db.Save(&prior).Error)
+	_, err = Check(f.ctx, f.db, "kb", f.repo, sha)
+	require.ErrorIs(t, err, ErrNeedsWrite)
+	require.NotContains(t, string(f.document(id).Metadata), "60443")
+	report, err := f.sync(sha)
+	require.NoError(t, err)
+	require.Equal(t, initial.Paths, report.Paths)
+	require.Equal(t, 1, report.Updated)
+	require.Equal(t, 1, report.Unchanged)
+	require.Contains(t, string(f.document(id).Metadata), "通配监听端口 60443")
+	again, err := Check(f.ctx, f.db, "kb", f.repo, sha)
+	require.NoError(t, err)
+	require.Equal(t, 2, again.Unchanged)
 }
