@@ -55,7 +55,11 @@ func RegisterPublication(group *gin.RouterGroup, db *gorm.DB) {
 		}
 		// Match the D publication used by the DingTalk service. Never include
 		// the runtime binding digest, which also depends on model credentials.
-		data := gin.H{"enabled": channel.Enabled, "snapshot": readSnapshot(tenant, channel.ID)}
+		data := gin.H{
+			"enabled":  channel.Enabled,
+			"snapshot": readSnapshot(tenant, channel.ID),
+			"git_sync": readGitSync(tenant, channel.ID),
+		}
 		if pub, err := publications.Load(ctx, db, tenant, "D"); err == nil {
 			data["publication"] = gin.H{"version": pub.ID[:12], "group": pub.Engine.Group(), "git": pub.Engine.GitPublication()}
 		}
@@ -77,8 +81,43 @@ type snapshotStatus struct {
 
 var snapshotDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// The private snapshot directory is deployment-wide, never selected by the
-// request. Both bindings must match before even checking filesystem state.
+// Both status files are private and must be read only after checking the
+// deployment bindings. The request never selects a path.
+func readPrivateStatus(root string) ([]byte, error) {
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		return nil, os.ErrInvalid
+	}
+	dir, err := os.Lstat(root)
+	if err != nil {
+		return nil, err
+	}
+	if !dir.IsDir() || dir.Mode().Perm()&0077 != 0 {
+		return nil, os.ErrInvalid
+	}
+	name := filepath.Join(root, "status.json")
+	const limit = 64 << 10
+	info, err := os.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > limit {
+		return nil, os.ErrInvalid
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return nil, os.ErrInvalid
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if len(raw) > limit {
+		return nil, os.ErrInvalid
+	}
+	return raw, err
+}
+
 func readSnapshot(tenant uint64, channel string) snapshotStatus {
 	root := os.Getenv("WEKNORA_SUPPORT_SNAPSHOT_ROOT")
 	if root == "" || os.Getenv("WEKNORA_SUPPORT_SNAPSHOT_TENANT") != strconv.FormatUint(tenant, 10) ||
@@ -86,34 +125,13 @@ func readSnapshot(tenant uint64, channel string) snapshotStatus {
 		return snapshotStatus{State: "unbound"}
 	}
 	bad := snapshotStatus{State: "unavailable"}
-	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
-		return bad
-	}
-	dir, err := os.Lstat(root)
-	if err != nil || !dir.IsDir() || dir.Mode().Perm()&0077 != 0 {
-		return bad
-	}
-	name := filepath.Join(root, "status.json")
-	const limit = 64 << 10
-	info, err := os.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > limit {
-		return bad
-	}
-	f, err := os.Open(name)
-	if err != nil {
-		return bad
-	}
-	defer f.Close()
-	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
-		return bad
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	raw, err := readPrivateStatus(root)
 	var file struct {
 		snapshotStatus
 		Versions   map[string]string `json:"versions"`
 		SourceGaps []string          `json:"source_gaps"`
 	}
-	if err != nil || len(raw) > limit || json.Unmarshal(raw, &file) != nil || file.AttemptedAt == nil {
+	if err != nil || json.Unmarshal(raw, &file) != nil || file.AttemptedAt == nil {
 		return bad
 	}
 	s := file.snapshotStatus

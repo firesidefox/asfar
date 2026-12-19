@@ -105,16 +105,20 @@ class FetchNSAGTest(unittest.TestCase):
 
     def test_default_fetch_only_updates_knowledge(self):
         with patch.object(sync, "sync_source") as source:
-            sync.fetch(self.root)
+            sync.fetch(self.root, on_sources=lambda: self.fail("no source stage expected"))
             source.assert_not_called()
         self.prepare.assert_called_once_with(self.root / "knowledge.git")
         self.assertTrue(all(c.args[0] == self.root / "knowledge.git" for c in self.git.call_args_list))
 
     def test_fetch_only_selected_local_mirrors_once(self):
         self.git.side_effect = ["", "a" * 40, json.dumps(self.index)]
+        transitions = []
         with patch.object(sync, "sync_source") as source:
-            sync.fetch(self.root, ["console", "console"])
+            sha = sync.fetch(self.root, ["console", "console"],
+                             on_sources=lambda: transitions.append(self.git.call_count))
             source.assert_called_once_with(self.root, self.index, "console")
+        self.assertEqual(transitions, [2])
+        self.assertEqual(sha, "a" * 40)
 
     def test_invalid_refs_and_commits_do_not_reach_git(self):
         component = self.index["releases"]["7.0.21.1"]["components"]["console"]

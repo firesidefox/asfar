@@ -34,6 +34,7 @@ func TestPublicationChannelIsolationAndReload(t *testing.T) {
 	t.Setenv("WEKNORA_SUPPORT_SNAPSHOT_ROOT", root)
 	t.Setenv("WEKNORA_SUPPORT_SNAPSHOT_TENANT", "1")
 	t.Setenv("WEKNORA_SUPPORT_SNAPSHOT_CHANNEL", "c")
+	t.Setenv("WEKNORA_SUPPORT_GIT_SYNC_ROOT", "")
 	admin := types.TenantRoleAdmin
 	get(0, admin, "c", 401)
 	get(1, types.TenantRoleViewer, "c", 403)
@@ -42,7 +43,9 @@ func TestPublicationChannelIsolationAndReload(t *testing.T) {
 	get(1, admin, "other", 404)
 	get(1, admin, "c&path=/etc", 400)
 	get(1, admin, "c&channel_id=c", 400)
-	require.Contains(t, get(1, admin, "c", 200), `"state":"unavailable"`)
+	body := get(1, admin, "c", 200)
+	require.Contains(t, body, `"state":"unavailable"`)
+	require.Contains(t, body, `"git_sync":{"product_id":"nsag","state":"unbound"}`)
 
 	versions := map[string]string{"client": strings.Repeat("a", 64), "scope": strings.Repeat("b", 64),
 		"client_sources": strings.Repeat("c", 64), "gateway_sources": strings.Repeat("d", 64)}
@@ -59,7 +62,7 @@ func TestPublicationChannelIsolationAndReload(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, raw, 0600))
 	}
 	save()
-	body := get(1, types.TenantRoleOwner, "c", 200)
+	body = get(1, types.TenantRoleOwner, "c", 200)
 	for _, want := range []string{`"state":"ready"`, `"needs_reload":true`, `"missing_mirrors":1`, version[:12], `"documents":0`, `"group":"D"`} {
 		require.Contains(t, body, want)
 	}

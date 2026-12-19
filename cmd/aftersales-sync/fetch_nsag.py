@@ -113,7 +113,7 @@ def sync_source(root, index, module):
     print(module, "cached", len(refs), "tags", flush=True)
 
 
-def fetch(root, modules=()):
+def fetch(root, modules=(), *, on_sources=None):
     os.umask(0o077)
     os.environ.update(GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND=(
         "ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no"))
@@ -124,11 +124,14 @@ def fetch(root, modules=()):
         "+refs/heads/main:refs/heads/main")
     sha = git(kb, "rev-parse", "refs/heads/main")
     if modules:
+        if on_sources:
+            on_sources()
         (root / "sources").mkdir(exist_ok=True)
         index = json.loads(git(kb, "show", sha + ":" + INDEX))
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(lambda m: sync_source(root, index, m), dict.fromkeys(modules)))
     print("knowledge", sha, flush=True)
+    return sha
 
 
 if __name__ == "__main__":

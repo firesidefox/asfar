@@ -1,0 +1,137 @@
+"""Run the NSAG service's scheduled fetch and full publication as one attempt."""
+
+import argparse
+from datetime import datetime
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+import fetch_nsag
+
+
+def timestamp():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def save(path, state):
+    prefix = datetime.now().strftime("tmp-%Y%m%d-git-sync-")
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=prefix, delete=False) as out:
+        try:
+            json.dump(state, out)
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(out.name, path)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
+def previous_success(path, binding, now):
+    # A damaged record must not prevent the next scheduled fetch. A symlink
+    # or non-private file, however, is never a valid deployment location.
+    if path.is_symlink():
+        raise ValueError("invalid status file")
+    if not path.exists():
+        return {}
+    if not path.is_file() or path.stat().st_mode & 0o077:
+        raise ValueError("invalid status file")
+    if path.stat().st_size > 65536:
+        return {}
+    try:
+        previous = json.loads(path.read_text())
+        if not isinstance(previous, dict) or any(previous.get(k) != v for k, v in binding.items()):
+            return {}
+        sha = previous["last_success_commit"]
+        when = datetime.fromisoformat(previous["last_success_at"])
+        if (previous["state"] not in ("ready", "started", "failed") or not re.fullmatch("[0-9a-f]{40}", sha)
+                or when.tzinfo is None or when > datetime.fromisoformat(now)):
+            return {}
+        return {"last_success_at": when.isoformat(), "last_success_commit": sha}
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return {}
+
+
+def attempt(home, path, binding):
+    state = dict(binding, state="started", attempted_at=timestamp())
+    state.update(previous_success(path, binding, state["attempted_at"]))
+
+    def stage(name):
+        state["stage"] = name
+        save(path, state)
+
+    cmd = [str(home / "bin/aftersales-sync"), "-db", str(home / "state/weknora.sqlite"),
+           "-tenant", binding["tenant_id"]]
+    root = home / "git"
+    stage("list_source_modules")
+    try:
+        modules = json.loads(subprocess.check_output([*cmd, "-list-source-modules"], timeout=30))
+        if not isinstance(modules, list) or not all(
+                isinstance(m, str) and m in fetch_nsag.SOURCES for m in modules):
+            raise ValueError()
+        stage("fetch_knowledge")
+        sha = fetch_nsag.fetch(root, modules, on_sources=lambda: stage("fetch_sources"))
+        if not re.fullmatch("[0-9a-f]{40}", sha):
+            raise ValueError()
+        stage("publish_full")
+        output = subprocess.check_output([*cmd, "-root", str(root), "-kb", binding["kb_id"], "-publish-full"])
+        report = json.loads(output)
+        # A successful no-op also verifies the full publication. A different
+        # local HEAD (e.g. a concurrent import) must not count for this fetch.
+        if (not isinstance(report, dict) or report.get("commit") != sha or report.get("kb_id") != binding["kb_id"]
+                or type(report.get("published_git_documents")) is not int or report["published_git_documents"] <= 0
+                or type(report.get("git_references")) is not int or report["git_references"] < 0
+                or not isinstance(report.get("publication_changed"), bool)):
+            raise ValueError()
+    except fetch_nsag.FetchError as exc:
+        reason = str(exc)
+        if reason not in ("connect_timeout", "process_timeout", "host_key", "permission", "git_error"):
+            reason = "failed"
+    except subprocess.TimeoutExpired:
+        reason = "process_timeout"
+    except (ValueError, TypeError, KeyError, AttributeError):
+        reason = "invalid"
+    except (OSError, subprocess.SubprocessError):
+        reason = "failed"
+    else:
+        del state["stage"]
+        save(path, dict(state, state="ready", last_success_at=timestamp(), last_success_commit=sha))
+        print(output.decode().strip(), flush=True)
+        return True
+
+    save(path, dict(state, state="failed", reason=reason))
+    print(timestamp(), f"stage={state['stage']} reason={reason}", file=sys.stderr, flush=True)
+    return False
+
+
+def run(home, tenant, channel, kb):
+    root = home / "state/git-sync"
+    root.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if os.fstat(fd).st_mode & 0o077:
+            raise ValueError("private directory required")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        binding = dict(tenant_id=tenant, channel_id=channel, product_id="nsag", kb_id=kb)
+        return attempt(home, root / "status.json", binding)
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("home", type=Path)
+    parser.add_argument("--tenant", required=True)
+    parser.add_argument("--channel", required=True)
+    parser.add_argument("--kb", required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        if not run(args.home, args.tenant, args.channel, args.kb):
+            sys.exit(1)
+    except (OSError, ValueError, KeyError):
+        print(timestamp(), "stage=git_sync_status reason=unavailable", file=sys.stderr, flush=True)
+        sys.exit(1)

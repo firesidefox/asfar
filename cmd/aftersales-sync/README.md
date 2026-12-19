@@ -36,9 +36,24 @@ test ! -e "$DATA/git-kb" && python3 -c 'import uuid; print(uuid.uuid4())' > "$DA
 python3 -B cmd/aftersales-sync/fetch_nsag.py "$DATA/git" --module console --module nsag
 ```
 
+## 试点服务的定时全文发布
+
+已启用 NSAG 全文发布的试点服务通过 macOS 用户 LaunchAgent 每小时运行一次 `service.py sync`，调用仓库中的 `scheduled_nsag.py`。定时任务共用服务的数据目录，使用其中的 `bin/aftersales-sync`、`state/weknora.sqlite` 和 `git/`。仍使用摘录审核时沿用下方流程。
+
+定时任务在私有目录 `$DATA/state/git-sync` 原子更新 `status.json`。每次依次记录枚举本地模块、拉取知识、按需更新源码、全文发布。仅当拉取成功、发布程序正常退出、报告中的知识库和提交与本次操作一致，且包含全文发布和参考资料统计时，才更新最后成功时间和提交号。零变更也算成功。任一步失败保留同一租户、频道、产品和知识库上次成功的信息。手动发布本地镜像、审核文档和刷新独立资料卷不会更新这份记录。
+
+管理服务通过以下环境变量读取记录，试点启动器已从现有配置注入。售后发布状态接口的 `data.git_sync` 只返回 NSAG 状态、时间、提交前 12 位和预定义阶段及错误类别。首次调度前为 `unknown`，不会用旧日志补写。若显示 `started`，仅说明已经开始且尚未记录结束。检查尝试时间和定时任务日志后再判断进程是否仍在运行。
+
+```sh
+export WEKNORA_SUPPORT_GIT_SYNC_ROOT="$DATA/state/git-sync"
+export WEKNORA_SUPPORT_GIT_SYNC_TENANT="$TENANT"
+export WEKNORA_SUPPORT_GIT_SYNC_CHANNEL="$CHANNEL_ID"
+export WEKNORA_SUPPORT_GIT_SYNC_KB="$(cat "$DATA/config/git-kb")"
+```
+
 ## 后续同步
 
-使用定时器串行运行下列两步。试点使用 macOS 用户 LaunchAgent，每小时一次。定时运行不再传入 `-create-from`。旧任务需升级同步程序并按当前绑定传递 `--module`，否则只会更新知识库镜像。
+采用摘录审核的部署可使用定时器串行运行下列两步。定时运行不再传入 `-create-from`。旧任务需升级同步程序并按当前绑定传递 `--module`，否则只会更新知识库镜像。
 
 拉取失败时，`fetch_nsag.py` 在标准错误记录本地时间和时区、`stage=fetch`、仓库标识、尝试次数、失败类别与是否重试。仅在固定主机的 SSH 建连超时时使用相同命令再试一次。主机密钥校验失败、权限不足、进程超时和其他 Git 错误均不重复拉取。任一仓库最终拉取失败时停止本轮导入，继续使用上次成功的发布快照。
 
