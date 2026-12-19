@@ -147,6 +147,17 @@ func missingNotice(missing []int) string {
 func (im PublishedImage) matches(c citation, now time.Time) bool {
 	return im.ProductID == c.product && im.SourceRef == c.item.SourceRef && im.Revision == c.item.SourceRevision && im.Expires.After(now)
 }
+
+// Expose only image IDs for the exact passages returned by this tool call.
+// Other pages and related document titles do not grant image choices.
+func (tools *turnTools) includeImages(images map[string][]string, evidenceID string) {
+	for _, im := range tools.service.cfg.ReplyImages {
+		if im.matches(tools.evidence[evidenceID], tools.service.cfg.Clock()) {
+			images[evidenceID] = append(images[evidenceID], im.ID)
+		}
+	}
+}
+
 func (tools *turnTools) approvedImage(id string, used map[string]bool) (PublishedImage, bool) {
 	for _, im := range tools.service.cfg.ReplyImages {
 		if im.ID != id {

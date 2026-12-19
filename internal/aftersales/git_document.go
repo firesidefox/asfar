@@ -233,15 +233,17 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 		MatchingRows     []passage                   `json:"matching_rows,omitempty"`
 		InterfacePassage *passage                    `json:"interface_passage,omitempty"`
 		Passages         []passage                   `json:"passages"`
+		Images           map[string][]string         `json:"images_by_evidence,omitempty"`
 		Next             int                         `json:"next_start,omitempty"`
 		Related          []retrieval.RelatedDocument `json:"related_documents,omitempty"`
-	}{Title: gitTitle(q, page.Title), ID: id, Next: page.Next, Related: page.Related}
+	}{Title: gitTitle(q, page.Title), ID: id, Next: page.Next, Related: page.Related, Images: map[string][]string{}}
 	var mode string
 	if q.ProductID == "nsag" && q.VersionRole == "current" && len(tools.site) <= 1 {
 		mode = deploymentMode(tools.question)
 	}
 	for _, e := range page.Passages {
 		tools.retainOriginal(q, &e)
+		tools.includeImages(res.Images, e.ID)
 		res.Passages = append(res.Passages, passage{ID: e.ID, Text: e.Excerpt})
 		// Highlight verbatim rows only after applying the normal page and
 		// privacy filters. They confer no additional citation rights.
@@ -273,6 +275,7 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 		if mode == "热备" && start == 1 && len(res.MatchingRows) >= 2 {
 			if e := tools.nextInterface(ctx, q, id, page.Next); e != nil {
 				tools.retainOriginal(q, e)
+				tools.includeImages(res.Images, e.ID)
 				res.InterfacePassage = &passage{ID: e.ID, Text: e.Excerpt}
 			}
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
@@ -57,6 +58,7 @@ func TestGitDocumentHighlightsOnlyRequestedModeInCurrentPage(t *testing.T) {
 			}
 			raw = toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": res.Evidence[0].DocumentID, "start": start})
 			require.NoError(t, json.Unmarshal([]byte(raw), &doc))
+			require.NotContains(t, raw, "images_by_evidence")
 			require.Len(t, doc.Passages, 3-start)
 			require.NotContains(t, raw, "未批准")
 			if strings.Contains(in.Prompt, "准备首次组热备") {
@@ -96,6 +98,17 @@ func TestGitDocumentHighlightsOnlyRequestedModeInCurrentPage(t *testing.T) {
 func TestDeploymentInterfaceSupplementPreservesPageAndScope(t *testing.T) {
 	c := setup(t)
 	c.ComposeGuidance, c.Products = true, pair(t)
+	now := time.UnixMilli(1000)
+	c.Clock = func() time.Time { return now }
+	picture := func(id, part string) a.PublishedImage {
+		return a.PublishedImage{ID: id, ProductID: "nsag", SourceRef: "kb/" + part, Revision: "r", Expires: now.Add(time.Minute), Data: pngData(t, 5)}
+	}
+	expired, stale, foreign := picture("expired", "b"), picture("stale", "b"), picture("foreign", "b")
+	expired.Expires, stale.Revision, foreign.ProductID = now, "previous", "aisg"
+	c.ReplyImages = []a.PublishedImage{
+		picture("roles", "a"), picture("address", "b"), picture("interface", "b"),
+		picture("other-section", "c"), picture("other-version", "d"), expired, stale, foreign,
+	}
 	all := catalog.Scope{All: true}
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: all}}
 	const table = "双机部署\n| 热备 `HOTSPARE` | 一台承载业务，另一台待命 | VRRP + VIP 漂移 |\n| 热备 | 心跳 Redis VIP 和业务 VIP 由 VRRP 接管 |\n"
@@ -127,19 +140,23 @@ func TestDeploymentInterfaceSupplementPreservesPageAndScope(t *testing.T) {
 			Text string
 		}
 		var extraID string
+		var selected []string
 		for _, start := range []int{1, 1, 2} {
 			var page struct {
 				Next      int    `json:"next_start"`
 				Rows      []part `json:"matching_rows"`
 				Passages  []part
-				Interface *part `json:"interface_passage"`
+				Interface *part               `json:"interface_passage"`
+				Images    map[string][]string `json:"images_by_evidence"`
 			}
 			raw := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": hits.Evidence[0].DocumentID, "start": start})
 			require.NoError(t, json.Unmarshal([]byte(raw), &page))
 			require.NotContains(t, raw, "不在当前版本范围")
+			want := map[string][]string{}
 			if start == 1 {
 				require.Len(t, page.Rows, 2)
 				require.Len(t, page.Passages, 1)
+				want[page.Passages[0].ID] = []string{"roles"}
 				require.Equal(t, 2, page.Next)
 				require.NotContains(t, raw, "下一页其他段落")
 				if extraID == "" {
@@ -147,6 +164,7 @@ func TestDeploymentInterfaceSupplementPreservesPageAndScope(t *testing.T) {
 					require.Equal(t, mgmt, page.Interface.Text)
 					extraID = page.Interface.ID
 					require.NotEmpty(t, extraID)
+					want[extraID] = []string{"address", "interface"}
 				} else {
 					require.Nil(t, page.Interface)
 				}
@@ -154,16 +172,23 @@ func TestDeploymentInterfaceSupplementPreservesPageAndScope(t *testing.T) {
 				require.Nil(t, page.Interface)
 				require.Len(t, page.Passages, 2)
 				require.Equal(t, extraID, page.Passages[0].ID)
+				want[extraID] = []string{"address", "interface"}
+				want[page.Passages[1].ID] = []string{"other-section"}
+				selected = page.Images[extraID]
 			}
+			require.Equal(t, want, page.Images)
 		}
 		r := guide(extraID)
+		r.Images = selected
 		r.AnswerItems[0].Text = "**管理口 IP 必须是真实网卡 IP，不应配置为 VRRP VIP。**"
 		return r, nil
 	})
 	s := open(t, c)
 	receive(t, s, message("q", "u", "两台 NSAG 7.0.28.9 首次组热备，接线和地址怎么安排？", 100))
 	process(t, s)
-	require.True(t, deliver(t, s, "sent").Composed)
+	d := deliver(t, s, "sent")
+	require.True(t, d.Composed)
+	require.Len(t, d.Images, 2)
 	require.Equal(t, 1, lookups)
 }
 
@@ -174,6 +199,9 @@ func TestPublishedDocumentAndLinkedEvidenceInOneTurn(t *testing.T) {
 
 func checkPublishedLinks(t *testing.T, redacted bool) {
 	c := setup(t)
+	c.ReplyImages = []a.PublishedImage{
+		{ID: "linked-image", ProductID: "nsag", SourceRef: "kb/other", Revision: "r", Data: pngData(t, 7), Expires: time.Now().Add(time.Hour)},
+	}
 	var read [][]string
 	var cited []string
 	c.Observe = func(d a.Diagnostic) {
@@ -243,6 +271,7 @@ func checkPublishedLinks(t *testing.T, redacted bool) {
 		require.Equal(t, 1, count, "search should return one navigation entry per readable Git document")
 		oldRef = hits.Evidence[0].DocumentID
 		type page struct {
+			Images   map[string][]string `json:"images_by_evidence"`
 			Passages []struct {
 				ID   string `json:"evidence_id"`
 				Text string `json:"text"`
@@ -255,6 +284,7 @@ func checkPublishedLinks(t *testing.T, redacted bool) {
 		var first, second page
 		raw = get(oldRef)
 		require.NoError(t, json.Unmarshal([]byte(raw), &first), raw)
+		require.NotContains(t, raw, "images_by_evidence", "a related title is not an opened passage")
 		require.Len(t, first.Passages, 2)
 		require.Regexp(t, "^ev_[0-9]{15}$", first.Passages[0].ID)
 		var repeated page
@@ -273,6 +303,7 @@ func checkPublishedLinks(t *testing.T, redacted bool) {
 		raw = get(first.Related[0].ID)
 		require.NoError(t, json.Unmarshal([]byte(raw), &second), raw)
 		require.Len(t, second.Passages, 1)
+		require.Equal(t, map[string][]string{second.Passages[0].ID: {"linked-image"}}, second.Images)
 		require.Equal(t, linked.Content, second.Passages[0].Text)
 		r := guide(first.Passages[1].ID)
 		if rejectDraft {

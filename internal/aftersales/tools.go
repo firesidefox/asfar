@@ -254,11 +254,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 				e.Excerpt = original
 			}
 			tools.retainEvidence(q, e)
-			for _, im := range s.cfg.ReplyImages {
-				if im.matches(tools.evidence[e.ID], s.cfg.Clock()) {
-					images[e.ID] = append(images[e.ID], im.ID)
-				}
-			}
+			tools.includeImages(images, e.ID)
 		}
 		for i := range result.Leads {
 			tools.retainLead(q, &result.Leads[i])
