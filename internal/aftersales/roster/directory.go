@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
@@ -26,7 +27,6 @@ type OrganizationDirectory struct {
 
 type DirectoryReader interface {
 	ReadOrganization(context.Context) (OrganizationDirectory, error)
-	ReadGroup(context.Context, string) ([]string, error)
 }
 
 // DirectoryError exposes a stable, non-sensitive provider failure code.
@@ -45,14 +45,8 @@ type DirectoryOrganization struct {
 	OrganizationDirectory
 }
 
-type DirectoryGroup struct {
-	DirectoryStatus
-	MemberIDs []string `json:"member_ids"`
-}
-
 type DirectorySnapshot struct {
-	Organization DirectoryOrganization     `json:"organization"`
-	Groups       map[string]DirectoryGroup `json:"groups"`
+	Organization DirectoryOrganization `json:"organization"`
 }
 
 type DirectoryState struct {
@@ -60,6 +54,8 @@ type DirectoryState struct {
 	State       string `json:"state"`
 	FinishedMS  int64  `json:"finished_ms"`
 	NextCheckMS int64  `json:"next_check_ms"`
+	// Keep the former collection empty for clients loaded before the update.
+	Groups map[string]struct{} `json:"groups"`
 }
 
 type directoryRow struct {
@@ -99,7 +95,7 @@ func decodeDirectory(row directoryRow) (DirectorySnapshot, error) {
 	snapshot := DirectorySnapshot{Organization: DirectoryOrganization{
 		DirectoryStatus:       DirectoryStatus{Status: "never"},
 		OrganizationDirectory: OrganizationDirectory{People: []DirectoryPerson{}},
-	}, Groups: map[string]DirectoryGroup{}}
+	}}
 	err := json.Unmarshal([]byte(row.SnapshotJSON), &snapshot)
 	return snapshot, err
 }
@@ -154,19 +150,7 @@ func directoryState(db *gorm.DB, tenant uint64, channel string, request bool) (D
 		if err != nil {
 			return err
 		}
-		// An old group snapshot must not be exposed after its group is removed.
-		var calendar Calendar
-		if err := calendar.loadGroups(tx, tenant, ch); err != nil {
-			return err
-		}
-		visible := map[string]DirectoryGroup{}
-		for _, group := range calendar.Groups {
-			if value, ok := snapshot.Groups[group.ChatID]; ok {
-				visible[group.ChatID] = value
-			}
-		}
-		snapshot.Groups = visible
-		result = DirectoryState{DirectorySnapshot: snapshot, State: row.state(now), FinishedMS: row.FinishedMS}
+		result = DirectoryState{DirectorySnapshot: snapshot, State: row.state(now), FinishedMS: row.FinishedMS, Groups: map[string]struct{}{}}
 		if row.FinishedMS != 0 {
 			result.NextCheckMS = row.FinishedMS + directoryInterval.Milliseconds()
 		}
@@ -189,7 +173,7 @@ func statusFor(err error, previous DirectoryStatus, now int64) DirectoryStatus {
 	previous.Status = "unavailable"
 	if errors.As(err, &reason) {
 		switch reason {
-		case "permission_denied", "group_unsupported", "scope_unavailable":
+		case "permission_denied", "scope_unavailable":
 			previous.Status = string(reason)
 		}
 	}
@@ -203,7 +187,6 @@ func SyncDirectoryOnce(ctx context.Context, db *gorm.DB, tenant uint64, channel,
 	db = directoryDB(db.WithContext(ctx))
 	started := now.UnixMilli()
 	var claimed directoryRow
-	var groups []Group
 	active := func(tx *gorm.DB) *gorm.DB {
 		return channels(tx, tenant).Where("id=? AND bot_identity=? AND enabled=? AND binding_revision=? AND connection_epoch=?", channel, bot, true, revision, epoch)
 	}
@@ -222,11 +205,6 @@ func SyncDirectoryOnce(ctx context.Context, db *gorm.DB, tenant uint64, channel,
 		if !row.due(started) || (row.LeaseUntil > started && row.ConnectionEpoch == epoch) {
 			return nil
 		}
-		var calendar Calendar
-		if err = calendar.loadGroups(tx, tenant, ch); err != nil {
-			return err
-		}
-		groups = calendar.Groups
 		row.StartedMS, row.LeaseUntil, row.ConnectionEpoch = started, started+directoryLease.Milliseconds(), epoch
 		if err := tx.Table("support_directory_sync").Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "channel_id"}, {Name: "bot_identity"}},
@@ -250,21 +228,6 @@ func SyncDirectoryOnce(ctx context.Context, db *gorm.DB, tenant uint64, channel,
 		sort.Slice(org.People, func(i, j int) bool { return org.People[i].StaffID < org.People[j].StaffID })
 		snapshot.Organization.OrganizationDirectory = org
 	}
-	results := map[string]DirectoryGroup{}
-	for _, group := range groups {
-		if !group.Enabled {
-			continue
-		}
-		previous := snapshot.Groups[group.ChatID]
-		members, err := reader.ReadGroup(ctx, group.ChatID)
-		previous.DirectoryStatus = statusFor(err, previous.DirectoryStatus, started)
-		if err == nil {
-			previous.MemberIDs = unique(members)
-			sort.Strings(previous.MemberIDs)
-		}
-		results[group.ChatID] = previous
-	}
-	snapshot.Groups = results
 	payload, err := json.Marshal(snapshot)
 	if err != nil {
 		return true, err
@@ -287,21 +250,21 @@ func SyncDirectoryOnce(ctx context.Context, db *gorm.DB, tenant uint64, channel,
 	return true, err
 }
 
-// A successful member snapshot can disprove an earlier manual verification.
-// Unknown/failed reads never manufacture a membership result.
-func directoryGroupMembers(db *gorm.DB, tenant uint64, channel, chat string) ([]string, bool, error) {
-	var ch Channel
-	if err := channels(db, tenant).Where("id=?", channel).Take(&ch).Error; err != nil {
-		return nil, false, err
-	}
-	row, err := directoryRowFor(db, tenant, channel, ch.BotIdentity)
+// DirectorySenderName resolves the verified sender identity against the last
+// complete organization snapshot, even when a later refresh has failed.
+func DirectorySenderName(db *gorm.DB, tenant uint64, channel, bot, corp, userID string) (string, error) {
+	row, err := directoryRowFor(db, tenant, channel, bot)
 	if err != nil {
-		return nil, false, err
+		return "", err
 	}
 	snapshot, err := decodeDirectory(row)
 	if err != nil {
-		return nil, false, err
+		return "", err
 	}
-	group := snapshot.Groups[chat]
-	return group.MemberIDs, group.SyncedMS != 0, nil
+	for _, person := range snapshot.Organization.People {
+		if ingress.UserIdentity(corp, person.StaffID) == userID {
+			return person.Name, nil
+		}
+	}
+	return "", nil
 }

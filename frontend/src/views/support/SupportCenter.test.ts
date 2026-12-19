@@ -95,11 +95,10 @@ test('editing verified membership only updates the specified group and does not 
 function directorySnapshot(): DirectorySync {
   return { state: 'idle', finished_ms: 10, next_check_ms: 20,
     organization: { status: 'ready', attempted_ms: 10, synced_ms: 10, full_scope: true,
-      people: [{ staff_id: 'new', name: '新研发', departments: ['研发部'] }] },
-    groups: { room: { status: 'ready', attempted_ms: 10, synced_ms: 10, member_ids: ['a','new'] } } }
+      people: [{ staff_id: 'new', name: '新研发', departments: ['研发部'] }] } }
 }
 
-test('selecting a synced engineer fills the identity and verifies known group membership without altering shifts', async t => {
+test('selecting a synced engineer fills the identity without altering group membership or shifts', async t => {
   const original = roster()
   const update = t.mock.fn((_r: Roster) => {})
   const requestSync = t.mock.fn(async () => directorySnapshot())
@@ -118,10 +117,9 @@ test('selecting a synced engineer fills the identity and verifies known group me
   vm.apply()
   const changed = update.mock.calls[0].arguments[0]
   assert.equal(changed.staff.length, 4)
-  assert.deepEqual(Array.from(changed.groups[0].staff_ids), ['a', 'b', 'new'])
+  assert.deepEqual(Array.from(changed.groups[0].staff_ids), ['a', 'b'])
   assert.deepEqual(changed.shifts, original.shifts)
   assert.deepEqual(original.groups[0].staff_ids, ['a','b'])
-  assert.deepEqual(Array.from(vm.missingMembers(original.groups[0])), ['b'])
 })
 
 test('organization directory filters employees and adds selected people across pages in one roster draft', async t => {

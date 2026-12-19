@@ -11,7 +11,7 @@
       </t-button>
     </div>
   </div>
-  <div class="sync-panel">
+  <div v-if="!isGroup" class="sync-panel">
     <div class="sync-heading">
       <div class="sync-title"><t-icon name="refresh" /><strong>{{ labels.sync }}</strong>
         <t-tag v-if="syncBusy" theme="primary" variant="light" size="small">{{ directory?.state === 'queued' ? labels.queued : labels.syncing }}</t-tag>
@@ -24,12 +24,9 @@
       <span><strong>{{ labels.organization }}</strong> <t-tag :theme="statusTheme(directory?.organization.status)" size="small" variant="light">{{ statusLabel(directory?.organization.status) }}</t-tag>
         <span v-if="directory?.organization.synced_ms">{{ people.length }} {{ labels.people }} · {{ directory.organization.full_scope ? labels.fullScope : labels.partialScope }}</span>
         <t-button v-if="!isGroup" theme="primary" variant="text" size="small" @click="openDirectory()">{{ labels.viewDirectory }}</t-button></span>
-      <span><strong>{{ labels.groupMembers }}</strong> {{ checkedGroups }} / {{ roster.groups.filter(g => g.enabled).length }} {{ labels.groupsChecked }}</span>
       <span>{{ labels.daily }}<span v-if="directory?.finished_ms"> · {{ labels.lastCheck }} {{ formatTime(directory.finished_ms) }}</span></span>
     </div>
     <p v-if="directory?.organization.status === 'permission_denied'" class="sync-note">{{ labels.organizationPermission }}</p>
-    <p v-if="groupPermissionIssue" class="sync-note">{{ labels.groupPermission }}</p>
-    <p v-if="groupTemplateIssue" class="sync-note">{{ labels.groupTemplate }}</p>
     <p v-if="syncError" class="sync-note">{{ syncError }}</p>
   </div>
   <EmptyState v-if="!rows.length" :icon="isGroup ? 'chat' : 'usergroup'" :title="t(isGroup ? 'support.emptyGroups' : 'support.emptyStaff')" />
@@ -45,15 +42,6 @@
     <template v-if="'chat_id' in row">
       <div class="detail"><span>{{ t('support.defaults') }}</span>{{ row.default_products.map(p => p.toUpperCase()).join(', ') || '—' }}</div>
       <div class="detail"><span>{{ t('support.members') }}</span>{{ row.staff_ids.map(name).join(', ') || '—' }}</div>
-      <div class="detail">
-        <span>{{ labels.groupMembers }}</span>
-        <t-tag :theme="statusTheme(directory?.groups[row.chat_id]?.status)" size="small" variant="light">{{ statusLabel(directory?.groups[row.chat_id]?.status) }}</t-tag>
-        <template v-if="directory?.groups[row.chat_id]?.synced_ms">
-          <span>{{ (directory.groups[row.chat_id].member_ids ?? []).length }} {{ labels.people }} · {{ formatTime(directory.groups[row.chat_id].synced_ms) }}</span>
-          <t-button theme="primary" variant="text" size="small" @click="viewGroup(row)">{{ labels.viewMembers }}</t-button>
-        </template>
-      </div>
-      <div v-if="missingMembers(row).length" class="sync-note">{{ labels.membersMissing }} {{ missingMembers(row).map(name).join('、') }}</div>
       <div v-if="row.footer" class="detail"><span>{{ t('support.footer') }}</span>{{ row.footer }}</div>
     </template>
     <div v-else class="detail">
@@ -136,7 +124,6 @@
           <t-select v-model="draft.staff_ids" multiple filterable clearable
             :options="roster.staff.map(s => ({ value: s.staff_id, label: s.name + ' · ' + s.staff_id }))" />
           <small>{{ t('support.memberHint') }}</small>
-          <t-button v-if="directory?.groups[draft.chat_id]?.status === 'ready'" theme="default" variant="outline" size="small" @click="verifyGroup(draft)">{{ labels.verifyFromSync }}</t-button>
         </label>
         <label>{{ t('support.footer') }}<t-input v-model="draft.footer" :maxlength="180" /></label>
       </template>
@@ -145,17 +132,6 @@
     </div>
   </t-dialog>
 
-  <t-dialog v-if="memberGroup" :visible="true" :header="memberGroup.name + ' · ' + labels.groupMembers"
-    width="min(620px, 94vw)" :footer="false" :close-btn="true" @close="memberGroup = undefined">
-    <t-input v-model="memberSearch" clearable :placeholder="labels.memberSearch" />
-    <div class="member-list">
-      <div v-for="staffId in visibleMembers" :key="staffId" class="member-row">
-        <div><strong>{{ personMap.get(staffId)?.name || name(staffId) }}</strong><small>{{ staffId }}</small></div>
-        <t-tag v-if="roster.staff.some(s => s.staff_id === staffId)" theme="success" size="small" variant="light">{{ labels.registered }}</t-tag>
-      </div>
-      <p v-if="!visibleMembers.length">{{ labels.noMembers }}</p>
-    </div>
-  </t-dialog>
 </template>
 
 <script setup lang="ts">
@@ -170,27 +146,25 @@ const emit = defineEmits<{ change: [roster: Roster] }>()
 const { t, locale } = useI18n()
 const labels = computed(() => locale.value.startsWith('zh') ? {
   staffHint: '在组织通讯录中搜索并选择研发人员，支持一次添加多人。',
-  sync: '钉钉人员同步', manualSync: '立即同步', organization: '组织通讯录', groupMembers: '群成员', groupsChecked: '个群已同步', people: '人',
-  daily: '每日自动校验', lastCheck: '最近检查', syncing: '同步中', queued: '等待同步', fullScope: '全部授权部门', partialScope: '部分授权范围',
-  never: '未同步', ready: '已同步', permission_denied: '权限未开通', group_unsupported: '群模板或酷应用未配置', scope_unavailable: '未授权通讯录范围', unavailable: '同步失败',
-  organizationPermission: '请在钉钉开放平台开通通讯录部门信息读权限和部门成员读权限。', groupPermission: '群成员读取需要 chat 相关接口管理权限。',
-  groupTemplate: '当前群未关联本应用所属群模板或群聊酷应用，完成群配置后才能自动同步成员。',
+  sync: '钉钉人员同步', manualSync: '立即同步', organization: '组织通讯录', people: '人',
+  daily: '每日自动同步', lastCheck: '最近检查', syncing: '同步中', queued: '等待同步', fullScope: '全部授权部门', partialScope: '部分授权范围',
+  never: '未同步', ready: '已同步', permission_denied: '权限未开通', scope_unavailable: '未授权通讯录范围', unavailable: '同步失败',
+  organizationPermission: '请在钉钉开放平台开通通讯录部门信息读权限和部门成员读权限。',
   choosePerson: '从钉钉同步结果选择', choosePlaceholder: '搜索姓名、部门或员工 ID', noCandidates: '暂无可添加的同步人员，可先同步或手动填写。',
-  synced: '已匹配', notInScope: '未在当前授权通讯录中', notVerified: '尚未同步核验', viewMembers: '查看群成员', membersMissing: '同步发现不在群内的研发人员',
-  verifyFromSync: '采用同步结果核实群内研发', memberSearch: '搜索群成员', registered: '已登记研发', noMembers: '暂无匹配成员',
+  synced: '已匹配', notInScope: '未在当前授权通讯录中', notVerified: '尚未同步核验',
+  registered: '已登记研发',
   manualAdd: '手动录入', addFromDirectory: '从通讯录添加', viewDirectory: '查看组织人员', allDepartments: '全部部门', onlyAvailable: '仅看未添加',
   selectPage: '选择本页可添加的员工', department: '部门', jobTitle: '职务', registration: '研发状态', notRegistered: '未添加', noMatches: '没有符合条件的员工',
   matches: (n: number) => `符合条件 ${n} 人`, selectedCount: (n: number) => `已选 ${n} 人`, clearSelection: '清空', saveHint: '添加后请保存配置', addSelected: '添加所选人员',
 } : {
   staffHint: 'Search and select developers from your organization directory. Multiple employees can be added at once.',
-  sync: 'DingTalk directory sync', manualSync: 'Sync now', organization: 'Organization directory', groupMembers: 'Group members', groupsChecked: 'groups synced', people: 'people',
-  daily: 'Daily verification', lastCheck: 'Last check', syncing: 'Syncing', queued: 'Queued', fullScope: 'All authorized departments', partialScope: 'Limited authorized scope',
-  never: 'Not synced', ready: 'Synced', permission_denied: 'Permission required', group_unsupported: 'Group template or app required', scope_unavailable: 'No authorized scope', unavailable: 'Sync failed',
-  organizationPermission: 'Grant read access to departments and their members in the DingTalk developer console.', groupPermission: 'Group member reads require chat API permission.',
-  groupTemplate: 'Link the group to this application’s group template or group app before automatic membership sync.',
+  sync: 'DingTalk directory sync', manualSync: 'Sync now', organization: 'Organization directory', people: 'people',
+  daily: 'Daily sync', lastCheck: 'Last check', syncing: 'Syncing', queued: 'Queued', fullScope: 'All authorized departments', partialScope: 'Limited authorized scope',
+  never: 'Not synced', ready: 'Synced', permission_denied: 'Permission required', scope_unavailable: 'No authorized scope', unavailable: 'Sync failed',
+  organizationPermission: 'Grant read access to departments and their members in the DingTalk developer console.',
   choosePerson: 'Choose from synced directory', choosePlaceholder: 'Search name, department or employee ID', noCandidates: 'No available synced employees. Sync or enter details manually.',
-  synced: 'Matched', notInScope: 'Outside current directory results', notVerified: 'Not verified by sync', viewMembers: 'View members', membersMissing: 'Developers missing from group',
-  verifyFromSync: 'Verify developers from synced membership', memberSearch: 'Search members', registered: 'Registered developer', noMembers: 'No matching members',
+  synced: 'Matched', notInScope: 'Outside current directory results', notVerified: 'Not verified by sync',
+  registered: 'Registered developer',
   manualAdd: 'Enter manually', addFromDirectory: 'Add from directory', viewDirectory: 'View employees', allDepartments: 'All departments', onlyAvailable: 'Not added only',
   selectPage: 'Select eligible employees on this page', department: 'Department', jobTitle: 'Job title', registration: 'Developer status', notRegistered: 'Not added', noMatches: 'No matching employees',
   matches: (n: number) => `${n} matching employees`, selectedCount: (n: number) => `${n} selected`, clearSelection: 'Clear', saveHint: 'Save the configuration after adding', addSelected: 'Add selected employees',
@@ -206,8 +180,6 @@ const directory = ref<DirectorySync>()
 const syncError = ref('')
 const requesting = ref(false)
 const candidateId = ref('')
-const memberGroup = ref<Group>()
-const memberSearch = ref('')
 const directoryOpen = ref(false)
 const employeeSearch = ref('')
 const employeeDepartment = ref('')
@@ -235,33 +207,12 @@ const allPageSelected = computed(() => selectablePage.value.length > 0 && select
 const somePageSelected = computed(() => !allPageSelected.value && selectablePage.value.some(id => employeeSelection.value.includes(id)))
 watch([employeeSearch, employeeDepartment, onlyAvailable], () => { employeePage.value = 1 })
 watch(filteredEmployees, rows => { employeePage.value = Math.min(employeePage.value, Math.max(1, Math.ceil(rows.length / employeePageSize))) })
-const checkedGroups = computed(() => props.roster.groups.filter(g => g.enabled && directory.value?.groups[g.chat_id]?.synced_ms).length)
-const groupPermissionIssue = computed(() => Object.values(directory.value?.groups ?? {}).some(g => g.status === 'permission_denied'))
-const groupTemplateIssue = computed(() => Object.values(directory.value?.groups ?? {}).some(g => g.status === 'group_unsupported'))
-const candidateOptions = computed(() => {
-  const ids = new Set(people.value.map(p => p.staff_id))
-  for (const group of Object.values(directory.value?.groups ?? {})) {
-    for (const id of group.member_ids ?? []) ids.add(id)
-  }
-  return [...ids].filter(id => !props.roster.staff.some(s => s.staff_id === id)).map(id => {
-    const p = personMap.value.get(id)
-    const groups = props.roster.groups.filter(g => directory.value?.groups[g.chat_id]?.member_ids?.includes(id)).map(g => g.name)
-    return { value: id, label: [p?.name, ...(p?.departments ?? []), ...groups, id].filter(Boolean).join(' · ') }
-  })
-})
-const visibleMembers = computed(() => {
-  const ids = directory.value?.groups[memberGroup.value?.chat_id ?? '']?.member_ids ?? []
-  const query = memberSearch.value.trim().toLowerCase()
-  return ids.filter(id => [id, personMap.value.get(id)?.name || name(id)].some(value => value.toLowerCase().includes(query)))
-})
+const candidateOptions = computed(() => people.value.filter(p => !registeredIds.value.has(p.staff_id)).map(p => ({
+  value: p.staff_id, label: [p.name, ...p.departments, p.staff_id].filter(Boolean).join(' · '),
+})))
 function statusLabel(status?: DirectorySyncStatus['status']) { return labels.value[status || 'never'] }
 function statusTheme(status?: DirectorySyncStatus['status']) { return status === 'ready' ? 'success' : status && status !== 'never' ? 'warning' : 'default' }
 function formatTime(ms: number) { return new Date(ms).toLocaleString(locale.value, { timeZone: 'Asia/Shanghai', hour12: false }) }
-function missingMembers(group: Group) {
-  const state = directory.value?.groups[group.chat_id]
-  return state?.synced_ms ? group.staff_ids.filter(id => !state.member_ids?.includes(id)) : []
-}
-function viewGroup(group: Group) { memberGroup.value = group; memberSearch.value = '' }
 function openDirectory() {
   directoryOpen.value = true
   employeeSearch.value = employeeDepartment.value = ''
@@ -278,22 +229,15 @@ function togglePage() {
   const page = selectablePage.value
   employeeSelection.value = allPageSelected.value ? employeeSelection.value.filter(id => !page.includes(id)) : [...new Set([...employeeSelection.value, ...page])]
 }
-function addVerifiedStaff(staff: Staff[]) {
+function addStaff(staff: Staff[]) {
   const selected = staff.filter(person => !registeredIds.value.has(person.staff_id))
-  if (!selected.length) return
-  const groups = props.roster.groups.map(group => {
-    const synced = directory.value?.groups[group.chat_id]
-    if (synced?.status !== 'ready') return group
-    const confirmed = selected.filter(person => synced.member_ids?.includes(person.staff_id)).map(person => person.staff_id)
-    return { ...group, staff_ids: [...new Set([...group.staff_ids, ...confirmed])] }
-  })
-  emit('change', { ...props.roster, staff: [...props.roster.staff, ...selected], groups })
+  if (selected.length) emit('change', { ...props.roster, staff: [...props.roster.staff, ...selected] })
 }
 function addEmployees() {
   if (props.saving || isGroup.value) return
   const selected = employeeSelection.value.filter(canSelectEmployee).map(id => ({ staff_id: id, name: personMap.value.get(id)!.name, enabled: true }))
   if (!selected.length) return
-  addVerifiedStaff(selected)
+  addStaff(selected)
   directoryOpen.value = false
 }
 function chooseCandidate(value: unknown) {
@@ -301,11 +245,6 @@ function chooseCandidate(value: unknown) {
   candidateId.value = typeof value === 'string' ? value : ''
   draft.value.staff_id = candidateId.value
   draft.value.name = personMap.value.get(candidateId.value)?.name || ''
-}
-function verifyGroup(group: Group) {
-  const state = directory.value?.groups[group.chat_id]
-  if (state?.status !== 'ready') return
-  group.staff_ids = props.roster.staff.filter(s => state.member_ids?.includes(s.staff_id)).map(s => s.staff_id)
 }
 async function loadDirectory(manual = false) {
   const request = ++syncRequest
@@ -352,7 +291,7 @@ function apply() {
   const next = [...rows.value]
   next[index.value < 0 ? next.length : index.value] = row
   const updated = { ...props.roster, [props.section]: next }
-  if (!('chat_id' in row) && index.value < 0 && candidateId.value === row.staff_id) addVerifiedStaff([row])
+  if (!('chat_id' in row) && index.value < 0 && candidateId.value === row.staff_id) addStaff([row])
   else emit('change', updated)
   draft.value = undefined
 }
@@ -362,7 +301,7 @@ function apply() {
 .subtitle, .head, .detail { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .subtitle { justify-content: space-between; margin: 2px 0 14px; }
 .sync-panel { margin-bottom: 16px; padding: 12px 14px; border: 1px solid var(--td-component-stroke); border-radius: var(--app-radius-md); background: var(--td-bg-color-container); }
-.sync-heading, .sync-title, .sync-summary, .sync-summary > span, .member-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sync-heading, .sync-title, .sync-summary, .sync-summary > span { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sync-heading { justify-content: space-between; }
 .sync-summary { gap: 15px; margin-top: 10px; font-size: 12px; color: var(--td-text-color-secondary); }
 .sync-summary strong { font-weight: 500; color: var(--td-text-color-primary); }
@@ -385,9 +324,6 @@ function apply() {
 .employee-footer { padding-top: 14px; border-top: 1px solid var(--td-component-stroke); justify-content: space-between; }
 .employee-selection { gap: 8px; font-size: 13px; }
 .muted { color: var(--td-text-color-secondary); }
-.member-list { max-height: 440px; overflow: auto; margin-top: 12px; }
-.member-row { justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--td-component-stroke); }
-.member-row small { display: block; }
 p, code, small, .detail span { color: var(--td-text-color-secondary); }
 article { padding: 16px 0; border-top: 1px solid var(--td-component-stroke); overflow-wrap: anywhere; }
 .head :deep(.t-button) { margin-left: auto; }

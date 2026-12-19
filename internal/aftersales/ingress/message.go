@@ -1,6 +1,19 @@
 // Package ingress describes a validated group callback before any media download.
 package ingress
 
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+)
+
+// UserIdentity keeps employee identity scoped to its verified organization.
+func UserIdentity(corpID, staffID string) string {
+	identity, _ := json.Marshal([2]string{corpID, staffID})
+	digest := sha256.Sum256(identity)
+	return hex.EncodeToString(digest[:])
+}
+
 // Image keeps its one-based position even if a download code is missing.
 type Image struct {
 	Number int    `json:"number"`

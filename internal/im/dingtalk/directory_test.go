@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDirectoryClientOrganizationAndGroupPagination(t *testing.T) {
+func TestDirectoryClientOrganizationPagination(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var data map[string]any
 		if r.Method == http.MethodPost {
@@ -38,13 +38,6 @@ func TestDirectoryClientOrganizationAndGroupPagination(t *testing.T) {
 			}
 		case "/topapi/v2/user/get":
 			reply = `{"errcode":0,"result":{"userid":"extra","name":"丙"}}`
-		case "/v1.0/im/sceneGroups/members/batchQuery":
-			require.Equal(t, "test", r.Header.Get("x-acs-dingtalk-access-token"))
-			if data["nextToken"] == nil {
-				reply = `{"success":true,"memberUserIds":["a"],"hasMore":true,"nextToken":"next"}`
-			} else {
-				reply = `{"success":true,"memberUserIds":["b"],"hasMore":false}`
-			}
 		default:
 			t.Errorf("unexpected endpoint %s", r.URL.Path)
 			w.WriteHeader(404)
@@ -52,7 +45,7 @@ func TestDirectoryClientOrganizationAndGroupPagination(t *testing.T) {
 		_, _ = w.Write([]byte(reply))
 	}))
 	defer server.Close()
-	c := &DirectoryClient{token: func(context.Context) (string, error) { return "test", nil }, client: server.Client(), legacy: server.URL, modern: server.URL}
+	c := &DirectoryClient{token: func(context.Context) (string, error) { return "test", nil }, client: server.Client(), legacy: server.URL}
 	org, err := c.ReadOrganization(t.Context())
 	require.NoError(t, err)
 	require.True(t, org.FullScope)
@@ -63,12 +56,9 @@ func TestDirectoryClientOrganizationAndGroupPagination(t *testing.T) {
 			require.Equal(t, "研发", p.Title)
 		}
 	}
-	members, err := c.ReadGroup(t.Context(), "room")
-	require.NoError(t, err)
-	require.Equal(t, []string{"a", "b"}, members)
 }
 
-func TestDirectoryClientPermissionAndUnsupportedGroup(t *testing.T) {
+func TestDirectoryClientPermissionDenied(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -77,26 +67,12 @@ func TestDirectoryClientPermissionAndUnsupportedGroup(t *testing.T) {
 		case "/topapi/v2/department/listsub":
 			_, _ = w.Write([]byte(`{"errcode":88,"sub_code":"60011","errmsg":"private provider details"}`))
 		default:
-			var request struct {
-				OpenConversationID string `json:"openConversationId"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Error(err)
-			}
-			w.WriteHeader(400)
-			if request.OpenConversationID == "ordinary" {
-				_, _ = w.Write([]byte(`{"code":"auth.error","message":"insufficient permissions [or] 参数 coolAppCode 为空; 群模板权限校验不通过"}`))
-			} else {
-				_, _ = w.Write([]byte(`{"code":"groupPermissionDenied","message":"private provider details"}`))
-			}
+			t.Errorf("unexpected endpoint %s", r.URL.Path)
+			w.WriteHeader(404)
 		}
 	}))
 	defer server.Close()
-	c := &DirectoryClient{token: func(context.Context) (string, error) { return "test", nil }, client: server.Client(), legacy: server.URL, modern: server.URL}
+	c := &DirectoryClient{token: func(context.Context) (string, error) { return "test", nil }, client: server.Client(), legacy: server.URL}
 	_, err := c.ReadOrganization(t.Context())
 	require.ErrorIs(t, err, roster.DirectoryError("permission_denied"))
-	_, err = c.ReadGroup(t.Context(), "room")
-	require.ErrorIs(t, err, roster.DirectoryError("group_unsupported"))
-	_, err = c.ReadGroup(t.Context(), "ordinary")
-	require.ErrorIs(t, err, roster.DirectoryError("group_unsupported"))
 }

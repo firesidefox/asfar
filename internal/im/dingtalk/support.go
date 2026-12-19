@@ -2,8 +2,6 @@ package dingtalk
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -202,10 +200,8 @@ func ParseSupportMessage(raw []byte, corpID string) (ingress.Message, error) {
 		(in.ChatbotCorpId != "" && in.ChatbotCorpId != corpID) || strings.TrimSpace(in.SenderStaffId) == "" {
 		return ingress.Message{}, ErrSupportIdentity
 	}
-	identity, _ := json.Marshal([2]string{corpID, in.SenderStaffId})
-	digest := sha256.Sum256(identity)
 	m := ingress.Message{
-		ID: in.MsgId, ChatID: in.ConversationId, UserID: hex.EncodeToString(digest[:]),
+		ID: in.MsgId, ChatID: in.ConversationId, UserID: ingress.UserIdentity(corpID, in.SenderStaffId),
 		SenderName: in.SenderNick, GroupName: in.ConversationTitle,
 		CreatedAt: in.CreateAt, RobotCode: in.RobotCode, Mentioned: in.IsInAtList,
 		Webhook: in.SessionWebhook, WebhookExpiry: in.SessionWebhookExpiredTime,

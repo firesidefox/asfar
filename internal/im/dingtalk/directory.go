@@ -18,14 +18,14 @@ import (
 // worker. It only calls read APIs and never exposes an access token or response
 // body to the administration server.
 type DirectoryClient struct {
-	token          func(context.Context) (string, error)
-	client         *http.Client
-	legacy, modern string
+	token  func(context.Context) (string, error)
+	client *http.Client
+	legacy string
 }
 
 func NewDirectoryClient(clientID, clientSecret string) *DirectoryClient {
 	a := &Adapter{clientID: clientID, clientSecret: clientSecret}
-	return &DirectoryClient{token: a.getAccessToken, client: httpClient, legacy: "https://oapi.dingtalk.com", modern: apiBaseURL}
+	return &DirectoryClient{token: a.getAccessToken, client: httpClient, legacy: "https://oapi.dingtalk.com"}
 }
 
 func (c *DirectoryClient) request(ctx context.Context, method, endpoint, token string, input any, result any) error {
@@ -52,21 +52,9 @@ func (c *DirectoryClient) request(ctx context.Context, method, endpoint, token s
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		var fault struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
+			Code string `json:"code"`
 		}
 		_ = im.DecodeIMResponse(response.Body, &fault)
-		switch fault.Code {
-		case "groupPermissionDenied", "groupTemplatePermissionDenied", "coolAppUninstalled", "coolAppUnexist", "coolAppPermissionDenied":
-			return roster.DirectoryError("group_unsupported")
-		case "auth.error":
-			// DingTalk may report group-template and cool-app authorization
-			// failures under its generic auth.error code, even when the
-			// application's chat permission has already been granted.
-			if strings.Contains(fault.Message, "coolAppCode") || strings.Contains(fault.Message, "群模板权限校验不通过") {
-				return roster.DirectoryError("group_unsupported")
-			}
-		}
 		if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusUnauthorized || strings.Contains(strings.ToLower(fault.Code), "accessdenied") || fault.Code == "auth.error" {
 			return roster.DirectoryError("permission_denied")
 		}
@@ -236,40 +224,4 @@ func (c *DirectoryClient) ReadOrganization(ctx context.Context) (roster.Organiza
 		result.People = append(result.People, person)
 	}
 	return result, nil
-}
-
-func (c *DirectoryClient) ReadGroup(ctx context.Context, chatID string) ([]string, error) {
-	token, err := c.token(ctx)
-	if err != nil {
-		return nil, roster.DirectoryError("unavailable")
-	}
-	members := []string{}
-	seen := map[string]bool{}
-	for next := ""; ; {
-		var page struct {
-			Success   bool     `json:"success"`
-			MemberIDs []string `json:"memberUserIds"`
-			HasMore   bool     `json:"hasMore"`
-			NextToken string   `json:"nextToken"`
-		}
-		body := map[string]any{"openConversationId": chatID, "maxResults": 200}
-		if next != "" {
-			body["nextToken"] = next
-		}
-		if err := c.request(ctx, http.MethodPost, c.modern+"/v1.0/im/sceneGroups/members/batchQuery", token, body, &page); err != nil {
-			return nil, err
-		}
-		if !page.Success {
-			return nil, roster.DirectoryError("unavailable")
-		}
-		members = append(members, page.MemberIDs...)
-		if !page.HasMore {
-			return members, nil
-		}
-		if page.NextToken == "" || seen[page.NextToken] {
-			return nil, roster.DirectoryError("unavailable")
-		}
-		seen[page.NextToken] = true
-		next = page.NextToken
-	}
 }

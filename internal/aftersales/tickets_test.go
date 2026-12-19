@@ -147,6 +147,25 @@ func TestTicketTransferStatusTracksExistingResolution(t *testing.T) {
 	require.Contains(t, string(p.call(t, "GET", path, nil, 200)), `"resolved_ms":0`)
 }
 
+func TestTicketSenderMatchesOrganizationDirectory(t *testing.T) {
+	p := operationPilot(t)
+	p.c.ArchiveKey = bytes.Repeat([]byte{5}, 32)
+	require.NoError(t, p.c.DB.Exec(`INSERT INTO support_directory_sync(tenant_id,channel_id,bot_identity,snapshot_json)
+ VALUES(1,'channel','dingtalk:bot',?)`, `{"organization":{"status":"ready","synced_ms":10,"people":[{"staff_id":"questioner","name":"真实姓名","departments":["实施部"]}]},"groups":{"room":{"status":"ready","member_ids":[]}}}`).Error)
+	s := open(t, p.c)
+	a.RegisterTickets(p.r.Group("/support"), p.c.DB, p.c.ArchiveKey)
+	for _, item := range []struct{ id, staff, sender, want string }{
+		{"known", "questioner", "群昵称", "真实姓名"},
+		{"unknown", "another", "未匹配姓名", "未匹配姓名"},
+	} {
+		m := message(item.id, ingress.UserIdentity(p.c.CorpID, item.staff), "NSAG 登录问题", p.now.UnixMilli())
+		m.SenderName = item.sender
+		id := receive(t, s, m).TurnID
+		detail := string(p.call(t, "GET", "/tickets/"+id+"?channel_id=channel", nil, 200))
+		require.Contains(t, detail, `"sender_name":"`+item.want+`"`)
+	}
+}
+
 func TestTicketSearchFiltersWholeHistoryBeforePagination(t *testing.T) {
 	p := newPilot(t)
 	a.RegisterTickets(p.r.Group("/support"), p.c.DB, p.c.Key)

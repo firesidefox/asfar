@@ -162,6 +162,11 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 		}
 		if t.Kind == "question" && t.Status != "ignored" {
 			t.TicketID = t.ID
+			if s.cfg.CorpID != "" {
+				if name, err := roster.DirectorySenderName(tx, b.TenantID, b.ChannelID, t.BotIdentity, s.cfg.CorpID, m.UserID); err == nil && name != "" {
+					m.SenderName = name
+				}
+			}
 			t.ArchiveInputCipher, err = s.archiveInput(m)
 			if err != nil {
 				return err

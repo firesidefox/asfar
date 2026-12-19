@@ -90,17 +90,13 @@ func members(db *gorm.DB, tenant uint64, channelID string, g Group, rev int64, i
 	if len(ids) == 0 {
 		return nil, duty.ErrRoster
 	}
-	synced, known, err := directoryGroupMembers(db, tenant, channelID, g.ChatID)
-	if err != nil {
-		return nil, err
-	}
 	for _, id := range ids {
-		if !validID(id) || !slices.Contains(g.StaffIDs, id) || (known && !slices.Contains(synced, id)) {
+		if !validID(id) || !slices.Contains(g.StaffIDs, id) {
 			return nil, duty.ErrRoster
 		}
 	}
 	var people []Staff
-	err = db.Table("support_developers").Where("tenant_id=? AND channel_id=? AND revision=? AND staff_id IN ? AND enabled=?", tenant, channelID, rev, ids, true).Order("staff_id").Find(&people).Error
+	err := db.Table("support_developers").Where("tenant_id=? AND channel_id=? AND revision=? AND staff_id IN ? AND enabled=?", tenant, channelID, rev, ids, true).Order("staff_id").Find(&people).Error
 	if err != nil {
 		return nil, err
 	}

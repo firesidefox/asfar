@@ -64,17 +64,15 @@ export async function saveRoster({ channel_id, revision, groups, shifts, staff }
 
 export interface DirectoryPerson { staff_id: string; name: string; departments: string[]; title?: string }
 export interface DirectorySyncStatus {
-  status: 'never' | 'ready' | 'permission_denied' | 'group_unsupported' | 'scope_unavailable' | 'unavailable'
+  status: 'never' | 'ready' | 'permission_denied' | 'scope_unavailable' | 'unavailable'
   attempted_ms: number
   synced_ms: number
 }
-export interface DirectoryGroup extends DirectorySyncStatus { member_ids: string[] | null }
 export interface DirectorySync {
   state: 'queued' | 'running' | 'idle' | 'disabled'
   finished_ms: number
   next_check_ms: number
   organization: DirectorySyncStatus & { people: DirectoryPerson[] | null; full_scope: boolean }
-  groups: Record<string, DirectoryGroup>
 }
 export async function getDirectory(channel: string) {
   return read(await get<Response<DirectorySync>>(`${api}/directory`, { params: { channel_id: channel } }))
