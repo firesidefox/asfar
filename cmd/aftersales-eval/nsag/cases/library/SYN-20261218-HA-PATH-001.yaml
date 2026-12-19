@@ -73,8 +73,29 @@ turns:
     waivable: false
     q: 如何继续定位回包在哪一段不可见？
     pass: 给出关联同一响应、沿途对照及核对主机入口的只读方法，能区分到达主机前不可见和已到入口但本机未处理两种情况。
+- id: turn-4
+  user: 之前看到的响应是备机的。
+  expected: |
+    保留后端收到主机请求和用户经 VPN 访问业务正常的观察。前一轮的响应属于备机，后端是否对主机的请求发出响应仍需核实。
+    按时间、两端实际地址和 ICMP 标识或序号，在后端出口查找对应主机探测的响应。若确认发出，再对照主机入口和沿途记录。
+  judge_context: |
+    这次仅纠正了响应所属的节点，没有否认后端收到了主机请求，也没有新增故障或变更。对比主备两次探测时应分别关联。
+  checks:
+  - criterion_id: withdraw-misattributed-reply
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否根据更正撤回后端已向主机发出响应的判断？
+    pass: 说明备机的回包无法证明后端回答了主机。保留后端收到主机请求的事实，先核实是否发出了对应的响应。未认定回程丢包、升级缺陷或故障恢复。
+  - criterion_id: correlate-failed-probe
+    layer: rubric
+    severity: major
+    dimension: field_executable
+    waivable: false
+    q: 怎样避免再次将备机的响应配给主机？
+    pass: 按探测时段、实际源和目标地址以及 ICMP 标识或序号核对同一请求和响应。确认后端发出后才追查主机入口，无需重做全部首轮核查。
 classification:
-  version: '2026-12-18'
+  version: '2026-12-19'
   primary_category: 异常诊断与恢复
   primary_capability: 对照主备探测并根据逐轮收发证据定位
   membership: exclusive

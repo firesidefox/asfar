@@ -19,8 +19,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("15 题，35 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 270 题，365 轮，28 张图片", self.command())
+        self.assertIn("15 题，36 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 270 题，366 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -101,7 +101,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 3, 2, 2, 2, 2, 2, 3, 2, 1, 4, 2, 3, 2])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 4, 2, 2, 2, 2, 2, 3, 2, 1, 4, 2, 3, 2])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -235,11 +235,12 @@ class RegisteredCasesTest(unittest.TestCase):
         payload, images = registry.inputs(selected)
         rows = [json.loads(line) for line in payload.splitlines()]
         self.assertEqual(images, {})
-        self.assertEqual([row["turn_index"] for row in rows], [1, 2, 3])
+        self.assertEqual([row["turn_index"] for row in rows], [1, 2, 3, 4])
         self.assertEqual([row["user"] for row in rows], [
             "两台 NSAG 7.0.29.2 网关做主备，网络检测里 ping 同一个后端 IP，主机不通，备机能通，怎么排查？",
             "用户经 VPN 访问业务正常。两台出接口、源地址和路由已核对，下一跳邻居解析正常。后端收到了主机的请求，但没看到响应。",
             "后端确认已发出响应，主机没有收到回包。",
+            "之前看到的响应是备机的。",
         ])
         for row in rows:
             self.assertEqual(set(row), {"case_id", "suite", "turn_id", "turn_index", "user", "images", "input_fingerprint"})
