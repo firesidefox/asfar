@@ -20,6 +20,7 @@ var (
 	operationComma   = regexp.MustCompile(`[ \t]*[,，][ \t]*请?`)
 	operationList    = regexp.MustCompile(`(?:以下|下列|如下)(?:操作|步骤)`)
 	operationLimit   = regexp.MustCompile(`仅限|仅在|只能|禁止|严禁|不得|不可|切勿|请勿|不要|不允许`)
+	operationItem    = regexp.MustCompile(manualListPrefix.String() + `|^(?:[1-9][0-9]?|[一二三四五六七八九十]{1,3})、[ \t]*`)
 )
 
 func disruptiveOperation(op string) bool {
@@ -68,10 +69,14 @@ func operationSentences(span retrieval.OriginalSpan) []string {
 		offset := start + strings.Index(raw, line)
 		visible := offset >= span.Start && offset+len(line) <= span.End
 		line = inlineText(operationWrap.ReplaceAllString(line, "$1"))
-		lead, rest, _ := strings.Cut(strings.Replace(line, ":", "：", 1), "：")
-		if operationList.MatchString(lead) && operationLimit.MatchString(lead) {
+		lead, rest, colon := strings.Cut(strings.Replace(line, ":", "：", 1), "：")
+		rest = strings.TrimSpace(rest)
+		// A short restriction ending in a colon can introduce a list
+		// without naming it. Line wrapping may have joined the first item.
+		listLead := operationList.MatchString(lead) || colon && (rest == "" || operationItem.MatchString(rest))
+		if listLead && operationLimit.MatchString(lead) {
 			limit, first, visibleLimit = manualSentence(lead), true, visible
-			line = strings.TrimSpace(rest)
+			line = rest
 			if line == "" {
 				if visible {
 					lines = append(lines, lead)
@@ -80,9 +85,9 @@ func operationSentences(span retrieval.OriginalSpan) []string {
 			}
 		}
 		if limit != "" {
-			listed := manualListPrefix.MatchString(line)
+			listed := operationItem.MatchString(line)
 			if listed || first && !strings.HasPrefix(line, "#") {
-				line = limit + "：" + operationInstruction(line)
+				line = limit + "：" + operationInstruction(operationItem.ReplaceAllString(line, ""))
 				visible = visible && visibleLimit
 			}
 			if !listed {
