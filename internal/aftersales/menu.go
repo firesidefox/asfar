@@ -20,7 +20,7 @@ var (
 	menuSuffix    = regexp.MustCompile(`^(?:→[\p{Han}A-Za-z0-9_-]+)+$`)
 	menuChild     = regexp.MustCompile(`[「“]([^「」“”\n]+→[^「」“”\n]+)[」”](?:下的?|中的?|里的?|的)[「“]([^「」“”\n]+)[」”](?:页|选项卡|菜单|子项)`)
 	menuCause     = regexp.MustCompile(`唯一的?(?:根因|原因)|(?:一定|必然|肯定|只能)是[^，,。；;！？\n]{0,16}开关(?:被|已|被人)?关闭|` +
-		`(?:说明|表明|证明|就是)(?:被路由守卫拦截|菜单在渲染层被隐藏)`)
+		`(?:说明|表明|证明|就是)(?:被路由守卫拦截|菜单在渲染层被隐藏)|(?:^|[，,。；;])\s*(?:就)?是(?:前端)?路由(?:前置)?守卫(?:拒绝|拦截)`)
 	menuCaution   = regexp.MustCompile(`(?:不能|不一定|无法|尚未|并非|不是|不代表|未必|是否|不可)[^，,。；;！？\n]{0,12}$`)
 	menuLocation  = regexp.MustCompile(`(?:入口|菜单)(?:在)?(?:哪里|哪儿|什么位置|怎么找)[？?。]?$|(?:找不到|看不到|没看到).{1,24}(?:菜单|入口)[。？?]?$`)
 	askMenuChange = regexp.MustCompile(`(?:如何|怎样|怎么|请(?:帮我)?|需要)(?:将其|把它)?(?:开启|关闭|启用|停用|修改|保存|发布|设置)`)
@@ -114,6 +114,9 @@ func (prev conversation) menuSwitchReply(text string) bool {
 // The same field and label may be displayed in either order. Keep the
 // uniqueness check across both forms, excluding source titles.
 func switchLabels(body string) [][]string {
+	// A bold sentence can contain a code-formatted field name. The
+	// caller's first pass removed only the enclosing emphasis.
+	body = inlineText(body)
 	return switchLabel.FindAllStringSubmatch(switchKeyFirst.ReplaceAllString(body, "启用${2}（${1}）"), 2)
 }
 

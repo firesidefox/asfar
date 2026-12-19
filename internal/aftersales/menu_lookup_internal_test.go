@@ -31,6 +31,11 @@ func TestEnabledMenuCheckNeedsReportedRoleSwitchAndCurrentEvidence(t *testing.T)
 	require.Contains(t, check(prior, delivered, feedback), "已开启", "the observed value overrides a default of false")
 	const fieldFirst = "由 OEM 中的 `linkTest`「启用链路检测」开关控制。请查看「启用链路检测」的当前状态。"
 	require.Contains(t, check(prior, fieldFirst, feedback), "菜单权限")
+	const nested = "**该入口受“启用链路检测”（`linkTest`）开关控制，默认开启。** 请只读核对开关。"
+	require.Contains(t, check(prior, nested, feedback), "菜单权限")
+	require.Contains(t, check(prior, nested, "linkTest=true"), "实际显示")
+	require.Empty(t, check(prior, nested+"另有启用其他（otherSwitch）", feedback))
+	require.Empty(t, check(prior, strings.Replace(nested, "linkTest", "otherSwitch", 1), feedback))
 	require.Contains(t, check(prior, fieldFirst, "linkTest=true"), "实际显示")
 	for _, last := range []string{"otherSwitch「启用链路检测」", fieldFirst + "启用其他（otherSwitch）", "otherSwitch「启用其他」" + fieldFirst} {
 		require.Empty(t, check(prior, last, feedback))
@@ -113,6 +118,9 @@ func TestMenuDirectRouteDoesNotIdentifyTheCause(t *testing.T) {
 	}}
 	for _, tc := range []struct{ draft, reason string }{
 		{"若打开后进入 403 或无权限页，说明被路由守卫拦截。", "menu_inference"},
+		{"若属跳转，是前端路由前置守卫拒绝。", "menu_inference"},
+		{"若属跳转，可能是前端路由前置守卫拒绝。", ""},
+		{"仅凭跳转无法判断是前端路由前置守卫拒绝。", ""},
 		{"若页面能正常打开，说明菜单在渲染层被隐藏。", "menu_inference"},
 		{"直接在当前管理台地址后拼接 /check/link。", "menu_route"},
 		{"不要在当前管理台地址后拼接 /check/link。", ""},
