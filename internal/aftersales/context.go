@@ -303,8 +303,9 @@ var (
 	nodeQuestion      = regexp.MustCompile(`(?:^|[。！\n])\s*(?:请(?:先)?确认|请问)?(?:目前|现在|当前)?哪一?[台端](?:设备|机器|网关)?(?:目前|现在|当前)?(?:正在|在)?(?:承载(?:现有|现网)?业务|跑业务|在用|有业务)[？?]`)
 	basisQuestion     = regexp.MustCompile(`(?:以|沿用|保留)哪一?[台端](?:设备|机器|网关)?的?配置(?:为准)?[？?]`)
 	basisOnly         = regexp.MustCompile(`(?:^|[。！\n])\s*(?:请(?:先)?确认|请问)?(?:组建时|最终)?` + basisQuestion.String())
+	basisRequest      = regexp.MustCompile(`(?:^|[。！\n])\s*请(?:先)?确认(?:这次|本次|组建时|最终)?以哪一?[台端](?:设备|机器|网关)?的?配置为准(?:[。；;！\n]|$)`)
 	siteBasis         = regexp.MustCompile(`^(?:以|沿用|保留)?(主机|备机|主节点|备节点)(?:的?配置)?(?:为准)?[。.]?$`)
-	explicitBasis     = regexp.MustCompile(`[，,；;]\s*以(?:主机|备机|主节点|备节点)(?:的?配置)?为准[。.]?$`)
+	explicitBasis     = regexp.MustCompile(`(?:^|[，,；;])\s*以(?:主机|备机|主节点|备节点)(?:的?配置)?为准[。.]?$`)
 	accessOrigin      = regexp.MustCompile(`外地|远程|异地|公网|内网|本地`)
 	accessDestination = regexp.MustCompile(`(?i)(?:本机|本台|这台|另一台|对端)[ \t]*(?:NSAG[ \t]*)?的?` + managementPage)
 )
@@ -335,7 +336,14 @@ func standbyReplyField(original, reply, answer string) string {
 	}
 	body, _, _ := strings.Cut(reply, "〔")
 	body = inlineText(body)
-	if strings.Count(body, "？")+strings.Count(body, "?") != 1 {
+	questions := strings.Count(body, "？") + strings.Count(body, "?")
+	// An imperative request can end in a full stop. Without a question
+	// mark only accept a self-contained selection, never a bare node.
+	if questions == 0 && siteBasis.MatchString(answer) && explicitBasis.MatchString(answer) &&
+		strings.Count(body, "哪") == 1 && basisRequest.MatchString(body) {
+		return basisField
+	}
+	if questions != 1 {
 		return ""
 	}
 	switch {

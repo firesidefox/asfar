@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -188,6 +189,7 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 	const original = "两台 NSAG 7.0.29.2 还没接线，首次组建热备，进场前应预留哪些接口？"
 	const active = "目前哪台设备在承载业务？"
 	const basis = "组建时以哪台设备的配置为准？"
+	const request = "主机正在承载业务。请先确认这次以哪台的配置为准；同时保留原有通路。"
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
@@ -215,6 +217,9 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 		r.AnswerItems[0].Text = "**核对诊断日志。** 未核实的草稿声称已支持全部版本。"
 		if mode != "fallback" && mode != "repeat-load" && turn <= 2 {
 			r.AnswerItems[0].Text = "**核对诊断日志。** " + []string{active, basis}[turn-1]
+			if strings.HasPrefix(mode, "request-") && turn == 2 {
+				r.AnswerItems[0].Text = "**核对诊断日志。** " + request
+			}
 		}
 		return r, nil
 	})
@@ -231,6 +236,10 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 		{"modify", "以备机的为准，覆盖主机。", "", "sent", 1200, false},
 		{"fallback", "备节点", "", "sent", 1200, true},
 		{"repeat-load", "以备机配置为准。", "", "sent", 1200, true},
+		{"request-explicit", "以备机配置为准。", "", "sent", 1200, true},
+		{"request-ambiguous", "备机。", "", "sent", 1200, false},
+		{"request-change", "以备机配置为准。直接同步。", "", "sent", 1200, false},
+		{"request-expired", "以备机配置为准。", "", "sent", 602000, false},
 		{"wrong-person", "备机。", "other", "sent", 1200, false},
 		{"unknown", "备机。", "", "unknown", 1200, false},
 		{"late", "备机。", "", "sent", 602000, false},
@@ -257,11 +266,15 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 			}
 			check := send("second", tc.name, answer, tc.status, 1100)
 			require.Contains(t, prompt, original)
+			expected := basis
+			if strings.HasPrefix(mode, "request-") {
+				expected = request
+			}
 			if mode == "instruction" {
 				require.NotContains(t, check, "重启")
 				require.NotContains(t, check, basis)
 			} else {
-				require.Contains(t, check, basis)
+				require.Contains(t, check, expected)
 			}
 			who := tc.name
 			if tc.other != "" {
@@ -275,9 +288,9 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 			require.Contains(t, prompt, original)
 			require.Contains(t, prompt, `"observed_version":"7.0.29.2"`)
 			require.Contains(t, prompt, fact)
-			require.Contains(t, prompt, basis)
+			require.Contains(t, prompt, expected)
 			require.Contains(t, last, "同步方向")
-			if mode == "repeat-load" {
+			if mode == "repeat-load" || mode == "request-explicit" {
 				require.NotContains(t, prompt, "空载新设备")
 				for _, term := range []string{"主机", "备机", "差异", "备份", "现网", "回退", "复验"} {
 					require.Contains(t, last, term)
