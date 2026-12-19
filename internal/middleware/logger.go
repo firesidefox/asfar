@@ -194,7 +194,7 @@ func RequestID() gin.HandlerFunc {
 // bodies are never read or buffered. sanitizeBody is no substitute: it only
 // knows fixed key names, and a value containing \" ends its match early.
 func skipsBodyLogging(path string) bool {
-	return strings.HasPrefix(path, "/api/v1/local-browser/") ||
+	return ticketArchiveTraffic(path) || strings.HasPrefix(path, "/api/v1/local-browser/") ||
 		path == "/api/v1/me/browser" || strings.HasSuffix(path, "/local-browser") ||
 		strings.HasPrefix(path, "/api/v1/agent/secure-forms/") ||
 		path == "/api/v1/me/credential-vault" || strings.HasPrefix(path, "/api/v1/me/credential-vault/") ||
@@ -203,6 +203,10 @@ func skipsBodyLogging(path string) bool {
 		strings.HasPrefix(path, "/api/v1/wechat/") ||
 		(strings.HasPrefix(path, "/api/v1/sessions/") &&
 			(strings.Contains(path, "/secrets/") || strings.HasSuffix(path, "/secrets")))
+}
+
+func ticketArchiveTraffic(path string) bool {
+	return path == "/api/v1/support/tickets" || strings.HasPrefix(path, "/api/v1/support/tickets/")
 }
 
 // Logger middleware logs request details with request ID, input and output
@@ -256,7 +260,7 @@ func Logger() gin.HandlerFunc {
 		statusCode := c.Writer.Status()
 		method := c.Request.Method
 
-		if raw != "" {
+		if raw != "" && !ticketArchiveTraffic(path) {
 			path = path + "?" + sanitizeQuery(raw)
 		}
 

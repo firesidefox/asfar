@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ref } from 'vue'
 import { fixture, flush } from '../../test-utils/vueFixture.ts'
-import type { Roster, TicketDetail } from '@/api/support'
+import type { Roster, TicketDetail, TicketFilters } from '@/api/support'
 
 const roster: Roster = { revision: 1, channel_id: 'channel', channels: [], staff: [], groups: [], shifts: [] }
 function ticket(id: string): TicketDetail {
   return { id, user_id: 'person', chat_id: 'room', sender_name: '张三', group_name: '售后群', question: '登录异常', available: true,
-    created_ms: 1, updated_ms: 2, turn_count: 2, transfer_count: 0, transfer_status: 'none', resolved_ms: 0,
+    created_ms: 1, updated_ms: 2, turn_count: 2, transfer_count: 0, transfer_status: 'none', product_ids: [], resolved_ms: 0,
     resolved_by: '', turns: [], transfers: [] }
 }
 
@@ -33,4 +33,41 @@ test('ticket selection ignores a stale detail response and resolves the selected
   assert.equal(vm.detail.id, 'second')
   vm.close()
   assert.equal(vm.detail, undefined)
+})
+
+test('filter changes reset pagination, preserve the applied query and persist conversation mode', async t => {
+  const options = { senders: [{ id: 'person', name: '张三' }], groups: [{ id: 'room', name: '售后群' }], products: [{ id: 'nsag', name: 'NSAG' }] }
+  const list = t.mock.fn(async (_channel: string, _page: number, _filters: TicketFilters) => ({ items: [ticket('match')], total: 30, page_size: 20, options }))
+  const values = new Map<string,string>()
+  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key,value) }, removeItem: (key: string) => { values.delete(key) } }
+  const { vm } = fixture(t,storage).component(new URL('./TicketList.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => ({ locale: ref('zh-CN'), t: (key: string) => key, te: () => true }) },
+    '@/api/support': { listTickets: list },
+  }, { roster })
+  await flush()
+  assert.equal(vm.senderOptions[0].label, '张三')
+  vm.draft.q = ' TLS 正文 '
+  await vm.applyFilters()
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].q, 'TLS 正文')
+  await vm.setFilter('user_id','person')
+  await vm.setFilter('product_id','nsag')
+  await vm.setDates(['2026-12-17','2026-12-18'])
+  await vm.load(2)
+  assert.equal(list.mock.calls.at(-1)?.arguments[1], 2)
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].user_id, 'person')
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].product_id, 'nsag')
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].end_date, '2026-12-18')
+  await vm.setFilter('resolution_status','open')
+  assert.equal(list.mock.calls.at(-1)?.arguments[1], 1)
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].resolution_status, 'open')
+  await vm.resetFilters()
+  assert.equal(vm.hasFilters, false)
+  assert.equal(list.mock.calls.at(-1)?.arguments[1], 1)
+  assert.equal(list.mock.calls.at(-1)?.arguments[2].q, '')
+  assert.equal(vm.conversationMode, 'split')
+  vm.setConversationMode('left')
+  assert.equal(vm.conversationMode, 'left')
+  assert.equal(values.get('support-ticket-conversation-mode'), 'left')
+  vm.setConversationMode('split')
+  assert.equal(values.get('support-ticket-conversation-mode'), 'split')
 })

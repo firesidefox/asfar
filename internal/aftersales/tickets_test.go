@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -114,6 +115,7 @@ func TestTicketArchiveRetainsDeliveredConversationAndScreenshots(t *testing.T) {
 	require.NoError(t, err)
 	var archived map[string]any
 	require.NoError(t, json.Unmarshal([]byte(plain), &archived))
+	require.Contains(t, archived["product_ids"], "nsag")
 	archived["related_messages"] = []map[string]any{{"source_message_id": "quote", "sender_name": "研发同事", "text": "已确认原问题", "created_ms": 1300}}
 	value, err := json.Marshal(archived)
 	require.NoError(t, err)
@@ -143,4 +145,83 @@ func TestTicketTransferStatusTracksExistingResolution(t *testing.T) {
 	require.Positive(t, data.ResolvedMS)
 	p.call(t, "POST", "/tickets/turn/resolution?channel_id=channel", map[string]any{"resolved": false}, 200)
 	require.Contains(t, string(p.call(t, "GET", path, nil, 200)), `"resolved_ms":0`)
+}
+
+func TestTicketSearchFiltersWholeHistoryBeforePagination(t *testing.T) {
+	p := newPilot(t)
+	a.RegisterTickets(p.r.Group("/support"), p.c.DB, p.c.Key)
+	db := p.c.DB
+	require.NoError(t, db.Exec(`INSERT INTO support_session_state(id,tenant_id,platform,channel_id,chat_id,user_id,agent_id) VALUES
+ ('state-a',1,'dingtalk','channel','room-a','alice','agent'),('state-b',1,'dingtalk','channel','room-b','bob','agent')`).Error)
+	zone := time.FixedZone("Shanghai", 8*60*60)
+	first := time.Date(2026, 12, 17, 23, 59, 0, 0, zone).UnixMilli()
+	second := time.Date(2026, 12, 18, 0, 0, 0, 0, zone).UnixMilli()
+	seal := func(value any) string {
+		data, err := json.Marshal(value)
+		require.NoError(t, err)
+		cipher, err := utils.EncryptAESGCMAlways(string(data), p.c.Key)
+		require.NoError(t, err)
+		return cipher
+	}
+	insert := func(id, ticket, state, room string, seq int, ms int64, input map[string]any) {
+		t.Helper()
+		require.NoError(t, db.Exec(`INSERT INTO support_turns(id,tenant_id,platform,channel_id,chat_id,source_message_id,source_created_at,bot_identity,binding_revision,state_id,session_epoch,seq,kind,status,created_ms,ticket_id,archive_input_cipher)
+ VALUES (?,1,'dingtalk','channel',?,?,?,'dingtalk:bot',1,?,1,?,'question','sent',?,?,?)`, id, room, "msg-"+id, ms, state, seq, ms, ticket, seal(input)).Error)
+	}
+	insert("old", "old", "state-a", "room-a", 1, first, map[string]any{"sender_name": "张三", "group_name": "实施群", "text": "NSAG 登录失败"})
+	insert("follow", "old", "state-a", "room-a", 2, first+1000, map[string]any{"text": "补充现场版本", "related_messages": []map[string]any{{"source_message_id": "quote", "sender_name": "研发", "text": "研判结果唯一标记", "created_ms": first + 2000}}})
+	require.NoError(t, db.Exec(`INSERT INTO support_delivery_tasks(id,turn_id,kind,target,status,attempt_no) VALUES ('event','follow','escalation','nsag','sent',1)`).Error)
+	reply, err := utils.EncryptAESGCMAlways("TLS Handshake 检查结果", p.c.Key)
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(`INSERT INTO support_delivery_attempts(task_id,attempt_no,decision_revision,status,started_ms,archive_reply_cipher) VALUES ('event',1,1,'sent',1,?)`, reply).Error)
+	for i := 1; i <= 22; i++ {
+		id := fmt.Sprintf("new-%02d", i)
+		input := map[string]any{"sender_name": "李四", "group_name": "其他群", "text": "其他问题", "product_ids": []string{"aisg"}}
+		if i == 1 || i == 3 {
+			delete(input, "product_ids")
+		}
+		insert(id, id, "state-b", "room-b", i, second+int64(i), input)
+	}
+	// Older tickets can have only the original answer's verified citation.
+	require.NoError(t, db.Exec(`INSERT INTO support_delivery_tasks(id,turn_id,kind,target,status,attempt_no) VALUES ('citation','new-03','reply','ordinary','sent',1)`).Error)
+	citation, err := utils.EncryptAESGCMAlways("请核查菜单。\n来源 NSAG · 版本手册", p.c.Key)
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(`INSERT INTO support_delivery_attempts(task_id,attempt_no,decision_revision,status,started_ms,archive_reply_cipher) VALUES ('citation',1,1,'sent',1,?)`, citation).Error)
+	require.NoError(t, db.Exec(`INSERT INTO support_ticket_resolutions(tenant_id,channel_id,ticket_id,resolved_ms,actor) VALUES(1,'channel','new-02',?,'admin')`, second).Error)
+	query := func(values string) map[string]any {
+		t.Helper()
+		var data map[string]any
+		require.NoError(t, json.Unmarshal(p.call(t, "GET", "/tickets?channel_id=channel"+values, nil, 200), &data))
+		return data
+	}
+	firstPage := query("")
+	require.EqualValues(t, 23, firstPage["total"])
+	require.Len(t, firstPage["items"], 20)
+	for _, row := range firstPage["items"].([]any) {
+		require.NotEqual(t, "old", row.(map[string]any)["id"])
+	}
+	criteria := []string{"&q=补充现场版本", "&q=tls+研判结果唯一标记", "&q=登录失败", "&user_id=alice&chat_id=room-a&product_id=nsag&start_date=2026-12-17&end_date=2026-12-17&transfer_status=sent&resolution_status=open&q=TLS", "&start_date=2026-12-17&end_date=2026-12-17"}
+	for _, criteria := range criteria {
+		result := query(criteria)
+		require.EqualValues(t, 1, result["total"], criteria)
+		row := result["items"].([]any)[0].(map[string]any)
+		require.Equal(t, "old", row["id"])
+		require.Contains(t, row["product_ids"], "nsag")
+		require.Len(t, result["options"].(map[string]any)["senders"], 2)
+	}
+	require.EqualValues(t, 1, query("&resolution_status=resolved")["total"])
+	require.EqualValues(t, 1, query("&product_id=__unknown__")["total"])
+	require.EqualValues(t, 2, query("&product_id=nsag")["total"])
+	require.EqualValues(t, 22, query("&start_date=2026-12-18&end_date=2026-12-18")["total"])
+	for _, invalid := range []string{"&start_date=invalid", "&start_date=2026-12-19&end_date=2026-12-18", "&transfer_status=bad"} {
+		p.call(t, "GET", "/tickets?channel_id=channel"+invalid, nil, 400)
+	}
+	// Search cannot retrieve another tenant's archive even with a known keyword.
+	request := httptest.NewRequest("GET", "/support/tickets?channel_id=channel&q=TLS", nil)
+	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(2))
+	w := httptest.NewRecorder()
+	p.r.ServeHTTP(w, request.WithContext(ctx))
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), `"total":0`)
+	require.NotContains(t, w.Body.String(), "张三")
 }

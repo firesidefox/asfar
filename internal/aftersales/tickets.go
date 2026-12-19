@@ -25,15 +25,13 @@ func RegisterTickets(group *gin.RouterGroup, db *gorm.DB, key []byte) {
 			ticketResult(c, nil, ErrInput)
 			return
 		}
-		const size = 20
-		conn := db.WithContext(c.Request.Context())
-		var total int64
-		if err := ticketScope(conn, tenant, channel).Distinct("t.ticket_id").Count(&total).Error; err != nil {
+		filter, err := ticketFilterFromQuery(c)
+		if err != nil {
 			ticketResult(c, nil, err)
 			return
 		}
-		rows, err := ticketHeads(conn, tenant, channel, "", size, (page-1)*size, key)
-		ticketResult(c, gin.H{"items": rows, "total": total, "page_size": size}, err)
+		result, err := listTicketHistory(db.WithContext(c.Request.Context()), tenant, channel, page, filter, key)
+		ticketResult(c, result, err)
 	})
 	group.GET("/tickets/:id", func(c *gin.Context) {
 		tenant, channel, ok := ticketRequest(c)
@@ -141,25 +139,27 @@ func ticketScope(db *gorm.DB, tenant uint64, channel string) *gorm.DB {
 }
 
 type ticketHead struct {
-	ID             string `json:"id"`
-	UserID         string `json:"user_id"`
-	ChatID         string `json:"chat_id"`
-	SenderName     string `json:"sender_name"`
-	GroupName      string `json:"group_name"`
-	Question       string `json:"question"`
-	Available      bool   `json:"available"`
-	CreatedMS      int64  `json:"created_ms"`
-	UpdatedMS      int64  `json:"updated_ms"`
-	TurnCount      int    `json:"turn_count"`
-	TransferCount  int    `json:"transfer_count"`
-	TransferStatus string `json:"transfer_status"`
-	ResolvedMS     int64  `json:"resolved_ms"`
-	ResolvedBy     string `json:"resolved_by"`
-	InputCipher    string `json:"-"`
-	HasResolution  bool   `json:"-"`
+	ID             string   `json:"id"`
+	UserID         string   `json:"user_id"`
+	ChatID         string   `json:"chat_id"`
+	SenderName     string   `json:"sender_name"`
+	GroupName      string   `json:"group_name"`
+	Question       string   `json:"question"`
+	Available      bool     `json:"available"`
+	CreatedMS      int64    `json:"created_ms"`
+	UpdatedMS      int64    `json:"updated_ms"`
+	TurnCount      int      `json:"turn_count"`
+	TransferCount  int      `json:"transfer_count"`
+	TransferStatus string   `json:"transfer_status"`
+	ProductIDs     []string `json:"product_ids" gorm:"-"`
+	ResolvedMS     int64    `json:"resolved_ms"`
+	ResolvedBy     string   `json:"resolved_by"`
+	InputCipher    string   `json:"-"`
+	HasResolution  bool     `json:"-"`
 }
 
 type ticketTransfer struct {
+	TicketID   string   `json:"-"`
 	ID         string   `json:"id"`
 	TurnID     string   `json:"turn_id"`
 	ProductID  string   `json:"product_id"`
@@ -174,9 +174,11 @@ type ticketTransfer struct {
 
 func ticketTransfers(db *gorm.DB, tenant uint64, channel, id string) ([]ticketTransfer, error) {
 	rows := []ticketTransfer{}
-	err := ticketScope(db, tenant, channel).Joins("JOIN support_delivery_tasks d ON d.turn_id=t.id AND d.kind='escalation'").
-		Where("t.ticket_id=?", id).
-		Select("d.id,d.turn_id,d.target AS product_id,d.status,d.reason,d.resolved_ms,d.staff_json,d.attempt_no,t.created_ms").
+	q := ticketScope(db, tenant, channel).Joins("JOIN support_delivery_tasks d ON d.turn_id=t.id AND d.kind='escalation'")
+	if id != "" {
+		q = q.Where("t.ticket_id=?", id)
+	}
+	err := q.Select("t.ticket_id,d.id,d.turn_id,d.target AS product_id,d.status,d.reason,d.resolved_ms,d.staff_json,d.attempt_no,t.created_ms").
 		Order("t.seq,d.target").Scan(&rows).Error
 	for i := range rows {
 		if rows[i].StaffJSON != "" {
@@ -242,6 +244,14 @@ func ticketHeads(db *gorm.DB, tenant uint64, channel, id string, limit, offset i
 	if err != nil {
 		return nil, err
 	}
+	transfers, err := ticketTransfers(db, tenant, channel, id)
+	if err != nil {
+		return nil, err
+	}
+	byTicket := make(map[string][]ticketTransfer)
+	for _, transfer := range transfers {
+		byTicket[transfer.TicketID] = append(byTicket[transfer.TicketID], transfer)
+	}
 	for i := range rows {
 		h := &rows[i]
 		value, err := readArchivedInput(h.InputCipher, key)
@@ -249,11 +259,11 @@ func ticketHeads(db *gorm.DB, tenant uint64, channel, id string, limit, offset i
 			return nil, err
 		}
 		h.SenderName, h.GroupName, h.Question, h.Available = value.SenderName, value.GroupName, value.Text, h.InputCipher != ""
-		transfers, err := ticketTransfers(db, tenant, channel, h.ID)
-		if err != nil {
-			return nil, err
+		h.ProductIDs = []string{}
+		for _, transfer := range byTicket[h.ID] {
+			h.ProductIDs = addTicketProducts(h.ProductIDs, transfer.ProductID)
 		}
-		h.summarizeTransfers(transfers)
+		h.summarizeTransfers(byTicket[h.ID])
 	}
 	return rows, nil
 }
@@ -340,5 +350,8 @@ func ticketDetails(db *gorm.DB, tenant uint64, channel, id string, key []byte) (
 		}
 	}
 	detail.Transfers, err = ticketTransfers(db, tenant, channel, id)
-	return detail, err
+	if err != nil {
+		return detail, err
+	}
+	return detail, detailTicketProducts(db, tenant, &detail)
 }

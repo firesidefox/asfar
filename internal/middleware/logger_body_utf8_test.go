@@ -109,3 +109,20 @@ func TestLoggerCapturesResponseBodyAcrossWritesContiguously(t *testing.T) {
 		})
 	}
 }
+
+func TestTicketSearchDoesNotLogArchiveContentsOrSearchTerms(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var logBuf bytes.Buffer
+	logger.SetOutput(&logBuf)
+	t.Cleanup(func() { logger.SetOutput(os.Stdout) })
+	r := gin.New()
+	r.Use(Logger())
+	r.GET("/api/v1/support/tickets", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"question": "private-conversation-content"})
+	})
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/support/tickets?q=private-search-term", nil))
+	out := logBuf.String()
+	if !strings.Contains(out, "/api/v1/support/tickets") || strings.Contains(out, "private-search-term") || strings.Contains(out, "private-conversation-content") {
+		t.Fatal("ticket access log must contain route metadata without search terms or conversation contents")
+	}
+}

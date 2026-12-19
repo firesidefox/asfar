@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/utils"
 	"gorm.io/gorm"
@@ -34,6 +36,7 @@ type archivedInput struct {
 	Text            string               `json:"text"`
 	ImageCount      int                  `json:"image_count"`
 	RelatedMessages []archivedGroupReply `json:"related_messages,omitempty"`
+	ProductIDs      []string             `json:"product_ids,omitempty"`
 }
 
 // Historical replies by group members are associated through the original
@@ -86,6 +89,35 @@ func decryptArchive(cipher string, key []byte) (string, error) {
 		return "", ErrUnverified
 	}
 	return utils.DecryptAESGCM(cipher, key)
+}
+
+// Keep observed product identifiers with the archived question so later
+// catalog edits or runtime context cleanup cannot lose that attribution.
+func (s *Service) archiveTicketProducts(tx *gorm.DB, t turn, site catalog.Observations) error {
+	if len(site) == 0 || t.ArchiveInputCipher == "" || len(s.cfg.ArchiveKey) == 0 {
+		return nil
+	}
+	value, err := readArchivedInput(t.ArchiveInputCipher, s.cfg.ArchiveKey)
+	if err != nil {
+		return err
+	}
+	ids := slices.Clone(value.ProductIDs)
+	for _, observation := range site {
+		ids = addTicketProducts(ids, observation.ProductID)
+	}
+	if slices.Equal(ids, value.ProductIDs) {
+		return nil
+	}
+	value.ProductIDs = ids
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	cipher, err := utils.EncryptAESGCMAlways(string(raw), s.cfg.ArchiveKey)
+	if err != nil {
+		return err
+	}
+	return tx.Model(&t).Update("archive_input_cipher", cipher).Error
 }
 
 // Preserve approved screenshots before OCR or runtime execution can discard

@@ -221,6 +221,12 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			if err := tx.Model(&head).Update("archive_input_cipher", archive).Error; err != nil {
 				return err
 			}
+			head.ArchiveInputCipher = archive
+		}
+		if out.Next != nil {
+			if err := s.archiveTicketProducts(tx, head, out.Next.Site); err != nil {
+				return err
+			}
 		}
 		planned, err := s.plan(tx, t, &out, runErr != nil)
 		if errors.Is(err, duty.ErrDecision) {

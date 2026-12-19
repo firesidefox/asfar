@@ -117,6 +117,7 @@ export interface SupportTicket {
   turn_count: number
   transfer_count: number
   transfer_status: 'none' | 'pending' | 'sent' | 'resolved' | 'attention'
+  product_ids: string[]
   resolved_ms: number
   resolved_by: string
 }
@@ -165,10 +166,22 @@ export interface TicketDetail extends SupportTicket {
   transfers: TicketTransfer[]
 }
 
-export interface TicketPage { items: SupportTicket[]; total: number; page_size: number }
+export interface TicketOption { id: string; name: string }
+export interface TicketOptions { senders: TicketOption[]; groups: TicketOption[]; products: TicketOption[] }
+export interface TicketFilters {
+  q?: string
+  user_id?: string
+  chat_id?: string
+  product_id?: string
+  start_date?: string
+  end_date?: string
+  transfer_status?: string
+  resolution_status?: string
+}
+export interface TicketPage { items: SupportTicket[]; total: number; page_size: number; options: TicketOptions }
 
-export async function listTickets(channel: string, page: number) {
-  return read(await get<Response<TicketPage>>(`${api}/tickets`, { params: { channel_id: channel, page } }))
+export async function listTickets(channel: string, page: number, filters: TicketFilters = {}) {
+  return read(await get<Response<TicketPage>>(`${api}/tickets`, { params: { channel_id: channel, page, ...filters } }))
 }
 
 export async function getTicket(channel: string, id: string) {
