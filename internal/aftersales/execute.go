@@ -647,10 +647,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	out.handoffSummary = tools.handoffSummary
 	// Consider a draft only after every ID has passed the normal publication
 	// checks. Keep only individually reviewed excerpts as a fallback.
-	if request.ComposeGuidance && len(res.AnswerItems) > 0 && len(res.Escalations) == 0 && len(res.Images) == 0 &&
+	var imageRefs []string
+	if request.ComposeGuidance && len(res.AnswerItems) > 0 && len(res.Escalations) == 0 && (len(res.Images) == 0 || withheld) &&
 		len(p.Missing) == 0 && !compatibility && !suppressed && !located && len(used) > 0 {
-		if body, index := tools.composePublished(ctx, p, request, res.AnswerItems); body != "" {
-			out.Body, out.Composed, out.LinkIndex = body, true, index
+		if body, index, refs := tools.composePublished(ctx, p, request, res.AnswerItems); body != "" {
+			out.Body, out.Composed, out.LinkIndex, imageRefs = body, true, index, refs
 		}
 	}
 	if withheld && !out.Composed && out.Body == "" {
@@ -704,6 +705,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		im, ok := tools.approvedImage(id, used)
 		if !ok {
 			return tools.rejectOutput("unapproved_image", ErrUnverified)
+		}
+		// Git passages are withheld until the text passes review. A repair
+		// can drop a passage without invalidating the remaining answer.
+		if withheld && !slices.ContainsFunc(imageRefs, func(ref string) bool {
+			return im.matches(tools.evidence[ref], s.cfg.Clock())
+		}) {
+			continue
 		}
 		out.Images = append(out.Images, im)
 	}

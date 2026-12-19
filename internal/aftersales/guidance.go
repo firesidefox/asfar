@@ -230,7 +230,9 @@ func repairCitationError(ids, original []string) string {
 
 // No tool server is running here. Give one fresh turn the same scoped,
 // approved passages and original question, never the rejected draft.
-func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req codex.Input, items []codex.AnswerItem) (string, int) {
+// Only an accepted draft can carry its selected illustrations. A service
+// checklist or follow-up must not inherit images from the rejected draft.
+func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req codex.Input, items []codex.AnswerItem) (string, int, []string) {
 	// Split guidance has no single validated draft. Recompose once using
 	// only the original scoped citations. Never fold in questions or facts.
 	item := items[0]
@@ -238,27 +240,27 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		item = codex.AnswerItem{Kind: "guidance"}
 		for _, part := range items {
 			if part.Kind != "guidance" {
-				return "", 0
+				return "", 0, nil
 			}
 			for _, id := range part.EvidenceIDs {
 				if !slices.Contains(item.EvidenceIDs, id) {
 					item.EvidenceIDs = append(item.EvidenceIDs, id)
 					if len(item.EvidenceIDs) > maxRepairPassages {
-						return "", 0
+						return "", 0, nil
 					}
 				}
 			}
 		}
 	}
 	if item.Kind != "guidance" || len(item.EvidenceIDs) == 0 {
-		return "", 0
+		return "", 0, nil
 	}
 	first := tools.evidence[item.EvidenceIDs[0]]
 	for _, id := range item.EvidenceIDs {
 		c, ok := tools.evidence[id]
 		if !ok || c.product != first.product || c.role != first.role || c.object != first.object ||
 			c.item.ApplicableTo != first.item.ApplicableTo || (c.item.ReviewStatus != "approved" && c.item.ReviewStatus != "client_guidance") || !c.item.Readable && reviewedClaim(c.item.Title, c.item.Excerpt) {
-			return "", 0
+			return "", 0, nil
 		}
 	}
 	body, reason := tools.publishedGuidance(item)
@@ -266,7 +268,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	// roles or the chapter. Independently verify a complete plan from the
 	// current original before asking for a rewrite with the same omissions.
 	if checked, index := tools.deploymentCheck(item, reason); checked != "" {
-		return checked, index
+		return checked, index, nil
 	}
 	// A display label after a menu lookup calls for one field, even if
 	// the model's otherwise valid answer requests the full installation chain.
@@ -275,18 +277,18 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	}
 	if body == "" || tools.simpleMenuDisplay() {
 		if checked := tools.versionCheck(item.EvidenceIDs); checked != "" {
-			return checked, 0
+			return checked, 0, nil
 		}
 	}
 	if body != "" {
 		tools.citations("guidance", "accepted", time.Time{}, item.EvidenceIDs)
-		return body, tools.replyLink(item.EvidenceIDs, item.Text)
+		return body, tools.replyLink(item.EvidenceIDs, item.Text), item.EvidenceIDs
 	}
 	if body := tools.menuCheck(item.EvidenceIDs); body != "" {
-		return body, 0
+		return body, 0, nil
 	}
 	if req.Repair {
-		return "", 0
+		return "", 0, nil
 	}
 	switch reason {
 	case "menu_route":
@@ -365,20 +367,21 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			tools.activity("guidance", "repair_failed")
 			tools.service.observe(tools.turn, start, Diagnostic{Stage: "repair", Outcome: failure})
 		}
-		return "", 0
+		return "", 0, nil
 	}
-	body, reason = tools.publishedGuidance(res.AnswerItems[0])
+	item = res.AnswerItems[0]
+	body, reason = tools.publishedGuidance(item)
 	if body != "" {
 		reason = "accepted"
 	}
-	tools.citations("repair", reason, start, res.AnswerItems[0].EvidenceIDs)
+	tools.citations("repair", reason, start, item.EvidenceIDs)
 	if body == "" {
 		if reason == "unverified_claim" || reason == "private_or_invalid" || reason == "management_access" {
-			return tools.accessVerificationCheck(p, res.AnswerItems[0].EvidenceIDs), 0
+			return tools.accessVerificationCheck(p, item.EvidenceIDs), 0, nil
 		}
-		return "", 0
+		return "", 0, nil
 	}
-	return body, tools.replyLink(res.AnswerItems[0].EvidenceIDs, res.AnswerItems[0].Text)
+	return body, tools.replyLink(item.EvidenceIDs, item.Text), item.EvidenceIDs
 }
 
 const menuBaseCheck = "请在这台设备的升级历史里找到最近一次成功的产品升级记录，只回传「升级后的版本」。"

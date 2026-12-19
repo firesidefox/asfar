@@ -503,3 +503,100 @@ func TestComposedGuidanceCannotMixReleaseRoles(t *testing.T) {
 	require.False(t, d.Composed)
 	require.NotContains(t, d.Text, "两个版本")
 }
+
+func TestPublishedImagesFollowCheckedGitAnswer(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	now := time.UnixMilli(1000)
+	c.Clock = func() time.Time { return now }
+	all := retrieval.Scope{All: true}
+	const logs = "请在系统诊断页导出诊断日志。"
+	const recoverStep = "恢复记录的原值，保存并发布到测试节点。复测同一请求。"
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "manual", Scope: all, Items: []retrieval.Item{
+			{ID: "A", Title: "日志说明", Content: logs, Original: logs, DocumentID: "logs", GitPath: "logs.md", Approved: true, Revision: "1", Scope: all},
+			{ID: "B", Title: "配置验证", Content: recoverStep, Original: recoverStep, DocumentID: "check", GitPath: "check.md", Approved: true, Revision: "1", Scope: all},
+		}}}}})
+	require.NoError(t, err)
+	c.ReplyImages = []a.PublishedImage{
+		{ID: "log-image", ProductID: "nsag", SourceRef: "manual/A", Revision: "1", Data: pngData(t, 3), Expires: now.Add(time.Minute)},
+		{ID: "check-image", ProductID: "nsag", SourceRef: "manual/B", Revision: "1", Data: pngData(t, 4), Expires: now.Add(time.Minute)},
+	}
+	var mode string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			if mode == "failed" {
+				return guide("ev_3"), nil
+			}
+			r := guide("ev_2")
+			r.AnswerItems[0].Text = "**测试没有改善原故障。** " + recoverStep
+			return r, nil
+		}
+		find := func(query string) (string, string) {
+			raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": query})
+			var hits struct {
+				retrieval.Result
+				Images map[string][]string `json:"images_by_evidence"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+			require.Len(t, hits.Evidence, 1)
+			e := hits.Evidence[0]
+			require.True(t, e.Readable)
+			require.Len(t, hits.Images[e.ID], 1)
+			return e.ID, hits.Images[e.ID][0]
+		}
+		logID, logImage := find("诊断日志")
+		r := guide(logID)
+		r.AnswerItems[0].Text = "**" + logs + "**"
+		r.Images = []string{logImage}
+		if mode != "" {
+			id, checkImage := find("测试节点")
+			if mode == "uncited" {
+				r.Images = []string{checkImage}
+				return r, nil
+			}
+			r.AnswerItems[0].EvidenceIDs = append(r.AnswerItems[0].EvidenceIDs, id)
+			r.AnswerItems[0].Text = "**请导出诊断日志。** 清空配置后再复测同一请求。"
+			if mode == "both" {
+				r.Images = append(r.Images, checkImage)
+			}
+		}
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("logs", "one", "如何导出诊断日志？", 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Equal(t, "**"+logs+"**〔nsag · 日志说明〕", d.Text)
+	require.True(t, d.Composed)
+	require.Equal(t, [][]byte{pngData(t, 3)}, d.Images)
+	for _, name := range []string{"both", "omitted", "failed"} {
+		t.Run(name, func(t *testing.T) {
+			mode = name
+			receive(t, s, message(name, name, "测试节点已加载临时值，原故障不变，其他业务正常，原值已记录。接下来怎么做？", 101))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			require.NotContains(t, d.Text, "清空配置")
+			if mode == "failed" {
+				require.False(t, d.Composed)
+				require.NotEmpty(t, d.Text)
+			} else {
+				require.True(t, d.Composed)
+				require.Contains(t, d.Text, recoverStep+"〔nsag · 配置验证〕")
+			}
+			if mode == "both" {
+				require.Equal(t, [][]byte{pngData(t, 4)}, d.Images)
+			} else {
+				require.Empty(t, d.Images)
+			}
+		})
+	}
+	// Returning a second image from search does not authorize using it
+	// alongside an unrelated citation, even on an otherwise valid draft.
+	mode = "uncited"
+	receive(t, s, message(mode, mode, "如何导出诊断日志？", 102))
+	_, err = s.Process(t.Context())
+	require.ErrorIs(t, err, a.ErrUnverified)
+	require.Empty(t, deliver(t, s, "sent").Images)
+}

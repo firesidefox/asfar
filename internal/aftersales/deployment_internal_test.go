@@ -35,7 +35,8 @@ func TestDeploymentCheckRequiresOriginalsInOneScope(t *testing.T) {
 		}
 	}
 	for _, draft := range []string{"**所有版本都支持。** 请删除现有业务。", "**热备配置需确认业务 VIP。**"} {
-		body, idx := tools.composePublished(t.Context(), modelInput{}, codex.Input{}, []codex.AnswerItem{{Kind: "guidance", Text: draft, EvidenceIDs: []string{"a"}}})
+		body, idx, imageRefs := tools.composePublished(t.Context(), modelInput{}, codex.Input{}, []codex.AnswerItem{{Kind: "guidance", Text: draft, EvidenceIDs: []string{"a"}}})
+		require.Empty(t, imageRefs)
 		require.Zero(t, idx)
 		for _, word := range []string{"7.0.28.9", "一台承载业务", "另一台待命", "业务网卡", "同网段", "心跳 Redis VIP", "业务 VIP", "真实网卡 IP", "独立心跳", "实地址", "同步方向", "回退", "维护窗口", "接管", "业务验收", "「设备配置 → 高可用集群」", "“2.热备模式”", "〔nsag · 双机部署指南〕"} {
 			require.Contains(t, body, word)
@@ -55,7 +56,8 @@ func TestDeploymentCheckRequiresOriginalsInOneScope(t *testing.T) {
 		x := build()
 		x.question, x.message = question, question
 		const focused = "**建议配置独立心跳网卡。**"
-		body, _ := x.composePublished(t.Context(), modelInput{}, codex.Input{}, []codex.AnswerItem{{Kind: "guidance", Text: focused, EvidenceIDs: []string{"p"}}})
+		body, _, imageRefs := x.composePublished(t.Context(), modelInput{}, codex.Input{}, []codex.AnswerItem{{Kind: "guidance", Text: focused, EvidenceIDs: []string{"p"}}})
+		require.Equal(t, []string{"p"}, imageRefs)
 		require.Equal(t, focused+"〔nsag · 双机部署指南〕", body, question)
 	}
 	for name, change := range map[string]func(*citation){
