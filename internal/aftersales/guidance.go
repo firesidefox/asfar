@@ -607,9 +607,8 @@ var switchAction = regexp.MustCompile(`(?:切换|倒换)主备|(?:执行|进行|
 // A failover can disrupt traffic. Preserve the entire cited instruction,
 // including any prerequisites. A title or a warning is insufficient.
 func verifiedSwitchover(answer, reviewed string) bool {
-	separate := func(r rune) bool { return strings.ContainsRune("。！!\n", r) }
-	sources := strings.FieldsFunc(reviewed, separate)
-	for _, sentence := range strings.FieldsFunc(answer, separate) {
+	sources := strings.FieldsFunc(reviewed, operationBoundary)
+	for _, sentence := range strings.FieldsFunc(answer, operationBoundary) {
 		step := manualSentence(sentence)
 		if switchAction.MatchString(withoutChangeWarnings(step)) && !slices.ContainsFunc(sources, func(line string) bool {
 			return manualSentence(line) == step
@@ -833,13 +832,11 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		}
 		return "", "unsafe_operation"
 	}
-	for _, op := range riskyOperation.FindAllString(actions, -1) {
-		if !strings.Contains(reviewed, op) {
-			if tools.service != nil {
-				tools.activity("operation_check", operationCategory(op))
-			}
-			return "", "unsafe_operation"
+	if op := unsupportedOperation(actions, reviewed); op != "" {
+		if tools.service != nil {
+			tools.activity("operation_check", operationCategory(op))
 		}
+		return "", "unsafe_operation"
 	}
 	text = tools.probe.afterChange(inputs, text)
 	text = tools.includeAccessReturnCheck(text, item.EvidenceIDs)
