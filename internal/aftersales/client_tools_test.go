@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
@@ -16,8 +17,11 @@ import (
 
 type testClientKB struct{}
 
-func (testClientKB) Search(_ context.Context, _, query string, _ int) ([]clientkb.Hit, error) {
-	hits := []clientkb.Hit{{ID: "manual", Product: "sslclient", Kind: "support", Answerable: true}, {ID: "hint", Product: "sslclient", Kind: "history"}}
+func (testClientKB) Search(_ context.Context, product, query string, _ int) ([]clientkb.Hit, error) {
+	if product == "" || query == "错库" {
+		product = "sslclient"
+	}
+	hits := []clientkb.Hit{{ID: "manual", Product: product, Kind: "support", Answerable: true}, {ID: "hint", Product: product, Kind: "history"}}
 	switch query {
 	case "无匹配":
 		return nil, nil
@@ -33,7 +37,7 @@ func (s testClientKB) Read(ctx context.Context, product, id string, start int) (
 		h = hits[1]
 	}
 	h.Title = "客户端现场检查"
-	return clientkb.Page{Hit: h, Text: "先检查客户端的实际连接状态。"}, nil
+	return clientkb.Page{Hit: h, Text: "先检查客户端的实际连接状态。请在二次认证时检查提示。"}, nil
 }
 
 func scopedClient(t *testing.T) a.Config {
@@ -99,6 +103,87 @@ func TestClientGuidanceRequiresScopedRead(t *testing.T) {
 	receive(t, s, message("second", "two", "NSAG 7.0.28.2 SSLClient 如何检查连接？", 200))
 	process(t, s)
 	deliver(t, s, "sent")
+}
+
+func TestClientSearchUsesNamedClientBeforeRanking(t *testing.T) {
+	c := scopedClient(t)
+	var want string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		args := map[string]any{"product_id": "nsag", "query": "连接"}
+		raw := toolResult(t, in, "search_client_knowledge", args)
+		var hits []clientkb.Hit
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		require.NotEmpty(t, hits)
+		if want == "" {
+			// With no unambiguous client, preserve discovery and explicit disambiguation.
+			require.Equal(t, "sslclient", hits[0].Product)
+			args["client"] = "oneconnect"
+			require.Contains(t, toolResult(t, in, "search_client_knowledge", args), "oneconnect")
+		} else {
+			require.Equal(t, want, hits[0].Product)
+			args["query"] = "错库"
+			require.Equal(t, "error", toolResult(t, in, "search_client_knowledge", args))
+			args["query"], args["client"] = "连接", "sslclient"
+			require.Equal(t, "error", toolResult(t, in, "search_client_knowledge", args))
+			require.Equal(t, "error", toolResult(t, in, "read_client_document", map[string]any{
+				"product_id": "nsag", "client": "sslclient", "id": "manual",
+			}))
+		}
+		return ask("fault_time", "何时发生？"), nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct{ subject, client string }{
+		{"OneConnect", "oneconnect"},
+		{"SSLProxy（sslproxy）", "sslproxy"},
+		{"SCP", "scp"},
+		{"TBSG", "tbsg"},
+		{"客户端", ""},
+		{"OneConnect 和 SSLClient", ""},
+	} {
+		want = tc.client
+		receive(t, s, message(tc.subject, tc.subject, "NSAG 7.0.29.2 "+tc.subject+" 怎么检查连接？", 100))
+		process(t, s)
+		deliver(t, s, "sent")
+	}
+}
+
+func TestClientCorrectionAppliesToSearchAndLoginGuidance(t *testing.T) {
+	c := scopedClient(t)
+	now := int64(1000)
+	c.Clock = func() time.Time { return time.UnixMilli(now) }
+	var client string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.False(t, in.Repair)
+		raw := toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": "连接"})
+		var hits []clientkb.Hit
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		require.NotEmpty(t, hits)
+		require.Equal(t, client, hits[0].Product)
+		raw = toolResult(t, in, "read_client_document", map[string]any{"product_id": "nsag", "client": client, "id": hits[0].ID})
+		var doc struct {
+			ID string `json:"evidence_id"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &doc))
+		r := guide(doc.ID)
+		r.AnswerItems[0].Text = "**" + client + " 登录。** 请在二次认证时检查提示。"
+		return r, nil
+	})
+	s := open(t, c)
+	for _, step := range []struct{ id, previous, text, want string }{
+		{"a", "", "NSAG 7.0.29.2 OneConnect 登录怎么排查？", "oneconnect"},
+		{"b", "a", "更正，实际使用的是 SSLClient。", "sslclient"},
+		{"c", "b", "怎么验证？", "sslclient"},
+	} {
+		now += 1000
+		client = step.want
+		m := message(step.id, "one", step.text, now-10)
+		if step.previous != "" {
+			m.Quoted, m.ReplyToBot, m.QuotedID = true, true, "out-"+step.previous
+		}
+		receive(t, s, m)
+		process(t, s)
+		require.Contains(t, deliver(t, s, "sent").Text, client+" 登录")
+	}
 }
 
 func TestSourceSnapshotsNeverSubstituteForARelease(t *testing.T) {

@@ -45,6 +45,7 @@ export class Codex {
           assert.match(policy, /管理台.*未发布业务资源.*管理员登录.*只读.*不要求.*业务访问/)
           assert.match(policy, /管理台.*未报告.*证书告警.*不展开/)
           assert.match(policy, /维护接入.*版本.*通用.*停止.*检索.*management_procedure.*恢复/)
+          assert.match(policy, /外地.*上门.*management_direction.*版本.*端口/)
           assert.match(policy, /浏览器.*证书.*TLS.*七层.*复验/)
           assert.match(policy, /证书.*握手.*协商协议/)
           assert.match(policy, /未安装客户端.*同一终端.*同一目标.*业务请求.*不能证明.*拦截/)

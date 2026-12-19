@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,24 +26,38 @@ func clientGuidance(h clientkb.Hit) bool {
 var namedClient = regexp.MustCompile(`(?i)\b(?:OneConnect|SSLClient|SSLProxy|SCP|TBSG)\b`)
 var authRole = regexp.MustCompile(`主要认证|主认证|二次认证`)
 
+// A follow-up can identify or correct the client. Only use user messages
+// from the current case, never the assistant's suggestions or a tool query.
+func (tools *turnTools) clientContext() string {
+	for _, answer := range slices.Backward(tools.answers) {
+		if namedClient.MatchString(answer) {
+			return answer
+		}
+	}
+	return tools.question
+}
+
+func singleClient(text string) string {
+	var client string
+	for _, name := range namedClient.FindAllString(text, -1) {
+		if client != "" && !strings.EqualFold(client, name) {
+			return ""
+		}
+		client = strings.ToLower(name)
+	}
+	return client
+}
+
 // A product manual may describe how the same input is used at two
 // different login stages. Keep the entire sentence and its scope. This
 // check cannot authorize a version claim or promote a search hit.
 func (tools *turnTools) loginScope(text string, ids []string) bool {
-	client := namedClient.FindString(tools.question)
-	if client == "" || !authRole.MatchString(text) {
+	subject := tools.clientContext()
+	if !authRole.MatchString(text) || !namedClient.MatchString(subject) {
 		return true
 	}
-	sameClient := func(s string) bool {
-		names := namedClient.FindAllString(s, -1)
-		for _, name := range names {
-			if !strings.EqualFold(name, client) {
-				return false
-			}
-		}
-		return len(names) != 0
-	}
-	if !sameClient(text) || !sameClient(tools.question) {
+	client := singleClient(subject)
+	if client == "" || singleClient(text) != client {
 		return false
 	}
 	sentences := func(s string) []string {
@@ -53,12 +68,12 @@ func (tools *turnTools) loginScope(text string, ids []string) bool {
 		c := tools.evidence[id]
 		git := c.original && approvedNSAGDocument(c.product, &c.item)
 		pageRead := c.product == "nsag" && c.item.SourceType == "client" && c.item.Readable &&
-			c.item.ReviewStatus == "client_guidance" && c.item.ApplicableTo == "client:"+strings.ToLower(client)
+			c.item.ReviewStatus == "client_guidance" && c.item.ApplicableTo == "client:"+client
 		if !(git || pageRead) || c.role != "current" {
 			continue
 		}
 		page := inlineText(c.item.Excerpt)
-		if !sameClient(c.item.Title+" "+page) || !authRole.MatchString(page) {
+		if singleClient(c.item.Title+" "+page) != client || !authRole.MatchString(page) {
 			continue
 		}
 		for _, term := range []string{"新版", "目标平台", "发布包"} {
@@ -97,13 +112,19 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 	}
 	client := req.GetString("client", "")
 	if req.Params.Name == "search_client_knowledge" {
+		if scope := singleClient(tools.clientContext()); scope != "" {
+			if client != "" && client != scope {
+				return mcp.NewToolResultError("请选择提问中明确的客户端"), nil
+			}
+			client = scope
+		}
 		query := privacy.Text(strings.TrimSpace(req.GetString("query", "")))
 		if query == "" || len(query) > 512 {
 			return mcp.NewToolResultError("请使用简短的客户端关键词"), nil
 		}
 		begin := time.Now()
 		hits, err := cfg.ClientKnowledge.Search(ctx, client, query, 8)
-		if err != nil {
+		if err != nil || client != "" && slices.ContainsFunc(hits, func(h clientkb.Hit) bool { return h.Product != client }) {
 			tools.activity("client_search", "unavailable")
 			return mcp.NewToolResultError("无法检索当前客户端"), nil
 		}
