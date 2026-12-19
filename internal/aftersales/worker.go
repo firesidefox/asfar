@@ -179,7 +179,12 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			caseID = next.CaseID
 		}
 		out = output{Body: "本轮未能完成排查，请稍后重试。", TicketCaseID: caseID}
-		if (failure == "invalid_model_result" || failure == "sdk_turn_failed" || failure == "unverified_output") &&
+		if failure == "timeout" && next != nil && next.ProbeRequest != "" && next.ProbeRequest == next.packetFollowup() &&
+			ctx.Err() == nil && s.accepts(ctx, next.Snapshot) {
+			// The execution deadline has expired. Revalidate the snapshot
+			// using the worker's live context, as for the commit below.
+			out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
+		} else if (failure == "invalid_model_result" || failure == "sdk_turn_failed" || failure == "unverified_output") &&
 			next != nil && next.ProbeRequest != "" && s.accepts(run, next.Snapshot) {
 			if accessPrompt(next.ProbeRequest) || failure == "invalid_model_result" && next.ProbeRequest == next.packetFollowup() {
 				out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}

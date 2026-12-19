@@ -446,6 +446,23 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	start := time.Now()
 	res, err := s.cfg.Runtime.Run(ctx, request)
 	closeTools() // A correction must not reopen retrieval or register another matter.
+	// Even with the current original in hand the SDK can time out. Discard
+	// every model field. Keep only this user's observations for a read-only
+	// check, never a pending tool action or a model thread.
+	if (errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)) &&
+		tools.preloadQuery != "" && len(res.Escalations)+len(res.Images) == 0 {
+		tools.mu.Lock()
+		readOnly := !tools.otherCall && !tools.clientLookup && len(tools.history)+len(tools.issueNotices)+len(tools.sources)+len(tools.facts) == 0
+		tools.mu.Unlock()
+		if check := next.packetFollowup(); readOnly && check != "" {
+			if s.cfg.ProductDB != nil {
+				s.observePhase(t, "runtime", start, context.DeadlineExceeded)
+			}
+			next.ProbeRequest, next.AcceptedSeq = check, t.Seq
+			tools.activity("guidance", "fallback")
+			return output{Next: &next, Snapshot: s.cfg.Snapshot}, context.DeadlineExceeded
+		}
+	}
 	if err == nil {
 		err = res.Validate()
 	}

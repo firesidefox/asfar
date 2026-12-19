@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,13 +16,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGitProbePassageFollowsReportedStage(t *testing.T) {
+const probeCaptureText = "管理台数据包捕获\n网络接口：选择业务接口。抓取时间：覆盖一次复现。过滤表达式：限定目标。"
+
+func probePublication(t *testing.T) a.Config {
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
 	all := catalog.Scope{All: true}
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: all}}
 	const network = "| 网络配置全量 | 已核 `7.0.28.2`–`7.0.29.2`/源码标签 `7.0.29.3`；主备机网卡/IP/路由/诊断需各自独立配置 |"
-	const capture = "管理台数据包捕获\n网络接口：选择业务接口。抓取时间：覆盖一次复现。过滤表达式：限定目标。"
 	doc := func(id, body string) retrieval.Item {
 		return retrieval.Item{ID: id, Kind: "document", DocumentID: id, GitPath: id + ".md", GitPart: 1,
 			Title: id, Content: body, Original: body, Approved: true, Scope: all, Revision: "1"}
@@ -32,10 +34,77 @@ func TestGitProbePassageFollowsReportedStage(t *testing.T) {
 	private.Approved = false
 	var err error
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{
-		{KBID: "kb", Scope: all, Items: []retrieval.Item{doc("proxy", "代理源地址透传"), doc("network", network), doc("capture", capture), other, private}},
+		{KBID: "kb", Scope: all, Items: []retrieval.Item{doc("proxy", "代理源地址透传"), doc("network", network), doc("capture", probeCaptureText), other, private}},
 		{KBID: "unbound", Scope: all, Items: []retrieval.Item{doc("outside", adjacent)}},
 	}}})
 	require.NoError(t, err)
+	return c
+}
+
+func TestProbeTimeoutRetainsOnlyCurrentObservations(t *testing.T) {
+	c := probePublication(t)
+	c.Timeout = time.Second
+	now := int64(1000)
+	c.Clock = func() time.Time { return time.UnixMilli(now) }
+	const original = "两台 NSAG 7.0.29.2 到同一后端，主机 ping 不通，备机正常。"
+	const observed = "后端收到了主机的请求，后端确认已发出响应，主机没有收到回包。"
+	const correction = "之前看到的响应是备机的。"
+	var outcome string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "execute" {
+			outcome = d.Outcome
+		}
+	}
+	c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
+		var p struct{ Message string }
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		switch p.Message {
+		case original:
+			var hits retrieval.Result
+			require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "网卡"})), &hits))
+			r := guide(hits.Evidence[0].ID)
+			r.AnswerItems[0].Text = "**请分别核对主备机网卡和路由。**"
+			return r, nil
+		case observed:
+			require.Contains(t, in.Prompt, "数据包捕获")
+			<-ctx.Done()
+			return ask("fault_time", "过期的模型回答"), ctx.Err()
+		case correction:
+			require.Contains(t, in.Prompt, observed)
+			require.Contains(t, in.Prompt, "之前的回包属于备机")
+			require.NotContains(t, in.Prompt, "过期的模型回答")
+			return ask("fault_time", "何时开始异常？"), nil
+		default:
+			return codex.Result{}, context.DeadlineExceeded
+		}
+	})
+	s := open(t, c)
+	for i, question := range []string{original, observed, correction, "新问题，如何配置登录页面？"} {
+		now += 1000
+		receive(t, s, message(strconv.Itoa(i), "one", question, now-10))
+		ok, err := s.Process(t.Context())
+		require.True(t, ok)
+		d := deliver(t, s, "sent")
+		switch question {
+		case observed:
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.Equal(t, "timeout", outcome)
+			require.Contains(t, d.Text, "主机入口")
+			require.NotContains(t, d.Text, "过期的模型回答")
+			require.NotContains(t, d.Text, "〔")
+			require.False(t, d.Composed)
+			require.Empty(t, d.AtUserIDs)
+		case original, correction:
+			require.NoError(t, err)
+		default:
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.NotContains(t, d.Text, "主机入口")
+		}
+	}
+}
+
+func TestGitProbePassageFollowsReportedStage(t *testing.T) {
+	c := probePublication(t)
 	const probe = "两台 NSAG 7.0.29.2 到同一后端，主机 ping 不通，备机正常。"
 	var want string
 	var calls int
@@ -59,7 +128,7 @@ func TestGitProbePassageFollowsReportedStage(t *testing.T) {
 		if want == "follow" || want == "repair" {
 			require.Len(t, prompt.Manual, 1)
 			section := prompt.Manual[0]
-			require.Equal(t, capture, section.Passage)
+			require.Equal(t, probeCaptureText, section.Passage)
 			if !in.Repair {
 				require.Equal(t, "capture", section.Document)
 				require.Regexp(t, "^ev_[0-9]{15}$", section.ID)

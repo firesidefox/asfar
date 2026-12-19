@@ -172,9 +172,19 @@ func echoAddressAdvice(text string) string {
 	return ""
 }
 
+// A comma may separate the named packets from their comparison direction.
+var sameWayPair = regexp.MustCompile(`(?:请求[^，,。；;\n]{0,12}(?:回包|应答|响应)|(?:回包|应答|响应)[^，,。；;\n]{0,18}请求)(?:方向)?(?:对应|比对|配对)?[，,：:]?\s*(?:即|按|应按)?源对源[、，,]目的对目的`)
+
 // A request and its reply travel in opposite directions. Two observations of
 // the same reply can legitimately have the same source and destination.
 func wrongEchoDirection(text string) bool {
+	for _, bounds := range sameWayPair.FindAllStringIndex(text, -1) {
+		prefix := text[:bounds[0]]
+		prefix = prefix[max(0, strings.LastIndexAny(prefix, "。；;，,\n")):]
+		if !captureCaution.MatchString(prefix) && !strings.Contains(prefix, "不能") {
+			return true
+		}
+	}
 	for _, part := range probeClause.FindAllString(text, -1) {
 		if captureCaution.MatchString(part) || strings.Contains(part, "不能") {
 			continue
@@ -658,11 +668,12 @@ func (target probeTarget) fallback(question string) string {
 // A conditional decision can already cover the outbound reply without
 // asking a literal "whether" question. Require both ends of the same check.
 var echoExitDecision = regexp.MustCompile(`(?i)后端出口(?:确认已发出后|(?:匹配到|出现)[^。；;，,\n]{0,40}(?:响应|应答|回包|echo\s+reply))`)
+var echoSentDecision = regexp.MustCompile(`(?:后端确认已发出(?:响应|应答|回包)后|(?:若|如果)配到[^。；;\n]{0,22}的(?:响应|回包|应答)[，,]说明后端已发出)[，,](?:下一步|再)?(?:转到|在|到|查|看)(主机|备机)入口`)
 var echoMatchedDecision = regexp.MustCompile(`(?:^|[：:，,。；;\n])\s*(?:若|如果)?出现(?:上述|对应的?|匹配的?)(?:回包|响应|应答)[，,：:]\s*(?:表明|说明|可确认)后端已向(主机|备机)发出(?:响应|回包|应答)[，,；;。]\s*再(?:到|看|查)(主机|备机)入口`)
 
 func coversEchoReply(question, body string) bool {
 	if !echoOnly(question) || !echoIdentifier.MatchString(body) || !echoSequence.MatchString(body) ||
-		!strings.Contains(body, "地址") || !strings.Contains(body, "时间") || !strings.Contains(body, "后端出口") {
+		!strings.Contains(body, "地址") || !strings.Contains(body, "时间") {
 		return false
 	}
 	node := probeOrigin(question)
@@ -670,6 +681,14 @@ func coversEchoReply(question, body string) bool {
 		return false
 	}
 	body = strings.ReplaceAll(strings.ReplaceAll(body, "主网关", "主机"), "备网关", "备机")
+	if strings.Contains(body, "采集") && strings.Contains(body, "过滤") {
+		if match := echoSentDecision.FindStringSubmatch(body); match != nil && match[1] == node {
+			return true
+		}
+	}
+	if !strings.Contains(body, "后端出口") {
+		return false
+	}
 	// The capture point may be in another step. In this form the
 	// conditional reply and the next ingress check must name the same node.
 	for _, match := range echoMatchedDecision.FindAllStringSubmatch(body, -1) {

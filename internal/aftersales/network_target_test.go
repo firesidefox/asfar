@@ -458,6 +458,25 @@ func TestEchoReplyDecisionLinksMatchingResponseToFailedNode(t *testing.T) {
 	}
 }
 
+func TestEchoCaptureAdviceDistinguishesSameAndOppositePackets(t *testing.T) {
+	for _, s := range []string{"回包的源地址和目的地址须与请求方向对应，即源对源、目的对目的。", "同一点对照请求和响应，源对源、目的对目的。"} {
+		require.True(t, wrongEchoDirection(s), s)
+	}
+	for _, s := range []string{"不要把请求和回包按源对源、目的对目的配对。", "核对请求和回包，不是源对源、目的对目的。", "请求和回包方向相反。跨点同一回包，源对源、目的对目的。", "同一条回包跨两点比，源对源、目的对目的。"} {
+		require.False(t, wrongEchoDirection(s), s)
+	}
+	const history = "两台网关 ping 同一后端，备机不通，主机能通。\n后端已收到备机请求，但没看到响应。"
+	const fields = "先在后端确认实际出口和采集接口、时段、过滤条件。按时间、地址、ICMP 标识符和序号配对。"
+	for _, decision := range []string{
+		"后端确认已发出响应后，再在备机入口查看同一回包是否到达。",
+		"若配到同标识、同序号的回包，说明后端已发出，下一步转到备机入口查同次回包。",
+	} {
+		require.Equal(t, fields+decision, applicationEndpoint.afterChange(history, fields+decision))
+		wrong := fields + strings.Replace(decision, "备机入口", "主机入口", 1)
+		require.Contains(t, applicationEndpoint.afterChange(history, wrong), "是否发出响应")
+	}
+}
+
 func TestProbeSeparatesPhysicalPortsAndBusinessChecksFromEcho(t *testing.T) {
 	const ping = "主备心跳 IP 偶尔 ping 不通。"
 	const physical = ping + "交换机端口状态正常，网卡端口没有丢包。"
