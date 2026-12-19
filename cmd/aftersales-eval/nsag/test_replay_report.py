@@ -143,6 +143,7 @@ class ReplayReportTest(unittest.TestCase):
             dict(stage="issue_index", outcome="unavailable"),
             dict(stage="issue_index", outcome="unknown-project"),
             dict(stage="issue_status", outcome="index_only"),
+            dict(stage="issue_status", outcome="withdrawn"),
             dict(stage="issue_status", outcome="forbidden"),
             dict(stage="issue_status", outcome="forbidden"),
             dict(stage="issue_body", outcome="unverified"),
@@ -156,7 +157,7 @@ class ReplayReportTest(unittest.TestCase):
             "source_reply": {"locations": 1},
             "issue_lookup": {"no_match": 1},
             "issue_index": {"matched": 1, "no_match": 1, "unavailable": 1},
-            "issue_status": {"index_only": 1, "forbidden": 2},
+            "issue_status": {"index_only": 1, "withdrawn": 1, "forbidden": 2},
             "issue_body": {"unverified": 1}, "issue_attachment": {"not_read": 1},
             "issue_reply": {"notice": 1},
         })
@@ -677,6 +678,27 @@ class ReplayReportTest(unittest.TestCase):
         self.assertNotIn("skill_failures", refs)
         self.assertEqual(refs["pages_read"], 0)
 
+    def test_reference_search_distinguishes_multi_term_hits_and_failed_attempts(self):
+        row = self.row(0, "fallback")
+        outcomes = ["ok", "terms", "terms", "empty", "empty", "invalid_path", "invalid_query",
+                    "unavailable", "invalid_start", "private-error"]
+        row["trace"][:0] = [
+            dict(stage="reference_search", outcome=v, origin="mcp", query="private-query", path="private-path")
+            for v in outcomes
+        ] + [dict(stage="mcp_dispatch", outcome="called")]
+        report = audit.report(self.refs, [self.write([row])])
+        result = report["turns"][0]["runs"][0]
+        refs = result["references"]
+        self.assertEqual(refs["searches"], 3)
+        self.assertEqual(refs["multi_term_searches"], 2)
+        self.assertEqual(refs["reference_search_failures"],
+                         {"empty": 2, "invalid_path": 1, "invalid_query": 1, "unavailable": 1})
+        self.assertNotIn("reference_failures", refs)
+        self.assertEqual(refs["pages_read"], 0)
+        self.assertEqual(result["mcp_knowledge"], "called_no_evidence")
+        self.assertNotIn("citations", result)
+        self.assertNotIn("private-", json.dumps(report))
+
     def test_reference_reads_are_observations_not_citations(self):
         row, catalog, legacy = [self.row(i, "fallback") for i in range(3)]
         catalog["trace"].insert(0, dict(stage="skill_catalog", outcome="available"))
@@ -697,6 +719,7 @@ class ReplayReportTest(unittest.TestCase):
         read, listed, old = [turn["runs"][0] for turn in report["turns"][:3]]
         self.assertEqual(read["references"], {"skills_read": ["nsag-client-support"], "unknown_skills": 1,
                                               "skill_failures": {"empty": 1}, "reference_failures": {"empty": 1},
+                                              "reference_search_failures": {"unavailable": 1},
                                               "pages_read": 2, "searches": 1})
         self.assertEqual(read["fallback_evidence"], "unconfirmed")
         self.assertNotIn("citations", read)

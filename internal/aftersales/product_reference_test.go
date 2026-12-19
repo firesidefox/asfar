@@ -112,6 +112,83 @@ func TestPublishedNSAGModuleDocuments(t *testing.T) {
 	require.NotContains(t, d.Text, "_FACTS.toml")
 }
 
+func TestPublishedNSAGReferenceTerms(t *testing.T) {
+	c := publishedPilot(t)(t)
+	var outcomes []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "reference_search" {
+			outcomes = append(outcomes, d.Outcome)
+			require.Empty(t, d.Sources)
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.False(t, in.Repair)
+		search := func(query string) []retrieval.ReferenceLocation {
+			t.Helper()
+			raw := toolResult(t, in, "search_product_references", map[string]any{"product_id": "nsag", "query": query})
+			var response struct {
+				Locations []retrieval.ReferenceLocation
+				Mode      string `json:"match_mode"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(raw), &response))
+			require.Contains(t, raw, `"reference_only":true`)
+			require.NotContains(t, raw, "evidence_id")
+			if len(response.Locations) > 0 {
+				require.Equal(t, "terms", response.Mode)
+			}
+			return response.Locations
+		}
+		// Follow the returned position, without a hard-coded path or line.
+		locations := search("apisix 60000")
+		require.NotEmpty(t, locations)
+		i := slices.IndexFunc(locations, func(hit retrieval.ReferenceLocation) bool {
+			return strings.HasSuffix(hit.Path, "/Apisix/_FACTS.toml")
+		})
+		require.NotEqual(t, -1, i)
+		hit := locations[i]
+		raw := toolResult(t, in, "read_product_reference", map[string]any{"product_id": "nsag", "path": hit.Path, "start": hit.Start})
+		var page struct {
+			Text      string
+			Documents []retrieval.RelatedDocument `json:"related_documents"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &page))
+		require.Contains(t, page.Text, "60000")
+		require.NotContains(t, raw, "evidence_id")
+		i = slices.IndexFunc(page.Documents, func(doc retrieval.RelatedDocument) bool {
+			return strings.Contains(doc.Title, "APISIX运维速查")
+		})
+		require.NotEqual(t, -1, i)
+		doc := page.Documents[i]
+		raw = toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": doc.DocumentID, "start": max(doc.Start, 1)})
+		var original struct {
+			Passages []struct {
+				ID   string `json:"evidence_id"`
+				Text string
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &original))
+		var id string
+		for _, part := range original.Passages {
+			if strings.Contains(part.Text, "7.0.28.0") && strings.Contains(part.Text, "kong") {
+				id = part.ID
+			}
+		}
+		require.NotEmpty(t, id)
+		require.Empty(t, search("7.0.21.27 apisix 60000"), "do not discard the release")
+		result := guide(id)
+		result.AnswerItems[0].Text = "**7.0.21.27 标准部署使用 Kong。** 7.0.28.0 及以前使用 Kong，7.0.28.1 起使用 APISIX。请只读核对实际部署的组件。"
+		return result, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("gw", "me", "NSAG 7.0.21.27 管理面使用哪个网关组件？", c.Clock().UnixMilli()+1))
+	process(t, s)
+	reply := deliver(t, s, "sent")
+	require.True(t, reply.Composed, reply.Text)
+	require.Contains(t, reply.Text, "APISIX运维速查")
+	require.NotContains(t, reply.Text, "_FACTS")
+	require.Equal(t, []string{"terms", "empty"}, outcomes)
+}
+
 func referenceScope(p catalog.Product, version string) retrieval.Query {
 	q := retrieval.Query{ProductID: p.ID, Purpose: "answer", Version: version, AllowedKBs: []string{}}
 	for _, r := range p.Resources {
@@ -457,6 +534,14 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 		require.NotContains(t, fact, "evidence_id")
 		require.NotContains(t, search("nsag", ".agents/skills"), "NETMAN")
 		require.Equal(t, "error", search("ca", ""))
+		for _, params := range []map[string]any{
+			{"path": []string{".agents/skills"}, "query": "NETMAN"},
+			{"path": "private-note", "query": "NETMAN"},
+			{"path": ".agents/skills", "query": "re:["},
+		} {
+			params["product_id"] = "nsag"
+			require.Equal(t, "error", toolResult(t, in, "search_product_references", params))
+		}
 		return ask("purpose", "请提供完整结果。"), nil
 	})
 	s := open(t, c)
@@ -477,7 +562,11 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 	require.Equal(t, "ok", trace[4].Outcome)
 	var failures int
 	var pathFailures []string
+	var invalid []string
 	for _, d := range trace {
+		if d.Stage == "reference_search" && strings.HasPrefix(d.Outcome, "invalid_") {
+			invalid = append(invalid, d.Outcome)
+		}
 		if d.Stage == "reference_path" {
 			require.Empty(t, d.Sources)
 			pathFailures = append(pathFailures, d.Outcome)
@@ -488,6 +577,7 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, failures)
+	require.Equal(t, []string{"invalid_path", "invalid_path", "invalid_query"}, invalid)
 	require.Equal(t, []string{"invalid_format", "unavailable", "unavailable", "missing", "preview", "fragment", "line_too_long"}, pathFailures)
 	raw, err := json.Marshal(trace)
 	require.NoError(t, err)

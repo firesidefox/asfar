@@ -139,9 +139,9 @@ def source_digests(event, limit=12):
 def reference_counts(events, activity=None):
     # Report observed reads only. A skill's path digest is never a passage ID.
     skills = set()
-    failures = {"skill_read": Counter(), "reference_read": Counter(), "reference_path": Counter()}
+    failures = {stage: Counter() for stage in ("skill_read", "reference_read", "reference_path", "reference_search")}
     first_skill = first_search = None
-    pages = searches = 0
+    pages = searches = multi_term_searches = 0
     monitored = False
     for index, event in enumerate(events):
         stage, outcome = event["stage"], event["outcome"]
@@ -156,7 +156,10 @@ def reference_counts(events, activity=None):
         elif stage in ("skill_read", "reference_read", "reference_search"):
             monitored = True
             if stage == "reference_search":
-                searches += outcome == "ok"
+                searches += outcome in ("ok", "terms")
+                multi_term_searches += outcome == "terms"
+                if outcome in ("invalid_path", "invalid_query", "empty", "unavailable"):
+                    failures[stage][outcome] += 1
             elif outcome in ("invalid_start", "invalid_path", "empty", "unavailable"):
                 failures[stage][outcome] += 1
             elif outcome in ("ok", "partial"):
@@ -170,6 +173,8 @@ def reference_counts(events, activity=None):
     if monitored:
         summary = dict(skills_read=sorted(SKILLS[d] for d in skills if d in SKILLS),
                        unknown_skills=len(skills - SKILLS.keys()), pages_read=pages, searches=searches)
+        if multi_term_searches:
+            summary["multi_term_searches"] = multi_term_searches
         for stage, counts in failures.items():
             if counts:
                 summary[stage.removesuffix("_read") + "_failures"] = dict(counts)
@@ -358,7 +363,7 @@ CHECKS = {
     "source_reply": {"locations", "status"},
     "issue_lookup": {"no_match"},
     "issue_index": {"matched", "no_match", "unavailable"},
-    "issue_status": {"index_only", "read", "forbidden", "unavailable"},
+    "issue_status": {"index_only", "read", "forbidden", "unavailable", "withdrawn"},
     "issue_body": READ_STATES,
     "issue_attachment": READ_STATES,
     "issue_reply": {"notice"},

@@ -86,20 +86,35 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 	}
 	q := tools.knowledgeQuery(o, "answer", "")
 	type result struct {
-		ReferenceOnly bool                          `json:"reference_only"`
-		Locations     []retrieval.ReferenceLocation `json:"locations,omitempty"`
-		NextStart     int                           `json:"next_start,omitempty"`
-		Related       []string                      `json:"related_references,omitempty"`
-		Documents     []retrieval.RelatedDocument   `json:"related_documents,omitempty"`
-		Text          string                        `json:"text"`
+		ReferenceOnly bool `json:"reference_only"`
+		retrieval.ReferenceSearch
+		NextStart int                         `json:"next_start,omitempty"`
+		Related   []string                    `json:"related_references,omitempty"`
+		Documents []retrieval.RelatedDocument `json:"related_documents,omitempty"`
 	}
 	out := result{ReferenceOnly: true}
 	if search {
+		// GetString returns its default on a type error. An invalid scope
+		// must not silently become a search of the entire product tree.
+		if arg, supplied := req.GetArguments()["path"]; supplied {
+			if _, ok := arg.(string); !ok {
+				d.Outcome = "invalid_path"
+				return mcp.NewToolResultError("path 请传一个相对路径字符串。"), nil
+			}
+		}
 		lib, lookupErr := engine.GitReferences(q)
 		if lookupErr != nil {
 			return mcp.NewToolResultError("该产品或版本没有可用的查证参考"), nil
 		}
-		out.Text, out.Locations, err = lib.SearchReferences(path, privacy.PublishedText(strings.TrimSpace(req.GetString("query", ""))), 20)
+		out.ReferenceSearch, err = lib.LookupReferences(path, privacy.PublishedText(strings.TrimSpace(req.GetString("query", ""))), 20)
+		if errors.Is(err, retrieval.ErrLibraryFileUnavailable) {
+			d.Outcome = "invalid_path"
+			return mcp.NewToolResultError("该查证路径不可用，请核对本轮返回的相对路径。"), nil
+		}
+		if err != nil {
+			d.Outcome = "invalid_query"
+			return mcp.NewToolResultError("请使用有效的检索词。多个备选词用 | 分隔，最多十个。"), nil
+		}
 	} else {
 		start := 1
 		if arg, present := req.GetArguments()["start"]; present {
@@ -110,7 +125,7 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 			}
 			start = int(n)
 		}
-		page, readErr := engine.ReadGitReference(q, path, start, 120)
+		page, readErr := engine.ReadGitReference(q, path, start, retrieval.ReferencePageLines)
 		if errors.Is(readErr, retrieval.ErrGitReferences) {
 			return mcp.NewToolResultError("该产品或版本没有可用的查证参考"), nil
 		}
@@ -135,12 +150,11 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 			tools.mu.Unlock()
 		}
 	}
-	if err != nil {
-		return mcp.NewToolResultError("请使用本产品参考库中的相对路径和有效行号"), nil
-	}
 	d.Outcome = "ok"
 	if out.Text == "" {
 		d.Outcome = "empty"
+	} else if out.MatchMode == "terms" {
+		d.Outcome = "terms"
 	} else if out.NextStart > 0 {
 		d.Outcome = "partial"
 	}

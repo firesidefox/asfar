@@ -7,6 +7,57 @@ import (
 	"unicode/utf8"
 )
 
+func TestReferenceTermsNeedOneReadablePage(t *testing.T) {
+	lib, err := NewLibrary(map[string]string{
+		"site/a.toml":          "note\nKong\n\n端口 60000",
+		"site/b.toml":          "60000 与 kong",
+		"site/kong/c.toml":     "管理接口 60000",
+		"site/d.toml":          "60000",
+		"site/e.toml":          "kong",
+		"site/f.toml":          "kong\n" + strings.Repeat("x\n", 119) + "端口 60000",
+		"site/g.toml":          "kong\n" + strings.Repeat("长", libraryCap) + "\n端口 60000",
+		"site/h.toml":          strings.Repeat("长", 350) + "kong\n60000",
+		"site/i.toml":          "Kong 端口 160000",
+		"site/j.toml":          "Kong 端口 600001",
+		"site/k.toml":          "Kong 7.0.21.27",
+		"site-other/leak.toml": "kong 60000",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := lib.LookupReferences("./site", "kong 60000", 20)
+	want := []ReferenceLocation{{"site/b.toml", 1}, {"site/kong/c.toml", 1}, {"site/a.toml", 2}}
+	if err != nil || got.MatchMode != "terms" || !slices.Equal(got.Locations, want) || strings.Contains(got.Text, "leak") {
+		t.Fatalf("locations %v, error %v", got.Locations, err)
+	}
+	for _, loc := range got.Locations {
+		page, err := lib.ReadReference(loc.Path, loc.Start, ReferencePageLines)
+		if err != nil || !strings.Contains(page.Text, "60000") || !strings.Contains(strings.ToLower(loc.Path+page.Text), "kong") {
+			t.Fatalf("incomplete page at %v: %v", loc, err)
+		}
+	}
+	for _, query := range []string{"7.0.21.2 kong", "7.0.21.27 kong 60000", "kong 60000|unknown", "re:kong 60000", `"kong 60000"`} {
+		got, err := lib.LookupReferences("site", query, 20)
+		if err != nil || got.Text != "" || len(got.Locations) != 0 {
+			t.Errorf("unexpected expansion %q: %v %v", query, got.Locations, err)
+		}
+	}
+	// The exact phrase takes precedence even when looser matches occur first.
+	got, err = lib.LookupReferences("", "kong 60000", 20)
+	if err != nil || got.MatchMode != "" || !slices.Equal(got.Locations, []ReferenceLocation{{"site-other/leak.toml", 1}}) {
+		t.Errorf("literal changed: %v", got)
+	}
+	for _, scope := range []string{"site/nothing", "../site", "/site", "site/a.toml:3"} {
+		if _, err := lib.LookupReferences(scope, "kong 60000", 20); err != ErrLibraryFileUnavailable {
+			t.Errorf("invalid scope %q: %v", scope, err)
+		}
+	}
+	got, err = lib.LookupReferences("site/a.toml", "kong 60000", 1)
+	if err != nil || got.Text != "" || len(got.Locations) != 0 {
+		t.Errorf("partial group: %+v", got)
+	}
+}
+
 func TestReferenceAlternativesReserveReadableMatches(t *testing.T) {
 	lib, err := NewLibrary(map[string]string{
 		"manual/a.md":       strings.Repeat("证书\n", 25),
