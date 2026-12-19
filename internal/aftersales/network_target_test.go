@@ -160,6 +160,10 @@ func TestProbeMustNotBorrowAnotherNodesSource(t *testing.T) {
 	for _, unsafe := range []string{
 		"若两台选到不同出接口或源地址，请让备机指定与主机相同的源地址再测一次。",
 		"请在主机上使用备机的源 IP 再测。",
+		"若两台源地址不同，在主机上用备机选中的那个实际源地址再做一次指定源地址的 ping（-I 后填该实际地址，不要用备机自身配置代替主机核对）。",
+		"在备机侧使用主机选用的实际源 IP 复测。",
+		"主机使用备机的源地址复测但不要改路由。",
+		"主机用主机的源地址而备机用主机的源地址。",
 	} {
 		require.Equal(t, "probe_change", applicationEndpoint.rejection(unsafe, q), unsafe)
 	}
@@ -167,6 +171,9 @@ func TestProbeMustNotBorrowAnotherNodesSource(t *testing.T) {
 		"不要让备机指定与主机相同的源地址再测一次。",
 		"请对比主机和备机的源 IP 是否相同。",
 		"请让主机和备机用各自的源地址探测同一个后端 IP。",
+		"请让主机用主机选中的实际源地址再测。",
+		"不能在备机上用主机选中的那个实际源地址重测。",
+		"不建议让主机使用备机的源 IP。",
 		"两台分别核对本次实际源地址与主机的源地址是否相同。",
 	} {
 		require.Empty(t, applicationEndpoint.rejection(safe, q), safe)

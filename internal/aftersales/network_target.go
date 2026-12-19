@@ -55,7 +55,7 @@ var (
 	checkReply        = regexp.MustCompile(`(?i)(?:(?:后端|目标|服务器)[^。；;\n]{0,36}(?:是否|有没有|有无|能否).{0,6}(?:发出|发送|返回|回包|响应|回显应答|应答)|(?:是否有?|有没有|有无)\s*echo reply\s*(?:发出|发送|返回))`)
 	backendMenu       = regexp.MustCompile(`(?:在|到|从)(?:后端|目标端|业务服务器)[^。；;\n]{0,50}?(?:网络配置\s*→\s*网络诊断|进入.{0,10}数据包捕获)`)
 	sharedProbeMenu   = regexp.MustCompile(`(?:(?:后端|服务器)(?:和|与|、)(?:网关|主机|备机)|(?:网关|主机|备机)(?:和|与|、)(?:后端|服务器))(?:两端|双方)?(?:先|都|各自|均|分别|同时|一起|在|进入|打开|登录|管理台|使用|[「“\s]){1,12}网络配置\s*→\s*网络诊断`)
-	peerSource        = regexp.MustCompile(`(?i)(主机|备机)(?:上|侧)?(?:指定|使用|设置|改用|选择|用)(?:与|和)?(主机|备机)(?:相同|一样)?的?源(?:地址|\s*IP)`)
+	peerSource        = regexp.MustCompile(`(?i)(主机|备机)(?:上|侧)?(?:指定|使用|设置|改用|选择|用)(?:与|和)?(主机|备机)(?:相同|一样|选[中用择])?的?(?:那个|该)?(?:实际)?源(?:地址|\s*IP)`)
 	missingCoverage   = regexp.MustCompile(`(?:没有匹配|未匹配|未见(?:包|响应|回包)?|没抓到回包)[，,\s]*(?:只|只能|就)?(?:说明|证明|表明)(?:本次|这次|该范围|采集范围)?(?:未|没|没有)覆盖`)
 	gatewayContext    = regexp.MustCompile(`(?i)(?:在|到|从)\s*(?:主用|备用|主、?备)?\s*(?:网关|NSAG|主机|备机|主用设备|备用设备)`)
 	lateCapture       = regexp.MustCompile(`(?i)(?:^|[。；;\n])\s*请?先[^，,。；;\n]{0,20}\bping\b[^，,。；;\n]{0,12}[，,]\s*再(?:开始|启动|开启)(?:抓包|采集)`)
@@ -66,6 +66,7 @@ var (
 	captureTicket     = regexp.MustCompile(`(?i)(?:创建|新建|提交|提)\s*(?:Redmine\s*)?工单`)
 	captureContainer  = regexp.MustCompile(`(?i)(?:进入|登录|登入)\s*(?:[a-z0-9_-]+\s*)?容器|docker\s+exec\b`)
 	captureCaution    = regexp.MustCompile(`不要|不得|不应|无需|不用|不需要|不要求|不必|避免|禁止|不建议|勿`)
+	peerSourceCaution = regexp.MustCompile(`(?:不能|不可|` + captureCaution.String() + `)(?:让|在|由)?$`)
 	echoProbe         = regexp.MustCompile(`(?i)\b(?:ping|icmp|icmpv6)\b`)
 	connectionProbe   = regexp.MustCompile(`(?i)\b(?:tcp|udp|https?|tls)\b|端口|握手`)
 	connectionRequest = regexp.MustCompile(`(?i)端口|握手|\bport\b`)
@@ -476,8 +477,12 @@ func (target probeTarget) rejection(text, question string) string {
 		}
 		if pairedProbe.MatchString(question) && echoOnly(question) {
 			for _, part := range probeClause.FindAllString(text, -1) {
-				if pair := peerSource.FindStringSubmatch(part); pair != nil && pair[1] != pair[2] && !captureCaution.MatchString(part) {
-					return "probe_change"
+				// A warning after the instruction does not negate it.
+				for _, pair := range peerSource.FindAllStringSubmatchIndex(part, -1) {
+					node, source := part[pair[2]:pair[3]], part[pair[4]:pair[5]]
+					if node != source && !peerSourceCaution.MatchString(strings.TrimSpace(part[:pair[0]])) {
+						return "probe_change"
+					}
 				}
 			}
 		}
