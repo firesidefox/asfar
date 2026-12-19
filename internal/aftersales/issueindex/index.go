@@ -26,7 +26,6 @@ const maxBytes = 2 << 20
 var (
 	invalid   = errors.New("invalid or non-private NSAG Redmine scope snapshot")
 	patch     = regexp.MustCompile(`^[0-9]{1,3}(?:\.[0-9]{1,3}){3}-patch[0-9]{3}$`)
-	searchID  = regexp.MustCompile(`(?i)^(?:(?:redmine|工单)\s*)?#?([1-9][0-9]{0,8})$`)
 	kindNames = map[string]string{"fix": "修复项", "change": "变更项", "feature": "功能项"}
 	roleNames = map[string]string{"research": "研发", "support": "售后"}
 )
@@ -116,8 +115,8 @@ func (idx *Index) Read(ctx context.Context, q a.IssueQuery) ([]a.Issue, error) {
 			return nil, nil
 		}
 		ids = []int{id}
-	} else if match := searchID.FindStringSubmatch(query); match != nil {
-		id, _ := strconv.Atoi(match[1])
+	} else if ticket := q.IndexTicketID(); ticket != "" {
+		id, _ := strconv.Atoi(ticket)
 		ids = []int{id}
 	} else {
 		ids = idx.patches[query]

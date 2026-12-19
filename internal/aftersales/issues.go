@@ -64,6 +64,18 @@ func (tools *turnTools) issueReads(q IssueQuery, item *Issue) {
 
 var issueID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$`)
 
+// A patch listing or free text cannot establish an index miss.
+var indexTicketQuery = regexp.MustCompile(`(?i)^(?:(?:redmine|工单)\s*)?#?([1-9][0-9]{0,8})$`)
+
+// IndexTicketID keeps the index reader and the search receipt on the
+// same query grammar. It never authorizes a live lookup.
+func (q IssueQuery) IndexTicketID() string {
+	if match := indexTicketQuery.FindStringSubmatch(strings.TrimSpace(q.Query)); match != nil && q.ID == "" {
+		return match[1]
+	}
+	return ""
+}
+
 // Capture an invalid suffix instead of consuming a valid separator. The
 // separator itself may introduce another ticket, as in "#12#34".
 var ticketMention = regexp.MustCompile(`(?i)(?:工单(?:号)?[：:]?\s*|redmine\s*|/issues/|[#＃]\s*)([1-9][0-9]{0,8})([0-9a-z_.-]?)`)
@@ -190,26 +202,18 @@ func (tools *turnTools) indexTicket() string {
 	return singleTicket(tools.message)
 }
 
-func (tools *turnTools) rememberIndexHit(id string) {
-	tools.mu.Lock()
-	if tools.issueReply != "" {
-		// A later index search must not replace a more specific get_issue result.
-		tools.mu.Unlock()
-		return
-	}
-	tools.issueReply = "工单 #" + id + " · 本地索引已匹配，未读取工单正文、附件或实时状态。"
-	tools.mu.Unlock()
-	tools.activity("issue_status", "index_only")
-}
-
 // A miss or a failed reader has a safe explanation, but cannot issue an
-// evidence handle. Keep the explanation scoped to this turn only.
-func (tools *turnTools) rememberIssue(id, handle, note string) {
+// evidence handle. A search must never replace a get_issue receipt,
+// regardless of which request finished first.
+func (tools *turnTools) rememberIssue(id, handle, note string, search bool) bool {
 	if !tools.service.cfg.ComposeGuidance {
-		return
+		return false
 	}
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
+	if search && tools.issueReply != "" {
+		return false
+	}
 	tools.issueReply = "工单 #" + id + " · " + note
 	if handle != "" {
 		if tools.issueNotices == nil {
@@ -217,6 +221,7 @@ func (tools *turnTools) rememberIssue(id, handle, note string) {
 		}
 		tools.issueNotices[handle] = tools.issueReply
 	}
+	return true
 }
 
 func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, product catalog.Product) (*mcp.CallToolResult, error) {
@@ -251,6 +256,12 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 	if product.ID == "nsag" && strings.Contains(q.Query, "-patch") {
 		limit = 50
 	}
+	// Earlier projects can consume the offset, so check the requested
+	// page before iterating over any of their results.
+	var searchID string
+	if start == 1 {
+		searchID = q.IndexTicketID()
+	}
 	for _, r := range product.Resources {
 		if r.Kind != "issue" || !r.Scope.Covers(o.Version) || project != "" && project != r.Ref {
 			continue
@@ -262,10 +273,16 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 			indexID = tools.indexTicket()
 		}
 		named := nsag && q.ID != "" && (q.Explicit || q.ID == indexID)
+		searched := searchID != "" && searchID == indexID
 		items, err := read(ctx, q)
-		if err != nil {
+		// A response to an exact lookup must not expose rows for a
+		// different ticket or be mistaken for an empty index.
+		if err != nil || searched && (len(items) > 1 || len(items) == 1 && items[0].ID != searchID) {
 			if named && o.Source != "" {
-				tools.rememberIssue(q.ID, "", "本次未能完整查询工单，无法核实状态、正文或附件。")
+				tools.rememberIssue(q.ID, "", "本次未能完整查询工单，无法核实状态、正文或附件。", false)
+			} else if searched {
+				tools.activity("issue_index", "unavailable")
+				tools.rememberIssue(indexID, "", "本次未能完整查询本地索引，未核实实时状态、正文或附件。", true)
 			}
 			return mcp.NewToolResultError("未能完整查询工单"), nil
 		}
@@ -273,9 +290,15 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 		// about live access. A reader returning another ID is not a miss.
 		if len(items) == 0 && named && o.Source != "" {
 			const miss = "当前可查范围未匹配该工单，无法据此判断工单是否存在、实时状态或访问权限。"
-			tools.rememberIssue(q.ID, "", miss)
+			tools.rememberIssue(q.ID, "", miss, false)
 			tools.activity("issue_lookup", "no_match")
 			return mcp.NewToolResultError(miss), nil
+		}
+		if searched && len(items) == 0 {
+			tools.activity("issue_index", "no_match")
+			tools.rememberIssue(indexID, "", "本地索引未匹配该工单，无法据此判断工单是否存在、实时状态或访问权限。", true)
+		} else if searched {
+			tools.activity("issue_index", "matched")
 		}
 		for _, item := range items {
 			if !issueID.MatchString(item.ID) || q.ID != "" && item.ID != q.ID {
@@ -285,8 +308,8 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 				start--
 				continue
 			}
-			if item.ID == indexID {
-				tools.rememberIndexHit(item.ID)
+			if item.ID == indexID && tools.rememberIssue(item.ID, "", "本地索引已匹配，未读取工单正文、附件或实时状态。", q.ID == "") {
+				tools.activity("issue_status", "index_only")
 			}
 			tools.issueReads(q, &item)
 			item.ID = r.Ref + "/" + item.ID
@@ -297,7 +320,7 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 					// A status notice is rendered verbatim. It cannot answer a
 					// product question or substantiate the resolution of a case.
 					id := uuid.NewString()
-					tools.rememberIssue(q.ID, id, item.Summary+"\n"+item.Details)
+					tools.rememberIssue(q.ID, id, item.Summary+"\n"+item.Details, false)
 					return toolJSON(struct {
 						Issue
 						ID string `json:"evidence_id"`

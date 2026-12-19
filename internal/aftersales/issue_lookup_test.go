@@ -315,7 +315,7 @@ func TestNSAGIssueLookupNoMatch(t *testing.T) {
 			if tc.name == "empty" || tc.name == "failed" {
 				var want []string
 				if tc.name == "empty" {
-					want = append(want, "issue_lookup/no_match")
+					want = append(want, "issue_index/no_match", "issue_lookup/no_match")
 				}
 				require.Equal(t, append(want, "issue_reply/notice"), events)
 				text := deliver(t, s, "sent").Text
@@ -433,7 +433,134 @@ func TestNSAGIndexOnlyLookupNeverConfirmsLiveState(t *testing.T) {
 			require.NotContains(t, text, unverified)
 			require.Contains(t, text, "#321")
 			require.Contains(t, text, "未读取工单正文、附件或实时状态")
-			require.Equal(t, []string{"issue_status/index_only", "issue_reply/notice"}, lookups)
+			want := []string{"issue_status/index_only", "issue_reply/notice"}
+			if tc.name == "search" {
+				want = append([]string{"issue_index/matched"}, want...)
+			}
+			require.Equal(t, want, lookups)
+		})
+	}
+}
+
+func TestNSAGIssueSearchOnlyNotice(t *testing.T) {
+	const (
+		request = "NSAG 工单 #321 的当前进度？"
+		claim   = "工单 #321 已关闭，已读取附件 a.log，请问还需要排查吗？"
+		site    = "请问故障几点发生？"
+		miss    = "本地索引未匹配"
+		failed  = "未能完整查询本地索引"
+		live    = "当前查询身份没有核验实时工单状态的权限。"
+	)
+	for _, tc := range []struct{ name, message, query, want string }{
+		{"empty", request, "#321", miss},
+		{"unexpected_id", request, "#321", failed},
+		{"timeout", request, "321", failed},
+		{"offline", "NSAG 工单 #321 只查本地索引。", "工单 #321", miss},
+		{"site_question", request, "Redmine 321", miss},
+		{"clarified", "NSAG，客户端登录异常。", "#321", miss},
+		{"other_user", "NSAG，客户端登录异常。", "#321", ""},
+		{"earlier_get", request, "#321", live},
+		{"later_get", request, "#321", live},
+		{"different_id", request, "#3210", ""},
+		{"patch", request, "7.0.29.2-patch005", ""},
+		{"non_exact", request, "请查 #321", ""},
+		{"later_page", request, "#321", ""},
+		{"later_page_multiple_projects", request, "#321", ""},
+		{"cancelled", "NSAG 工单 #321 不要查了。", "#321", ""},
+		{"multiple", "NSAG 工单 #321、#456 的进度？", "#321", ""},
+		{"other_product", "CA 工单 #321 的进度？", "#321", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := setup(t)
+			c.Products, c.ComposeGuidance = pair(t), true
+			c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}}}
+			c.Clock = func() time.Time { return time.UnixMilli(1000) }
+			if tc.name == "later_page_multiple_projects" {
+				c.Products[0].Resources = append([]catalog.Resource{{Kind: "issue", Ref: "extra", Scope: catalog.Scope{All: true}}}, c.Products[0].Resources...)
+			}
+			var attempts []string
+			c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "issue_index" {
+					attempts = append(attempts, d.Outcome)
+				}
+			}
+			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+				if q.ID != "" {
+					require.Equal(t, "321", q.ID)
+					require.True(t, q.Explicit)
+					return []a.Issue{{ID: "321", Summary: "索引快照", Details: live, StatusState: "forbidden"}}, nil
+				}
+				require.False(t, q.Explicit || q.ReadBody)
+				require.Empty(t, q.Attachment)
+				if tc.name == "timeout" {
+					return nil, context.DeadlineExceeded
+				}
+				if tc.name == "unexpected_id" {
+					return []a.Issue{{ID: "322", Summary: "其他工单的状态"}}, nil
+				}
+				if q.Project == "extra" {
+					return []a.Issue{{ID: "321", Summary: "另一个项目"}}, nil
+				}
+				return nil, nil
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				get := func() {
+					raw := toolResult(t, in, "get_issue", map[string]any{"product_id": "nsag", "issue_id": "nsag-redmine/321"})
+					require.Contains(t, raw, live)
+				}
+				if tc.name == "earlier_get" {
+					get()
+				}
+				args := map[string]any{"product_id": "nsag", "query": tc.query}
+				if strings.HasPrefix(tc.name, "later_page") {
+					args["start"] = 2
+				}
+				raw := toolResult(t, in, "search_issues", args)
+				if tc.name == "timeout" || tc.name == "unexpected_id" {
+					require.Equal(t, "error", raw)
+				} else {
+					require.Equal(t, "[]", raw)
+				}
+				if tc.name == "later_get" {
+					get()
+				}
+				if tc.name == "site_question" || tc.want == "" {
+					return ask("fault_time", site), nil
+				}
+				return ask("purpose", claim), nil
+			})
+			s := open(t, c)
+			if tc.name == "clarified" || tc.name == "other_user" {
+				user := "one"
+				if tc.name == "other_user" {
+					user = "two"
+				}
+				receive(t, s, message("first", user, "#321", 900))
+				process(t, s)
+				require.Contains(t, deliver(t, s, "sent").Text, "产品")
+			}
+			receive(t, s, message("ticket", "one", tc.message, 1100))
+			process(t, s)
+			text := deliver(t, s, "sent").Text
+			require.NotContains(t, text, claim)
+			if tc.want == "" {
+				require.Equal(t, site, text)
+				require.Empty(t, attempts)
+				return
+			}
+			if tc.want == failed {
+				require.Equal(t, []string{"unavailable"}, attempts)
+			} else {
+				require.Equal(t, []string{"no_match"}, attempts)
+			}
+			require.Contains(t, text, "#321")
+			require.Contains(t, text, tc.want)
+			if tc.want == live {
+				require.NotContains(t, text, miss)
+			}
+			if tc.name == "site_question" {
+				require.Contains(t, text, site)
+			}
 		})
 	}
 }
