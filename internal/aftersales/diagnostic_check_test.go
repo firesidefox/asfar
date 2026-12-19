@@ -116,3 +116,15 @@ func TestDiagnosticReviewLoadAcceptanceNeedsOneTraceableRequest(t *testing.T) {
 	require.Empty(t, topic.comparison(question, first, limit, repeated+"选一条实际请求，记录发起时间和客户端来源，核对同次访问。", false))
 	require.Empty(t, topic.comparison(question+"已查到备节点收到请求但不返回。", first, limit, repeated, false))
 }
+
+func TestDiagnosticReviewProtectedRequestNeedsAnExample(t *testing.T) {
+	const question = "未安装 SPA 客户端，telnet 端口能通，接下来用什么业务请求对照？"
+	const first = "telnet 到目标端口成功只证明客户端到某个 TCP 监听或转发入口能建连。同一客户端、同一时间点的真实业务访问结果。缺省同网段放行名单，在线终端。"
+	const limit = "| 网关实际看到的源地址及 NAT 前后对照 | 对齐放行名单、在线终端和日志时间窗 |"
+	topic := diagnosticLookup(question)
+	opening := topic.comparison("未安装 SPA 客户端，telnet 端口能通，是否已放行？", first, limit, "", true)
+	require.NotEmpty(t, opening)
+	answer := topic.comparison(question, first, limit, opening, false)
+	require.Contains(t, answer, "打开一个受保护的只读页面")
+	require.Empty(t, topic.comparison(question, first, limit, answer, false))
+}

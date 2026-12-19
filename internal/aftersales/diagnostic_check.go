@@ -12,9 +12,10 @@ import (
 )
 
 var (
-	portConnected = regexp.MustCompile(`(?i)telnet[^，。；？\n否不没未非]{0,24}(?:能通|仍然通|连通|成功)`)
-	loadReceipt   = regexp.MustCompile(`(?:备节点|备机).{0,8}(?:收到|接到|实收)`)
-	loadSample    = regexp.MustCompile(`(?:选(?:择|取|定)?|发起|进行|执行|记录|记下|找出|定位)(?:一[次条个笔]|同一[次条个笔])?.{0,12}(?:访问|请求|测试|时间|标识)`)
+	portConnected    = regexp.MustCompile(`(?i)telnet[^，。；？\n否不没未非]{0,24}(?:能通|仍然通|连通|成功)`)
+	protectedRequest = regexp.MustCompile(`(?i)(?:访问|打开|请求|读取|查看|GET\s+)[^，。；\n]{0,20}(?:页面|路径|接口|文件|只读资源)`)
+	loadReceipt      = regexp.MustCompile(`(?:备节点|备机).{0,8}(?:收到|接到|实收)`)
+	loadSample       = regexp.MustCompile(`(?:选(?:择|取|定)?|发起|进行|执行|记录|记下|找出|定位)(?:一[次条个笔]|同一[次条个笔])?.{0,12}(?:访问|请求|测试|时间|标识)`)
 )
 
 // A read-only comparison needs the observation and its limits. Both must
@@ -100,8 +101,11 @@ func (topic diagnosticTopic) comparison(question, first, limit, draft string, re
 			!strings.Contains(limit, "| 对齐放行名单、在线终端和日志时间窗 |") {
 			return ""
 		}
-		if !rejected && !strings.Contains(draft, "管理台登录") && strings.Contains(draft, "TCP") &&
-			strings.Contains(draft, "业务") && (!example || hasDiagnosticTerms(draft, "受保护", "源地址") && (strings.Contains(draft, "在线终端") || strings.Contains(draft, "认证记录"))) {
+		// Naming protected content is enough to explain the test outcome,
+		// but does not tell the operator which read-only request to make.
+		concrete := protectedRequest.MatchString(draft) && hasDiagnosticTerms(draft, "受保护", "源地址") &&
+			(strings.Contains(draft, "在线终端") || strings.Contains(draft, "认证记录"))
+		if !rejected && !strings.Contains(draft, "管理台登录") && hasDiagnosticTerms(draft, "TCP", "业务") && (!example || concrete) {
 			return ""
 		}
 		if !example {
