@@ -190,6 +190,7 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 	const active = "目前哪台设备在承载业务？"
 	const basis = "组建时以哪台设备的配置为准？"
 	const request = "主机正在承载业务。请先确认这次以哪台的配置为准；同时保留原有通路。"
+	const choice = "业务已在主机承载。请确认组建后是沿用主机现有配置作为拟用配置基准，还是另选基准。"
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
@@ -220,6 +221,9 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 			if strings.HasPrefix(mode, "request-") && turn == 2 {
 				r.AnswerItems[0].Text = "**核对诊断日志。** " + request
 			}
+			if strings.HasPrefix(mode, "choice-") && turn == 2 {
+				r.AnswerItems[0].Text = "**核对诊断日志。** " + choice
+			}
 		}
 		return r, nil
 	})
@@ -240,6 +244,10 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 		{"request-ambiguous", "备机。", "", "sent", 1200, false},
 		{"request-change", "以备机配置为准。直接同步。", "", "sent", 1200, false},
 		{"request-expired", "以备机配置为准。", "", "sent", 602000, false},
+		{"choice-explicit", "以备机配置为准。", "", "sent", 1200, true},
+		{"choice-ambiguous", "备机。", "", "sent", 1200, false},
+		{"choice-other", "以备机配置为准。", "other", "sent", 1200, false},
+		{"choice-unknown", "以备机配置为准。", "", "unknown", 1200, false},
 		{"wrong-person", "备机。", "other", "sent", 1200, false},
 		{"unknown", "备机。", "", "unknown", 1200, false},
 		{"late", "备机。", "", "sent", 602000, false},
@@ -270,6 +278,9 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 			if strings.HasPrefix(mode, "request-") {
 				expected = request
 			}
+			if strings.HasPrefix(mode, "choice-") {
+				expected = choice
+			}
 			if mode == "instruction" {
 				require.NotContains(t, check, "重启")
 				require.NotContains(t, check, basis)
@@ -290,7 +301,7 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 			require.Contains(t, prompt, fact)
 			require.Contains(t, prompt, expected)
 			require.Contains(t, last, "同步方向")
-			if mode == "repeat-load" || mode == "request-explicit" {
+			if mode == "repeat-load" || mode == "request-explicit" || mode == "choice-explicit" {
 				require.NotContains(t, prompt, "空载新设备")
 				for _, term := range []string{"主机", "备机", "差异", "备份", "现网", "回退", "复验"} {
 					require.Contains(t, last, term)

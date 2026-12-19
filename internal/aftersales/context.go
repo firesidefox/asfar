@@ -303,7 +303,6 @@ var (
 	nodeQuestion      = regexp.MustCompile(`(?:^|[。！\n])\s*(?:请(?:先)?确认|请问)?(?:目前|现在|当前)?哪一?[台端](?:设备|机器|网关)?(?:目前|现在|当前)?(?:正在|在)?(?:承载(?:现有|现网)?业务|跑业务|在用|有业务)[？?]`)
 	basisQuestion     = regexp.MustCompile(`(?:以|沿用|保留)哪一?[台端](?:设备|机器|网关)?的?配置(?:为准)?[？?]`)
 	basisOnly         = regexp.MustCompile(`(?:^|[。！\n])\s*(?:请(?:先)?确认|请问)?(?:组建时|最终)?` + basisQuestion.String())
-	basisRequest      = regexp.MustCompile(`(?:^|[。！\n])\s*请(?:先)?确认(?:这次|本次|组建时|最终)?以哪一?[台端](?:设备|机器|网关)?的?配置为准(?:[。；;！\n]|$)`)
 	siteBasis         = regexp.MustCompile(`^(?:以|沿用|保留)?(主机|备机|主节点|备节点)(?:的?配置)?(?:为准)?[。.]?$`)
 	explicitBasis     = regexp.MustCompile(`(?:^|[，,；;])\s*以(?:主机|备机|主节点|备节点)(?:的?配置)?为准[。.]?$`)
 	accessOrigin      = regexp.MustCompile(`外地|远程|异地|公网|内网|本地`)
@@ -336,14 +335,7 @@ func standbyReplyField(original, reply, answer string) string {
 	}
 	body, _, _ := strings.Cut(reply, "〔")
 	body = inlineText(body)
-	questions := strings.Count(body, "？") + strings.Count(body, "?")
-	// An imperative request can end in a full stop. Without a question
-	// mark only accept a self-contained selection, never a bare node.
-	if questions == 0 && siteBasis.MatchString(answer) && explicitBasis.MatchString(answer) &&
-		strings.Count(body, "哪") == 1 && basisRequest.MatchString(body) {
-		return basisField
-	}
-	if questions != 1 {
+	if strings.Count(body, "？")+strings.Count(body, "?") != 1 {
 		return ""
 	}
 	switch {
@@ -363,9 +355,32 @@ func standbyReplyField(original, reply, answer string) string {
 	return ""
 }
 
+func (prev *previousCase) activeNode() string {
+	if len(prev.Facts) != 1 || deploymentMode(prev.Original) != "热备" {
+		return ""
+	}
+	active, labelled := strings.CutPrefix(prev.Facts[0], loadField+"：")
+	active = strings.TrimSpace(active)
+	if !labelled || !siteNode.MatchString(active) {
+		return ""
+	}
+	return strings.TrimRight(active, "。.")
+}
+
+// After a recorded load answer, an explicit configuration choice identifies
+// its own field regardless of how the last delivered guidance was worded.
+// Bare nodes and additional instructions still need the normal checks.
+func (prev *previousCase) basisAfterLoad(answer string) bool {
+	return prev.Question == nil && siteBasis.MatchString(answer) && explicitBasis.MatchString(answer) && prev.activeNode() != ""
+}
+
 func (p *modelInput) standbyField(answer string) string {
 	if p.Previous == nil || p.Previous.Selected != nil || len(p.Images) != 0 {
 		return ""
+	}
+	answer = strings.TrimSpace(answer)
+	if p.Previous.basisAfterLoad(answer) {
+		return basisField
 	}
 	reply := p.LastReply
 	if q := p.Previous.Question; q != nil {
@@ -374,7 +389,7 @@ func (p *modelInput) standbyField(answer string) string {
 		}
 		reply = q.Question
 	}
-	return standbyReplyField(p.Previous.Original, reply, strings.TrimSpace(answer))
+	return standbyReplyField(p.Previous.Original, reply, answer)
 }
 
 // Keep the load report separate from permission to use either device as
@@ -386,14 +401,14 @@ func (p *modelInput) wiringRequest(original, message string) string {
 	case field == basisField || p.LastReply == wiringBasisCheck && siteBasis.MatchString(text):
 		// Only repeat a labelled answer to the delivered load question.
 		// Choosing a basis does not authorize changing the active node.
-		if field == basisField && len(p.Previous.Facts) == 1 {
-			active, labelled := strings.CutPrefix(p.Previous.Facts[0], loadField+"：")
+		if field == basisField {
+			active := p.Previous.activeNode()
 			source := siteBasis.FindStringSubmatch(text)
 			if source == nil {
 				source = standbyBasis.FindStringSubmatch(text)
 			}
-			if active = strings.TrimSpace(active); labelled && siteNode.MatchString(active) && source != nil {
-				return "当前由" + strings.TrimRight(active, "。.") + "承载业务，拟以" + source[1] + "配置为准。先保留现网管理和业务通路，暂不覆盖配置或切换。\n\n" +
+			if active != "" && source != nil {
+				return "当前由" + active + "承载业务，拟以" + source[1] + "配置为准。先保留现网管理和业务通路，暂不覆盖配置或切换。\n\n" +
 					"1. 分别备份两端配置，逐项比对管理入口、业务资源和路由差异，确认拟用配置保留了现有业务。\n" +
 					"2. 共同核对同步方向、被覆盖的内容和维护窗口，明确恢复原配置的回退条件。\n" +
 					"3. 约定变更后复验管理登录和原有业务。差异未核清或没有恢复方案时先不操作。"
@@ -502,7 +517,7 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		return out
 	}
 	if prev.LastComposed && len(m.QuotedImages) == 0 &&
-		(siteFeedback(prev.Original, prev.LastGuidance, text) || len(p.Site) == 0 && prev.menuSwitchReply(text)) {
+		(siteFeedback(prev.Original, prev.LastGuidance, text) || len(p.Site) == 0 && (out.basisAfterLoad(text) || prev.menuSwitchReply(text))) {
 		return out
 	}
 	// A short UI label can clarify a menu question without establishing
