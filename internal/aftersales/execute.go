@@ -714,6 +714,20 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if strings.ContainsAny(item.Question, "〔〕") || strings.Contains(item.Question, " · 提交 ") {
 			return tools.rejectOutput("clarification_citation", ErrUnverified)
 		}
+		// A generic device picker discards the packet history on the next
+		// turn. When the node and pending check are known, use only the
+		// reported observations and discard the draft and all its choices.
+		if request.ComposeGuidance && item.Field == "affected_object" && p.Previous != nil &&
+			tools.probe == applicationEndpoint && !request.Handbook && !compatibility &&
+			len(res.AnswerItems) == 1 && len(res.Escalations)+len(res.Images)+len(next.Pictures)+len(p.Missing) == 0 &&
+			!requestsHandoff(m) && probeOrigin(observations) != "发起端" {
+			if check, _ := nextPacketCheck(observations); check != "" {
+				tools.activity("clarification", "probe_progress")
+				tools.activity("guidance", "fallback")
+				next.ProbeRequest, next.AcceptedSeq = check, t.Seq
+				return output{Body: check, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+			}
+		}
 		if reason := tools.probe.rejection(inlineText(item.Question), observations); reason != "" {
 			return tools.rejectOutput(reason, ErrUnverified)
 		}
@@ -725,18 +739,6 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if request.ComposeGuidance {
 			if safe, reason := p.checkedClarification(item, observations); reason != "" {
 				tools.activity("clarification", reason)
-				// A rejected device picker must not replace an ongoing packet
-				// check with an unrelated screenshot slot or retain its options.
-				if reason == "instruction" && item.Field == "affected_object" && p.Previous != nil &&
-					tools.probe == applicationEndpoint && !request.Handbook && !compatibility &&
-					len(res.AnswerItems) == 1 && len(res.Escalations)+len(res.Images)+len(next.Pictures)+len(p.Missing) == 0 &&
-					!requestsHandoff(m) && probeOrigin(observations) != "发起端" {
-					if check, _ := nextPacketCheck(observations); check != "" {
-						tools.activity("guidance", "fallback")
-						next.ProbeRequest, next.AcceptedSeq = check, t.Seq
-						return output{Body: check, Next: &next, Snapshot: s.cfg.Snapshot}, nil
-					}
-				}
 				// Resume only the delivered question, never the rejected SDK draft.
 				item, res.ThreadID = safe, ""
 			}

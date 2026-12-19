@@ -210,7 +210,7 @@ func TestMixedProbeRetainsVersionAndNarrowsOnlyAfterDelivery(t *testing.T) {
 }
 
 func TestComposedProbeFollowsObservationsAndCorrection(t *testing.T) {
-	for _, mode := range []string{"guidance", "rejected clarification", "malformed comparison"} {
+	for _, mode := range []string{"guidance", "rejected clarification", "capture clarification", "malformed comparison"} {
 		t.Run(mode, func(t *testing.T) { checkProbeObservations(t, mode) })
 	}
 }
@@ -249,6 +249,9 @@ func checkProbeObservations(t *testing.T, mode string) {
 			case received:
 				require.Empty(t, p.Previous.Answers)
 				require.Contains(t, p.Target, "是否发出响应")
+				if mode == "capture clarification" {
+					return ask("affected_object", "请确认这次没看到响应是在哪个采集点？选“后端出口采集点未见响应”表示后端也未发出回包，选“主机入口未见响应”表示后端已发出。"), nil
+				}
 				if mode == "rejected clarification" {
 					r := ask("affected_object", "点击管理台取证，选主机还是备机？")
 					r.AnswerItems[0].Options = []codex.Option{{Label: "主机"}, {Label: "备机"}}
@@ -257,6 +260,7 @@ func checkProbeObservations(t *testing.T, mode string) {
 			case replied:
 				require.Equal(t, []string{received}, p.Previous.Answers)
 				require.NotContains(t, in.Prompt, "点击管理台取证")
+				require.NotContains(t, in.Prompt, "表示后端也未发出")
 				require.Contains(t, p.Target, "入口")
 				require.NotContains(t, p.Target, "是否发出响应")
 			case corrected:
@@ -299,8 +303,9 @@ func checkProbeObservations(t *testing.T, mode string) {
 		}
 		process(t, s)
 		d := deliver(t, s, "sent")
-		if mode == "rejected clarification" && text == received {
+		if (mode == "rejected clarification" || mode == "capture clarification") && text == received {
 			require.False(t, d.Composed)
+			require.NotContains(t, d.Text, "表示后端")
 			require.Contains(t, d.Text, "后端出口是否发出响应")
 			require.Contains(t, d.Text, "主机入口")
 			require.NotContains(t, d.Text, "截图")

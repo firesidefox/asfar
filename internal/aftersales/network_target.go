@@ -435,7 +435,7 @@ func captureAction(text string, action *regexp.Regexp) bool {
 
 // A check of capture settings can intervene between the observation and
 // the conclusion. Assess the whole sentence before adding any guidance.
-var noSendConclusion = regexp.MustCompile(`(?:判断|断定|判定|认定|确定|说明|证明)(?:为|是)?(?:(?:后端|服务器|目标端)侧?)?(?:未|没(?:有)?)(?:发出|发包|发送|回包|回复)`)
+var noSendConclusion = regexp.MustCompile(`(?:判断|断定|判定|认定|确定|说明|证明|表示)(?:为|是)?(?:(?:后端|服务器|目标端)侧?)?也?(?:未|没(?:有)?)(?:发出|发包|发送|回包|回复)`)
 
 func infersNoSend(text string) bool {
 	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;！？?\n", r) }) {
