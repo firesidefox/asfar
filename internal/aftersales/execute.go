@@ -727,6 +727,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				out.Body = "我还无法核实这一步。请补充当前所在页面的名称和脱敏后的完整提示。"
 			default:
 				out.Body = "现有依据还不足以给出可靠结论，请先保留当前配置。"
+				if tools.beforeStandbyJoin() {
+					out.Body = "暂未核实同步范围，先暂停组建，保留现网通路。分别备份两端配置，逐项对照在用业务资源、绑定和策略，标明哪一端缺少哪些依赖。确认同步方向和回退办法前，不要覆盖配置或切换。"
+				}
 				if s.cfg.CorpID != "" && next.handoffTarget() && len(res.Escalations)+len(res.Images)+len(next.Pictures) == 0 && !requestsHandoff(m) {
 					out.Body += "\n\n如需研发核对，请回复“刚才这个问题请转研发”。"
 					next.HandoffOnly, next.AcceptedSeq = true, t.Seq

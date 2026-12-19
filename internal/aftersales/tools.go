@@ -233,10 +233,10 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			return mcp.NewToolResultError("产品或资料不可用"), nil
 		}
 		var omitted int
-		var steps []retrieval.Evidence
+		var steps, listeners []retrieval.Evidence
 		var auth, listener *retrieval.Evidence
 		if s.cfg.ComposeGuidance {
-			listener = tools.includeCommandPort(ctx, q, &result)
+			listeners = tools.includeCommandPort(ctx, q, &result)
 			tools.includeVersionMethod(ctx, q, &result)
 			tools.includeMenuRow(ctx, q, &result)
 			steps = tools.includeManagementRoute(ctx, q, &result)
@@ -262,6 +262,16 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		// passage revision. Give repeated hits one opaque ID within this turn.
 		for i := range result.Evidence {
 			e := &result.Evidence[i]
+			// Only the actual pair opened in this search gets original
+			// handles. Never upgrade another excerpt of the same table.
+			if len(listeners) == 2 && e.ID == listeners[0].ID && e.Excerpt == listeners[0].Excerpt {
+				listener = &listeners[1]
+				tools.retainOriginal(q, e)
+				tools.retainOriginal(q, listener)
+				tools.listenerPair = [2]string{e.ID, listener.ID}
+				tools.includeImages(images, e.ID)
+				continue
+			}
 			// Git search includes text from the preceding chunk. For a
 			// passage already opened in this scope, show only the original
 			// and issue one handle. Never alias a partial or different hit.
@@ -282,17 +292,6 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		if auth != nil {
 			tools.retainOriginal(q, auth)
 			tools.includeImages(images, auth.ID)
-		}
-		if listener != nil {
-			tools.retainOriginal(q, listener)
-			// Keep the exact pair that survived search compaction. Another
-			// excerpt of this table must not expand the repair selection.
-			for _, row := range result.Evidence {
-				if row.DocumentID == listener.DocumentID && row.MatchStart+1 == listener.MatchStart && row.ApplicableTo == listener.ApplicableTo {
-					tools.listenerPair = [2]string{row.ID, listener.ID}
-					break
-				}
-			}
 		}
 		var direction *retrieval.Evidence
 		switch len(steps) {

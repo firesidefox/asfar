@@ -7,6 +7,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
 
@@ -122,6 +123,45 @@ func TestCommandPortSurvivesStructureRecovery(t *testing.T) {
 		tools.retainOriginal(q, &e)
 	}
 	require.NotContains(t, tools.recoveryCitations(), table.ID)
+}
+
+func TestCommandPortSharedRowLimitsOwnershipClaims(t *testing.T) {
+	const question = "NSAG 9.2.7.3 执行 podman exec sample 查管理面路由和 51323 端口，提示没有容器。"
+	const local = "| 本机端口 51323 | API 网关管理端口 | proxyA/proxyB | admin | | |\n| 本机端口 51324 | API 网关管理端口 | proxyA | old | | |\n"
+	const entry = "| 通配监听端口 51325 | 管理 Web/API HTTPS 入口 | proxyA/proxyB | web | | |\n"
+	q := retrieval.Query{ProductID: "nsag", VersionRole: "current", ObjectRef: "gateway", Version: "9.2.7.3"}
+	o := catalog.Observation{ProductID: q.ProductID, Role: q.VersionRole, ObjectRef: q.ObjectRef, Version: q.Version, VersionStatus: "confirmed"}
+	tools := turnTools{site: catalog.Observations{o}, message: question, question: question, evidence: map[string]citation{}}
+	for i, text := range []string{local, entry} {
+		e := retrieval.Evidence{ID: fmt.Sprint(i), DocumentID: "ports", MatchStart: i + 1, Title: "端口表", Readable: true, ReviewStatus: "approved", SourceType: "document", ApplicableTo: q.Version, Excerpt: text}
+		tools.retainOriginal(q, &e)
+		tools.listenerPair[i] = e.ID
+	}
+	for i := range 25 {
+		name := fmt.Sprintf("manual-%d", i)
+		e := retrieval.Evidence{ID: name, DocumentID: name, Title: name, Readable: true, ReviewStatus: "approved", SourceType: "document", ApplicableTo: q.Version, Excerpt: strings.ReplaceAll(question, "51323", "其他")}
+		tools.retainOriginal(q, &e)
+	}
+	for _, onlyOriginals := range []bool{true, false} {
+		ids := tools.rankRecoveryCitations(onlyOriginals)
+		require.Len(t, ids, maxRepairPassages)
+		require.Equal(t, tools.listenerPair[:], ids[:2])
+		require.NotContains(t, ids[2:], ids[0])
+		require.NotContains(t, ids[2:], ids[1])
+	}
+	for _, tc := range []struct{ text, reason string }{
+		{"51323 为 PROXYB 的 Admin API，属 proxyB 版本线。", "port_inference"},
+		{"本机端口 51323 仅属于 proxyB。", "port_inference"},
+		{"本机端口 51323 仅属于 proxyB，不能据此判断服务状态。", "port_inference"},
+		{"51323 是 proxyA 专属端口。", "port_inference"},
+		{"本机端口 51323 在当前版本对应 proxyA。", ""},
+		{"51323 为 proxyA/proxyB 共同使用，51324 仅属于 proxyA。", ""},
+		{"不能说 51323 仅属于 proxyA。", ""},
+		{"本机端口 51323 仅在管理面本机使用。", ""},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**请先核对 API 网关管理端口。** " + tc.text, EvidenceIDs: []string{tools.listenerPair[0]}})
+		require.Equal(t, tc.reason, reason, tc.text)
+	}
 }
 
 func TestCommandPortWildcardListenerIsNotReachability(t *testing.T) {

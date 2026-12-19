@@ -29,6 +29,35 @@ var (
 	siteConstraints = regexp.MustCompile(`(?i)主机|备机|主节点|备节点|已在|在用|跑业务|承载业务|配置为准|只有|必须|能否|是否|吗|失败|不通|连不上|上次|特殊|补丁|patch|build|定制|升级|迁移`)
 )
 
+var (
+	alreadyJoined  = regexp.MustCompile(`已(?:经)?(?:组建|建好|建成|创建)(?:完成|成功|集群|了|[，,。]|$)|集群(?:已建|已成立)`)
+	afterJoin      = regexp.MustCompile(`(?:组建|建成|创建|创建集群|集群建立|建好|建群)(?:完成|成功)?(?:以|之)?后|已建集群`)
+	syncAction     = regexp.MustCompile(`(?:进入|前往|打开|在|到|查看|点击|核对)[^，,。；;！？\n]{0,36}双机同步|双机同步[”」]*(?:页[面签]?|中|里|模块)?(?:核对|对比|查看|检查|比较)`)
+	databaseAction = regexp.MustCompile(`登录(?:两端|主备)?数据库|(?:查[询看]?|核对|比对|对比|读取)[^，,。；;！？\n]{0,16}(?:主备库|主从库|数据库(?:实际|数据|记录))`)
+)
+
+func (tools *turnTools) beforeStandbyJoin() bool {
+	return deploymentMode(tools.question) == "热备" && standbyDifference.MatchString(tools.message) &&
+		!alreadyJoined.MatchString(tools.message) && !alreadyJoined.MatchString(strings.Join(tools.answers, "\n"))
+}
+
+// Comparing nodes that are still independent cannot rely on the UI of
+// an existing cluster. Keep post-creation acceptance checks separate.
+func prematureComparison(text string) bool {
+	for _, s := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;！？\n", r) }) {
+		if db := databaseAction.FindStringIndex(s); db != nil && !notRequired.MatchString(s[:db[0]]) {
+			return true
+		}
+		if action := syncAction.FindStringIndex(s); action != nil {
+			prefix := s[:action[0]]
+			if !afterJoin.MatchString(prefix) && !notRequired.MatchString(prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Preserve specific sizing, topology, incident and follow-up answers. A
 // single version for one node isn't evidence for the rest of the pair.
 func (tools *turnTools) standbyPlanning() bool {

@@ -173,6 +173,66 @@ func TestCommandPortRepairUsesAdjacentListenerOnlyWithItsLocalRow(t *testing.T) 
 	}
 }
 
+func TestCommandPortUnissuedCitationUsesBothListenerOriginals(t *testing.T) {
+	const question = "NSAG 7.0.29.2 执行 docker exec demo 和 54123 端口查管理面路由，提示没有容器。"
+	c, local, component, entry := commandListenerConfig(t)
+	// Search overlap is not part of the local port's original.
+	local.Content = "相邻段落的搜索上下文。\n" + local.Original
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{
+		{KBID: "kb", Scope: retrieval.Scope{All: true}, Items: []retrieval.Item{component, local, entry}},
+	}}})
+	require.NoError(t, err)
+	var mode string
+	var calls int
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		if !in.Repair {
+			raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "controlplane"})
+			require.Contains(t, raw, "management_listener")
+			r := guide("ev_000000000000000")
+			r.AnswerItems[0].Text = "**未验证草稿。**"
+			return r, nil
+		}
+		require.Nil(t, in.MCP)
+		require.NotContains(t, in.Prompt, "未验证草稿")
+		require.NotContains(t, in.Prompt, "相邻段落的搜索上下文")
+		require.NotContains(t, in.Prompt, "controlplane", "the component manual was only searched")
+		var p struct {
+			Hint   string `json:"repair_hint"`
+			Manual []struct {
+				Text string `json:"passage"`
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		require.Len(t, p.Manual, 2)
+		require.Equal(t, local.Original, p.Manual[0].Text)
+		require.Equal(t, entry.Original, p.Manual[1].Text)
+		require.Contains(t, p.Hint, "ev_1 中的端口 54123")
+		require.Contains(t, p.Hint, "ev_2 中的管理 Web/API HTTPS 入口")
+		r := guide("ev_1")
+		item := &r.AnswerItems[0]
+		item.EvidenceIDs = []string{"ev_1", "ev_2"}
+		item.Text = "**本机端口 54123 是 API 网关管理端口。** 管理 Web/API HTTPS 入口为 54234。"
+		if mode == "wrong-owner" {
+			item.Text += "54123 为 NEW 的 Admin API，属 NEW 版本线。"
+		} else if mode == "entry-only" {
+			item.EvidenceIDs = []string{"ev_2"}
+		}
+		return r, nil
+	})
+	s := open(t, c)
+	for _, mode = range []string{"both", "wrong-owner", "entry-only"} {
+		calls = 0
+		receive(t, s, message(mode, mode, question, 100))
+		process(t, s)
+		reply := deliver(t, s, "sent")
+		require.Equal(t, 2, calls)
+		require.Equal(t, mode == "both", reply.Composed, reply.Text)
+		require.NotContains(t, reply.Text, "属 NEW 版本线")
+	}
+}
+
 func TestCommandPortLookupKeepsComponentAndOnlyBoundRow(t *testing.T) {
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true

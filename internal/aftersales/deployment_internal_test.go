@@ -10,6 +10,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDeploymentComparisonRespectsJoinStage(t *testing.T) {
+	const original = "两台 NSAG 7.0.29.2 还没接线，准备首次组热备，怎么留接口和地址？"
+	const missing = "备机上缺少主机的部分业务资源，怎么核对哪些配置会被同步？"
+	const guide = "系统配置 → 高可用集群。创建集群后有双机同步和配置对比。数据库表按规则参与同步。"
+	for _, tc := range []struct{ actual, text, reason string }{
+		{missing, "请先在“系统配置 → 高可用集群”的“双机同步”核对同步范围与对比结果。", "deployment_stage"},
+		{missing, "请按资料直接核对主备库实际数据。", "deployment_stage"},
+		{missing, "请登录数据库比对两台机器的记录。", "deployment_stage"},
+		{missing, "进入双机同步查看主备差异。", "deployment_stage"},
+		{missing, "组建前分别对照两端业务资源。组建后再进入双机同步查看主备差异。", ""},
+		{missing, "组建后可以查看双机同步。请先到双机同步查看对比结果。", "deployment_stage"},
+		{missing, "还未组建，不要进入双机同步页面。先分别核对两端资源。", ""},
+		{missing, "请分别核对业务资源和依赖。数据库表是否参与同步按规则确认。", ""},
+		{"已经组建完成，两端配置有差异，怎么查？", "进入双机同步查看主备差异。", ""},
+		{"两台已经组建，主备配置不一致怎么查？", "进入双机同步查看主备差异。", ""},
+	} {
+		tools := turnTools{question: original, message: tc.actual, answers: []string{"当前承载业务的设备：主机。", "以备机配置为准。", tc.actual},
+			evidence: map[string]citation{"a": {product: "nsag", item: retrieval.Evidence{Excerpt: guide}}}}
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**先保留现网通路。** " + tc.text, EvidenceIDs: []string{"a"}})
+		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
 func TestDeploymentCheckRequiresOriginalsInOneScope(t *testing.T) {
 	const q = "两台 NSAG 7.0.28.9 首次组热备，接线和地址怎么安排？"
 	const manual = "指向第四部分“部署介绍”中的“2.热备模式”，包含拓扑和首次组建流程。\n页面连通性、同步和配置比对正常不能替代真实故障切换与业务验收。"

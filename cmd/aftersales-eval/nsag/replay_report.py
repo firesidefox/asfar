@@ -20,7 +20,7 @@ REJECTIONS = frozenset("""
     format private_or_invalid restricted_markup reserved unverified_claim unsupported_value
     management_access mode_mismatch build_inference passage_not_used missing_argument unsupported_block incomplete_plan
     command_inference listener_inference port_inference menu_order menu_route menu_inference menu_change unsafe_operation
-    response_body_inference handshake_inference login_scope absent_client reachability_inference
+    response_body_inference handshake_inference login_scope absent_client reachability_inference deployment_stage
 """.split()) | PROBE_REJECTIONS
 MODEL_RESULTS = frozenset("""
     envelope answer_json answer_schema trailing_data thread_id missing_lists empty_answer answer_item
@@ -28,6 +28,10 @@ MODEL_RESULTS = frozenset("""
 """.split())
 REPAIR_ERRORS = {"invalid_result", "invalid_citations", "runtime_error", "timeout", "canceled"}
 VALIDATION = {
+    "deployment_scope": frozenset("""
+        question other_tool mixed_evidence site original_scope topology console heartbeat interface
+        section document missing_interface missing_rows uncited guidance_check
+    """.split()),
     "model_result": MODEL_RESULTS,
     "repair_result": MODEL_RESULTS | {"unexpected_shape"},
     "verification": PROBE_REJECTIONS | set("""
@@ -76,7 +80,7 @@ def unique(pairs):
     return row
 
 
-ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check", "access_verification", "access_intake")
+ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check", "access_verification", "access_intake", "client_login")
 ORIGINAL_READS = {"read_document": "ok", "client_read": "ok", "deployment_rows": "matched",
                   "management_procedure": "matched", "management_direction": "matched", "management_authentication": "matched",
                   "management_listener": "matched"}
@@ -254,6 +258,10 @@ def outcome(row):
         result["output"] = "incomplete"
     elif action == "recorded" and ("product_scope", "redirect") in stages and not fallback and not accepted:
         result["output"] = "redirect"
+    elif (action == "recorded" and not fallback and not accepted
+          and ("deployment_review", "site_confirmation") in stages
+          and (("reply_context", "continued") in stages or ("quote_context", "verified") in stages)):
+        result["output"] = "site_confirmation"
     elif row["composed"]:
         # Repeating a prior answer can carry its Composed flag without a new acceptance.
         result["output"] = "unconfirmed"

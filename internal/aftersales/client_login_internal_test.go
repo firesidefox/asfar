@@ -1,0 +1,121 @@
+package aftersales
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/stretchr/testify/require"
+)
+
+func TestClientLoginCheck(t *testing.T) {
+	const question = "OneConnect 能用手机号加短信验证码直接登录吗？还是必须先输入账号密码？"
+	const roles = "短信验证码可作为主要认证（手机号加短信验证码登录），也可作为二次认证。"
+	const page = "#### OneConnect 短信认证\n\n据 2026-11-23 产品侧确认，OneConnect 新版支持短信认证。" + roles + "新版同时支持口令、证书和扫码认证。\n\n当前知识库尚未接入 OneConnect 客户端源码。开始支持的具体版本号和客户端界面配置项，以目标平台实际发布包或客户端研发确认为准。旧版（如 2.1.7"
+	original := citation{product: "nsag", role: "current", original: true, sourceHash: "hash1", item: retrieval.Evidence{
+		SourceType: "document", Title: "客户端体系与运行主线", Readable: true, ReviewStatus: "approved", ApplicableTo: "all", Excerpt: page,
+	}}
+	p := modelInput{Defaults: []string{"nsag"}}
+	item := codex.AnswerItem{Kind: "guidance", Text: "**OneConnect 新版登录。** 短信验证码可作为主要认证，也可作为二次认证。请按目标平台实际发布包核实。", EvidenceIDs: []string{"selected"}}
+	var events []Diagnostic
+	tools := turnTools{service: &Service{}, question: question, message: question, clientLookup: true, evidence: map[string]citation{"selected": original}}
+	tools.service.cfg.Observe = func(d Diagnostic) { events = append(events, d) }
+	_, reason := tools.publishedGuidance(codex.AnswerItem{Text: "**OneConnect 新版支持短信认证。** " + roles, EvidenceIDs: item.EvidenceIDs})
+	require.Equal(t, "unverified_claim", reason)
+	_, reason = tools.publishedGuidance(item)
+	require.Equal(t, "login_scope", reason)
+	got, link, images := tools.composePublished(t.Context(), p, codex.Input{Repair: true}, []codex.AnswerItem{item})
+	require.Zero(t, link)
+	require.Empty(t, images)
+	for _, s := range []string{"OneConnect", "新版", roles, "用手机号加短信验证码直接登录", "先通过原有的身份验证，再输入短信验证码", "目标平台实际发布包", "客户端体系与运行主线"} {
+		require.Contains(t, got, s)
+	}
+	require.NotContains(t, got, "2.1.7")
+	require.NotContains(t, got, "源码")
+	last := events[len(events)-1]
+	require.Equal(t, "client_login", last.Stage)
+	require.Equal(t, "accepted", last.Outcome)
+	require.Equal(t, []string{"hash1"}, last.Sources)
+	for _, q := range []string{"请问 OneConnect 能否通过手机号+短信验证码直接登录？", "OneConnect 短信验证码是主认证还是二次认证？"} {
+		tools.question, tools.message = q, q
+		require.Equal(t, got, tools.clientLoginCheck(p, item, reason), q)
+	}
+	tools.question, tools.message = question, question
+
+	// The approved page remains open but is not necessarily cited.
+	tools.evidence["unselected"] = original
+	for _, ids := range [][]string{nil, {"missing"}, {"selected", "missing"}, {"selected", "unselected"}} {
+		draft := item
+		draft.EvidenceIDs = ids
+		require.Empty(t, tools.clientLoginCheck(p, draft, reason))
+	}
+	for _, mutate := range []func(*citation){
+		func(c *citation) { c.original = false },
+		func(c *citation) { c.item.Readable = false },
+		func(c *citation) { c.item.ReviewStatus = "reference_only" },
+		func(c *citation) { c.item.ApplicableTo = "7.0.29.2" },
+		func(c *citation) { c.item.Title = "SSLClient" },
+		func(c *citation) { c.item.SourceType = "faq" },
+		func(c *citation) { c.object = "other" },
+		func(c *citation) { c.role = "target" },
+		func(c *citation) { c.product = "other" },
+	} {
+		c := original
+		mutate(&c)
+		tools.evidence["selected"] = c
+		require.Empty(t, tools.clientLoginCheck(p, item, reason))
+	}
+	for _, text := range []string{
+		strings.ReplaceAll(page, "OneConnect", "SSLClient"),
+		strings.ReplaceAll(page, "新版支持短信", "旧版支持短信"),
+		strings.ReplaceAll(page, "新版支持短信", "新版不支持短信"),
+		strings.ReplaceAll(page, "可作为", "不可作为"),
+		strings.ReplaceAll(page, "（手机号加短信验证码登录）", ""),
+		strings.ReplaceAll(page, "目标平台实际发布包", "现场策略"),
+		strings.Split(page, "为准。")[0],
+		page + "。短信验证码仅可作为二次认证。",
+	} {
+		c := original
+		c.item.Excerpt = text
+		tools.evidence["selected"] = c
+		require.Empty(t, tools.clientLoginCheck(p, item, reason), text)
+	}
+	tools.evidence["selected"] = original
+	for _, q := range []string{
+		"SSLClient " + question,
+		"OneConnect 旧版能用短信验证码直接登录吗？",
+		"OneConnect 2.1.7 能用短信验证码直接登录吗？",
+		"OneConnect 能用邮箱加邮件验证码直接登录吗？",
+		"OneConnect 能用邮箱加短信验证码直接登录吗？",
+		"OneConnect 短信验证码直接登录失败怎么排查？",
+		"OneConnect 短信验证码登录入口在哪里？",
+	} {
+		tools.question, tools.message = q, q
+		require.Empty(t, tools.clientLoginCheck(p, item, reason), q)
+	}
+	tools.question, tools.message = question, question
+	require.Empty(t, tools.clientLoginCheck(p, item, "private_or_invalid"))
+	require.Empty(t, tools.clientLoginCheck(modelInput{}, item, reason))
+	tools.site = catalog.Observations{{ObjectRef: "gw", ProductID: "nsag"}}
+	require.Empty(t, tools.clientLoginCheck(p, item, reason))
+
+	// A different client, credential pair and publication type must derive
+	// their own wording from their own formal page.
+	replace := strings.NewReplacer("OneConnect", "SSLClient", "手机号", "邮箱", "短信", "邮件")
+	c := original
+	c.object = "gw"
+	c.item.SourceType, c.item.ReviewStatus = "client", "client_guidance"
+	c.item.ApplicableTo = "client:sslclient"
+	c.item.Excerpt = replace.Replace(page)
+	tools.question, tools.message = replace.Replace(question), replace.Replace(question)
+	tools.evidence["selected"] = c
+	got = tools.clientLoginCheck(p, item, reason)
+	require.Contains(t, got, replace.Replace(roles))
+	require.NotContains(t, got, "OneConnect")
+	require.NotContains(t, got, "短信")
+	c.item.ApplicableTo = "client:oneconnect"
+	tools.evidence["selected"] = c
+	require.Empty(t, tools.clientLoginCheck(p, item, reason))
+}

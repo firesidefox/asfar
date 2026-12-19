@@ -35,6 +35,36 @@ class ReplayReportTest(unittest.TestCase):
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
         return path
 
+    def test_client_login_after_rejected_draft(self):
+        row = self.row(0)
+        row["trace"][:1] = [dict(stage="repair", outcome="login_scope"),
+                            dict(stage="client_login", outcome="accepted", sources=["1234567890abcdef"])]
+        result = audit.outcome(row)
+        self.assertEqual(result["accepted_by"], "client_login")
+        self.assertIn("repair/login_scope", result["validation"])
+
+    def test_site_confirmation_is_distinct_from_generated_guidance(self):
+        event = dict(stage="deployment_review", outcome="site_confirmation")
+        row = self.row(0, "recorded")
+        row["trace"].insert(0, event)
+        self.assertEqual(audit.outcome(row)["output"], "recorded")
+        row["trace"].insert(0, dict(stage="reply_context", outcome="continued"))
+        result = audit.outcome(row)
+        self.assertEqual(result["output"], "site_confirmation")
+        self.assertNotIn("accepted_by", result)
+        self.assertNotIn("citations", result)
+        for status in ("fallback", "timeout", "composed"):
+            other = self.row(0, status)
+            other["trace"][:0] = row["trace"][:2]
+            self.assertNotEqual(audit.outcome(other)["output"], "site_confirmation")
+
+    def test_deployment_scope_reasons_do_not_copy_arbitrary_data(self):
+        row = self.row(0, "fallback")
+        row["trace"][:0] = [dict(stage="deployment_scope", outcome=reason)
+                            for reason in ("missing_interface", "private-value", "other_tool")]
+        self.assertEqual(audit.outcome(row)["validation"],
+                         ["deployment_scope/missing_interface", "deployment_scope/other_tool"])
+
     def test_rebuilt_citations_are_not_original_draft_or_proof_of_acceptance(self):
         for stage in ("structure_repair", "citation_repair"):
             for status in ("composed", "fallback"):

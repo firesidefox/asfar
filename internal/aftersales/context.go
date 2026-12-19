@@ -295,7 +295,7 @@ var (
 	impactQuestion = regexp.MustCompile(`(?:管理台登录|业务访问|业务)[^。！？?\n]{0,20}(?:正常|受影响|异常)[？?]`)
 	// Never borrow a status from the next clause to qualify the first device.
 	siteLoad    = regexp.MustCompile(`^(?:目前|现在|现场)?(?:这)?(?:两台|一台|主机|备机|主节点|备节点|两边|设备)[^，,；;。？！?！\s]{0,24}(?:在用|在线|承载业务|跑业务|有业务|新设备|没接线|未上线|没上线)[^。？！?！\n]{0,32}[。.]?$`)
-	standbyLoad = regexp.MustCompile(`^(?:目前|现在|当前)?(?:业务(?:目前|现在|当前)?(?:跑)?在(主|备)(?:机|节点)上?|(主|备)(?:机|节点)(?:目前|现在|当前)?(?:正在|在)跑)` +
+	standbyLoad = regexp.MustCompile(`^(?:目前|现在|当前)?(?:业务(?:目前|现在|当前)?(?:跑)?在(主|备)(?:机|节点)上?|(主|备)(?:机|节点)(?:目前|现在|当前)?(?:正在|在)(?:跑(?:业务)?|承载业务))` +
 		`(?:[，,；;]\s*(主|备)(?:机|节点)(?:还)?(?:没|未)(?:上线|接线))?[。.]?$`)
 	standbyBasis      = regexp.MustCompile(`^以(主机|备机|主节点|备节点)的为准[。.]?$`)
 	loadQuestion      = regexp.MustCompile(`(?:哪一?[台端]|是否|有没有|有无)[^，,。；;！？?\n]{0,12}(?:在用|承载(?:现有|现网)?业务|跑业务|有业务)[^。；;！？?\n]{0,30}[？?]`)
@@ -387,19 +387,19 @@ var standbyDifference = regexp.MustCompile(`(?:主机|备机|主节点|备节点
 	`(?:配置|资源|策略|同步)[^。！？?\n]{0,30}(?:差异|缺|不同|不一致|同步|覆盖)|(?:缺|没有|少了)[^。！？?\n]{0,25}(?:资源|策略|配置))`)
 
 func (p *modelInput) standbyConfirmation(next *conversation, deliveredPlan bool) string {
-	if p.Previous == nil || p.Previous.Question != nil || len(p.Images)+len(p.Missing) != 0 {
+	if p.Previous == nil || len(p.Images)+len(p.Missing) != 0 {
 		return ""
 	}
 	switch p.standbyField(p.Message) {
 	case loadField:
-		if deliveredPlan && strings.HasSuffix(strings.TrimSpace(p.LastReply), loadCheck) {
+		if deliveredPlan && p.Previous.Question == nil {
 			report := previousCase{Original: next.Original, Facts: next.Facts}
 			if active := report.activeNode(); active != "" {
 				return standbyBasisPrompt(active)
 			}
 		}
 	case basisField:
-		if active := p.Previous.activeNode(); active != "" && p.LastReply == standbyBasisPrompt(active) {
+		if p.Previous.activeNode() != "" {
 			return p.wiringRequest(next.Original, p.Message) + "\n\n" + standbyDifferencePrompt
 		}
 	}

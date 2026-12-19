@@ -114,13 +114,33 @@ func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string)
 	port := tools.recoveryPort(first)
 	if port != "" || first.product == "nsag" && first.role == "current" && managementAccess.MatchString(tools.question) {
 		// Use the existing fusion window to keep an exact port definition
-		// or an opened management hit. Never add an unranked passage.
+		// or an opened management hit.
 		limit = 20
 	}
+	local, entry := tools.listenerPair[0], tools.listenerPair[1]
+	paired := port != "" && tools.evidence[local].original && tools.evidence[entry].original &&
+		hasPortRow(tools.evidence[local].item, port)
+	if paired {
+		queries = append(queries, "本机端口 "+port)
+	}
+	ranked := retrieval.NewPassageIndex(passages).Search(queries, limit)
 	var ids []string
 	retained := false
-	for _, hit := range retrieval.NewPassageIndex(passages).Search(queries, limit) {
+	if paired {
+		// Either hit identifies the same verified table. Keep its two
+		// original grants together, without extending the repair budget.
+		for _, hit := range ranked {
+			if id := byRank[hit.ID]; id == local || id == entry {
+				ids, retained = []string{local, entry}, true
+				break
+			}
+		}
+	}
+	for _, hit := range ranked {
 		id := byRank[hit.ID]
+		if paired && (id == local || id == entry) {
+			continue
+		}
 		preferred := tools.evidence[id].openedHit
 		if port != "" {
 			preferred = hasPortRow(tools.evidence[id].item, port)

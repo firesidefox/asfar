@@ -296,7 +296,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return body, 0, nil
 	}
 	if req.Repair {
-		return tools.checkedAccessAfterRepair(p, item, reason), 0, nil
+		return tools.checkedAfterRepair(p, item, reason), 0, nil
 	}
 	switch reason {
 	case "menu_route":
@@ -353,6 +353,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			p.RepairHint += "将原文中“可用于”等用途说明改写为进场前的核对项。按所选模式和原文列出两端接口、地址与创建前提，交代同步方向、接管验证和回退安排。缺依据的项目明确待确认。"
 		}
 	}
+	if tools.beforeStandbyJoin() {
+		p.RepairHint += "集群尚未组建。先停止组建，分别备份，逐项只读核对现网资源与依赖。按所引原文区分同步项和独立保留项，未核实部分明确待确认。不要要求进入双机同步页面或直接查库。交代变更窗口、回退和业务复验。"
+	}
 	if tools.simpleMenuDisplay() {
 		p.RepairHint += "本轮只解释右上角展示值的局限，给一个核实实际版本的最短查法。不重复确认登录身份，不要求补丁清单。"
 	}
@@ -388,9 +391,16 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	}
 	tools.citations("repair", reason, start, item.EvidenceIDs)
 	if body == "" {
-		return tools.checkedAccessAfterRepair(p, item, reason), 0, nil
+		return tools.checkedAfterRepair(p, item, reason), 0, nil
 	}
 	return body, tools.replyLink(item.EvidenceIDs, item.Text), item.EvidenceIDs
+}
+
+func (tools *turnTools) checkedAfterRepair(p modelInput, item codex.AnswerItem, reason string) string {
+	if reason == "login_scope" {
+		return tools.clientLoginCheck(p, item, reason)
+	}
+	return tools.checkedAccessAfterRepair(p, item, reason)
 }
 
 const menuBaseCheck = "请在这台设备的升级历史里找到最近一次成功的产品升级记录，只回传「升级后的版本」。"
@@ -481,7 +491,7 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 				if hasPortRow(tools.evidence[byLabel[label]].item, port) {
 					p.RepairHint += "按 " + label + " 中的端口 " + port + " 表行说明作用和所属组件，与命令的版本分界分别引用。"
 					if listenerLabel != "" && byLabel[label] == tools.listenerPair[0] {
-						p.RepairHint += "另列 " + listenerLabel + " 中的管理 Web/API HTTPS 入口，分别写明两个端口的号码与用途并各引其原文。"
+						p.RepairHint += "另列 " + listenerLabel + " 中的管理 Web/API HTTPS 入口，分别写明两个端口的号码与用途并各引其原文。表中由多个组件共用的端口不能按命令版本分界排除任一组件。"
 					} else {
 						p.RepairHint += "另有管理页面入口依据时区分两者。"
 					}
@@ -618,6 +628,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		}
 	}
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
+	if tools.beforeStandbyJoin() && prematureComparison(plain) {
+		return "", "deployment_stage"
+	}
 	if reason := tools.probe.rejection(plain, inputs); reason != "" {
 		return "", reason
 	}
@@ -734,6 +747,12 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	if commandError && strings.Contains(inputs, "端口") {
 		// A dotted version ending in two digits is not a port.
 		portText := concreteValue.ReplaceAllString(plain, "…")
+		if local := tools.listenerPair[0]; local != "" {
+			if port := tools.recoveryPort(first); port != "" && slices.Contains(standaloneNumber.FindAllString(portText, -1), port) &&
+				(!slices.Contains(item.EvidenceIDs, local) || sharedListenerInference(portText, port, tools.evidence[local].item.Excerpt)) {
+				return "", "port_inference"
+			}
+		}
 		if listenerInference(portText, reviewed) {
 			return "", "listener_inference"
 		}

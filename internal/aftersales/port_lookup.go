@@ -119,7 +119,7 @@ func (tools *turnTools) recoveryPort(first citation) string {
 // A command and its listener may have different version histories. Preserve
 // the scoped component search and surface the exact table row before Git
 // excerpts are compacted. This grants no new scope and forces no citation.
-func (tools *turnTools) includeCommandPort(ctx context.Context, q retrieval.Query, r *retrieval.Result) *retrieval.Evidence {
+func (tools *turnTools) includeCommandPort(ctx context.Context, q retrieval.Query, r *retrieval.Result) []retrieval.Evidence {
 	if r.Status != "ok" || r.Verification != "clear" || tools.service.cfg.Handbook != nil || tools.probe != unspecified ||
 		len(tools.site) != 1 || q.Purpose != "answer" || q.VersionRole != "current" || q.Version == "" || strings.HasSuffix(q.Version, ".x") {
 		return nil
@@ -145,19 +145,26 @@ func (tools *turnTools) includeCommandPort(ctx context.Context, q retrieval.Quer
 		return nil
 	}
 	local, entry := page.Passages[0], page.Passages[1]
-	if local.ID != row.ID || local.MatchStart != row.MatchStart || entry.MatchStart != local.MatchStart+1 ||
+	if local.ID != row.ID || local.DocumentID != row.DocumentID || local.ApplicableTo != q.Version || !approvedNSAGDocument(q.ProductID, &local) ||
+		local.MatchStart != row.MatchStart || entry.MatchStart != local.MatchStart+1 ||
 		entry.DocumentID != row.DocumentID || entry.ApplicableTo != q.Version || !approvedNSAGDocument(q.ProductID, &entry) ||
 		!pairedManagementListeners(local.Excerpt, entry.Excerpt, port) {
 		return nil
 	}
+	// includeRankedPassage prepended the hit. Replace the overlapping
+	// search excerpt with exactly the original before compaction.
+	r.Evidence[0] = local
 	tools.documentsRead("management_listener", "matched", begin, page.Passages[1:2], 0, 0)
-	return &entry
+	return page.Passages[:2]
 }
 
-// A failed draft may have selected only the local API row. Offer its
+// A failed draft may have selected only one listener row. Offer its
 // already opened counterpart for correction without displacing any citation.
 func (tools *turnTools) withPairedListener(ids []string) []string {
 	local, entry := tools.listenerPair[0], tools.listenerPair[1]
+	if slices.Contains(ids, entry) {
+		local, entry = entry, local
+	}
 	if local == "" || entry == "" || len(ids) >= maxRepairPassages || !slices.Contains(ids, local) || slices.Contains(ids, entry) {
 		return ids
 	}
@@ -166,6 +173,43 @@ func (tools *turnTools) withPairedListener(ids []string) []string {
 
 var managementPortQuestion = regexp.MustCompile(`管理(?:面|台|路由|端口|接口|入口|页面)`)
 var listenerContainer = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)*$`)
+var exclusiveListener = regexp.MustCompile(`(?i)(?:只|仅)(?:属于?|对|适用于|由|是)?\s*([a-z0-9_.-]+)|属于?\s*([a-z0-9_.-]+)\s*版本线|([a-z0-9_.-]+)\s*(?:的)?(?:专属|独有)`)
+
+// The version of a command can differ from the scope of its port.
+// Check only the requested local row and stop before another port's claim.
+func sharedListenerInference(body, port, table string) bool {
+	for line := range strings.SplitSeq(table, "\n") {
+		cells := strings.Split(line, "|")
+		if len(cells) != 8 || strings.TrimSpace(cells[1]) != "本机端口 "+port {
+			continue
+		}
+		owners := strings.Split(strings.ToLower(strings.TrimSpace(cells[3])), "/")
+		if len(owners) < 2 {
+			return false
+		}
+		for _, clause := range strings.FieldsFunc(body, func(r rune) bool { return strings.ContainsRune("。；;！？\n", r) }) {
+			for _, pos := range standaloneNumber.FindAllStringIndex(clause, -1) {
+				if clause[pos[0]:pos[1]] != port {
+					continue
+				}
+				after := clause[pos[1]:]
+				if next := standaloneNumber.FindStringIndex(after); next != nil {
+					after = after[:next[0]]
+				}
+				m := exclusiveListener.FindStringSubmatch(after)
+				if m == nil || !slices.Contains(owners, strings.ToLower(m[1]+m[2]+m[3])) {
+					continue
+				}
+				// Only a caution preceding this assertion can qualify it.
+				before := clause[:pos[1]+strings.Index(after, m[0])]
+				if !exposureCaution.MatchString(before[max(0, strings.LastIndexAny(before, "，,")):]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
 
 // Only the six-column listener table can link a local admin API and a
 // management HTTPS entry. A different container or a table break ends it.

@@ -115,7 +115,12 @@ func TestContinuationAfterDeploymentQuestion(t *testing.T) {
 			}
 			receive(t, s, message("a"+tc.name, tc.name, tc.answer, tc.at))
 			process(t, s)
-			deliver(t, s, "sent")
+			response := deliver(t, s, "sent")
+			if tc.name == "node" || tc.name == "active" || tc.name == "load-on-node" || tc.name == "running" {
+				require.Empty(t, prompt)
+				require.Contains(t, response.Text, "以哪台设备的配置为准")
+				return
+			}
 			require.NotEmpty(t, prompt)
 			if tc.keep {
 				require.Contains(t, prompt, original)
@@ -130,7 +135,8 @@ func TestContinuationAfterDeploymentQuestion(t *testing.T) {
 
 func TestDeploymentApprovedPlanCollectsFactsBeforeReview(t *testing.T) {
 	const plan = "NSAG 7.0.29.2 两台还没接线，首次组建热备，进场前应预留哪些接口和地址？"
-	const question = "目前哪台设备在承载业务？如果两台都未上线，也请说明。"
+	const full = "目前哪台设备在承载业务？如果两台都未上线，也请说明。"
+	var question string
 	const missing = "备机上缺少主机的部分业务资源，怎么核对哪些配置会被同步？"
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
@@ -139,6 +145,10 @@ func TestDeploymentApprovedPlanCollectsFactsBeforeReview(t *testing.T) {
 	c.Clock = func() time.Time { return time.UnixMilli(1000) }
 	var prompts []string
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			require.Contains(t, in.Prompt, "集群尚未组建")
+			return codex.Result{}, codex.ErrResult
+		}
 		require.Empty(t, in.ThreadID)
 		prompts = append(prompts, in.Prompt)
 		r := guide(lookup(t, in).ID)
@@ -151,6 +161,8 @@ func TestDeploymentApprovedPlanCollectsFactsBeforeReview(t *testing.T) {
 		linked                            bool
 	}{
 		{"mismatch", "主机", "备机", missing, "sent", true},
+		{"short", "主机", "备机", missing, "sent", true},
+		{"premature", "主机", "备机", missing, "sent", true},
 		{"reverse", "备机", "主机", "主机没有备机上的业务资源，覆盖范围怎么确认？", "sent", true},
 		{"same", "主节点", "主节点", "两端配置有差异，需要怎么核对？", "sent", true},
 		{"unrelated", "主机", "备机", "备机到后端不通，怎么检查？", "sent", false},
@@ -158,6 +170,10 @@ func TestDeploymentApprovedPlanCollectsFactsBeforeReview(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prompts = nil
+			question = full
+			if tc.name == "short" {
+				question = "请问哪台网关当前正在承载业务？"
+			}
 			send := func(id, text, status string, at int64) string {
 				receive(t, s, message(tc.name+id, tc.name, text, at))
 				process(t, s)
@@ -175,8 +191,18 @@ func TestDeploymentApprovedPlanCollectsFactsBeforeReview(t *testing.T) {
 			}
 			require.NotContains(t, review, "将按")
 			require.NotContains(t, review, "〔")
-			send("follow", tc.follow, "sent", 1300)
-			require.Len(t, prompts, 2)
+			if tc.name == "premature" {
+				question = "进入双机同步查看主备差异。"
+			}
+			reply := send("follow", tc.follow, "sent", 1300)
+			if tc.name == "premature" {
+				require.NotContains(t, reply, "进入双机同步")
+				for _, term := range []string{"暂停组建", "分别备份", "依赖", "同步范围"} {
+					require.Contains(t, reply, term)
+				}
+			} else {
+				require.Len(t, prompts, 2)
+			}
 			if tc.linked {
 				for _, term := range []string{plan, "当前承载业务的设备：" + tc.load, basis, tc.follow, `"observed_version":"7.0.29.2"`} {
 					require.Contains(t, prompts[1], term)
@@ -223,6 +249,8 @@ func TestContinuationAfterDeploymentFallbackAdvancesPastKnownFacts(t *testing.T)
 	require.NotContains(t, check, "哪台设备在承载业务")
 	require.Contains(t, check, "以哪台")
 	last := send("third", "以主机的配置为准。", 1200)
+	require.Contains(t, last, "当前由主机承载业务，拟以主机配置为准")
+	send("details", "主机和备机的配置有差异。", 1250)
 	require.Contains(t, prompt, original)
 	require.Contains(t, prompt, active)
 	require.Contains(t, prompt, `"observed_version":"7.0.29.2"`)
@@ -238,6 +266,8 @@ func TestContinuationAfterDeploymentFallbackAdvancesPastKnownFacts(t *testing.T)
 	require.Contains(t, send("again", original, 1500), "哪台设备在承载业务")
 	require.Contains(t, send("load", "主机在跑，备机还没上线。", 1600), "以哪台")
 	review := send("basis", "以备机的为准。", 1700)
+	require.Contains(t, review, "拟以备机配置为准")
+	send("difference", "两台配置有差异。", 1800)
 	require.Contains(t, prompt, original)
 	require.Contains(t, prompt, "主机在跑，备机还没上线。")
 	require.Contains(t, prompt, "以备机的为准。")
@@ -263,6 +293,11 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 			return codex.Result{}, codex.ErrResult
 		}
 		prompt = in.Prompt
+		// A standalone clarification may precede the first substantive
+		// plan. Vary the next delivered question independently of the host.
+		if turn == 1 && mode != "fallback" && mode != "repeat-load" {
+			return ask("purpose", active), nil
+		}
 		if mode == "clarify" && turn == 2 {
 			return ask("affected_object", basis), nil
 		}
@@ -320,10 +355,15 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 			send := func(id, who, body, status string, at int64) string {
 				t.Helper()
 				turn++
+				prompt = ""
 				receive(t, s, message(tc.name+id, who, body, at))
 				process(t, s)
 				d := deliver(t, s, status)
-				require.Contains(t, prompt, `"message":"`+body+`"`)
+				if id == "third" && tc.keep {
+					require.Empty(t, prompt)
+				} else {
+					require.Contains(t, prompt, `"message":"`+body+`"`)
+				}
 				require.NotContains(t, prompt, "未核实的草稿")
 				return d.Text
 			}
@@ -356,10 +396,12 @@ func TestDeploymentShortRepliesDistinguishActiveNodeAndConfigurationSource(t *te
 				require.NotContains(t, prompt, `"previous_case"`)
 				return
 			}
+			send("fourth", who, "两端的资源配置不同。", "sent", tc.at+100)
 			require.Contains(t, prompt, original)
 			require.Contains(t, prompt, `"observed_version":"7.0.29.2"`)
 			require.Contains(t, prompt, fact)
-			require.Contains(t, prompt, expected)
+			require.Contains(t, prompt, strings.TrimRight(tc.answer, "。"))
+			require.Contains(t, prompt, "两端有哪些配置差异")
 			require.Contains(t, last, "同步方向")
 			if mode == "repeat-load" || mode == "request-explicit" || mode == "choice-explicit" {
 				require.NotContains(t, prompt, "空载新设备")

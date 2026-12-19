@@ -65,6 +65,7 @@ export class Codex {
           assert.match(policy, /现网.*备份.*同步方向.*回退/)
           assert.match(policy, /当前承载端.*配置基准.*选择配置来源不代表授权覆盖或切换/)
           assert.match(policy, /配置差异.*同步范围.*分别备份.*停止/)
+          assert.match(policy, /组建前.*双机同步.*组建后.*数据库/)
           assert.match(policy, /补充业务.*本次请求.*不重复.*端口表/)
           assert.match(policy, /承载业务.*实地址.*浮动地址.*心跳/)
           assert.match(policy, /主备角色.*规划.*一致.*其他版本/)
