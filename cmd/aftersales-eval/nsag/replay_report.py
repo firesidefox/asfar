@@ -15,7 +15,7 @@ KEYS = ("suite", "case_id", "turn_id", "turn_index", "input_fingerprint")
 FIELDS = {*KEYS, "snapshot", "simulated_reply", "composed", "execution_failed", "trace"}
 MISSING = {"delivery": "missing", "output": "missing"}
 # Never copy an unrecognized event or free-form model error into the report.
-PROBE_REJECTIONS = {"target_mismatch", "probe_change", "probe_neighbor", "probe_protocol", "probe_inference"}
+PROBE_REJECTIONS = {"target_mismatch", "probe_change", "probe_neighbor", "probe_protocol", "probe_inference", "probe_capture"}
 REJECTIONS = frozenset("""
     format private_or_invalid restricted_markup reserved unverified_claim unsupported_value
     management_access mode_mismatch build_inference passage_not_used missing_argument unsupported_block incomplete_plan

@@ -50,6 +50,9 @@ var (
 	differentProbe    = regexp.MustCompile(`另一次(?:探测|检测|测试)|另一个(?:后端|目标)`)
 	checkReceipt      = regexp.MustCompile(`(?:目标|后端|服务器).{0,12}(?:是否|有没有|有无|能否).{0,6}(?:收到|接收|看到)`)
 	checkReply        = regexp.MustCompile(`(?:是否|有没有|有无|能否).{0,6}(?:发出|发送|返回|回包|响应|应答)`)
+	backendMenu       = regexp.MustCompile(`(?:在|到|从)(?:后端|目标端|业务服务器)[^。；;\n]{0,50}?(?:网络配置\s*→\s*网络诊断|进入.{0,10}数据包捕获)`)
+	gatewayContext    = regexp.MustCompile(`(?i)网关|NSAG|主用设备|备用设备`)
+	captureVerdict    = regexp.MustCompile(`(?:只见请求|仅见请求|未见|不见|没(?:有)?(?:看到|抓到)|未(?:看到|抓到))[^。；;\n]{0,22}[：:，,]\s*(?:说明|证明|表明|可见|所以)?(?:后端|目标端|服务器)(?:并)?(?:未|没有|没)[^，,。；;\n]{0,12}(?:发出|发送|返回|回复|响应|回包|应答)`)
 	echoProbe         = regexp.MustCompile(`(?i)\b(?:ping|icmp|icmpv6)\b`)
 	connectionProbe   = regexp.MustCompile(`(?i)\b(?:tcp|udp|https?|tls)\b|端口|握手`)
 	connectionRequest = regexp.MustCompile(`(?i)端口|握手|\bport\b`)
@@ -270,6 +273,18 @@ func (target probeTarget) rejection(text, question string) string {
 	if (target == applicationEndpoint || target == bothLinks) && wrongNeighbor.MatchString(text) {
 		return "probe_neighbor"
 	}
+	// A valid menu path still belongs to a specific device. A capture
+	// without a matching response cannot establish that none was sent.
+	if target == applicationEndpoint || target == bothLinks {
+		for _, step := range backendMenu.FindAllString(text, -1) {
+			if !gatewayContext.MatchString(step) {
+				return "probe_capture"
+			}
+		}
+		if captureVerdict.MatchString(text) {
+			return "probe_capture"
+		}
+	}
 	// Packet capture guides cover TCP as well. Do not apply their
 	// port and handshake fields to an ICMP observation.
 	if echoProbe.MatchString(question) && connectionRequest.MatchString(text) {
@@ -331,20 +346,24 @@ func nextPacketCheck(question string) (check string, replied bool) {
 			received = true
 		}
 	}
+	if !received && !replied {
+		return "", false
+	}
+	key := "时间、实际源和目标地址、报文标识"
+	if echoOnly(question) {
+		key = "时间、实际源和目标地址、ICMP 标识和序号"
+	}
 	if replied {
-		return "请按时间、源和目标地址、报文标识对齐同一次响应，沿途核对到" + node + "入口。入口没看到时对照相邻观测点，入口已看到时再查本机接收和处理，暂不能确定具体丢包点。", true
+		return "请按" + key + "对齐同一次响应，从后端出口沿途核对到" + node + "入口。入口没看到时对照相邻观测点，入口已看到时再查本机接收和处理，暂不能确定具体丢包点。", true
 	}
-	if received {
-		if reassigned != "" {
-			key := "报文标识"
-			if echoOnly(question) {
-				key = "ICMP 标识和序号"
-			}
-			return "后端已收到" + node + "的请求。之前的回包属于" + reassigned + "，仍需核实后端是否发出响应。请按时间、源和目标地址、" + key + "在后端出口核对同一次探测，确认发出后再对照" + node + "入口。", false
-		}
-		return "请说明在哪一端没看到响应。按同一次请求的时间、地址和报文标识，先核实后端是否发出响应，再核对" + node + "入口。仅收到请求还不能定位到回程。", false
+	check = "后端已收到" + node + "的请求。"
+	if reassigned != "" {
+		check += "之前的回包属于" + reassigned + "，不能确认这次请求已有响应。"
+	} else {
+		check += "请说明在哪一端没看到响应。"
 	}
-	return "", false
+	return check + "\n\n请按" + key + "核实后端出口是否发出响应，确认发出后再对照" + node + "入口。" +
+		"如需复测，请两端先开始采集，再由" + node + "单独向同一目标发起一次探测。未见匹配响应时先核对接口、时段和过滤条件，不能据此判定后端未发包。", false
 }
 
 func (target probeTarget) hint(question string) string {
@@ -352,7 +371,7 @@ func (target probeTarget) hint(question string) string {
 	switch target {
 	case applicationEndpoint:
 		if check, _ := nextPacketCheck(question); check != "" {
-			hint = "沿用到业务后端的同一探测，仅处理刚补充的结果，不重复已完成的检查。" + check
+			hint = "沿用到业务后端的同一探测，仅处理刚补充的结果。网关菜单只用于网关侧。复测先采集再探测，未抓到不代表未发出。不要引入现场未报告的网段重叠、过滤机制或其他故障。" + check
 		} else {
 			hint = "网关本机探测和用户经网关访问分别取证。逐端核对目标、出口、源地址、路由和邻居解析。直连时查目标 IP 对应的邻居，只有经路由转发时才查下一跳。网关发出但未见回包时，先查后端是否收到请求、是否发出响应，再查网关入口，不能直接归因于回程。"
 		}

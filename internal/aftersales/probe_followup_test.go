@@ -274,6 +274,40 @@ func TestComposedProbeFollowsObservationsAndCorrection(t *testing.T) {
 	}
 }
 
+func TestProbeCaptureReviewAppliesToDraftAndRepair(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Knowledge = diagnosticDocument(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	var stages []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "guidance" || d.Stage == "repair" {
+			stages = append(stages, d.Outcome)
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			require.Contains(t, in.Prompt, "不能套用网关菜单")
+			r := guide("ev_1")
+			r.AnswerItems[0].Text = "**请核对诊断日志。** 只见请求、不见同标识符序号的应答：后端未对主机探测发出回包。"
+			return r, nil
+		}
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = "**请核对诊断日志。** 到后端出口抓包：用系统管理员 sys 登录管理台，进入「网络配置 → 网络诊断 → 数据包捕获」。"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("capture", "one", "主备 ping 同一后端，主机不通，备机能通。后端收到了主机的请求，但没看到响应。诊断日志如何核对？", 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Equal(t, []string{"probe_capture", "probe_capture", "fallback"}, stages)
+	require.False(t, d.Composed)
+	require.Contains(t, d.Text, "ICMP 标识和序号")
+	require.Contains(t, d.Text, "先开始采集")
+	require.NotContains(t, d.Text, "管理台")
+	require.NotContains(t, d.Text, "未对主机探测发出回包")
+}
+
 func TestImageAfterDeliveredGuidanceRetainsQuestionWithoutAssumingDevice(t *testing.T) {
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true

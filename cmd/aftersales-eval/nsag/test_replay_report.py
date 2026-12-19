@@ -110,6 +110,11 @@ class ReplayReportTest(unittest.TestCase):
             "repair_result/trailing_data", "repair_result/unexpected_shape", "verification/unknown_evidence",
         ])
 
+    def test_capture_rejections_survive_repair_audit(self):
+        row = self.row(0, "fallback")
+        row["trace"][:0] = [dict(stage=stage, outcome="probe_capture") for stage in ("guidance", "repair")]
+        self.assertEqual(audit.outcome(row)["validation"], ["guidance/probe_capture", "repair/probe_capture"])
+
     def test_support_diagnostics_keep_known_categories_only(self):
         row = self.row(0, "fallback")
         categories = ["support", "support_title", "support_role", "support_question", "support_negative"]

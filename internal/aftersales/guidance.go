@@ -319,6 +319,8 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint = "按选路结果区分邻居对象，直连时核对目标本身，只有经路由转发时才核对下一跳。"
 	case "probe_inference":
 		p.RepairHint = "探测结果不同不能证明路径不同或回程异常。只说现场已观察到的现象。" + p.ProbeTarget
+	case "probe_capture":
+		p.RepairHint = "区分后端与网关。后端由服务器管理员核对收发，不能套用网关菜单。先采集再复现，采集范围内未见响应不能证明后端未发包。" + p.ProbeTarget
 	case "response_body_inference":
 		p.RepairHint = "只列可见的请求路径、状态码和响应头声明的类型。无法据此确定实际正文，请说明怎样查看正文并核对来源。"
 	case "handshake_inference":

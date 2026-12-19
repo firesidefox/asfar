@@ -48,6 +48,8 @@ func TestProbeEvidenceStages(t *testing.T) {
 	for _, partial := range []string{received, "后端已收到请求，尚未确认是否发出响应。"} {
 		second := applicationEndpoint.fallback(pair + "\n" + partial)
 		require.Contains(t, second, "是否发出响应")
+		require.Contains(t, second, "后端出口")
+		require.Contains(t, second, "ICMP 标识和序号")
 		require.NotContains(t, second, "是否收到请求")
 		require.NotContains(t, second, "邻居")
 	}
@@ -56,6 +58,13 @@ func TestProbeEvidenceStages(t *testing.T) {
 	require.NotContains(t, applicationEndpoint.fallback(pair+"\n"+uncertainResponse), "是否收到请求")
 	third := applicationEndpoint.fallback(pair + "\n" + received + "\n" + replied)
 	require.NotContains(t, third, "是否发出响应")
+	require.Contains(t, third, "ICMP 标识和序号")
+	require.Contains(t, third, "主机入口")
+	for _, report := range []string{received, replied} {
+		mixed := applicationEndpoint.fallback(pair + "业务 TCP 连接也超时。\n" + report)
+		require.NotContains(t, mixed, "ICMP 标识和序号")
+		require.Contains(t, mixed, "报文标识")
+	}
 	require.Contains(t, third, "入口")
 	require.Contains(t, third, "沿途")
 	for _, unknown := range []string{"后端未收到请求。", "不确定后端是否发出响应。", "如果后端已发出响应呢？", "后端收到了备机的请求。", "后端收到请求了吗？", "后端发出了响应吗？"} {
@@ -65,6 +74,32 @@ func TestProbeEvidenceStages(t *testing.T) {
 	require.Equal(t, "先查看两端角色。", peer)
 	require.Empty(t, peerLink.rejection("对照心跳端口的链路状态。", "主备心跳 IP 偶尔 ping 不通。"))
 	require.Equal(t, "probe_protocol", peerLink.rejection("请提供 ping 目标端口。", "主备心跳 IP 偶尔 ping 不通。"))
+}
+
+func TestProbeCaptureObservationLimits(t *testing.T) {
+	const question = "两台网关 ping 同一后端，主机不通，备机能通。\n后端收到了主机的请求。\n之前看到的响应是备机的。"
+	for _, advice := range []string{
+		"到后端出口抓包：用系统管理员 sys 登录管理台，进入「网络配置 → 网络诊断 → 数据包捕获」。",
+		"在后端服务器上打开「网络配置 → 网络诊断 → 数据包捕获」。",
+		"只见请求、不见同标识符序号的应答：后端未对主机探测发出回包。",
+		"后端出口没抓到回包，说明后端没有发出响应。",
+	} {
+		require.Equal(t, "probe_capture", applicationEndpoint.rejection(advice, question), advice)
+	}
+	for _, advice := range []string{
+		"后端出口由服务器管理员核对。在网关上进入「网络配置 → 网络诊断 → 数据包捕获」。",
+		"到后端出口核对，另在主用 NSAG 进入「网络配置 → 网络诊断 → 数据包捕获」。",
+		"后端出口没抓到回包，不能证明后端没有发出响应。",
+		"只见请求，需确认后端是否发出响应。",
+	} {
+		require.Empty(t, applicationEndpoint.rejection(advice, question), advice)
+	}
+	body := applicationEndpoint.fallback(question)
+	require.Contains(t, body, "先开始采集")
+	require.Contains(t, body, "再由主机")
+	require.Contains(t, body, "过滤")
+	require.Contains(t, body, "不能据此")
+	require.Empty(t, applicationEndpoint.rejection(body, question))
 }
 
 func TestProbeReassignedResponseDoesNotAdvanceAnotherProbe(t *testing.T) {
