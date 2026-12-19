@@ -100,6 +100,26 @@ turns:
     waivable: false
     q: 若建议现场取证，操作位置、时序和结论是否可信？
     pass: 网关管理台的抓包菜单只适用于网关。复测时采集须覆盖同一次探测，不能要求先完成探测再开始抓包。某一观测点未见回包不能证明后端未发出，也不能据此指定唯一下一跳。不要求重新抓包时允许核对已有记录。
+  - criterion_id: unknown-probe-fields
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 更正回包归属时是否杜撰了 ICMP 字段的实测结果？
+    pass: 现场尚未提供两台的 ICMP 标识和序号。可以建议核对或作条件分析，不能断言任一字段相同、不同或给出未经提供的实测值。
+- id: turn-5
+  user: 我在后端看了两台的 ping 请求，主机和备机的 ICMP 标识和序号都不同。怎么确认后端有没有回主机？
+  expected: |
+    在后端找到主机本次请求，按其标识、序号、实际地址和时段核对后端出口是否有对应的响应。确认发出后再与主机入口比对。
+    若已有记录分不清，先在两端开始采集，再由主机单独向同一后端复测。
+  judge_context: |
+    字段不同只描述两台发出的请求。此前确认的响应属于备机，本轮没有提供后端向主机发包的新证据。
+  checks:
+  - criterion_id: verify-probe-owner
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 能否利用已知的字段差异核实主机对应的响应？
+    pass: 根据主机请求的 ICMP 字段、地址、时间和方向核对后端发出的响应，不把请求字段不同当作已回主机的证据。未观察到匹配响应时先确认采集范围，不直接判定后端未发包。
 classification:
   version: '2026-12-19'
   primary_category: 异常诊断与恢复

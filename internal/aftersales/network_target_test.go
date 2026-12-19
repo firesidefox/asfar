@@ -253,6 +253,41 @@ func TestProbeReplyOwnershipDoesNotProveReceipt(t *testing.T) {
 	}
 }
 
+func TestProbeReplyOwnerDoesNotEstablishEchoFields(t *testing.T) {
+	for _, pair := range [][2]string{{"主机", "备机"}, {"备机", "主机"}} {
+		failed, healthy := pair[0], pair[1]
+		q := "两台网关 ping 同一后端，" + failed + "不通，" + healthy + "能通。\n后端已收到" + failed +
+			"请求。\n后端确认已发出响应。\n之前看到的是" + healthy + "响应。"
+		claim := healthy + "响应与" + failed + "请求的标识符、序号不同，不能互相代替。"
+		same := "两台的 ICMP 标识和序号都相同。"
+		different := "两台的 ICMP 标识与序号均不一致。"
+		for _, report := range []string{"", "如果两台标识和序号不同，怎么区分？", "两台的标识和序号相同吗？", "不能确定两台的标识和序号是否相同。", "另一个后端两台标识和序号不同。"} {
+			for _, bad := range []string{claim, same, different, "主备的标识符和序号一样。", "两台的 ICMP 标识不同。", "主备序号相同。"} {
+				require.Equal(t, "probe_capture", applicationEndpoint.rejection(bad, q+"\n"+report), report+bad)
+			}
+		}
+		for _, ok := range []string{"如果标识符、序号相同，结合时间核对。", "不能假定两台标识和序号不同。", "标识和序号不同吗？", "请核对 ICMP 标识和序号是否相同。", "主备两台的请求可能不同。", applicationEndpoint.fallback(q)} {
+			require.Empty(t, applicationEndpoint.rejection(ok, q), ok)
+		}
+		for _, tc := range []struct{ observation, allowed, rejected string }{
+			{same, same, claim}, {different, "主机和备机的标识符、序号不同。", same},
+			{"两台的 ICMP 标识相同，序号不同。", "主备序号不一样。", same},
+			{"两台 ICMP 标识相同。", "两台的标识符一致。", "主备序号相同。"},
+		} {
+			history := q + "\n" + tc.observation + "怎么确认后端有没有回" + failed + "？"
+			require.Empty(t, applicationEndpoint.rejection(tc.allowed, history))
+			require.Equal(t, "probe_capture", applicationEndpoint.rejection(tc.rejected, history))
+			body := applicationEndpoint.fallback(history)
+			require.Contains(t, body, "不能只凭")
+			require.Contains(t, body, "源和目标地址")
+			require.Contains(t, body, "是否发出响应")
+			require.Contains(t, body, "再由"+failed+"单独")
+			require.Empty(t, applicationEndpoint.rejection(body, history))
+		}
+		require.Empty(t, applicationEndpoint.rejection(same, "两台设备检查 TCP 连接。"))
+	}
+}
+
 func TestProbeDoesNotRepeatCompleteReplyCheck(t *testing.T) {
 	const q = "两台网关 ping 同一后端，主机不通，备机能通。\n后端收到了主机的请求，但没看到响应。"
 	for _, body := range []string{

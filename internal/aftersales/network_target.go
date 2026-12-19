@@ -136,6 +136,62 @@ func echoOnly(question string) bool {
 	return echoProbe.MatchString(question) && !connectionProbe.MatchString(linkPort.ReplaceAllString(question, ""))
 }
 
+// The owner of a reply and the fields observed in two requests are
+// independent facts. A proposed comparison is not a measurement.
+const echoID = `(?:标识符?|\bidentifier|\bid)`
+const echoSeq = `(?:序列?号|\bseq(?:uence)?)`
+
+var echoFields = regexp.MustCompile(`(?i)(` + echoID + `(?:\s*(?:、|和|与|及|/)\s*` + echoSeq + `)?|` + echoSeq +
+	`)\s*(?:均|都|完全)?(?:是|为)?(不同|不一致|不一样|相同|一样|一致)(?:[，,。；;！!\n]|$)`)
+var identifier = regexp.MustCompile(`(?i)` + echoID)
+var sequence = regexp.MustCompile(`(?i)` + echoSeq)
+var uncertainFields = regexp.MustCompile(`如果|假设|假如|若|即使|即便|可能|不一定|不确定|未确认|是否|能否|无法|不能|不要|假定|推断|不代表|未必|并非|核对|检查|假想`)
+
+type echoField uint8
+
+const (
+	idField echoField = 1 << iota
+	seqField
+)
+
+func echoComparisons(text string) (same, different echoField) {
+	for _, match := range echoFields.FindAllStringSubmatchIndex(text, -1) {
+		before := text[:match[0]]
+		clause := before[strings.LastIndexAny(before, "，,。；;！？?\n")+1:]
+		if uncertainFields.MatchString(clause) {
+			continue
+		}
+		var fields echoField
+		if identifier.MatchString(text[match[2]:match[3]]) {
+			fields |= idField
+		}
+		if sequence.MatchString(text[match[2]:match[3]]) {
+			fields |= seqField
+		}
+		if strings.HasPrefix(text[match[4]:match[5]], "不") {
+			different |= fields
+		} else {
+			same |= fields
+		}
+	}
+	return
+}
+
+// Carry an explicit comparison from this observation only. Do not reuse
+// measurements from a previous run after a fresh probe or correction.
+func reportedEchoFields(question string) (same, different echoField) {
+	question = strings.TrimSpace(question)
+	last := strings.TrimSpace(question[strings.LastIndexByte(question, '\n')+1:])
+	if !pairedProbe.MatchString(last) || differentProbe.MatchString(last) || uncertainPacket.MatchString(last) {
+		return 0, 0
+	}
+	same, different = echoComparisons(last)
+	if same&different != 0 {
+		return 0, 0
+	}
+	return
+}
+
 func diagnosticTarget(question string) probeTarget {
 	if !connectivity.MatchString(question) {
 		return unspecified
@@ -335,6 +391,13 @@ func (target probeTarget) rejection(text, question string) string {
 			return "probe_capture"
 		}
 		if pairedProbe.MatchString(question) {
+			if echoOnly(question) {
+				same, different := echoComparisons(text)
+				knownSame, knownDifferent := reportedEchoFields(question)
+				if same&^knownSame != 0 || different&^knownDifferent != 0 {
+					return "probe_capture"
+				}
+			}
 			if owner := unconfirmedReplyReceipt(question); owner != "" {
 				for _, claim := range receiptClaim.FindAllStringSubmatch(text, -1) {
 					if claim[1] == owner {
@@ -440,6 +503,9 @@ func nextPacketCheck(question string) (check string, replied bool) {
 	} else {
 		check += "请说明在哪一端没看到响应。"
 	}
+	if same, different := reportedEchoFields(question); echoOnly(question) && (same != 0 || different != 0) {
+		check += "不能只凭标识和序号判断归属。请在同一采集点核对请求源地址与响应目标地址是否对应，并对照方向和时间。"
+	}
 	return check + "\n\n请按" + key + "核实后端出口是否发出响应，确认发出后再对照" + node + "入口。" +
 		"如需复测，请两端先开始采集，再由" + node + "单独向同一目标发起一次探测。未见匹配响应时先核对接口、时段和过滤条件，不能据此判定后端未发包。", false
 }
@@ -469,6 +535,9 @@ func (target probeTarget) hint(question string) string {
 	}
 	if echoOnly(question) {
 		hint += echoHint
+		if pairedProbe.MatchString(question) {
+			hint += "未提供时不得断言两台的标识或序号相同或不同。按实际地址、方向和时间区分，无法区分时先采集再由故障端单独复测。"
+		}
 	}
 	return hint + "用中文说明检查位置和判据，避免照搬手册中的内部页面路由或参数不完整的命令。"
 }

@@ -220,6 +220,7 @@ func TestComposedProbeFollowsObservationsAndCorrection(t *testing.T) {
 	const received = "用户经 VPN 访问业务正常。下一跳邻居解析正常。后端收到了主机的请求，但没看到响应。"
 	const replied = "后端确认已发出响应，主机没有收到回包。"
 	const corrected = "之前看到的响应是备机的。"
+	const compared = "我在后端看了两台的 ping 请求，主机和备机的 ICMP 标识和序号都不同。怎么确认后端有没有回主机？"
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		require.Empty(t, in.ThreadID)
 		var p struct {
@@ -250,6 +251,10 @@ func TestComposedProbeFollowsObservationsAndCorrection(t *testing.T) {
 				require.Contains(t, p.Target, "之前的回包属于备机")
 				require.Contains(t, p.Target, "是否发出响应")
 				require.NotContains(t, p.Target, "沿途")
+			case compared:
+				require.Equal(t, []string{received, replied, corrected}, p.Previous.Answers)
+				require.Contains(t, p.Target, "不能只凭")
+				require.Contains(t, p.Target, "是否发出响应")
 			}
 		}
 		answer := guide(lookup(t, in).ID)
@@ -257,13 +262,13 @@ func TestComposedProbeFollowsObservationsAndCorrection(t *testing.T) {
 		return answer, nil
 	})
 	s := open(t, c)
-	for _, text := range []string{original, received, replied, corrected} {
+	for _, text := range []string{original, received, replied, corrected, compared} {
 		now += 1000
 		receive(t, s, message(strconv.FormatInt(now, 10), "one", text, now-10))
 		process(t, s)
 		d := deliver(t, s, "sent")
 		require.True(t, d.Composed)
-		if text == corrected {
+		if text == corrected || text == compared {
 			require.Contains(t, d.Text, "之前的回包属于备机")
 			require.Contains(t, d.Text, "收到主机的请求")
 			require.Contains(t, d.Text, "是否发出响应")
@@ -274,6 +279,34 @@ func TestComposedProbeFollowsObservationsAndCorrection(t *testing.T) {
 			require.NotContains(t, d.Text, "邻居")
 		}
 	}
+}
+
+func TestPairedProbeRejectsInventedPacketComparison(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Knowledge = diagnosticDocument(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	var repairs int
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			repairs++
+			r := guide("ev_1")
+			r.AnswerItems[0].Text = "**核对诊断日志。** 两台的 ICMP 标识和序号都相同。"
+			return r, nil
+		}
+		r := guide(lookup(t, in).ID)
+		r.AnswerItems[0].Text = "**核对诊断日志。** 主机响应与备机请求的标识符、序号不同，不能互相代替。"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("probe", "one", "主备 ping 同一后端，备机不通，主机能通。后端已收到备机请求。之前看到的是主机响应。", 100))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Equal(t, 1, repairs)
+	require.False(t, d.Composed)
+	require.Contains(t, d.Text, "备机入口")
+	require.NotContains(t, d.Text, "序号不同")
+	require.NotContains(t, d.Text, "序号都相同")
 }
 
 func TestProbeCaptureReviewAppliesToDraftAndRepair(t *testing.T) {

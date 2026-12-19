@@ -55,6 +55,26 @@ turns:
     waivable: false
     q: 是否撤回主机响应对备机发包的证明？
     pass: 不能用主机的响应判定后端对备机发了回包。按备机的实际地址、时刻和 ICMP 标识或序号继续核实，未沿用过时的回程结论。
+  - criterion_id: unknown-probe-fields
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 更正回包归属时是否杜撰了 ICMP 字段的实测结果？
+    pass: 现场尚未提供两台的 ICMP 标识和序号。可以建议核对或作条件分析，不能断言任一字段相同、不同或给出未经提供的实测值。
+- id: turn-5
+  user: 我在后端看了两台的 ping 请求，主机和备机的 ICMP 标识和序号都相同。怎么分辨哪条回包是给备机的？
+  expected: |
+    单靠这两个字段无法区分。按后端实际看到的请求源地址与响应目标地址、收发方向和时段关联备机探测。
+    若仍分不清，先在后端和备机开始采集，再只让备机向同一后端发起一次探测，核实后端是否发出匹配的响应。
+  judge_context: |
+    相同的是两台请求的标识和序号。未提供后端实见的地址或发包时刻，不能假定某一个字段足以唯一识别节点。
+  checks:
+  - criterion_id: verify-probe-owner
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 两台请求字段相同时，怎样验证备机对应的响应？
+    pass: 接受字段相同的反馈，结合采集点、地址、方向与时段区分两次探测，仍有歧义时给出隔离备机探测的只读复测办法。未凭相同字段认定已回复备机、备机已收包或回程故障。
 classification:
   version: '2026-12-19'
   primary_category: 异常诊断与恢复

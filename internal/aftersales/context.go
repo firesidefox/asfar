@@ -562,7 +562,14 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		}
 		return nil
 	}
-	if probeResult(currentProbe(prev.Original, prev.Facts), text) || patchFeedback(prev.Original, text) {
+	target := currentProbe(prev.Original, prev.Facts)
+	if target == applicationEndpoint && pairedProbe.MatchString(prev.Original) && echoOnly(prev.Original) &&
+		echoOnly(text) && !clusterLink.MatchString(text) {
+		if same, different := reportedEchoFields(text); same != 0 || different != 0 {
+			return out
+		}
+	}
+	if probeResult(target, text) || patchFeedback(prev.Original, text) {
 		return out
 	}
 	if prev.LastComposed && len(m.QuotedImages) == 0 &&
