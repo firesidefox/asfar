@@ -7,12 +7,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/center"
 	"github.com/Tencent/WeKnora/internal/aftersales/gitknowledge"
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
@@ -84,39 +82,32 @@ func Register(group *gin.RouterGroup, db *gorm.DB) {
 	})
 	group.POST("/:id/review", reviewHandler)
 	group.PUT("/:id/review", reviewHandler)
+	var cache Cache
 	group.POST("/:id/search", handle(func(c *gin.Context, tenant uint64) (any, error) {
-		var in struct {
-			retrieval.Query
-			Group    string `json:"group"`
-			Original string `json:"original"`
-		}
-		if decode(c, &in) != nil || in.ProductID != "" && in.ProductID != c.Param("id") || len(in.Query.Query) > 4096 || len(in.Original) > 4096 || strings.TrimSpace(in.Query.Query) == "" ||
-			(in.Group != "" && (len(in.Group) != 1 || !strings.Contains("ABCD", in.Group))) {
+		var in searchInput
+		if decode(c, &in) != nil {
 			return nil, errInvalid
 		}
-		in.ProductID = c.Param("id")
-		if in.ProductID == "nsag" && (in.Purpose == "" || in.Purpose == "answer") {
-			in.Query.Query = privacy.PublishedText(in.Query.Query)
-		} else {
-			in.Query.Query = privacy.Text(in.Query.Query)
-		}
-		in.OriginalQuestion = privacy.Text(in.Original)
-		if in.OriginalQuestion == "" {
-			in.OriginalQuestion = in.Query.Query
-		}
-		ctx := c.Request.Context()
-		snap, err := Load(ctx, db, tenant, in.Group)
+		snap, result, err := in.search(c, db, &cache, tenant, "")
 		if err != nil {
 			return nil, err
 		}
-		result, err := snap.Engine.Search(ctx, in.Query)
-		if err != nil {
-			return nil, errInvalid
-		}
 		return struct {
 			retrieval.Result
-			Groups any `json:"groups"`
-		}{result, result.Groups}, nil
+			Groups     []retrieval.GroupAudit `json:"groups"`
+			SnapshotID string                 `json:"snapshot_id"`
+		}{result, result.Groups, snap.ID}, nil
+	}))
+	group.POST("/:id/document", handle(func(c *gin.Context, tenant uint64) (any, error) {
+		var in documentInput
+		if decode(c, &in) != nil || in.SnapshotID == "" || in.EvidenceID == "" || in.Start < 0 {
+			return nil, errInvalid
+		}
+		snap, result, err := in.search(c, db, &cache, tenant, in.SnapshotID)
+		if err != nil {
+			return nil, err
+		}
+		return in.read(c.Request.Context(), snap.Engine, result)
 	}))
 	group.POST("/:id/compatibility", handle(func(c *gin.Context, tenant uint64) (any, error) {
 		var q catalog.Pair
