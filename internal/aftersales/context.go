@@ -41,7 +41,10 @@ type conversation struct {
 	ScopeNotice  string `json:",omitempty"`
 	LastComposed bool
 	MenuProduct  string `json:",omitempty"`
-	AcceptedSeq  int64
+	// A delivered management comparison can identify the subject of a
+	// question about another device. Never reuse its evidence or version.
+	ManagementOwner string `json:",omitempty"`
+	AcceptedSeq     int64
 	// Showing the directory must not renew a pending ticket's reply window.
 	IssueAskedAt int64 `json:",omitempty"`
 }

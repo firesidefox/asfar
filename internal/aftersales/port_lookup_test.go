@@ -85,6 +85,164 @@ func TestPublishedNSAGCommandOriginals(t *testing.T) {
 	}
 }
 
+func TestPublishedNSAGManagementPorts(t *testing.T) {
+	pilot := publishedPilot(t)
+	turns := fixtureQuestions(t, "SYN-20261220-PORT-ROLE-001")
+	require.Len(t, turns, 2)
+	for _, tc := range []struct {
+		name, first, second, owner, other string
+	}{
+		{"forward", "7.0.28.0", "7.0.28.1", "Kong", "APISIX"},
+		{"reverse", "7.0.28.1", "7.0.28.0", "APISIX", "Kong"},
+		{"same-owner", "7.0.28.1", "7.0.29.2", "APISIX", "APISIX"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := pilot(t)
+			var opened, cited, contexts []string
+			c.Observe = func(d a.Diagnostic) {
+				switch d.Stage {
+				case "read_document":
+					if d.Outcome == "ok" {
+						opened = append(opened, d.Sources...)
+					}
+				case "diagnostic_check":
+					if d.Outcome == "accepted" {
+						cited = d.Sources
+					}
+				case "reply_context":
+					contexts = append(contexts, d.Outcome)
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, _ codex.Input) (codex.Result, error) {
+				t.Error("the scoped originals already resolve the comparison")
+				return ask("purpose", "请说明需要核对的内容。"), nil
+			})
+			s := open(t, c)
+			for i, question := range []string{strings.Replace(turns[0], "7.0.28.0", tc.first, 1), strings.Replace(turns[1], "7.0.28.1", tc.second, 1)} {
+				opened, cited = nil, nil
+				receive(t, s, message(fmt.Sprint(i), "ports", question, c.Clock().UnixMilli()+int64(i)+1))
+				process(t, s)
+				reply := deliver(t, s, "sent")
+				t.Log(i+1, reply.Text)
+				require.Empty(t, reply.AtUserIDs)
+				require.True(t, reply.Composed)
+				require.Contains(t, reply.Text, "〔nsag · ")
+				require.Contains(t, reply.Text, "实际监听")
+				require.Len(t, opened, []int{3, 1}[i])
+				require.ElementsMatch(t, opened, cited)
+				if i == 0 {
+					require.Contains(t, reply.Text, tc.first+" 标准部署")
+					require.Contains(t, reply.Text, "管理网关使用 "+tc.owner)
+					require.Contains(t, reply.Text, "60000 是网关本机管理端口")
+					require.Contains(t, reply.Text, "60443 是管理 Web/API HTTPS 入口")
+					require.NotContains(t, reply.Text, "60080")
+				} else {
+					require.Contains(t, reply.Text, tc.second+" 标准部署")
+					require.Contains(t, reply.Text, "管理网关使用 "+tc.other)
+					require.Equal(t, tc.owner == tc.other, strings.Contains(reply.Text, "组件名称相同"))
+					require.NotContains(t, reply.Text, "60443")
+				}
+				none(t, s)
+			}
+			require.Equal(t, []string{"independent", "continued"}, contexts)
+		})
+	}
+}
+
+func TestManagementPortComparisonBoundaries(t *testing.T) {
+	const start = "NSAG 7.0.29.2 本机管理接口 54123 和管理页面 54234 用途是否正确？管理网关用什么组件？"
+	const follow = "另一台 NSAG 7.0.29.3 能按上一台的组件名称查吗？"
+	for _, tc := range []struct {
+		name          string
+		first, second bool
+	}{
+		{"other-numbers", true, true}, {"swapped", true, true},
+		{"unknown-delivery", true, false}, {"expired", true, false}, {"other-sender", true, false},
+		{"unrelated", true, false}, {"target", true, false}, {"missing-version", true, false},
+		{"incomplete", false, false}, {"mismatch", false, false}, {"wrong-row", false, false},
+		{"conflict", false, false}, {"overlap", false, false}, {"other-task", false, false},
+		{"no-role", false, false}, {"other-product", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, local, rule, entry := commandListenerConfig(t)
+			c.Clock = func() time.Time { return time.UnixMilli(100) }
+			rule.DocumentID, rule.GitPath, rule.GitPart = local.DocumentID, local.GitPath, 1
+			rule.Original = "适用版本线：7.0.29.3+ 使用 NEW，7.0.29.2 及以前使用 OLD。管理网关组件。"
+			local.GitPart, entry.GitPart = 2, 3
+			first, second := start, follow
+			switch tc.name {
+			case "swapped":
+				first = strings.NewReplacer("54123", "54234", "54234", "54123").Replace(first)
+			case "conflict":
+				rule.Original += "7.0.29.2 使用 NEW。"
+			case "mismatch":
+				entry.Original = strings.ReplaceAll(entry.Original, "old/new", "new")
+			case "incomplete":
+				entry.Original = ""
+			case "wrong-row":
+				first = strings.Replace(first, "54123", "54125", 1)
+			case "other-task":
+				first += "如何安装这个组件？"
+			case "other-product":
+				first += "也适用于 AISG 吗？"
+			case "unrelated":
+				second = "另一台 NSAG 7.0.29.3 怎么卸载上一台的组件？"
+			case "target":
+				second = "另一台 NSAG 目标版本 7.0.29.3 能按上一台的组件名称查吗？"
+			case "missing-version":
+				second = "另一台 NSAG 能按上一台的组件名称查吗？"
+			case "no-role":
+				first = "NSAG 7.0.29.2 管理网关组件日志里有 54123 和 54234，什么意思？"
+			}
+			rule.Content, entry.Content = rule.Original, entry.Original
+			if tc.name == "overlap" {
+				rule.Original = "系统内部网络"
+			}
+			var err error
+			c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true, Bindings: []retrieval.Binding{
+				{KBID: "kb", Scope: retrieval.Scope{All: true}, Items: []retrieval.Item{rule, local, entry}},
+			}}})
+			require.NoError(t, err)
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				require.Empty(t, in.ThreadID)
+				return ask("purpose", "请说明要核对的项目。"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("first", "me", first, 100))
+			process(t, s)
+			status := "sent"
+			if tc.name == "unknown-delivery" {
+				status = "unknown"
+			}
+			d := deliver(t, s, status)
+			require.Equal(t, tc.first, d.Composed, d.Text)
+			if !tc.first {
+				return
+			}
+			require.Contains(t, d.Text, "管理网关使用 OLD")
+			require.Contains(t, d.Text, "54123 是网关本机管理端口")
+			require.Contains(t, d.Text, "54234 是管理 Web/API HTTPS 入口")
+			m := message("second", "me", second, 101)
+			if tc.name == "other-sender" {
+				m = message("second", "colleague", second, 101)
+			}
+			if tc.name == "expired" {
+				m.CreatedAt += (11 * time.Minute).Milliseconds()
+			}
+			receive(t, s, m)
+			process(t, s)
+			d = deliver(t, s, "sent")
+			require.Equal(t, tc.second, d.Composed, d.Text)
+			if tc.second {
+				require.Contains(t, d.Text, "管理网关使用 NEW")
+			} else {
+				require.NotContains(t, d.Text, "OLD")
+			}
+			none(t, s)
+		})
+	}
+}
+
 func TestCommandPreloadRequiresLinkedOriginals(t *testing.T) {
 	const question = "NSAG 7.0.29.2 执行 docker exec new 和 54123 端口查管理面路由，提示没有容器，是安装异常吗？"
 	for _, scenario := range []string{"adjacent", "matched", "different-error", "other-component", "overlap", "different-entry", "same-release", "two-commands", "other-product"} {

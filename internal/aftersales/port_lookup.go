@@ -312,12 +312,7 @@ func (tools *turnTools) commandComparison(p modelInput) string {
 	if follow {
 		body += "\n\n成功只说明本次请求正常，不能据此判断其他路由。无需因这条命令报错变更服务。若仍需查管理路由，请只读核对 " + owner + " 的目标路由和对应请求。"
 	} else {
-		var entry string
-		for _, row := range documentedListener.FindAllStringSubmatch(tools.evidence[ids[2]].item.Excerpt, -1) {
-			if strings.HasPrefix(row[0], "通配监听端口") {
-				entry = row[1]
-			}
-		}
+		entry := managementEntryNumber(tools.evidence[ids[2]].item.Excerpt)
 		if entry == "" {
 			return ""
 		}
@@ -497,16 +492,20 @@ var listenerPurpose = regexp.MustCompile(`(?i)(本机端口|(?:本机(?:API网�
 var portBeforePurpose = regexp.MustCompile(`([0-9]+)(?:端口)?(?:是|为|对应|作为|[:：])$`)
 var portAfterPurpose = regexp.MustCompile(`^(?:是|为|对应|[:：])?([0-9]+)`)
 
+func managementEntryNumber(entryTable string) string {
+	for _, row := range documentedListener.FindAllStringSubmatch(entryTable, -1) {
+		if strings.HasPrefix(row[0], "通配监听端口") {
+			return row[1]
+		}
+	}
+	return ""
+}
+
 // The validated pair contains one wildcard HTTPS entry, potentially
 // alongside other local ports. Compare only directly assigned roles so
 // listing both listeners or distinguishing them is still allowed.
 func swappedListenerPurpose(body, local, entryTable string) bool {
-	var entry string
-	for _, row := range documentedListener.FindAllStringSubmatch(entryTable, -1) {
-		if strings.HasPrefix(row[0], "通配监听端口") {
-			entry = row[1]
-		}
-	}
+	entry := managementEntryNumber(entryTable)
 	if local == "" || entry == "" {
 		return false
 	}

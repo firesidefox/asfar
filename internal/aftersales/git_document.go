@@ -124,6 +124,19 @@ func (tools *turnTools) preloadProbe(ctx context.Context, p *modelInput, capture
 // original at the server-issued position, in the same publication and turn.
 func (tools *turnTools) preloadOriginal(ctx context.Context, p *modelInput, q retrieval.Query, stage string,
 	matches func(retrieval.Query, *retrieval.Evidence) bool, boundary string) string {
+	return tools.preloadPage(ctx, p, q, stage, matches, func(page []retrieval.Evidence) []retrieval.Evidence {
+		parts := []retrieval.Evidence{page[0]}
+		if other := diagnosticBoundary(q.ProductID, page, boundary); other != nil {
+			parts = append(parts, *other)
+		}
+		return parts
+	})
+}
+
+// selectParts can require related rows from the same open page. Do not
+// grant the hit alone if the requested comparison would be incomplete.
+func (tools *turnTools) preloadPage(ctx context.Context, p *modelInput, q retrieval.Query, stage string,
+	matches func(retrieval.Query, *retrieval.Evidence) bool, selectParts func([]retrieval.Evidence) []retrieval.Evidence) string {
 	s := tools.service
 	if len(q.AllowedKBs) == 0 || !s.publicationCurrent(ctx) {
 		return ""
@@ -151,9 +164,9 @@ func (tools *turnTools) preloadOriginal(ctx context.Context, p *modelInput, q re
 			if original.ID != hit.ID || !matches(q, &original) || tools.probe.unrelatedPassage(original.Title+"\n"+original.Excerpt) {
 				continue
 			}
-			parts := []retrieval.Evidence{original}
-			if other := diagnosticBoundary(q.ProductID, page.Passages, boundary); other != nil {
-				parts = append(parts, *other)
+			parts := selectParts(page.Passages)
+			if len(parts) == 0 {
+				continue
 			}
 			tools.documentsRead("read_document", "ok", start, parts, 0, 0)
 			p.Manual = nil

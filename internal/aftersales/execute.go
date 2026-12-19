@@ -472,6 +472,26 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	request.ComposeGuidance = s.cfg.ComposeGuidance
 	var observations string
 	if request.ComposeGuidance {
+		textOnly := !request.Handbook && len(m.Images)+len(m.QuotedImages) == 0
+		menuReport := textOnly && !m.Quoted && len(next.Pictures)+len(p.Missing) == 0 && !requestsHandoff(m)
+		recent := prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m)
+		if menuReport && p.Previous == nil && p.PreviousUsage == "" {
+			var previousOwner string
+			if recent && prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot &&
+				prior.LastComposed && prior.Question == nil && prior.LastGuidance != "" {
+				previousOwner = prior.ManagementOwner
+			}
+			if body, owner, follow := tools.managementComparison(ctx, p, previousOwner); body != "" {
+				if follow {
+					tools.activity("reply_context", "continued")
+				} else {
+					tools.activity("reply_context", "independent")
+				}
+				next.ManagementOwner = owner
+				next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
+				return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+			}
+		}
 		// A verified quote only proves the reference. Record the actual
 		// choice after image checks and history selection. A renewal or
 		// handbook transcript alone is not an independent new question.
@@ -484,13 +504,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			tools.activity("reply_context", "independent")
 		}
 		observations = tools.question + "\n" + strings.Join(tools.answers, "\n")
-		textOnly := !request.Handbook && len(m.Images)+len(m.QuotedImages) == 0
-		menuReport := textOnly && !m.Quoted && len(next.Pictures)+len(p.Missing) == 0 && !requestsHandoff(m)
 		tools.consoleDenial = menuReport && tools.standaloneMenuDenial(p)
 		if !tools.consoleDenial {
 			tools.probe = currentProbe(tools.question, tools.answers)
 		}
-		recent := prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m)
 		if textOnly && recent && tools.singleCurrentNSAG() {
 			if prompt := p.standbyConfirmation(&next, prior.LastComposed); prompt != "" {
 				tools.activity("deployment_review", "site_confirmation")
