@@ -116,6 +116,9 @@ func TestProbeCaptureObservationLimits(t *testing.T) {
 		"到后端出口抓包：用 NSAG 系统管理员登录，进入「网络配置 → 网络诊断 → 数据包捕获」。",
 		"先从备机发起一次 ping，再启动抓包。",
 		"只见请求、不见同标识符序号的应答：后端未对主机探测发出回包。",
+		"只有主机请求、没有配对回包：说明后端未向这次请求回包；未见不等于未发出，需先确认采集范围。",
+		"仅有备机的请求，说明后端没有发出响应。",
+		"没有配对的响应，说明后端未发出应答。",
 		"后端出口没抓到回包，说明后端没有发出响应。",
 		"入口没有抓到该 Echo Reply：断点在后端出口与主机入口之间。",
 		"入口未见则断点在后端出口与备机入口之间。",
@@ -129,6 +132,8 @@ func TestProbeCaptureObservationLimits(t *testing.T) {
 		"先在备机上开始抓包，再发起一次 ping，最后停止抓包。",
 		"不要先从备机发起一次 ping，再启动抓包。",
 		"后端出口没抓到回包，不能证明后端没有发出响应。",
+		"只有主机请求、没有配对回包时，未见不等于未发出，先确认采集范围覆盖后端出口。",
+		"仅有备机的请求，不能说明后端未发出响应。",
 		"入口未见，不能判定断点在后端出口与主机入口之间。",
 		"只见请求，需确认后端是否发出响应。",
 	} {
@@ -405,6 +410,25 @@ func TestEchoReplyDecisionAlreadyCoversBackendExit(t *testing.T) {
 		fields + "后端出口出现给主网关的响应，先看备机入口。",
 	} {
 		require.Contains(t, applicationEndpoint.afterChange(q, incomplete), "是否发出响应")
+	}
+}
+
+func TestEchoReplyDecisionLinksMatchingResponseToFailedNode(t *testing.T) {
+	const q = "两台网关 ping 同一后端，主机不通，备机能通。\n后端已收到主机请求。\n之前看到的是备机响应。"
+	const details = "在后端同一采集点按时间、地址、ICMP 标识符和序号配对。"
+	const decision = "判读：出现上述回包，说明后端已向主机发出响应，再到主机入口按相同地址对、标识序号与时间找匹配回包。"
+	const scope = "请回传后端出口两方向的脱敏结果。"
+	body := details + decision + scope
+	require.Equal(t, body, applicationEndpoint.afterChange(q, body))
+	for _, incomplete := range []string{
+		details + decision,
+		strings.Replace(decision, "标识序号", "序号", 1) + scope,
+		strings.Replace(body, "向主机", "向备机", 1),
+		strings.Replace(body, "主机入口", "备机入口", 1),
+		strings.Replace(body, "出现上述回包", "未出现上述回包", 1),
+		strings.Replace(body, "说明后端", "不能说明后端", 1),
+	} {
+		require.Contains(t, applicationEndpoint.afterChange(q, incomplete), "是否发出响应", incomplete)
 	}
 }
 

@@ -56,7 +56,7 @@ var (
 	backendMenu       = regexp.MustCompile(`(?:在|到|从)(?:后端|目标端|业务服务器)[^。；;\n]{0,50}?(?:网络配置\s*→\s*网络诊断|进入.{0,10}数据包捕获)`)
 	gatewayContext    = regexp.MustCompile(`(?i)(?:在|到|从)\s*(?:主用|备用|主、?备)?\s*(?:网关|NSAG|主机|备机|主用设备|备用设备)`)
 	lateCapture       = regexp.MustCompile(`(?i)(?:^|[。；;\n])\s*请?先[^，,。；;\n]{0,20}\bping\b[^，,。；;\n]{0,12}[，,]\s*再(?:开始|启动|开启)(?:抓包|采集)`)
-	captureVerdict    = regexp.MustCompile(`(?:只见请求|仅见请求|未见|不见|没(?:有)?(?:看到|抓到)|未(?:看到|抓到))[^。；;\n]{0,22}[：:，,]\s*(?:说明|证明|表明|可见|所以)?(?:后端|目标端|服务器)(?:并)?(?:未|没有|没)[^，,。；;\n]{0,12}(?:发出|发送|返回|回复|响应|回包|应答)`)
+	captureVerdict    = regexp.MustCompile(`(?:[只仅][见有](?:(?:主机|备机)的?)?请求|未见|不见|(?:没(?:有)?|未)(?:看到|抓到)|没有(?:配对|匹配|对应)的?(?:回包|响应|应答))[^。；;\n]{0,22}[：:，,]\s*(?:说明|证明|表明|可见|所以)?(?:后端|目标端|服务器)(?:并)?(?:未|没有|没)[^，,。；;\n]{0,12}(?:发出|发送|返回|回复|响应|回包|应答)`)
 	routeImpliesSend  = regexp.MustCompile(`(?i)(?:选路|路由|邻居|arp|ndp)[^，,。；;\n]{0,16}(?:正常|正确|可达)[，,]?\s*(?:就能|即可|就)?(?:说明|证明|表明|所以|因此)(?:主机|备机|网关)?(?:探测包|请求包?)?已经?(?:从(?:主机|备机|网关))?(?:发出|发包|发送)`)
 	ingressVerdict    = regexp.MustCompile(`入口(?:未见|没(?:有)?(?:看到|抓到)|未(?:看到|抓到))[^。；;，,\n]{0,22}?(?:[：:，,]|则)\s*(?:说明|证明|表明)?(?:断点|丢包点)在`)
 	captureUpload     = regexp.MustCompile(`(?i)(?:pcap|抓包文件|Redmine|工单).{0,12}上传|上传.{0,12}(?:pcap|抓包文件|Redmine|工单)`)
@@ -657,10 +657,11 @@ func (target probeTarget) fallback(question string) string {
 // A conditional decision can already cover the outbound reply without
 // asking a literal "whether" question. Require both ends of the same check.
 var echoExitDecision = regexp.MustCompile(`(?i)后端出口(?:确认已发出后|(?:匹配到|出现)[^。；;，,\n]{0,40}(?:响应|应答|回包|echo\s+reply))`)
+var echoMatchedDecision = regexp.MustCompile(`(?:^|[：:，,。；;\n])\s*(?:若|如果)?出现(?:上述|对应的?|匹配的?)(?:回包|响应|应答)[，,：:]\s*(?:表明|说明|可确认)后端已向(主机|备机)发出(?:响应|回包|应答)[，,；;。]\s*再(?:到|看|查)(主机|备机)入口`)
 
 func coversEchoReply(question, body string) bool {
 	if !echoOnly(question) || !echoIdentifier.MatchString(body) || !echoSequence.MatchString(body) ||
-		!strings.Contains(body, "地址") || !strings.Contains(body, "时间") {
+		!strings.Contains(body, "地址") || !strings.Contains(body, "时间") || !strings.Contains(body, "后端出口") {
 		return false
 	}
 	node := probeOrigin(question)
@@ -668,6 +669,13 @@ func coversEchoReply(question, body string) bool {
 		return false
 	}
 	body = strings.ReplaceAll(strings.ReplaceAll(body, "主网关", "主机"), "备网关", "备机")
+	// The capture point may be in another step. In this form the
+	// conditional reply and the next ingress check must name the same node.
+	for _, match := range echoMatchedDecision.FindAllStringSubmatch(body, -1) {
+		if match[1] == node && match[2] == node {
+			return true
+		}
+	}
 	other := "主机"
 	if node == other {
 		other = "备机"

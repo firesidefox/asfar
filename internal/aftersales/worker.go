@@ -179,9 +179,11 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			caseID = next.CaseID
 		}
 		out = output{Body: "本轮未能完成排查，请稍后重试。", TicketCaseID: caseID}
-		if (failure == "invalid_model_result" || failure == "sdk_turn_failed" || failure == "unverified_output") && next != nil && accessPrompt(next.ProbeRequest) &&
-			s.accepts(run, next.Snapshot) {
-			out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
+		if (failure == "invalid_model_result" || failure == "sdk_turn_failed" || failure == "unverified_output") &&
+			next != nil && next.ProbeRequest != "" && s.accepts(run, next.Snapshot) {
+			if accessPrompt(next.ProbeRequest) || failure == "invalid_model_result" && next.ProbeRequest == next.packetFollowup() {
+				out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
+			}
 		}
 	}
 	err = s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

@@ -458,6 +458,18 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		errors.Is(err, codex.ErrResult) {
 		if fixed, failure := tools.recoverStructure(ctx, p, request); failure == "" {
 			res, err, request.Repair = fixed, nil, true
+		} else if failure == "no_eligible_passages" && p.Previous != nil && prior.AcceptedSeq == t.Seq-1 &&
+			prior.recentReply(m) && len(m.Images)+len(m.QuotedImages) == 0 && !requestsHandoff(m) && ctx.Err() == nil {
+			// A failed reply must remain visible as a failure. Restore the
+			// reported observations only if there was no tool decision.
+			tools.mu.Lock()
+			unused := !tools.called
+			tools.mu.Unlock()
+			if check := next.packetFollowup(); unused && check != "" {
+				next.ProbeRequest, next.AcceptedSeq = check, t.Seq
+				tools.activity("guidance", "fallback")
+				return output{Next: &next, Snapshot: s.cfg.Snapshot}, err
+			}
 		} else if failure == "invalid_result" && len(next.Pictures)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
 			// A second malformed answer is still a failed turn. Only a fixed
 			// request for site details may survive, never a model decision.

@@ -41,6 +41,26 @@ type conversation struct {
 	AcceptedSeq  int64
 }
 
+// Rebuild only the read-only check for a known probe. No model text or
+// evidence from a failed turn may become guidance or an escalation.
+func (c conversation) packetFollowup() string {
+	if len(c.Site) != 1 || len(c.Facts) == 0 || len(c.Pictures) != 0 || c.ThreadID != "" ||
+		currentProbe(c.Original, c.Facts) != applicationEndpoint || !pairedProbe.MatchString(c.Original) ||
+		probeOrigin(c.Original) == "发起端" {
+		return ""
+	}
+	o := c.Site[0]
+	if o.ProductID != "nsag" || catalog.Role(o.Role) != "current" || o.VersionStatus != "confirmed" {
+		return ""
+	}
+	observations := c.Original + "\n" + strings.Join(c.Facts, "\n")
+	if !echoOnly(observations) || clusterLink.MatchString(observations) {
+		return ""
+	}
+	check, _ := nextPacketCheck(observations)
+	return check
+}
+
 type previousCase struct {
 	Original string            `json:"original"`
 	Question *codex.AnswerItem `json:"pending_question,omitempty"`

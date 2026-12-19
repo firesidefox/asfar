@@ -210,11 +210,12 @@ func TestMixedProbeRetainsVersionAndNarrowsOnlyAfterDelivery(t *testing.T) {
 }
 
 func TestComposedProbeFollowsObservationsAndCorrection(t *testing.T) {
-	t.Run("guidance", func(t *testing.T) { checkProbeObservations(t, false) })
-	t.Run("rejected clarification", func(t *testing.T) { checkProbeObservations(t, true) })
+	for _, mode := range []string{"guidance", "rejected clarification", "malformed comparison"} {
+		t.Run(mode, func(t *testing.T) { checkProbeObservations(t, mode) })
+	}
 }
 
-func checkProbeObservations(t *testing.T, rejected bool) {
+func checkProbeObservations(t *testing.T, mode string) {
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
@@ -248,7 +249,7 @@ func checkProbeObservations(t *testing.T, rejected bool) {
 			case received:
 				require.Empty(t, p.Previous.Answers)
 				require.Contains(t, p.Target, "是否发出响应")
-				if rejected {
+				if mode == "rejected clarification" {
 					r := ask("affected_object", "点击管理台取证，选主机还是备机？")
 					r.AnswerItems[0].Options = []codex.Option{{Label: "主机"}, {Label: "备机"}}
 					return r, nil
@@ -267,6 +268,9 @@ func checkProbeObservations(t *testing.T, rejected bool) {
 				require.Equal(t, []string{received, replied, corrected}, p.Previous.Answers)
 				require.Contains(t, p.Target, "不能只凭")
 				require.Contains(t, p.Target, "是否发出响应")
+				if mode == "malformed comparison" {
+					return codex.Result{}, codex.ErrResult
+				}
 			case across:
 				require.Equal(t, []string{received, replied, corrected, compared}, p.Previous.Answers)
 				require.Contains(t, p.Target, "同一条回包")
@@ -281,9 +285,21 @@ func checkProbeObservations(t *testing.T, rejected bool) {
 	for _, text := range []string{original, received, replied, corrected, compared, across} {
 		now += 1000
 		receive(t, s, message(strconv.FormatInt(now, 10), "one", text, now-10))
+		if mode == "malformed comparison" && text == compared {
+			taken, err := s.Process(t.Context())
+			require.True(t, taken)
+			require.ErrorIs(t, err, codex.ErrResult)
+			d := deliver(t, s, "sent")
+			require.False(t, d.Composed)
+			require.Empty(t, d.AtUserIDs)
+			require.Contains(t, d.Text, "不能只凭")
+			require.Contains(t, d.Text, "之前的回包属于备机")
+			require.NotContains(t, d.Text, "〔")
+			continue
+		}
 		process(t, s)
 		d := deliver(t, s, "sent")
-		if rejected && text == received {
+		if mode == "rejected clarification" && text == received {
 			require.False(t, d.Composed)
 			require.Contains(t, d.Text, "后端出口是否发出响应")
 			require.Contains(t, d.Text, "主机入口")

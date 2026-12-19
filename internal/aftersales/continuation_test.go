@@ -10,6 +10,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestFailedPacketFollowupNeedsAnUnambiguousProbe(t *testing.T) {
+	const original = "两台 NSAG 7.0.29.2 网关 ping 同一后端，备机不通，主机能通。"
+	valid := conversation{Original: original, Site: catalog.Observations{{
+		ProductID: "nsag", Version: "7.0.29.2", VersionStatus: "confirmed", ObjectRef: "nsag-1", Role: "current",
+	}}, Facts: []string{"后端已收到备机请求，但没看到响应。", "后端确认已发出响应，备机没有收到回包。", "之前看到的是主机响应。", "两台的 ICMP 标识和序号都相同。"}}
+	require.Contains(t, valid.packetFollowup(), "之前的回包属于主机")
+	require.Contains(t, valid.packetFollowup(), "备机入口")
+	for _, adjust := range []func(*conversation){
+		func(c *conversation) { c.Original = "两台网关 ping 同一后端。" },
+		func(c *conversation) { c.Original += "主备心跳也超时。" },
+		func(c *conversation) { c.Original += "同时检查 TCP 握手。" },
+		func(c *conversation) { c.Site = nil },
+		func(c *conversation) { c.Site = append(c.Site, c.Site[0]) },
+		func(c *conversation) { c.Facts = nil },
+		func(c *conversation) { c.Pictures = []picture{{}} },
+		func(c *conversation) { c.ThreadID = "discarded" },
+	} {
+		c := valid
+		adjust(&c)
+		require.Empty(t, c.packetFollowup(), c)
+	}
+}
+
 func TestImageVersionConfirmationIsCaseBound(t *testing.T) {
 	prev := conversation{AskedAt: 100, ReplyID: "reply", PendingImageVersion: "7.0.29.2",
 		Question: &codex.AnswerItem{Field: "version"}, Pictures: []picture{{imageRef: imageRef{ObjectRef: "photo"}}}}
