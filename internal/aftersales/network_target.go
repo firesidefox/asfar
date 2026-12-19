@@ -768,7 +768,9 @@ func missingEchoCheck(question, body, check string) string {
 	return "请在后端出口核实是否发出响应，确认后再对照" + node + "入口。"
 }
 
-var localReception = regexp.MustCompile(`(?:本机|本地|网关自身|探测进程)(?:的|侧)?(?:收包|接收|处理|丢弃)`)
+// A disclaimer about local reception is not a check the operator can perform.
+var localReception = regexp.MustCompile(`(?:核对|查|对照|查看|验证|比对)[^。；;，,\n不未]{0,14}(?:本机|本地|网关自身|探测进程)(?:的|侧)?(?:收包|接收|处理|丢弃)`)
+var absentAtEntry = regexp.MustCompile(`入口(?:处)?(?:看|抓|捕获|观察)不到`)
 
 // Complement only a missing decision branch. A timeout establishes neither
 // capture outcome. When a matching response was actually seen, focus on
@@ -785,7 +787,8 @@ func completeIngressCheck(question, body string) string {
 		}
 		add += "请核对本机接收和处理，检查回包目的地址与本次探测的本机源地址是否对应。"
 	}
-	if o.Ingress != ingressHit && (!strings.Contains(body, "过滤") || !captureMiss.MatchString(body)) {
+	missCovered := strings.Contains(body, "过滤") && (captureMiss.MatchString(body) || absentAtEntry.MatchString(body))
+	if o.Ingress != ingressHit && !missCovered {
 		add += "入口未见时，先核对采集接口、时段和过滤条件，不能据此确定丢包点。"
 	}
 	if add == "" {

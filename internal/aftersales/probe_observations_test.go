@@ -210,6 +210,10 @@ func TestProbeAddsOnlyMissingIngressDecision(t *testing.T) {
 	require.Contains(t, answer, "本机接收")
 	require.Equal(t, 1, strings.Count(answer, "过滤条件"))
 	require.Equal(t, seen+unseen, applicationEndpoint.afterChange(history, seen+unseen))
+	const missingAtEntry = "主机入口看不到，请核对采集接口、过滤表达式和抓取时段。"
+	require.Equal(t, seen+missingAtEntry, applicationEndpoint.afterChange(history, seen+missingAtEntry))
+	const disclaimer = "入口看到包不能证明本机接收正常。"
+	require.Contains(t, applicationEndpoint.afterChange(history, disclaimer+unseen), "回包目的地址")
 	require.Contains(t, applicationEndpoint.afterChange(history, seen), "过滤条件")
 	withHit := history + "\n主机入口已看到匹配的回包。"
 	next := applicationEndpoint.afterChange(withHit, "请按同次探测核对标识。")
