@@ -531,6 +531,17 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				c, ok := tools.evidence[id]
 				if !ok {
 					reason := tools.missingEvidenceReason(id)
+					// Keep the verification failure. Only a fixed question
+					// based on the site details and a reviewed original may survive.
+					if reason == "evidence_format" && request.ComposeGuidance && !request.Handbook && !request.Repair &&
+						!compatibility && len(res.AnswerItems) == 1 && len(res.Escalations)+len(res.Images)+len(next.Pictures)+len(m.QuotedImages) == 0 &&
+						!requestsHandoff(m) {
+						if check := tools.failedAccessPromptLocked(p, observations); check != "" {
+							tools.activity("verification", reason)
+							next.ProbeRequest, next.AcceptedSeq = check, t.Seq
+							return output{Next: &next, Snapshot: s.cfg.Snapshot}, ErrUnverified
+						}
+					}
 					// Discard the entire draft, including any valid passages.
 					// A paired probe can still ask for observations using only
 					// the user's description. Never carry a model decision here.

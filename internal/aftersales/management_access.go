@@ -252,16 +252,20 @@ func accessPrompt(s string) bool {
 	return false
 }
 
-// A failed SDK turn has no trustworthy decision. After opening the
+// A failed turn has no trustworthy decision. After opening the
 // approved access guidance, only a fixed request for missing facts may
 // survive. Do not call the model again or mark this turn as answered.
 func (tools *turnTools) failedAccessPrompt(p modelInput, observations string) string {
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	return tools.failedAccessPromptLocked(p, observations)
+}
+
+func (tools *turnTools) failedAccessPromptLocked(p modelInput, observations string) string {
 	check := p.accessRequest(observations)
 	if check == "" {
 		return ""
 	}
-	tools.mu.Lock()
-	defer tools.mu.Unlock()
 	if !tools.singleCurrentNSAG() || tools.skipRecovery(p) {
 		return ""
 	}

@@ -81,6 +81,8 @@ func TestManagementAccessFailureRetainsOnlyRequestedFacts(t *testing.T) {
 func TestManagementAccessRepairAndFeedback(t *testing.T) {
 	const original = "接着问 NSAG 管理页面反代。外地临时维护本机管理台，用 UKey 登录，应该优先用什么接入方式？"
 	const feedback = "是登录页签名时才用 UKey。"
+	const initial = "NSAG 管理端页面能否作为反向代理资源发布出去？"
+	const scope = "外地实施人员临时维护本机管理台，用 UKey 登录。"
 	const passage = "远程运维优先受控管理通道，限定来源的内网访问再评估反代。"
 	const checked = "**远程运维优先受控管理通道。** 请确认 UKey 是打开页面前选证书，还是在登录页签名？"
 	c := setup(t)
@@ -121,7 +123,7 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 		}
 		var p struct{ Message string }
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
-		if p.Message == feedback {
+		if p.Message == feedback || p.Message == scope {
 			next = in.Prompt
 			require.Empty(t, in.ThreadID)
 			return ask("version", "请补充设备版本。"), nil
@@ -131,6 +133,14 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
 		require.Len(t, hits.Evidence, 1)
 		switch mode {
+		case "bad-handle-open", "bad-handle-scope", "bad-handle-search", "bad-handle-handoff":
+			if mode != "bad-handle-search" {
+				doc := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": "d"})
+				require.Contains(t, doc, passage)
+			}
+			r := guide("malformed")
+			r.AnswerItems[0].Text = "**只能改用 TCP 反向代理。**"
+			return r, nil
 		case "sdk-opened", "sdk-unknown", "sdk-transfer", "sdk-search":
 			if mode != "sdk-search" {
 				doc := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": "d"})
@@ -161,11 +171,18 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 		{"sdk-unknown", "unknown", 1, false, true, false},
 		{"sdk-transfer", "sent", 1, false, false, false},
 		{"sdk-search", "sent", 1, false, false, false},
+		{"bad-handle-open", "sent", 1, false, true, true},
+		{"bad-handle-scope", "sent", 1, false, true, true},
+		{"bad-handle-search", "sent", 1, false, false, false},
+		{"bad-handle-handoff", "sent", 1, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mode, next, execution, calls = tc.name, "", "", 0
-			q := original
-			if mode == "handoff" || mode == "sdk-transfer" {
+			q, answer, want := original, feedback, "选证书"
+			if mode == "bad-handle-scope" {
+				q, answer, want = initial, scope, "访问来源"
+			}
+			if mode == "handoff" || mode == "sdk-transfer" || mode == "bad-handle-handoff" {
 				q += "请转研发。"
 			}
 			receive(t, s, message("q"+mode, mode, q, 900))
@@ -174,6 +191,9 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 			require.Equal(t, tc.tries, calls)
 			if tc.composed {
 				require.NoError(t, err)
+			} else if strings.HasPrefix(tc.name, "bad-handle") {
+				require.ErrorIs(t, err, a.ErrUnverified)
+				require.Equal(t, "unverified_output", execution)
 			} else if strings.HasPrefix(tc.name, "sdk-") {
 				require.ErrorIs(t, err, codex.ErrTurn)
 				require.Equal(t, "sdk_turn_failed", execution)
@@ -186,7 +206,12 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 			require.NotContains(t, d.Text, "只能改用")
 			require.Empty(t, d.AtUserIDs)
 			if tc.specific {
-				require.Contains(t, d.Text, "选证书")
+				require.Contains(t, d.Text, want)
+				if mode == "bad-handle-scope" {
+					require.Contains(t, d.Text, "用途")
+					require.Contains(t, d.Text, "本机还是另一台")
+					require.Contains(t, d.Text, "UKey 还是用口令")
+				}
 				require.NotContains(t, d.Text, "登录方式")
 			} else {
 				require.Contains(t, d.Text, "稍后重试")
@@ -194,13 +219,13 @@ func TestManagementAccessRepairAndFeedback(t *testing.T) {
 			if !tc.composed {
 				require.NotContains(t, d.Text, "〔")
 			}
-			receive(t, s, message("a"+mode, mode, feedback, 1100))
+			receive(t, s, message("a"+mode, mode, answer, 1100))
 			process(t, s)
 			deliver(t, s, "sent")
 			require.NotEmpty(t, next)
 			if tc.keep {
-				require.Contains(t, next, original)
-				require.Contains(t, next, "选证书")
+				require.Contains(t, next, q)
+				require.Contains(t, next, want)
 			} else {
 				require.NotContains(t, next, "previous_case")
 			}
