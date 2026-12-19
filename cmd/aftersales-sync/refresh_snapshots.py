@@ -1,6 +1,7 @@
 """Publish a pair of read-only client and issue projections.
 
-Refresh with --root DIR --vm USER@HOST --client-sources DIR --gateway-sources DIR.
+Refresh with --root DIR --vm USER@HOST [--client-sources DIR] [--gateway-sources DIR].
+Supply each source mounted by the bot. Do not omit a previously published source.
 Resolve DIR/current once when starting the bot. After a successful reload use
 --root DIR --ack-loaded SHA with the same source directories as the published
 snapshot. Use --root DIR --status to inspect the last run.
@@ -136,17 +137,15 @@ def publish(root, stage, versions, state):
 
 
 def run(root, vm=None, client_sources=None, gateway_sources=None, *, ack_loaded=None):
-    sources = (
-        ("client_sources", client_sources, mirrors.CLIENTS),
-        ("gateway_sources", gateway_sources, mirrors.GATEWAY),
-    )
-    paths = [root]
+    sources = {}
+    if client_sources is not None:
+        sources["client_sources"] = (client_sources, mirrors.CLIENTS)
+    if gateway_sources is not None:
+        sources["gateway_sources"] = (gateway_sources, mirrors.GATEWAY)
+    paths = [root, *(directory for directory, _ in sources.values())]
     if vm is not None:
         if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9][a-zA-Z0-9_.-]*", vm):
             raise ValueError("invalid VM")
-        paths += [client_sources, gateway_sources]
-    elif ack_loaded is not None:
-        paths.extend(directory for _, directory, _ in sources if directory is not None)
     if any(p is None or not p.is_absolute() or ".." in p.parts or p.is_symlink() for p in paths):
         raise ValueError("absolute paths required")
     if vm is not None:
@@ -165,26 +164,34 @@ def run(root, vm=None, client_sources=None, gateway_sources=None, *, ack_loaded=
             "loaded_at", "needs_reload", "source_gaps", "error_source",
         }:
             raise ValueError("invalid status")
+        if vm is None and ack_loaded is None:
+            return state
+
+        # A refresh may add a new mount, but an omitted flag must never drop
+        # a published inventory. Acknowledgement requires the exact set.
+        active = root / "current"
+        versions = state.get("versions")
+        required = {"client", "scope"}
+        configured = required | sources.keys()
+        if ack_loaded is not None or "version" in state or "versions" in state or active.is_symlink():
+            if (not isinstance(versions, dict) or not required <= versions.keys() <= configured
+                    or not all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)
+                               for v in versions.values())
+                    or state.get("version") != digest(versions)):
+                raise ValueError("invalid snapshot or missing mounted source")
         if ack_loaded is not None:
-            versions = state.get("versions", {})
-            active = root / "current"
-            if (not isinstance(versions, dict) or not {"client", "scope"} <= versions.keys()
-                    or not ack_loaded or state.get("version") != ack_loaded or digest(versions) != ack_loaded
+            if (versions.keys() != configured or state["version"] != ack_loaded
                     or not active.is_symlink() or not active.is_dir()
                     or os.readlink(active) != digest(projection_pair(versions))):
                 raise ValueError("wrong loaded version")
             # The source inventories live outside current and can change independently.
             # Compare the complete set so omitting a mounted source cannot skip its check.
             actual = {key: revision(active, key) for key in projection_pair(versions)}
-            for key, directory, projects in sources:
-                if directory is not None:
-                    actual[key] = verify_sources(directory, projects, [])
+            for key, (directory, projects) in sources.items():
+                actual[key] = verify_sources(directory, projects, [])
             if actual != versions:
                 raise ValueError("wrong loaded version")
             return save(root, {**state, "loaded_version": ack_loaded, "loaded_at": timestamp()})
-        if vm is None:
-            return state
-
         state["attempted_at"] = timestamp()
         gaps = []
         source = "storage"
@@ -197,7 +204,7 @@ def run(root, vm=None, client_sources=None, gateway_sources=None, *, ack_loaded=
                     fetch(source, vm, stage)
                     versions[source] = revision(stage, source)
                 state["source_gaps"] = gaps
-                for source, directory, projects in sources:
+                for source, (directory, projects) in sources.items():
                     versions[source] = verify_sources(directory, projects, gaps)
                 source = "storage"
                 return publish(root, stage, versions, state)

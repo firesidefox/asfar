@@ -92,6 +92,35 @@ func TestPublicationChannelIsolationAndReload(t *testing.T) {
 	save()
 	require.Contains(t, get(1, admin, "c", 200), `"state":"unavailable"`)
 	versions["scope"] = strings.Repeat("b", 64)
+	client, scope := versions["client"], versions["scope"]
+	for _, tc := range []struct {
+		name     string
+		versions map[string]string
+		want     string
+	}{
+		{"no source", map[string]string{"client": client, "scope": scope}, "ready"},
+		{"client only", map[string]string{"client": client, "scope": scope, "client_sources": versions["client_sources"]}, "ready"},
+		{"gateway only", map[string]string{"client": client, "scope": scope, "gateway_sources": versions["gateway_sources"]}, "ready"},
+		{"missing scope", map[string]string{"client": client, "client_sources": versions["client_sources"]}, "unavailable"},
+		{"missing client", map[string]string{"scope": scope, "gateway_sources": versions["gateway_sources"]}, "unavailable"},
+		{"unknown", map[string]string{"client": client, "scope": scope, "other": client}, "unavailable"},
+		{"bad digest", map[string]string{"client": client, "scope": scope, "client_sources": ""}, "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.versions)
+			require.NoError(t, err)
+			digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+			state["versions"], state["version"], state["loaded_version"] = tc.versions, digest, digest
+			save()
+			body := get(1, admin, "c", 200)
+			require.Contains(t, body, `"snapshot":{"state":"`+tc.want+`"`)
+			if tc.want == "ready" {
+				require.Contains(t, body, `"loaded_version":"`+digest[:12]+`"`)
+				require.Contains(t, body, `"needs_reload":false`)
+			}
+		})
+	}
+	state["versions"], state["version"], state["loaded_version"] = versions, version, version
 	save()
 	require.NoError(t, os.Rename(path, path+".target"))
 	require.NoError(t, os.Symlink(path+".target", path))

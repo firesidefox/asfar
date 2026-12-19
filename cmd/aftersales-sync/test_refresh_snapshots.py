@@ -51,6 +51,70 @@ class RefreshTest(unittest.TestCase):
         return refresh.run(self.target, client_sources=self.client, gateway_sources=self.gateway,
                            ack_loaded=version)
 
+    def test_refresh_and_ack_only_configured_sources(self):
+        for client in (None, self.client):
+            for gateway in (None, self.gateway):
+                with self.subTest(client=client, gateway=gateway):
+                    root = self.root / f"snapshots-{int(bool(client))}-{int(bool(gateway))}"
+                    self.verify.reset_mock()
+                    state = refresh.run(root, self.vm, client, gateway)
+                    expected = {"client", "scope"}
+                    gaps = set()
+                    if client:
+                        expected.add("client_sources")
+                        gaps.update(refresh.mirrors.CLIENTS.keys() - {"SSLProxy"})
+                    if gateway:
+                        expected.add("gateway_sources")
+                        gaps.update(refresh.mirrors.GATEWAY.keys() - {"apisix"})
+                    self.assertEqual(set(state["versions"]), expected)
+                    self.assertEqual(state["version"], refresh.digest(state["versions"]))
+                    self.assertEqual(set(state["source_gaps"]), gaps)
+                    self.assertEqual(self.verify.call_count, len(expected) - 2)
+                    self.assertTrue(state["needs_reload"])
+                    loaded = refresh.run(root, client_sources=client, gateway_sources=gateway,
+                                         ack_loaded=state["version"])
+                    self.assertFalse(loaded["needs_reload"])
+                    self.assertFalse(refresh.run(root, self.vm, client, gateway)["needs_reload"])
+
+    def test_refresh_can_add_but_not_silently_remove_mounted_sources(self):
+        pair = refresh.run(self.target, self.vm)
+        refresh.run(self.target, ack_loaded=pair["version"])
+        one = refresh.run(self.target, self.vm, self.client)
+        self.assertTrue(one["needs_reload"])
+        with self.assertRaises(ValueError):
+            refresh.run(self.target, self.vm, gateway_sources=self.gateway)
+        both = self.run_refresh()
+        self.assertNotEqual(both["version"], one["version"])
+        self.fetch.reset_mock()
+        for client, gateway in [(None, None), (None, self.gateway), (self.client, None)]:
+            with self.assertRaises(ValueError):
+                refresh.run(self.target, self.vm, client, gateway)
+            self.assertEqual(refresh.run(self.target), both)
+        self.fetch.assert_not_called()
+
+    def test_refresh_rejects_invalid_previous_versions_before_export(self):
+        first = self.run_refresh()
+        self.fetch.reset_mock()
+        for updates in ({"unrelated": "a" * 64}, {"client_sources": "bad"}, {"scope": None}, {}):
+            with self.subTest(updates=updates):
+                versions = {**first["versions"], **updates}
+                version = refresh.digest(versions) if updates else "e" * 64
+                state = refresh.save(self.target, {**first, "versions": versions, "version": version})
+                with self.assertRaises(ValueError):
+                    self.run_refresh()
+                self.assertEqual(refresh.run(self.target), state)
+        self.fetch.assert_not_called()
+
+    def test_explicit_missing_source_is_not_treated_as_unconfigured(self):
+        first = refresh.run(self.target, self.vm)
+        for key in ("client_sources", "gateway_sources"):
+            with self.subTest(key=key):
+                state = refresh.run(self.target, self.vm, **{key: self.root / "missing"})
+                self.assertEqual(state["error_source"], key)
+                self.assertEqual(state["version"], first["version"])
+                with self.assertRaises(ValueError):
+                    refresh.run(self.target, self.vm, **{key: Path("relative")})
+
     def test_publish_and_acknowledge_only_exact_loaded_revision(self):
         first = self.run_refresh()
         self.assertTrue(first["needs_reload"])

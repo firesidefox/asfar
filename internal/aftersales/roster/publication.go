@@ -144,20 +144,30 @@ func readSnapshot(tenant uint64, channel string) snapshotStatus {
 		return bad
 	}
 	if s.Version == "" {
-		if s.State != "failed" || s.LoadedVersion != "" || s.LoadedAt != nil || s.LastSuccessAt != nil {
+		if s.State != "failed" || file.Versions != nil || s.LoadedVersion != "" || s.LoadedAt != nil || s.LastSuccessAt != nil {
 			return bad
 		}
 		return s
 	}
 	// refresh_snapshots.py hashes compact, key-sorted JSON. Compare full
 	// digests for reload decisions and expose short display prefixes only.
-	for _, key := range []string{"scope", "client", "gateway_sources", "client_sources"} {
-		if !snapshotDigest.MatchString(file.Versions[key]) {
+	// The bot always pairs the two projections. Each source inventory
+	// contributes a digest only when that inventory is mounted.
+	if file.Versions["client"] == "" || file.Versions["scope"] == "" {
+		return bad
+	}
+	for key, revision := range file.Versions {
+		switch key {
+		case "scope", "client", "gateway_sources", "client_sources":
+			if !snapshotDigest.MatchString(revision) {
+				return bad
+			}
+		default:
 			return bad
 		}
 	}
 	versions, _ := json.Marshal(file.Versions)
-	if len(file.Versions) != 4 || fmt.Sprintf("%x", sha256.Sum256(versions)) != s.Version || s.LastSuccessAt == nil {
+	if fmt.Sprintf("%x", sha256.Sum256(versions)) != s.Version || s.LastSuccessAt == nil {
 		return bad
 	}
 	if (s.LoadedVersion != "" || s.LoadedAt != nil) && (!snapshotDigest.MatchString(s.LoadedVersion) || s.LoadedAt == nil) {
