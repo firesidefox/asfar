@@ -2,12 +2,14 @@ package aftersales_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
 	"testing"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/duty"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
@@ -43,6 +45,9 @@ func TestPublishedNSAGExplicitHandoffDuringProviderFailure(t *testing.T) {
 			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 				calls++
 				require.Contains(t, in.Prompt, "先调用 escalate")
+				require.Contains(t, in.Prompt, `"handoff_brief":true`)
+				require.NotContains(t, in.Prompt, `"product_guide"`)
+				require.NotContains(t, in.Prompt, `"product_skills"`)
 				return codex.Result{}, tc.err
 			})
 			s := open(t, c)
@@ -83,6 +88,72 @@ func TestPublishedNSAGExplicitHandoffDuringProviderFailure(t *testing.T) {
 			var n int64
 			require.NoError(t, c.DB.Table("support_delivery_tasks").Where("kind='escalation' AND attempt_no=1").Count(&n).Error)
 			require.EqualValues(t, 1, n)
+		})
+	}
+}
+
+func TestExplicitHandoffDecisionUsesOnlyTheCurrentRegistration(t *testing.T) {
+	for _, mode := range []string{"confirm", "wrong-ref", "unconfirmed", "conditional"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newPilot(t)
+			p.roster(t, map[string][]string{"nsag": {"a"}})
+			p.c.ComposeGuidance = true
+			var event string
+			p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				if mode == "conditional" {
+					require.NotContains(t, in.Prompt, `"handoff_brief":true`)
+					return ask("purpose", "是否仍然登录失败？"), nil
+				}
+				raw := toolResult(t, in, "escalate", map[string]any{
+					"product_id": "nsag", "reason": "提问人要求介入", "summary": "模型误判网关拒绝",
+					"pending": []string{"请协助定位登录回跳原因"},
+				})
+				var response struct {
+					duty.Registration
+					Confirmation struct {
+						Answers     []codex.AnswerItem `json:"answer_items"`
+						Escalations []duty.Decision    `json:"escalations"`
+					} `json:"confirmation"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(raw), &response))
+				require.Equal(t, "registered", response.Mode)
+				require.Equal(t, []codex.AnswerItem{}, response.Confirmation.Answers)
+				require.Len(t, response.Confirmation.Escalations, 1)
+				d := response.Confirmation.Escalations[0]
+				event = response.EventID
+				require.Equal(t, response.ProductID, d.ProductID)
+				require.Equal(t, event, d.EventID)
+				require.Equal(t, []string{response.MatterRef}, d.ConfirmRefs)
+				require.NotContains(t, raw, "模型误判")
+				switch mode {
+				case "wrong-ref":
+					d.ConfirmRefs[0] = "other-matter"
+				case "unconfirmed":
+					return codex.Result{}, codex.ErrProviderUsageLimit
+				}
+				return final(t, d), nil
+			})
+			s := open(t, p.c)
+			text := fixtureQuestions(t, "SYN-20261219-HANDOFF-001")[0]
+			if mode == "conditional" {
+				text = "NSAG 7.0.29.2 管理台登录失败。如果重试仍不行，请转研发。"
+			}
+			receive(t, s, message("q", "me", text, p.now.UnixMilli()))
+			_, err := s.Process(t.Context())
+			if mode == "confirm" {
+				require.NoError(t, err)
+				d := deliver(t, s, "sent")
+				require.Equal(t, []string{"a"}, d.AtUserIDs)
+				require.Contains(t, d.Text, event)
+				require.Contains(t, d.Text, "换浏览器复测也一样")
+				require.Contains(t, d.Text, "定位登录回跳原因")
+			} else {
+				if mode != "conditional" {
+					require.Error(t, err)
+				}
+				require.Empty(t, deliver(t, s, "sent").AtUserIDs)
+			}
+			none(t, s)
 		})
 	}
 }

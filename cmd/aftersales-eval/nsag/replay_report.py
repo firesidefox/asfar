@@ -358,6 +358,7 @@ CHECKS = {
     "image_version": {"pending", "confirmed", "corrected", "ignored"},
     "probe_source": {"opened_overlap"},
     "client_login_source": {"opened_overlap"},
+    "handoff_proposal": {"offered"},
     "simulated_handoff": {"registered", "notified", "existing_open", "existing_resolved", "existing_cancelled",
                           "blocked", "cancelled", "unconfirmed"},
     "source_tool": {"none", "release", "repository", "client", "module"},

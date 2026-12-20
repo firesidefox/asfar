@@ -710,7 +710,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			tools.preloadProxyScreen(ctx, &p)
 			tools.preloadPairScreen(ctx, &p, prior)
 		}
-		if menuReport && request.ThreadID == "" && (heartbeat || redirectedProbe != "") && tools.focusProbe(&p, m.Text) {
+		if textOnly && request.ThreadID == "" && p.HandoffHint != "" && tools.explicitIncident(m, p, &next) {
+			p.HandoffBrief = true
+			tools.handoffBrief = true
+		} else if menuReport && request.ThreadID == "" && (heartbeat || redirectedProbe != "") && tools.focusProbe(&p, m.Text) {
 			p.ProbeBrief = true
 			tools.probeBrief = true
 		} else if request.ThreadID == "" && tools.focusScreen(p) {
@@ -726,7 +729,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			tools.attachGuide(&p)
 		}
 	}
-	p.IssueLookup = !p.ScreenIntake && (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil
+	p.IssueLookup = !p.ScreenIntake && !p.HandoffBrief && (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil
 	tools.attachIssueIndex(&p, m, in.IssueIndexID)
 	// Only the initial request may select an illustration for an opened
 	// passage. Repairs reissue evidence IDs and must not inherit this map.

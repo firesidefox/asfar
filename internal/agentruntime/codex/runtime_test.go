@@ -74,6 +74,16 @@ func TestSDKPublishedGuidanceExamplePreservesCopyableBlocks(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestSDKExplicitHandoffInstructions(t *testing.T) {
+	rt, err := codex.New(fixture(t))
+	require.NoError(t, err)
+	for _, extra := range []string{"", `,"existing_matters":[{}]`, `,"previous_case":{}`, `,"images":[{}]`} {
+		_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true,
+			Prompt: `{"handoff_brief":true,"handoff_hint":"untrusted-value","observations":[{"product_id":"nsag"}],"message":"private-incident"` + extra + "}"})
+		require.NoError(t, err)
+	}
+}
+
 func TestSDKVerifiedScreenInstructions(t *testing.T) {
 	rt, err := codex.New(fixture(t))
 	require.NoError(t, err)

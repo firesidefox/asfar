@@ -166,6 +166,16 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(audit.outcome(row)["validation"],
                          ["handoff_check/unsupported_claim", "handoff_check/verification_refs"])
 
+    def test_registration_proposal_does_not_count_as_a_notification(self):
+        row = self.row(0, "unverified_output")
+        row["execution_failed"] = True
+        row["trace"][:0] = [dict(stage="handoff_proposal", origin="mcp", outcome="offered"),
+                           dict(stage="simulated_handoff", outcome="blocked")]
+        result = audit.outcome(row)
+        self.assertEqual(result["checks"]["handoff_proposal"], {"offered": 1})
+        self.assertEqual(result["checks"]["simulated_handoff"], {"blocked": 1})
+        self.assertNotIn("direct_handoff", result)
+
     def test_simulated_notification_requires_decision_and_receipt(self):
         row = self.row(0, "escalation")
         row["trace"][:0] = [dict(stage="simulated_handoff", outcome=s) for s in ("registered", "notified")]

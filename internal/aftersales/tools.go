@@ -26,6 +26,7 @@ import (
 type turnTools struct {
 	caseID         string
 	handoffSummary string
+	handoffBrief   bool
 	renewRef       string
 	imageText      map[string]string
 	wiki           map[wikiGrant]bool

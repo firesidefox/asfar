@@ -71,16 +71,32 @@ func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (
 	if err != nil || len(raw) > 8192 || dec.Decode(&r) != nil || tools.service.cfg.CorpID == "" {
 		return mcp.NewToolResultError("登记字段无效"), nil
 	}
-	reg, err := tools.registerMatter(ctx, r, false)
+	reg, err := tools.registerMatter(ctx, &r, false)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if tools.handoffBrief && reg.Mode == "registered" && r.MatterRef == "" {
+		// A proposal only. The model must return a decision, and plan
+		// checks it against all live registrations before a task can run.
+		proposal := handoffProposal{Answers: []codex.AnswerItem{}, Escalations: []duty.Decision{handoffConfirmation(reg, r)}}
+		tools.mcpActivity("handoff_proposal", "offered")
+		return toolJSON(struct {
+			duty.Registration
+			Confirmation handoffProposal `json:"confirmation"`
+		}{reg, proposal})
 	}
 	return toolJSON(reg)
 }
 
+type handoffProposal struct {
+	Answers     []codex.AnswerItem `json:"answer_items"`
+	Escalations []duty.Decision    `json:"escalations"`
+}
+
 // Both model and explicit user requests go through the same registration.
-// Return only stable, user-safe errors to the MCP caller.
-func (tools *turnTools) registerMatter(ctx context.Context, r duty.Request, firstOnly bool) (duty.Registration, error) {
+// Normalize the request in place so a proposal uses the same sanitized
+// summary and pending questions as the registration.
+func (tools *turnTools) registerMatter(ctx context.Context, r *duty.Request, firstOnly bool) (duty.Registration, error) {
 	s, t := tools.service, tools.turn
 	if _, ok := catalog.Find(s.cfg.Products, r.ProductID); !ok {
 		return duty.Registration{}, errors.New("责任产品未启用")
@@ -162,7 +178,7 @@ func (tools *turnTools) registerMatter(ctx context.Context, r duty.Request, firs
 		if err != nil {
 			return err
 		}
-		reg, err = active.Register(r, s.cfg.Clock())
+		reg, err = active.Register(*r, s.cfg.Clock())
 		if err != nil {
 			return err
 		}

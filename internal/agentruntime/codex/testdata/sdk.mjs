@@ -12,7 +12,11 @@ export class Codex {
     const instructions = readFileSync(config.model_instructions_file, "utf8")
     assert.match(instructions, /^你是企业售后助手/)
     if (!instructions.startsWith("你是企业售后助手，本轮仅校订")) {
-      assert.match(instructions, /search_product_knowledge/)
+      if (instructions.startsWith("你是企业售后助手。本轮仅登记")) {
+        assert.doesNotMatch(instructions, /search_product_knowledge/)
+      } else {
+        assert.match(instructions, /search_product_knowledge/)
+      }
       assert.match(instructions, /escalate/)
     }
   }
@@ -99,6 +103,19 @@ export class Codex {
             assert.doesNotMatch(item.text, /具体值|```/)
             assert.ok(example.includes(Object.keys(JSON.parse(prompt))[0]))
             if (prompt.startsWith('{"screen_focus":')) assert.match(policy, /逐行对应失败请求与状态码/)
+          }
+        }
+        if (prompt.startsWith('{"handoff_brief":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          const q = JSON.parse(prompt)
+          assert.doesNotMatch(policy, /untrusted-value|private-incident/)
+          if (q.previous_case || q.existing_matters || q.images) {
+            assert.doesNotMatch(policy, /本轮仅登记/)
+          } else {
+            assert.ok(policy.length < 850)
+            assert.match(policy, /本轮仅登记.*先调用.*escalate/)
+            assert.match(policy, /registered.*event_id.*matter_ref/)
+            assert.match(policy, /未登记.*不得.*编号/)
           }
         }
         if (prompt.startsWith('{"screen_intake":')) {

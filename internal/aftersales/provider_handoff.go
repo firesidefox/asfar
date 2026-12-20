@@ -25,44 +25,47 @@ var incidentReport = regexp.MustCompile(`^([a-zA-Z0-9_-]+)[ \t]+([0-9]+(?:\.[0-9
 	`(?:登录|连接|访问|认证)(?:失败|超时|异常)|无法(?:登录|访问|连接)|登录后(?:又|仍)?(?:回到|跳回)登录页))` +
 	`(?:[，,。][ \t]*(?:换(?:了)?(?:浏览器|电脑|网络))?(?:重新)?(?:复测|重试)(?:后)?(?:也一样|仍然?失败|还是失败|仍然?复现|依旧如此))?$`)
 
-// The provider must have failed before any tool activity or output.
-// This decision represents the user's own instruction. It cannot adopt
-// a model registration, open an old matter or send a notification here.
-func (tools *turnTools) directHandoff(ctx context.Context, m ingress.Message, p modelInput, next *conversation, cause error) (output, bool) {
+// A focused prompt is only for an explicit, single-device report. The
+// prompt itself never authorizes registration or delivery.
+func (tools *turnTools) explicitIncident(m ingress.Message, p modelInput, next *conversation) bool {
 	s, t := tools.service, tools.turn
 	if s.cfg.CorpID == "" || !m.Mentioned || m.ReplyToBot || m.QuotedID != "" || m.QuotedText != "" ||
 		p.Previous != nil || len(p.Matters) != 0 || tools.renewRef != "" || t.ExecutionEpoch != 1 ||
 		next.CaseID != t.ID || len(next.Site) != 1 || !next.handoffTarget() || len(next.Pictures)+len(p.Missing) != 0 {
-		return output{}, false
+		return false
 	}
 	report := directHandoffReport(m)
 	fields := incidentReport.FindStringSubmatch(strings.TrimSpace(report))
 	o := next.Site[0]
-	if fields == nil || !strings.EqualFold(fields[1], o.ProductID) || fields[2] != o.Version ||
-		o.Source != t.ID || catalog.Role(o.Role) != "current" || o.VersionStatus != "confirmed" ||
-		!slices.Contains(p.Defaults, o.ProductID) || !p.onlyProduct(o.ProductID, report) ||
-		tools.handoffSummary != "提问人反馈「"+report+"」。" {
+	return fields != nil && strings.EqualFold(fields[1], o.ProductID) && fields[2] == o.Version &&
+		o.Source == t.ID && catalog.Role(o.Role) == "current" && o.VersionStatus == "confirmed" &&
+		slices.Contains(p.Defaults, o.ProductID) && p.onlyProduct(o.ProductID, report) &&
+		tools.handoffSummary == "提问人反馈「"+report+"」。"
+}
+
+// The provider must have failed before any tool activity or output.
+// This decision represents the user's own instruction. It cannot adopt
+// a model registration, open an old matter or send a notification here.
+func (tools *turnTools) directHandoff(ctx context.Context, m ingress.Message, p modelInput, next *conversation, cause error) (output, bool) {
+	if !tools.explicitIncident(m, p, next) {
 		return output{}, false
 	}
+	s, t, o := tools.service, tools.turn, next.Site[0]
 	tools.mu.Lock()
 	idle := tools.closed && !tools.called
 	tools.mu.Unlock()
 	if !idle || s.current(ctx, t) != nil || !s.publicationCurrent(ctx) {
 		return output{}, false
 	}
-	pending := []string{"定位上述故障原因并给出下一步排查建议"}
-	reg, err := tools.registerMatter(ctx, duty.Request{
+	report := duty.Request{
 		ProductID: o.ProductID, ObjectRef: o.ObjectRef, Reason: "提问人明确要求研发介入",
-		Summary: tools.handoffSummary, Pending: pending,
-	}, true)
+		Summary: tools.handoffSummary, Pending: []string{"定位上述故障原因并给出下一步排查建议"},
+	}
+	reg, err := tools.registerMatter(ctx, &report, true)
 	if err != nil || reg.Mode != "registered" {
 		return output{}, false
 	}
-	decision, err := json.Marshal(duty.Decision{
-		ProductID: reg.ProductID, EventID: reg.EventID, ConfirmRefs: []string{reg.MatterRef}, CancelRefs: []string{},
-		Details:       map[string]duty.Detail{reg.MatterRef: {Summary: tools.handoffSummary, Pending: pending, VerificationRefs: []string{}}},
-		CancelReasons: map[string]string{},
-	})
+	decision, err := json.Marshal(handoffConfirmation(reg, report))
 	if err != nil {
 		return output{}, false
 	}
@@ -72,4 +75,12 @@ func (tools *turnTools) directHandoff(ctx context.Context, m ingress.Message, p 
 	}
 	s.observe(t, time.Time{}, Diagnostic{Stage: "direct_handoff", Origin: "host", Outcome: code})
 	return output{Next: next, Snapshot: s.cfg.Snapshot, handoffSummary: tools.handoffSummary, Decisions: []json.RawMessage{decision}}, true
+}
+
+func handoffConfirmation(reg duty.Registration, report duty.Request) duty.Decision {
+	return duty.Decision{
+		ProductID: reg.ProductID, EventID: reg.EventID, ConfirmRefs: []string{reg.MatterRef}, CancelRefs: []string{},
+		Details:       map[string]duty.Detail{reg.MatterRef: {Summary: report.Summary, Pending: report.Pending, VerificationRefs: []string{}}},
+		CancelReasons: map[string]string{},
+	}
 }
