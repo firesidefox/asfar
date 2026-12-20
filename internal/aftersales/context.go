@@ -366,6 +366,34 @@ func (p *modelInput) onlyProduct(id, text string) bool {
 
 var productListRequest = regexp.MustCompile(`^(?:请)?(?:发(?:一下|给我)?|显示|查看)?产品列表[。！!]?$`)
 
+const productScopeQuestion = "请补充产品名称、简称或型号。"
+
+// Only a whole message made of generic support terms can be answered
+// before the model runs. Leave versions, error codes and specific objects
+// to the agent, even if the symptom itself is generic.
+var genericProductQuestion = regexp.MustCompile(`^(?:请问[，,]?)?(?:` +
+	`(?:内网|外网)?(?:SSLVPN|SSL|VPN)?(?:网关|管理系统|后台|服务|功能)?` +
+	`(?:访问(?:资源|后台)?|登录)?(?:提示)?(?:连接|配置)?(?:一直|总是)?` +
+	`(?:失败|异常|报错|超时|登录不了|登录不上|连接不上|打不开|用不了)(?:[，,]?(?:怎么|如何)(?:办|处理|排查))?` +
+	`|最新版(?:怎么|如何)升级|(?:怎么|如何)升级到最新版)[。？！?!]?$`)
+
+func (p *modelInput) needsProduct(m ingress.Message) bool {
+	if len(p.Products) < 2 || len(p.Defaults) == 1 || p.Previous != nil || len(p.Site)+len(p.Matters) > 0 ||
+		m.Quoted || len(m.Images)+len(m.QuotedImages) > 0 {
+		return false
+	}
+	return genericProductQuestion.MatchString(strings.ToUpper(strings.Join(strings.Fields(m.Text), "")))
+}
+
+// Only ask once, on a direct answer to the generic product question.
+// An unbound version in prose is still a reason not to ask for it again.
+func (p *modelInput) missingInstalledVersion(m ingress.Message, prior conversation, previousSeq int64) bool {
+	return p.Previous != nil && prior.AcceptedSeq == previousSeq && prior.Question != nil &&
+		prior.Question.Question == productScopeQuestion && len(prior.Facts) == 0 &&
+		p.confirmsProduct(m, prior) && p.Site[0].Version == "" &&
+		!strings.ContainsAny(m.Text, "0123456789版") && !deviceLabel.MatchString(m.Text)
+}
+
 func (prev conversation) pendingProduct(m ingress.Message) bool {
 	return prev.Question != nil && (prev.Question.Field == "product" || prev.Question.Field == "product_id") && prev.recentReply(m)
 }
@@ -1005,8 +1033,19 @@ func (p *modelInput) confirmsProduct(m ingress.Message, prev conversation) bool 
 	if i := strings.IndexAny(label, "，,。；;"); i >= 0 {
 		label = strings.TrimSpace(label[:i])
 	}
-	id := p.exactProduct(productAnswerPrefix.ReplaceAllString(label, ""))
-	return id != "" && id == p.Site[0].ProductID && p.Site[0].Role == "current" && p.onlyProduct(id, m.Text)
+	label = productAnswerPrefix.ReplaceAllString(label, "")
+	id, o := p.exactProduct(label), p.Site[0]
+	if id == "" {
+		// A product and version may answer one clarification together.
+		// Only accept a version independently observed in this reply.
+		parts := namedVersionAnswer.FindStringSubmatch(label)
+		if parts == nil || !strings.EqualFold(parts[2], o.Version) || o.VersionStatus == "conflict" ||
+			o.ObjectRef == "" || o.Source == "" || o.Source != p.MessageRef || o.At != m.CreatedAt {
+			return false
+		}
+		id = p.exactProduct(parts[1])
+	}
+	return id != "" && id == o.ProductID && o.Role == "current" && p.onlyProduct(id, m.Text)
 }
 
 func (p *modelInput) exactProduct(text string) string {

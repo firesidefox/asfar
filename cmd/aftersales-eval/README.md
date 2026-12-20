@@ -51,11 +51,21 @@ go test -tags sqlite_fts5 -count=1 -v ./internal/aftersales -run '^TestDemoRoute
 
 使用隔离的产品、标记文档、排班和投递回执。同题沿用同一会话。模拟运行时仅按当轮产品观察或唯一群默认值选取工具目标，实际调用 MCP 和知识检索。原题的预期产品在回信后才参与比较。停用、未接入产品不得提供查询或通知。转研只用模拟收件人。
 
-图片输入核对传递。`image-result` 另外核对随答复发出的唯一图片、请求归属与重编码后的内容。`image_reply_encoding` 表示与原 PNG 的文件字节不同，`image_reply` 表示回图或归属核对失败。产品澄清题检查 `list_products` 返回的目录或群候选范围，真实模型是否会主动追问仍标为 `model_clarification`。
+产品澄清题区分三种路径。`host_scope` 由服务直接追问产品，检查群候选范围和产品列表入口。`host` 包括服务处理的工单澄清。`simulated_runtime` 由替身追问，保留 `model_clarification` 未核验标记。换题后由服务追问产品时，同一会话额外回复一个不同产品。只有实际核对下一轮提示中的故障原文、观察、知识命中与历史隔离后，才记录 `checked_after_product_reply`。额外回复不增加原套件轮数。
+
+`image_input` 分别比较原文件与模型输入文件的 SHA-256、解码后的每个像素、图片序号及所属消息。两张纯色样图只能验证传递，不能验证模型能否看懂业务截图。`image-result` 另核对随答复发出的唯一图片、请求归属与重编码后的内容。`image_reply_encoding` 表示与原 PNG 的文件字节不同，`image_reply` 表示回图或归属核对失败。
 
 逐轮比较 `demo_routes`、`observed`、`probe_targets`、`get_product` 和 `knowledge_marker_hits`。对双产品独立问题，`delivered_markers` 记录最终回信中带来源且只出现一次的标记。原题的 `workerErrors` 指定某产品不可用时，为该产品只建 FAQ，另一产品使用文档。模拟查询向量超时，检查 FAQ 检索失败的 `failed_knowledge_tools` 和另一产品关键词检索成功后的实际回信。该注入覆盖 WeKnora 的知识工具错误，未模拟独立进程的 HTTP 响应。
 
 模型故障注入检查服务的错误分类、回信、重复执行和转研副作用。请求超时时应明确结果尚未收到。转发题核对运行时看到的当轮原话，独立 Worker 实际接收的报文仍标为 `worker_wire_text`。
+
+另可使用本机 Node 和 `cmd/aftersales` 已安装的 Codex SDK，在回环地址模拟模型服务返回 401、403、429、503 和超时。测试使用合成凭据，并检查单次请求、隔离投递、错误提示和转研记录。此项不验证 demo 独立 Worker 的 HTTP 协议，不改变上述报告的 `worker_error_mapping`。
+
+```sh
+WEKNORA_DEMO_PROVIDER_REPLAY=1 \
+WEKNORA_DEMO_ROUTER_CASES="$PWD/../my-after-sales-ai-agent-demo/router-agent/evals/cases" \
+go test -tags sqlite_fts5 -count=1 -v ./internal/aftersales -run '^TestDemoRouterProviderReplay$'
+```
 
 查看 `mismatches` 中的已知差异及 `unverified` 中本次无法判定的维度。两者可以同时存在。测试退出成功只说明回放完整运行，不能据此计算真实模型、群答复或排障通过率。本套件独立于 253 道 NSAG 在用题。
 

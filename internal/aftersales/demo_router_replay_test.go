@@ -71,6 +71,7 @@ type demoTrace struct {
 	Unavailable            []string        `json:"failed_knowledge_tools,omitempty"`
 	Delivered              []string        `json:"delivered_markers,omitempty"`
 	Images                 []string        `json:"model_images,omitempty"`
+	ImageInput             *demoImageInput `json:"image_input,omitempty"`
 	ImageReply             *demoImageReply `json:"image_reply,omitempty"`
 	Previous               bool            `json:"previous_case"`
 	Injected               string          `json:"injected,omitempty"`
@@ -80,10 +81,14 @@ type demoTrace struct {
 	Registered             int             `json:"registered"`
 	Mentions               int             `json:"simulated_mentions"`
 	Clarification          string          `json:"product_clarification,omitempty"`
+	Rechecked              bool            `json:"checked_after_product_reply,omitempty"`
 	Target                 string          `json:"handoff_product,omitempty"`
 	DutyMatch              bool            `json:"handoff_duty_match,omitempty"`
 	Versions               []string        `json:"observed_versions,omitempty"`
 	body, context, message string
+	previousOriginal       string
+	resumed                bool
+	inputTurnID            string
 	replyPNG               []byte
 }
 
@@ -96,6 +101,71 @@ func demoCleanPNG(t *testing.T, raw []byte) []byte {
 	var buf bytes.Buffer
 	require.NoError(t, png.Encode(&buf, fixture))
 	return buf.Bytes()
+}
+
+// The demo supplies one attachment per image turn. Audit the model boundary
+// independently of any product selection, without exporting host identifiers.
+type demoImageInput struct {
+	OriginalSHA256 string `json:"demo_sha256,omitempty"`
+	ModelSHA256    string `json:"model_sha256,omitempty"`
+	SameBytes      bool   `json:"same_bytes"`
+	PixelsMatch    bool   `json:"pixels_match"`
+	MessageLink    string `json:"message_link"`
+}
+
+func inspectDemoImage(original, model []byte, prompt, turnID string) *demoImageInput {
+	out := &demoImageInput{MessageLink: "missing"}
+	if len(original) > 0 {
+		out.OriginalSHA256 = fmt.Sprintf("%x", sha256.Sum256(original))
+	}
+	if len(model) > 0 {
+		out.ModelSHA256 = fmt.Sprintf("%x", sha256.Sum256(model))
+		out.SameBytes = bytes.Equal(original, model)
+		out.PixelsMatch = demoSamePixels(original, model)
+	}
+	var p struct {
+		MessageRef string `json:"message_ref"`
+		Images     []struct {
+			MessageRef string `json:"message_ref"`
+			ObjectRef  string `json:"object_ref"`
+			Number     int    `json:"image_no"`
+		} `json:"images"`
+		Missing []int `json:"missing_images"`
+	}
+	if json.Unmarshal([]byte(prompt), &p) != nil || turnID == "" || p.MessageRef == "" || len(p.Images) == 0 {
+		return out
+	}
+	ref := p.Images[0]
+	if ref.MessageRef == "" || ref.ObjectRef == "" || ref.Number == 0 {
+		return out
+	}
+	out.MessageLink = "mismatch"
+	if p.MessageRef == turnID && ref.MessageRef == turnID && ref.Number == 1 && len(p.Images) == 1 && len(p.Missing) == 0 {
+		out.MessageLink = "matched"
+	}
+	return out
+}
+
+func demoSamePixels(original, model []byte) bool {
+	a, err := png.Decode(bytes.NewReader(original))
+	if err != nil {
+		return false
+	}
+	b, err := png.Decode(bytes.NewReader(model))
+	if err != nil || a.Bounds() != b.Bounds() {
+		return false
+	}
+	bounds := a.Bounds()
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			r, g, blue, alpha := a.At(x, y).RGBA()
+			r2, g2, blue2, alpha2 := b.At(x, y).RGBA()
+			if r != r2 || g != g2 || blue != blue2 || alpha != alpha2 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Index every product but time out query embeddings. A FAQ-only product
@@ -195,11 +265,13 @@ func (d *demoTrace) run(t *testing.T, in codex.Input, input demoStimulus, images
 	}
 	require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
 	d.message = p.Message
+	d.resumed = in.ThreadID != ""
 	d.Defaults, d.Previous = p.Defaults, p.Previous != nil
 	// UUIDs may contain literal status codes such as 502. Inspect only
 	// user-facing context, never opaque references or the full product catalog.
 	parts := []string{p.Last}
 	if prev := p.Previous; prev != nil {
+		d.previousOriginal = prev.Original
 		parts = append(parts, prev.Original)
 		parts = append(parts, prev.Answers...)
 		if prev.Question != nil {
@@ -224,9 +296,13 @@ func (d *demoTrace) run(t *testing.T, in codex.Input, input demoStimulus, images
 			d.Observed = append(d.Observed, o.ProductID)
 		}
 	}
+	var modelImage []byte
 	for _, path := range in.Images {
 		content, err := os.ReadFile(path)
 		require.NoError(t, err)
+		if len(in.Images) == 1 {
+			modelImage = content
+		}
 		label := "unknown"
 		for k, b := range images {
 			if bytes.Equal(demoCleanPNG(t, b), content) {
@@ -234,6 +310,9 @@ func (d *demoTrace) run(t *testing.T, in codex.Input, input demoStimulus, images
 			}
 		}
 		d.Images = append(d.Images, label)
+	}
+	if input.Image != "" {
+		d.ImageInput = inspectDemoImage(images[input.Image], modelImage, in.Prompt, d.inputTurnID)
 	}
 	d.Targets = slices.Clone(d.Observed)
 	if len(d.Targets) == 0 && len(p.Defaults) == 1 {
@@ -333,6 +412,7 @@ func (d *demoTrace) replay(t *testing.T, c a.Config, s *a.Service, n int, in dem
 		m.Images = []ingress.Image{{Number: 1, Code: in.Image}}
 	}
 	receipt := receive(t, s, m)
+	d.inputTurnID = receipt.TurnID
 	require.Equal(t, "queued", receipt.Status)
 	ok, err := s.Process(t.Context())
 	require.True(t, ok)
@@ -458,9 +538,12 @@ func (r *demoRow) check(t demoTurn) {
 		if strings.TrimSpace(r.message) != strings.TrimSpace(t.Text+t.Suffix) {
 			bad("current_message")
 		}
+		if t.WireText != "" && strings.TrimSpace(catalog.WithoutConfigExamples(r.message)) != t.WireText {
+			bad("routing_text")
+		}
 		missing("worker_wire_text")
 	}
-	if t.Cross && !r.Runtime {
+	if t.Cross && !r.Runtime && !r.Rechecked {
 		missing("cross_turn_prompt")
 	}
 	// Receive converts the single trusted link into a precise ticket reference.
@@ -468,7 +551,7 @@ func (r *demoRow) check(t demoTurn) {
 	if id := regexp.MustCompile(`^https://dev[.]koal[.]com/issues/([0-9]+)$`).FindStringSubmatch(prior); id != nil {
 		prior = "工单 #" + id[1]
 	}
-	if prior != "" && (!r.Previous || !regexp.MustCompile(regexp.QuoteMeta(prior)+`(?:[^0-9]|$)`).MatchString(r.context)) {
+	if prior != "" && (!r.Previous || !regexp.MustCompile(regexp.QuoteMeta(prior)+`(?:[^0-9]|$)`).MatchString(r.previousOriginal)) {
 		bad("prior_fault")
 	}
 	if t.Version != "" && !slices.Contains(r.Versions, t.Version) {
@@ -481,7 +564,18 @@ func (r *demoRow) check(t demoTurn) {
 		}
 	}
 	if t.Clarification != "" {
-		if !r.Runtime {
+		if r.Clarification == "host_scope" {
+			if r.Runtime || !strings.Contains(r.body, "产品列表") || strings.Contains(r.body, "版本") {
+				bad("clarification_directory")
+			}
+			var offered []string
+			for _, label := range regexp.MustCompile(`([A-Z0-9-]+) · `).FindAllStringSubmatch(r.body, -1) {
+				offered = append(offered, strings.ToLower(label[1]))
+			}
+			if !demoEqual(offered, t.Group) {
+				bad("clarification_candidates")
+			}
+		} else if !r.Runtime {
 			r.Clarification = "host"
 		} else {
 			missing("model_clarification")
@@ -521,6 +615,14 @@ func (r *demoRow) check(t demoTurn) {
 	if t.Image != "" {
 		if !slices.Equal(r.Images, []string{t.Image}) {
 			bad("image_delivery")
+		}
+		if image := r.ImageInput; image == nil || image.MessageLink == "missing" {
+			missing("image_input_metadata")
+		} else if image.MessageLink != "matched" {
+			bad("image_input_message")
+		}
+		if r.ImageInput != nil && !r.ImageInput.PixelsMatch {
+			bad("image_input_pixels")
 		}
 		missing("visual_reasoning")
 	}
@@ -748,6 +850,10 @@ func TestDemoRouterReplay(t *testing.T) {
 				cfg.Image = images.read
 				cfg.Observe = func(event a.Diagnostic) {
 					switch event.Stage {
+					case "product_scope":
+						if event.Outcome == "clarify" {
+							d.Clarification = "host_scope"
+						}
 					case "execute":
 						d.Outcome = event.Outcome
 					case "failure_reply":
@@ -774,6 +880,24 @@ func TestDemoRouterReplay(t *testing.T) {
 					in, d = turn.demoStimulus, demoTrace{}
 					d.replay(t, cfg, s, n, in)
 					row := demoRow{Case: c.ID, Suite: suite, Turn: n + 1, Expected: turn.Routes, demoTrace: d}
+					// A host clarification has no model prompt. Inspect the next
+					// actual prompt after answering it in the same conversation.
+					// Keep this extra check outside the original turn count.
+					if turn.Cross && d.Clarification == "host_scope" && n+1 == len(c.Turns) {
+						now = now.Add(time.Second)
+						in, d = demoStimulus{Text: "SSL-5"}, demoTrace{}
+						d.replay(t, cfg, s, n+1, in)
+						require.True(t, d.Runtime && d.Previous && !d.resumed && !d.ExecutionFailed)
+						require.Equal(t, turn.Text, d.previousOriginal)
+						require.Equal(t, []string{"ssl-5"}, d.Observed)
+						require.Equal(t, d.Observed, d.Knowledge)
+						require.Empty(t, d.Versions)
+						require.Zero(t, d.Registered+d.Mentions)
+						for _, term := range turn.Forbidden {
+							require.NotContains(t, strings.ToLower(d.context+" "+d.body), strings.ToLower(term))
+						}
+						row.Rechecked = true
+					}
 					row.check(turn)
 					rows = append(rows, row)
 				}

@@ -339,6 +339,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && prior.PendingScreen != nil {
 		p.confirmScreen(m, &prior, &next, previousSeq, s.now())
 	}
+	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && p.needsProduct(m) {
+		next.Question = &codex.AnswerItem{Kind: "clarify", Field: "product", Question: productScopeQuestion}
+		next.AcceptedSeq = t.Seq
+		s.observe(t, time.Time{}, Diagnostic{Stage: "product_scope", Outcome: "clarify"})
+		body := next.Question.Question + "\n\n" + p.productListHint(*next.Question)
+		return output{Body: body, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+	}
 	if s.cfg.Runtime == nil {
 		return output{}, ErrRuntime
 	}
@@ -913,6 +920,19 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				c, ok := tools.evidence[id]
 				if !ok {
 					reason := tools.missingEvidenceReason(id)
+					// Discard the entire uncited draft and SDK thread. A confirmed
+					// product without a release can still advance the diagnosis.
+					if (reason == "evidence_format" || reason == "unknown_evidence") && request.ComposeGuidance &&
+						!request.Handbook && !request.Repair && !compatibility && len(res.AnswerItems) == 1 &&
+						len(res.Escalations)+len(res.Images)+len(tools.evidence)+len(tools.sources)+len(tools.issueNotices) == 0 &&
+						tools.singleCurrentNSAG() && p.missingInstalledVersion(m, prior, previousSeq) {
+						tools.activity("verification", reason)
+						tools.activity("product_scope", "version")
+						next.Question = &codex.AnswerItem{Kind: "clarify", Field: "version",
+							Question: "请补充这台 NSAG 的完整安装版本号，以便核对对应版本的排查步骤。"}
+						next.AcceptedSeq = t.Seq
+						return output{Body: next.Question.Question, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+					}
 					// Keep the verification failure. Only a fixed question
 					// based on the site details and a reviewed original may survive.
 					if reason == "evidence_format" && request.ComposeGuidance && !request.Handbook && !request.Repair &&
