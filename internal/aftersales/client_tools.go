@@ -63,15 +63,18 @@ func (tools *turnTools) clientContext() []string {
 // messages from this case, never the assistant's suggestions or tool queries.
 func (tools *turnTools) latestNames(name, correction *regexp.Regexp) []string {
 	var excluded []string
-	var sawLogExample bool
+	var sawClientExample bool
+	var subject string
 	find := func(text string) []string {
+		subject = text
 		if name == namedClient {
-			text = clientkb.CompactNames(tbsgGateway.ReplaceAllString(text, " "))
-			if strings.Contains(text, "对照") {
-				target := catalog.WithoutLogExamples(text, namedClient.FindAllString(text, -1))
-				sawLogExample = sawLogExample || target != text
-				text = target
+			// Names and corrections must use the same view. Parse structured
+			// examples before normalizing display names.
+			subject = catalog.WithoutLogExamples(text, namedClient.FindAllString(text, -1))
+			if subject != text && len(clientsIn(text)) > 0 {
+				sawClientExample = true
 			}
+			text = clientkb.CompactNames(tbsgGateway.ReplaceAllString(subject, " "))
 			text = clientQuestions.Replace(text)
 			// Declining a source-code check still permits reading the manual.
 			text = declinedSource.ReplaceAllStringFunc(text, func(phrase string) string {
@@ -91,25 +94,23 @@ func (tools *turnTools) latestNames(name, correction *regexp.Regexp) []string {
 		text = excludedModule.ReplaceAllString(text, " ")
 		return name.FindAllString(strings.ToLower(text), -1)
 	}
-	subject := tools.question
 	var names []string
 	for _, answer := range slices.Backward(tools.answers) {
 		if names = find(answer); len(names) > 0 {
-			subject = answer
 			break
 		}
 	}
 	if len(names) == 0 {
-		names = find(subject)
+		names = find(tools.question)
 	}
 	// Narrow only a standalone correction. Keep comparisons and questions
 	// about possible alternatives in the original multi-client scope.
 	if len(names) == 2 && correction.MatchString(subject) {
 		names = names[1:]
 	}
-	// A log example can leave an earlier selection intact, but alone it
+	// A client example can leave an earlier selection intact, but alone it
 	// cannot select a client or authorize a search across all clients.
-	if len(names) == 0 && (sawLogExample || len(excluded) > 0) {
+	if len(names) == 0 && (sawClientExample || len(excluded) > 0) {
 		return []string{}
 	}
 	// Apply exclusions to the latest selection only. Removing its last
@@ -468,15 +469,9 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 		return toolJSON(hits)
 	}
 	id := req.GetString("id", "")
-	start := 1
-	if arg, present := req.GetArguments()["start"]; present {
-		// GetInt truncates fractional pages and defaults invalid input to
-		// page one. Neither should grant evidence for a different page.
-		n, ok := arg.(float64)
-		if !ok || n < 1 || float64(int(n)) != n {
-			return mcp.NewToolResultError("请传入正整数页号"), nil
-		}
-		start = int(n)
+	start, valid := readStart(req)
+	if !valid {
+		return mcp.NewToolResultError("请传入正整数页号"), nil
 	}
 	key := "client:" + client + ":" + id
 	tools.mu.Lock()

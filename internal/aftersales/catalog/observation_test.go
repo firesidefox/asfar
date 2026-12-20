@@ -123,6 +123,8 @@ func TestObserveConfigurationExamplesAreNotDeviceReports(t *testing.T) {
 	}{
 		{"host-context", "管理页面登录失败。\n" + sample, nil},
 		{"sample-and-log", "NSAG 7.0.29.2 登录失败。日志对照样例来自 OneConnect。\n" + sample, map[string]string{"nsag": "7.0.29.2"}},
+		{"after-question", "NSAG 7.0.29.2 怎么验证？" + sample, map[string]string{"nsag": "7.0.29.2"}},
+		{"after-exclamation", "NSAG 登录失败! 配置示例：" + `{"product":"AISG 7.0.6"}`, map[string]string{"nsag": ""}},
 		{"switch", sample + "。另一个现场是 AISG 7.0.6，访问报错。", map[string]string{"aisg": "7.0.6"}},
 		{"nested", "NSAG 7.0.29.2。配置示例：\n" + `{"nodes":[{"name":"AISG 7.0.6"},{"name":"OneConnect"}]}` + "。另一个问题是 AISG 7.0.8。", map[string]string{"nsag": "7.0.29.2", "aisg": "7.0.8"}},
 		{"list", "配置样例: [\"NSAG 7.0.29.1\",\"OneConnect\"]，现场是 NSAG 7.0.29.2。", map[string]string{"nsag": "7.0.29.2"}},

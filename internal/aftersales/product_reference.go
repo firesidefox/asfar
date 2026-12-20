@@ -116,14 +116,10 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 			return mcp.NewToolResultError("请使用有效的检索词。多个备选词用 | 分隔，最多十个。"), nil
 		}
 	} else {
-		start := 1
-		if arg, present := req.GetArguments()["start"]; present {
-			n, ok := arg.(float64)
-			if !ok || n < 1 || n > 100000 || float64(int(n)) != n {
-				d.Outcome = "invalid_start"
-				return mcp.NewToolResultError("起始行须为有效正整数"), nil
-			}
-			start = int(n)
+		start, valid := readStart(req)
+		if !valid || start > 100000 {
+			d.Outcome = "invalid_start"
+			return mcp.NewToolResultError("起始行须为有效正整数"), nil
 		}
 		page, readErr := engine.ReadGitReference(q, path, start, retrieval.ReferencePageLines)
 		if errors.Is(readErr, retrieval.ErrGitReferences) {

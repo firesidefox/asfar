@@ -3,6 +3,7 @@ package clientkb_test
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,14 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func fixture(t *testing.T) string {
+func fixture(t *testing.T, extra ...[5]string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "tmp-20261218-client.sqlite")
 	db, err := sql.Open("sqlite3", path)
 	require.NoError(t, err)
 	_, err = db.Exec("CREATE TABLE entries (id TEXT PRIMARY KEY, product TEXT, kind TEXT, title TEXT, body TEXT)")
 	require.NoError(t, err)
-	for _, row := range [][5]string{
+	rows := [][5]string{
 		{"aaaaaaaaaaaaaaaaaaaaaaaa", "sslclient", "support", "Windows 状态服务", "检查 StatusService 服务状态。" + strings.Repeat("核对日志。", 480)},
 		{"bbbbbbbbbbbbbbbbbbbbbbbb", "sslclient", "card", "StatusService", "实现观察仅作线索"},
 		{"cccccccccccccccccccccccc", "tbsg", "support", "StatusService", "区分平台"},
@@ -34,13 +35,93 @@ func fixture(t *testing.T) string {
 		{"333333333333333333333333", "oneconnect", "support", "移动端说明", "OneConnect 平台说明。" + strings.Repeat("检查", 800) + "Android 安装方式。"},
 		{"444444444444444444444444", "tbsg", "catalog", "产品发行矩阵", "| 产品身份 | 示例 |\n" +
 			"见 TAG 文档。\n" + strings.Repeat("说明", 810) + "\n## TAGX 与产品身份\n请核对交付包。"},
-	} {
+	}
+	for _, row := range append(rows, extra...) {
 		_, err = db.Exec("INSERT INTO entries VALUES(?,?,?,?,?)", row[0], row[1], row[2], row[3], row[4])
 		require.NoError(t, err)
 	}
 	require.NoError(t, db.Close())
 	require.NoError(t, os.Chmod(path, 0400))
 	return path
+}
+
+func TestClientSearchPreservesSupportAmongLeads(t *testing.T) {
+	const query = "日志 路径"
+	var rows [][5]string
+	for i := range 9 {
+		rows = append(rows, [5]string{fmt.Sprintf("%024x", i), "sslproxy", "card", query, "历史实现中的日志路径"})
+	}
+	rows = append(rows,
+		[5]string{"aaaaaaaaaaaaaaaaaaaaaa00", "sslproxy", "support", "通用咨询", "本节不提供具体日志路径"},
+		[5]string{"aaaaaaaaaaaaaaaaaaaaaa01", "sslproxy", "support", "运行手册",
+			"日志的用途。\n" + strings.Repeat("检查", 810) + "\nSSLProxy 日志的存放路径取决于配置。"})
+	store, err := clientkb.Open(fixture(t, rows...))
+	require.NoError(t, err)
+	defer store.Close()
+	for _, q := range []string{query, "SSL Proxy " + query} {
+		hits, err := store.Search(t.Context(), "sslproxy", q, 8)
+		require.NoError(t, err)
+		require.Len(t, hits, 8)
+		for i := range 7 {
+			require.Equal(t, rows[i][0], hits[i].ID)
+			require.False(t, hits[i].Answerable)
+		}
+		hit := hits[7]
+		require.True(t, hit.Answerable)
+		require.Equal(t, "运行手册", hit.Title)
+		require.Equal(t, 2, hit.MatchStart)
+		require.Contains(t, hit.Excerpt, "SSLProxy 日志的存放路径")
+		page, err := store.Read(t.Context(), hit.Product, hit.ID, hit.MatchStart)
+		require.NoError(t, err)
+		require.Contains(t, page.Text, "SSLProxy 日志的存放路径")
+	}
+	// Keep the best exact lead when there is only one slot, and leave
+	// unscoped disambiguation unchanged.
+	for _, tc := range []struct {
+		product, query string
+		limit          int
+	}{
+		{"sslproxy", query, 1}, {"", query, 8},
+	} {
+		hits, err := store.Search(t.Context(), tc.product, tc.query, tc.limit)
+		require.NoError(t, err)
+		require.Len(t, hits, tc.limit)
+		for i, h := range hits {
+			require.Equal(t, rows[i][0], h.ID)
+		}
+	}
+	hits, err := store.Search(t.Context(), "sslproxy", "路径", 8)
+	require.NoError(t, err)
+	require.Len(t, hits, 8)
+	require.Equal(t, "通用咨询", hits[0].Title)
+	require.Equal(t, "运行手册", hits[1].Title)
+	require.False(t, hits[7].Answerable)
+}
+
+func TestClientSearchDoesNotPromotePartialOrHiddenSupport(t *testing.T) {
+	const query = "日志 ERR_LOG"
+	rows := [][5]string{
+		{"aaaaaaaaaaaaaaaaaaaaaa00", "sslproxy", "support", "通用手册", "本产品可查看运行日志"},
+		{"aaaaaaaaaaaaaaaaaaaaaa01", "sslproxy", "support", "其他错误", "日志类型 ERR_LOG_EXTRA"},
+		{"aaaaaaaaaaaaaaaaaaaaaa02", "sslproxy", "support", "分行", "日志\nERR_LOG"},
+		{"aaaaaaaaaaaaaaaaaaaaaa03", "sslproxy", "support", "脱敏", "日志 https://fixture.invalid/ERR_LOG"},
+		{"aaaaaaaaaaaaaaaaaaaaaa04", "sslproxy", "support", "跨页", strings.Repeat("检", 1598) + "日志类型 ERR_LOG"},
+		{"aaaaaaaaaaaaaaaaaaaaaa05", "sslclient", "support", "其他客户端", query},
+		{"aaaaaaaaaaaaaaaaaaaaaa06", "sslproxy", "support", "超出摘录", "日志" + strings.Repeat("检", 250) + "ERR_LOG"},
+	}
+	for i := range 8 {
+		rows = append(rows, [5]string{fmt.Sprintf("%024x", i), "sslproxy", "card", query, query})
+	}
+	store, err := clientkb.Open(fixture(t, rows...))
+	require.NoError(t, err)
+	defer store.Close()
+	hits, err := store.Search(t.Context(), "sslproxy", query, 8)
+	require.NoError(t, err)
+	require.Len(t, hits, 8)
+	for _, h := range hits {
+		require.Equal(t, "card", h.Kind)
+		require.False(t, h.Answerable)
+	}
 }
 
 func TestCatalogLocatesExactHeadingBeforeIncidentalTableMention(t *testing.T) {
@@ -240,6 +321,31 @@ func TestOfflineClientSnapshot(t *testing.T) {
 	store, err := clientkb.Open(path)
 	require.NoError(t, err)
 	defer store.Close()
+	for client, query := range map[string]string{
+		"sslclient":  "安装 失败",
+		"sslproxy":   "日志 路径",
+		"oneconnect": "认证 失败",
+	} {
+		t.Run(client+"-support", func(t *testing.T) {
+			hits, err := store.Search(t.Context(), client, query, 8)
+			require.NoError(t, err)
+			for _, h := range hits {
+				if !h.Answerable || h.Kind != "support" || h.MatchStart < 1 {
+					continue
+				}
+				page, err := store.Read(t.Context(), client, h.ID, h.MatchStart)
+				require.NoError(t, err)
+				words := strings.Fields(query)
+				for line := range strings.SplitSeq(page.Text, "\n") {
+					if _, after, ok := strings.Cut(line, words[0]); ok && strings.Contains(after, words[1]) {
+						t.Logf("query=%q support=%q page=%d", query, page.Title, h.MatchStart)
+						return
+					}
+				}
+			}
+			t.Fatal("no readable support page for the complete topic")
+		})
+	}
 	for client, term := range map[string]string{"oneconnect": "Android", "sslproxy": "状态", "scp": "握手"} {
 		t.Run(client+"-topic", func(t *testing.T) {
 			var baseline []clientkb.Hit

@@ -30,6 +30,17 @@ func (tools *turnTools) knowledgeQuery(o catalog.Observation, purpose, query str
 
 type wikiGrant struct{ Product, Role, Object, Version, Page, Doc string }
 
+// GetInt can silently read page one or truncate a fractional position.
+// Only an omitted start means the beginning of a document.
+func readStart(req mcp.CallToolRequest) (int, bool) {
+	arg, present := req.GetArguments()["start"]
+	if !present {
+		return 1, true
+	}
+	n, ok := arg.(float64)
+	return int(n), ok && n >= 1 && float64(int(n)) == n
+}
+
 func (tools *turnTools) browse(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	engine := tools.service.cfg.Knowledge
 	o, err := tools.site.Resolve(selection(req, ""))
@@ -50,7 +61,11 @@ func (tools *turnTools) browse(ctx context.Context, req mcp.CallToolRequest) (*m
 			ok := tools.documents[documentGrant(q, id)]
 			tools.mu.Unlock()
 			if ok {
-				return tools.readGitDocument(ctx, q, id, req.GetInt("start", 1))
+				start, valid := readStart(req)
+				if !valid {
+					return mcp.NewToolResultError("请传入正整数段号"), nil
+				}
+				return tools.readGitDocument(ctx, q, id, start)
 			}
 		}
 		grant.Page, grant.Doc = req.GetString("source_ref", ""), id

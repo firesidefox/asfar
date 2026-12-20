@@ -39,7 +39,7 @@ var unconfirmedUpgrade = regexp.MustCompile(`^[\s，,]*(?:了?[吗么？?]|失�
 var logClause = regexp.MustCompile(`[^，,。；;\n]+`)
 var logExample = regexp.MustCompile(`^(?:日志对照样例来自(.+)|日志中的(.+)只是对照环境)$`)
 var logExampleVersion = regexp.MustCompile(`[ \t]+` + releaseNumber + `$`)
-var configExample = regexp.MustCompile(`(?m)(?:^|[，,。；;])[ \t]*(?:附上?|贴上?)?(?:一段|一个)?配置(?:样例|示例)[ \t]*[:：]\s*[{\[<]`)
+var configExample = regexp.MustCompile(`(?m)(?:^|[，,。；;？！?!])[ \t]*(?:附上?|贴上?)?(?:一段|一个)?配置(?:样例|示例)[ \t]*[:：]\s*[{\[<]`)
 
 // A pasted example can name other products or versions. Skip just one
 // complete structured value per explicit label in the matching view.

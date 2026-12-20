@@ -1,6 +1,7 @@
 package retrieval_test
 
 import (
+	"path"
 	"strings"
 	"testing"
 
@@ -277,7 +278,7 @@ func TestGitReferenceLinksOpenOnlyVisibleOriginals(t *testing.T) {
 	full := r.RelatedDocument{DocumentID: "auth", Title: "auth.md"}
 	section := r.RelatedDocument{DocumentID: "auth", Title: "auth.md", Anchor: "用户登录", Start: 2}
 	require.Equal(t, []r.RelatedDocument{full}, read(e, "./"+skill, 1, 1))
-	require.Empty(t, read(e, "AGENTS.md", 1, 1))
+	require.Equal(t, []r.RelatedDocument{full}, read(e, "AGENTS.md", 1, 1))
 	require.Empty(t, read(e, guide, 3, 1), "start inside a code block")
 	require.Empty(t, read(e, guide, 1, 4))
 	require.Equal(t, []r.RelatedDocument{section}, read(e, guide, 5, 1))
@@ -287,6 +288,7 @@ func TestGitReferenceLinksOpenOnlyVisibleOriginals(t *testing.T) {
 	require.Equal(t, z.Original, page.Passages[0].Excerpt)
 	for _, v := range []string{"", "7.0.28.9", "7.0.x"} {
 		q.Version = v
+		require.Empty(t, read(e, "AGENTS.md", 1, 1))
 		require.Empty(t, read(e, guide, 1, 120))
 	}
 	q.Version = "7.0.29.2"
@@ -308,9 +310,129 @@ func TestGitReferenceLinksOpenOnlyVisibleOriginals(t *testing.T) {
 	require.Empty(t, read(build(copy), skill, 1, 1), "ambiguous path")
 	b.Items[2].Approved = false
 	require.Empty(t, read(build(b), skill, 1, 1), "partial approval")
+	require.Empty(t, read(build(b), "AGENTS.md", 1, 1), "partial approval")
 	b.Items[2].Approved = true
 	b.Items[2].Original = ""
 	require.Empty(t, read(build(b), skill, 1, 1), "no original")
+}
+
+func TestGitReferenceMaterialNavigation(t *testing.T) {
+	const doc = "00_产品事实/产品模块/TRP/HTTP反向代理资源配置项.md"
+	const material = "10_现场支持/售后支持/Runbook/代理与访问/_素材/反向代理切换慢深层执行素材.md"
+	const design = "00_产品事实/产品模块/TRP/source-material/需求/历史配置.md"
+	const registry = "00_产品事实/产品模块/_MODULE_REGISTRY.toml"
+	b := gitReferenceBinding("git")
+	part := gitPart("field", "trp", doc, "## 后端请求头\n核对实际生效的请求头。")
+	part.Scope = r.Scope{Include: []string{"7.0.29.2"}}
+	b.Items = append(b.Items, part)
+	link := "[字段](../../../../../" + doc + "#后端请求头)"
+	b.GitReferences[material] = strings.Join([]string{
+		"~~~", link, "~~~", "!" + link, "`" + link + "`", "[外部](https://example.com/" + doc + ")",
+		"[越界](../../../../../../" + doc + ")", "[脚本](run.sh)", "[同级线索](其他素材.md)", link + " " + link,
+	}, "\n")
+	b.GitReferences[path.Dir(material)+"/其他素材.md"] = "原始记录"
+	b.GitReferences[design] = "[字段](../../HTTP反向代理资源配置项.md)"
+	b.GitReferences[registry] = "登记表"
+	b.GitReferences["AGENTS.md"] = "[登记表](" + registry + ") [字段](" + doc + ")"
+	// A valid destination alone cannot turn another source into a navigator.
+	for _, file := range []string{"README.md", "other/_素材/说明.md", "00_产品事实/示例.md", "10_现场支持/_素材/数据.json"} {
+		b.GitReferences[file] = "[字段](" + strings.Repeat("../", strings.Count(file, "/")) + doc + ")"
+	}
+	e, err := r.New([]r.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []r.Binding{b}}})
+	require.NoError(t, err)
+	q := r.Query{ProductID: "nsag", Purpose: "answer", Version: "7.0.29.2"}
+	read := func(file string, start, limit int) r.ReferencePage {
+		t.Helper()
+		page, err := e.ReadGitReference(q, file, start, limit)
+		require.NoError(t, err)
+		require.Empty(t, page.SkillPath)
+		return page
+	}
+	for file := range b.GitReferences {
+		if file != "AGENTS.md" && file != material && file != design {
+			require.Empty(t, read(file, 1, 120).Documents, file)
+		}
+	}
+	require.Equal(t, []string{registry}, read("AGENTS.md", 1, 120).Related)
+	require.Equal(t, []r.RelatedDocument{{DocumentID: "trp", Title: "trp.md"}}, read(design, 1, 120).Documents)
+	first := read(material, 2, 8)
+	require.Empty(t, first.Documents)
+	require.Empty(t, first.Related)
+	require.Equal(t, 10, first.NextStart)
+	page := read(material, first.NextStart, 1)
+	require.Equal(t, []r.RelatedDocument{{DocumentID: "trp", Title: "trp.md", Start: 1, Anchor: "后端请求头"}}, page.Documents)
+	require.NotContains(t, page.Text, "核对实际生效")
+	q.Version = "7.0.21.27"
+	require.Empty(t, read(material, 1, 120).Documents)
+	q.Version, q.AllowedKBs = "7.0.29.2", []string{"other"}
+	_, err = e.ReadGitReference(q, material, 1, 120)
+	require.ErrorIs(t, err, r.ErrGitReferences)
+}
+
+// Opt in with the same read-only SQLite snapshot as the published NSAG
+// retrieval checks. Enumerate inputs independently of the navigation code.
+func TestPublishedNSAGMaterialNavigation(t *testing.T) {
+	e := publishedNSAG(t)
+	q := r.Query{ProductID: "nsag", Purpose: "answer", VersionRole: "current"}
+	lib, err := e.GitReferences(q)
+	require.NoError(t, err)
+	var files []string
+	var leaves int
+	queue := []string{"."}
+	for i := 0; i < len(queue); i++ {
+		name := queue[i]
+		children, err := lib.ListFiles(name, 10000)
+		require.NoError(t, err)
+		if children == "" {
+			leaves++
+			if name == "AGENTS.md" || strings.HasSuffix(name, ".md") && (strings.Contains(name, "/_素材/") || strings.Contains(name, "/source-material/")) {
+				files = append(files, name)
+			}
+			continue
+		}
+		for child := range strings.SplitSeq(children, "\n") {
+			queue = append(queue, path.Join(name, child))
+		}
+	}
+	require.Equal(t, e.GitPublication().References, leaves, "the inventory must not be truncated")
+	for _, version := range []string{"", "7.0.21.27", "7.0.29.2"} {
+		t.Run("version="+version, func(t *testing.T) {
+			q.Version = version
+			docs := make(map[string]bool)
+			var pages, sources, links, rootLinks int
+			for _, file := range files {
+				seen := make(map[r.RelatedDocument]bool)
+				for start := 1; start != 0; {
+					page, err := e.ReadGitReference(q, file, start, r.ReferencePageLines)
+					require.NoError(t, err)
+					require.True(t, page.NextStart == 0 || page.NextStart > start)
+					pages++
+					start = page.NextStart
+					for _, link := range page.Documents {
+						if seen[link] {
+							continue
+						}
+						seen[link], docs[link.DocumentID] = true, true
+						doc, err := e.ReadGitDocument(t.Context(), q, link.DocumentID, max(1, link.Start))
+						require.NoError(t, err)
+						require.Equal(t, link.Title, doc.Title)
+						require.NotEmpty(t, doc.Passages)
+						require.NotNil(t, doc.Passages[0].OriginalSpan)
+					}
+				}
+				if file == "AGENTS.md" {
+					rootLinks = len(seen)
+				}
+				if len(seen) > 0 {
+					sources++
+					links += len(seen)
+				}
+			}
+			t.Logf("inputs=%d pages=%d linked_sources=%d root_links=%d links=%d originals=%d", len(files), pages, sources, rootLinks, links, len(docs))
+			require.Positive(t, rootLinks)
+			require.Greater(t, links, rootLinks)
+		})
+	}
 }
 
 func TestGitReferenceFactsOpenOnlyVisibleOriginalsAndKeepMaterialsSeparate(t *testing.T) {

@@ -843,6 +843,8 @@ func TestClientExclusionAloneDoesNotAllowDiscovery(t *testing.T) {
 	for _, text := range []string{
 		"NSAG 7.0.29.2 不要查 SSLClient。请查客户端手册“客户端连接状态”。",
 		"NSAG 7.0.29.2，日志对照样例来自 SSL Client。请查客户端手册“客户端连接状态”。",
+		`NSAG 7.0.29.2，配置样例：{"client":"SSLClient"}。请查客户端手册“客户端连接状态”。`,
+		`NSAG 7.0.29.2，配置示例：<config client="SSL Client"/>。请查客户端手册“客户端连接状态”。`,
 	} {
 		receive(t, s, message(text, text, text, 100))
 		process(t, s)
@@ -926,9 +928,16 @@ func TestClientSearchUsesNamedClientBeforeRanking(t *testing.T) {
 		{"OneConnect 经由 TBSG 网关连接", "oneconnect"},
 		{"tbsg网关作为后端，SSLProxy", "sslproxy"},
 		{"客户端", ""},
+		{`客户端。配置示例：{"mode":"auto"}`, ""},
+		{`经由 TBSG 网关。配置示例：{"mode":"auto"}`, ""},
 		{"OneConnect 和 SSLClient", ""},
 		{"OneConnect，日志对照样例来自 SSL Client。", "oneconnect"},
 		{"OneConnect，日志对照样例来自 SSL Client。再对比 SSLClient。", ""},
+		{`OneConnect 连接失败。附上一段配置样例：{"client":"SSLClient"}`, "oneconnect"},
+		{`OneConnect 认证失败，怎么查？附上一段配置样例：{"client":"SSLClient"}`, "oneconnect"},
+		{`OneConnect。配置示例：<config client="SSL Client"/>。再对比 SSLClient。`, ""},
+		{`对比 OneConnect 和 SSLClient。配置示例：{"说明":"更正，不是 SSLClient，是 OneConnect。"}`, ""},
+		{`OneConnect。配置样例：{"client":"SSLClient"`, ""},
 		{"OneConnect，日志中的 SSLClient 也要核对。", ""},
 		{"不要查 SSL Client、SSL Proxy，核对 One Connect", "oneconnect"},
 		{"OneConnect 和 SSLClient 都在现场，SSL Client 手册先别查。", "oneconnect"},
@@ -989,6 +998,9 @@ func TestClientCorrectionAppliesToSearchAndLoginGuidance(t *testing.T) {
 		{"f", "e", "经由 TBSG 网关连接，怎么验证？", "oneconnect"},
 		{"g", "f", "经由 TBSG-A 连接，怎么验证？", "oneconnect"},
 		{"h", "g", "先别查 SSLClient，怎么验证？", "oneconnect"},
+		{"config", "", "NSAG 7.0.29.2 OneConnect 登录失败，怎么排查？", "oneconnect"},
+		{"sample", "config", `附上一段配置样例：{"client":"SSLClient"}。怎么验证？`, "oneconnect"},
+		{"switch", "sample", `配置示例：<config client="One Connect"/>。更正，实际使用的是 SSLClient。`, "sslclient"},
 	} {
 		now += 1000
 		client = step.want
@@ -1041,6 +1053,10 @@ func TestClientSourceFollowsLatestNamedClients(t *testing.T) {
 		{"f", "e", "还是 ERR_SCP_RUN。", []string{"oneconnect"}},
 		{"g", "f", "不是 oneconnect, 是 SSLClient。", []string{"sslclient"}},
 		{"log", "g", "日志对照样例来自 One Connect。", []string{"sslclient"}},
+		{"config", "", "NSAG 7.0.29.2，在 SSLClient 源码定位 ERR_SCP_RUN。", []string{"sslclient"}},
+		{"example", "config", `配置示例：<config client="One Connect"/>`, []string{"sslclient"}},
+		{"switch", "example", `配置样例：{"client":"SSLClient"}。实际用的是 One Connect。`, []string{"oneconnect"}},
+		{"sample-only", "", `NSAG 7.0.29.2，请查客户端源码定位 ERR_SCP_RUN。配置样例：{"client":"SSLClient"}`, nil},
 		{"module-only", "", "NSAG 7.0.29.2，OneConnect 报 ERR_SCP_RUN，只查 SPA 和 PPS 模块的源码快照。", nil},
 		{"client", "", "NSAG 7.0.29.2，SPA 模块相关，查 OneConnect 源码定位 ERR_SCP_RUN。", []string{"oneconnect"}},
 	} {

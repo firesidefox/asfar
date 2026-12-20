@@ -19,6 +19,67 @@ func gitPart(id, doc, path, original string) r.Item {
 	return item
 }
 
+func TestGitIndexTitlesFollowTheApprovedFirstPart(t *testing.T) {
+	q := r.Query{ProductID: "nsag", Purpose: "answer", Version: "7.0.29.2", VersionRole: "current", Query: "探测出口差异"}
+	root := gitPart("r", "root", "start.md", "[探测](net/_INDEX.md) [管理](sys/_INDEX.md)")
+	net := gitPart("n", "net", "net/_INDEX.md", "---\ntitle: \"网络诊断索引\"\n---\n")
+	more := gitPart("n2", "net", "net/_INDEX.md", "# 探测出口差异\n")
+	sys := gitPart("s", "sys", "sys/_INDEX.md", "# 管理面索引\n")
+	net.Title, more.Title, sys.Title = "_INDEX.md", "_INDEX.md", "_INDEX.md"
+	root.GitPart, net.GitPart, more.GitPart, sys.GitPart = 1, 1, 2, 1
+	e := catalog(t, []r.Item{root, net, more, sys})
+	entry, err := e.ReadGitDocument(t.Context(), q, "root", 1)
+	require.NoError(t, err)
+	require.Equal(t, []r.RelatedDocument{
+		{DocumentID: "net", Title: "网络诊断索引"},
+		{DocumentID: "sys", Title: "管理面索引"},
+	}, entry.Related)
+	page, err := e.ReadGitDocument(t.Context(), q, "net", 2)
+	require.NoError(t, err)
+	require.Equal(t, "网络诊断索引", page.Title)
+	require.Equal(t, page.Title, page.Passages[0].Title)
+	res, err := e.Search(t.Context(), q)
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Evidence)
+	require.Equal(t, page.Title, res.Evidence[0].Title)
+	require.Equal(t, page.Passages[0].ID, res.Evidence[0].ID)
+	require.Equal(t, more.Original, res.Evidence[0].Excerpt)
+
+	for _, body := range []string{"# 【已隐藏】", "# 密码=private-test-value", "# 10.0.1.1", "# @所有人",
+		"# [标题](detail.md)", "~~~\n# 代码示例\n~~~", "普通正文\n# 其他条目", "# ../隐藏路径"} {
+		bad := net
+		bad.Original = body
+		page, err := catalog(t, []r.Item{bad, more}).ReadGitDocument(t.Context(), q, "net", 2)
+		require.NoError(t, err)
+		require.Equal(t, net.Title, page.Passages[0].Title, body)
+	}
+	net.Scope = r.Scope{Include: []string{"7.0.21.27"}}
+	res, err = catalog(t, []r.Item{net, more}).Search(t.Context(), q)
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Evidence)
+	require.Equal(t, more.Title, res.Evidence[0].Title)
+}
+
+func TestGitTechnicalTitleWithoutMarkdownSuffix(t *testing.T) {
+	for _, stem := range []string{"BUSINESS_FLOWS", "_MODULE_PROFILE", "14-OpenAPI", "SYSTEM_COMMUNICATION_MATRIX"} {
+		doc := gitPart("a", stem, "docs/"+stem+".md", "已审核的查证说明。")
+		doc.GitPart = 1
+		q := r.Query{ProductID: "nsag", Purpose: "answer", Query: stem}
+		e := catalog(t, []r.Item{doc})
+		res, err := e.Search(t.Context(), q)
+		require.NoError(t, err)
+		hits := append(res.Evidence, res.Leads...)
+		require.Len(t, hits, 1, stem)
+		require.True(t, hits[0].Readable)
+		require.Equal(t, doc.DocumentID, hits[0].DocumentID)
+		q.AllowedKBs = []string{}
+		res, err = e.Search(t.Context(), q)
+		require.NoError(t, err)
+		require.Empty(t, res.Evidence)
+		require.Empty(t, res.Leads)
+	}
+}
+
 func TestGitCitationUsesOnlyVisibleReviewedHeading(t *testing.T) {
 	const file = "证书与密码-站点证书与发布异常.md"
 	const dir = "10_现场支持/判断地图/trees/"

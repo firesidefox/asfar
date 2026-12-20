@@ -249,6 +249,12 @@ func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, e
 	case path.Base(dir) == "references" && path.Ext(file) == ".md" &&
 		gitSkill(path.Join(path.Dir(dir), "SKILL.md")) != "" && l.files[path.Join(path.Dir(dir), "SKILL.md")].readableLine(1):
 		links = guideLink
+	case file == "AGENTS.md" || strings.HasSuffix(file, ".md") &&
+		(strings.HasPrefix(file, "00_产品事实/") || strings.HasPrefix(file, "10_现场支持/")) &&
+		(strings.Contains(file, "/_素材/") || strings.Contains(file, "/source-material/")):
+		// The product guide and published materials may point to originals
+		// and the module registry, never to arbitrary reference files.
+		links = nil
 	default:
 		return page, nil
 	}
@@ -259,7 +265,7 @@ func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, e
 	}
 	end := begin + len(strings.Join(f.lines[start-1:next-1], "\n"))
 	page.targets = gitlinks.PageLinks(file, []byte(f.text), begin, end, func(relative, target string) {
-		if links.MatchString(relative) {
+		if links != nil && links.MatchString(relative) {
 			owner := path.Join(path.Dir(path.Dir(target)), "SKILL.md")
 			if l.files[owner].readableLine(1) {
 				l.addReference(&page, target)
@@ -278,7 +284,7 @@ func (l *Library) ReadReference(name string, start, limit int) (ReferencePage, e
 	return page, nil
 }
 
-// ReadGitReference adds navigation only to full originals in the skill's
+// ReadGitReference adds navigation only to full originals in the reference's
 // binding. A reference never becomes a citation or an alternate document ID.
 func (e *Engine) ReadGitReference(q Query, name string, start, limit int) (ReferencePage, error) {
 	b, err := e.referenceBinding(q)

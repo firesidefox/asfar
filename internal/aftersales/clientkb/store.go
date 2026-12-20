@@ -24,7 +24,11 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-const pageSize = 1600
+const (
+	pageSize      = 1600
+	previewSize   = 320
+	previewBefore = 70
+)
 
 type Hit struct {
 	ID         string `json:"id"`
@@ -221,6 +225,34 @@ func matchOffset(text string, terms []string, catalog bool) int {
 	return -1
 }
 
+func (h *Hit) preview(body string, offset int) {
+	if offset >= 0 {
+		h.MatchStart = offset/pageSize + 1
+	}
+	runes := []rune(body)
+	start := max(0, offset-previewBefore)
+	h.Excerpt = string(runes[start:min(start+previewSize, len(runes))])
+}
+
+// Only an explicit multi-word topic can displace a lead. Keep each term
+// whole (including error codes) and in order on one visible line.
+func supportTopic(q string) *regexp.Regexp {
+	parts := strings.Fields(q)
+	if len(parts) < 2 || len(parts) > 24 || exclusion.MatchString(q) {
+		return nil
+	}
+	for i, word := range parts {
+		if utf8.RuneCountInString(word) < 2 || validProduct(word) || tokenPattern.FindString(word) != word {
+			return nil
+		}
+		parts[i] = regexp.QuoteMeta(word)
+		if syntax.IsWordChar(rune(word[0])) {
+			parts[i] = `\b` + parts[i] + `\b`
+		}
+	}
+	return regexp.MustCompile(`(?i)` + strings.Join(parts, `.*?`))
+}
+
 // Search allows a blank product for disambiguation. Only Read grants the
 // caller a full page, always with the exact product returned by Search.
 func (s *Store) Search(ctx context.Context, product, query string, limit int) ([]Hit, error) {
@@ -294,17 +326,55 @@ func (s *Store) Search(ctx context.Context, product, query string, limit int) ([
 		body := privacy.RepositoryText(c.body)
 		c.Title = privacy.RepositoryText(c.Title)
 		offset := matchOffset(body, terms, c.Kind == "catalog")
-		if offset >= 0 {
-			c.MatchStart = offset/pageSize + 1
-		} else if matchOffset(c.Title, terms, false) < 0 {
+		if offset < 0 && matchOffset(c.Title, terms, false) < 0 {
 			continue
 		}
-		runes := []rune(body)
-		start := max(0, offset-70)
-		c.Excerpt = string(runes[start:min(start+320, len(runes))])
+		c.preview(body, offset)
 		hits = append(hits, c.Hit)
 		if len(hits) == limit {
 			break
+		}
+	}
+	// Implementation cards can fill every slot. Preserve the leading hits
+	// and use only the last slot for a support page covering the whole topic.
+	if product == "" || limit < 2 || len(hits) < limit || slices.ContainsFunc(hits, func(h Hit) bool { return h.Answerable }) {
+		return hits, nil
+	}
+	topic := supportTopic(q)
+	if topic == nil {
+		return hits, nil
+	}
+	named, shortest := false, 0
+	for _, c := range best {
+		if ctx.Err() != nil {
+			return nil, unavailable
+		}
+		if c.Kind != "support" || !topic.MatchString(c.body) {
+			continue
+		}
+		body := privacy.RepositoryText(c.body)
+		c.Title = privacy.RepositoryText(c.Title)
+		base := 0
+		for line := range strings.SplitSeq(body, "\n") {
+			start := base
+			base += utf8.RuneCountInString(line) + 1
+			at := topic.FindStringIndex(line)
+			if at == nil {
+				continue
+			}
+			offset := start + utf8.RuneCountInString(line[:at[0]])
+			width := utf8.RuneCountInString(line[at[0]:at[1]])
+			if width > previewSize-previewBefore || offset%pageSize+width > pageSize {
+				continue
+			}
+			// Prefer client-specific guidance to a shared triage checklist.
+			specific := strings.Contains(strings.ToLower(c.Title+" "+line), product)
+			if named && !specific || named == specific && shortest != 0 && width >= shortest {
+				continue
+			}
+			named, shortest = specific, width
+			c.preview(body, offset)
+			hits[limit-1] = c.Hit
 		}
 	}
 	return hits, nil

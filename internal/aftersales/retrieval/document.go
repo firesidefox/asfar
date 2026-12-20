@@ -38,6 +38,22 @@ var mapHeading = regexp.MustCompile(`^---\ntitle: "(判断地图：([\p{Han}]{2,
 var diagnosticHeading = regexp.MustCompile(`^---\ntitle: "(` + privacy.ClientAuthError + `[\p{Han}]{1,12})"\n`)
 
 func (doc *Item) documentTitle() string {
+	// The same index filename occurs under many modules. Use only its
+	// opening heading, never a path, example or a heading on a later page.
+	if doc.GitPart == 1 && indexFilename(doc.Title) {
+		first, rest, _ := strings.Cut(strings.TrimSpace(doc.Original), "\n")
+		if first == "---" {
+			line, _, _ := strings.Cut(rest, "\n")
+			if strings.HasPrefix(line, "title:") {
+				first += "\n" + line
+			}
+		}
+		title := manualTitle(Item{Title: doc.Title, Content: first})
+		if !strings.ContainsAny(title, "/\\[]`|*") && !strings.Contains(title, types.RedactedMemoryPlaceholder) &&
+			!privacy.HasPrivateAddress(title) && privacy.Text(title) == title {
+			return title
+		}
+	}
 	if doc.GitPart == 1 && strings.Contains(doc.Title, types.RedactedMemoryPlaceholder) {
 		if m := diagnosticHeading.FindStringSubmatch(doc.Original); m != nil &&
 			path.Base(doc.GitPath) == m[1]+".md" && privacy.PublishedText(m[1]) == m[1] {
@@ -52,7 +68,7 @@ func (doc *Item) documentTitle() string {
 }
 
 func (b *Binding) citationTitle(doc *Item, version string) string {
-	if doc.GitPart > 1 && strings.Contains(doc.Title, types.RedactedMemoryPlaceholder) {
+	if doc.GitPart > 1 && (indexFilename(doc.Title) || strings.Contains(doc.Title, types.RedactedMemoryPlaceholder)) {
 		for i := range b.Items {
 			first := &b.Items[i]
 			if first.GitPart == 1 && first.Kind == "document" && first.DocumentID == doc.DocumentID &&

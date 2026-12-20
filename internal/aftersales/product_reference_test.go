@@ -282,16 +282,134 @@ func TestPublishedNSAGModuleIndex(t *testing.T) {
 	}
 }
 
+// Traverse only IDs granted by MCP. The inventory supplies a count for
+// comparison, never a document ID for a read. An unlinked manual can still
+// be reached by an ordinary search. No provider or live group is involved.
+func TestPublishedNSAGOriginalNavigation(t *testing.T) {
+	pilot := publishedPilot(t)
+	for _, version := range []string{"", "7.0.21.27", "7.0.29.2"} {
+		t.Run("version="+version, func(t *testing.T) {
+			c := pilot(t)
+			product, ok := catalog.Find(c.Products, "nsag")
+			require.True(t, ok)
+			q := referenceScope(product, version)
+			// This product also has separately approved non-Git excerpts.
+			// Count the same binding that provides the guide we will open.
+			var gitKBs []string
+			for _, kb := range q.AllowedKBs {
+				one := q
+				one.AllowedKBs = []string{kb}
+				if _, err := c.Knowledge.GitReferences(one); err == nil {
+					gitKBs = append(gitKBs, kb)
+				}
+			}
+			require.Len(t, gitKBs, 1)
+			q.AllowedKBs = gitKBs
+			inventory, err := c.Knowledge.Browse(t.Context(), q, "document", "")
+			require.NoError(t, err)
+			require.NotEmpty(t, inventory)
+			type page struct {
+				ID       string `json:"document_id"`
+				Title    string
+				Next     int                         `json:"next_start"`
+				Links    []retrieval.RelatedDocument `json:"related_documents"`
+				Passages []struct {
+					ID   string `json:"evidence_id"`
+					Text string
+				}
+			}
+			seen := map[string]string{}
+			var queue []string
+			add := func(id, title string) {
+				require.NotEmpty(t, id)
+				require.NotEmpty(t, title)
+				if prior, ok := seen[id]; ok {
+					require.Equal(t, prior, title)
+					return
+				}
+				seen[id] = title
+				queue = append(queue, id)
+			}
+			pages, parts, linked := 0, 0, 0
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				require.False(t, in.Repair)
+				read := func(tool, key, name string) {
+					for start := 1; start != 0; {
+						raw := toolResult(t, in, tool, map[string]any{"product_id": "nsag", key: name, "start": start})
+						var p page
+						require.NoError(t, json.Unmarshal([]byte(raw), &p))
+						if tool == "read_document" {
+							require.Equal(t, name, p.ID)
+							require.Equal(t, seen[name], p.Title)
+							require.NotEmpty(t, p.Passages)
+							for _, span := range p.Passages {
+								require.True(t, strings.HasPrefix(span.ID, "ev_"))
+								require.NotEmpty(t, span.Text)
+							}
+							pages++
+							parts += len(p.Passages)
+						} else {
+							require.Empty(t, p.Passages)
+						}
+						for _, ref := range p.Links {
+							add(ref.DocumentID, ref.Title)
+						}
+						require.True(t, p.Next == 0 || p.Next > start)
+						start = p.Next
+					}
+				}
+				visit := func() {
+					for len(queue) > 0 {
+						id := queue[0]
+						queue = queue[1:]
+						read("read_document", "document_id", id)
+					}
+				}
+				read("read_product_reference", "path", "AGENTS.md")
+				require.NotEmpty(t, queue)
+				visit()
+				linked = len(seen)
+				raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "nginx容器部署 常用测试"})
+				var res retrieval.Result
+				require.NoError(t, json.Unmarshal([]byte(raw), &res))
+				for _, hit := range append(res.Evidence, res.Leads...) {
+					if hit.Readable {
+						add(hit.DocumentID, hit.Title)
+					}
+				}
+				visit()
+				return ask("purpose", "请提供需要核实的具体场景。"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("walk", "one", "NSAG "+version+" 现场支持有哪些排查方向？", 100))
+			process(t, s)
+			t.Logf("via_guide=%d with_search=%d pages=%d parts=%d scoped=%d", linked, len(seen), pages, parts, len(inventory))
+			require.Positive(t, linked)
+			require.Equal(t, len(inventory), parts, "review new unlinked originals or changes to the publication scope")
+		})
+	}
+}
+
 func TestSkillDocumentNeedsExplicitReadBeforeCitation(t *testing.T) {
+	for _, r := range []struct{ path, prefix string }{
+		{".agents/skills/nsag-check/SKILL.md", "../../../"},
+		{"AGENTS.md", ""},
+		{"10_现场支持/_素材/查证.md", "../../"},
+		{"00_产品事实/认证/source-material/check.md", "../../../"},
+	} {
+		t.Run(r.path, func(t *testing.T) { checkReferenceDocument(t, r.path, r.prefix) })
+	}
+}
+
+func checkReferenceDocument(t *testing.T, path, prefix string) {
 	c := setup(t)
 	c.ComposeGuidance, c.Products = true, pair(t)
-	const skill = ".agents/skills/nsag-check/SKILL.md"
 	const original = "核对该节点实际使用的出接口。"
 	scope := catalog.Scope{Include: []string{"7.0.29.2"}}
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "kb", Scope: scope}}
 	var err error
 	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []retrieval.Binding{{
-		KBID: "kb", Scope: scope, GitReferences: map[string]string{skill: "[登录](../../../00_产品事实/认证与登录.md#核对)"},
+		KBID: "kb", Scope: scope, GitReferences: map[string]string{path: "[登录](" + prefix + "00_产品事实/认证与登录.md#核对)"},
 		Items: []retrieval.Item{{ID: "p1", DocumentID: "auth", GitPath: "00_产品事实/认证与登录.md", GitPart: 1,
 			Title: "认证与登录", Approved: true, Scope: scope, Revision: "a", Content: original, Original: "## 核对\n" + original}},
 	}}}})
@@ -304,7 +422,7 @@ func TestSkillDocumentNeedsExplicitReadBeforeCitation(t *testing.T) {
 		search := toolResult(t, in, "search_product_references", map[string]any{"product_id": "nsag", "query": "登录"})
 		require.NotContains(t, search, "related_documents")
 		require.Equal(t, "error", read())
-		res := toolResult(t, in, "read_product_reference", map[string]any{"product_id": "nsag", "path": skill})
+		res := toolResult(t, in, "read_product_reference", map[string]any{"product_id": "nsag", "path": path})
 		require.Contains(t, res, `"reference_only":true`)
 		require.NotContains(t, res, "evidence_id")
 		require.NotContains(t, res, original)
@@ -313,6 +431,10 @@ func TestSkillDocumentNeedsExplicitReadBeforeCitation(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(res), &nav))
 		require.Equal(t, []retrieval.RelatedDocument{{DocumentID: "auth", Title: "认证与登录", Start: 1, Anchor: "核对"}}, nav.Links)
+		for _, invalid := range []any{nil, 0, -1, 1.5, "invalid", "1", true} {
+			args["start"] = invalid
+			require.Equal(t, "error", read(), "invalid page must not grant an unrelated passage")
+		}
 		args["start"] = nav.Links[0].Start
 		args["product_id"] = "ca"
 		require.Equal(t, "error", read())

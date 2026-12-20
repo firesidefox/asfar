@@ -88,10 +88,16 @@ func (i *PassageIndex) ReadAround(id, direction string) (Passage, bool) {
 	return *p, true
 }
 
-func manualTitle(c Item) string {
-	switch strings.ToLower(c.Title) {
+func indexFilename(name string) bool {
+	switch strings.ToLower(name) {
 	case "readme.md", "_index.md", "_module_index.md", "source-material-index.md":
-	default:
+		return true
+	}
+	return false
+}
+
+func manualTitle(c Item) string {
+	if !indexFilename(c.Title) {
 		return c.Title
 	}
 	parts := strings.SplitN(strings.TrimSpace(c.Content), "\n", 8)

@@ -94,6 +94,15 @@ func gitTerms(text string) termVector {
 	for _, id := range compoundIdentifier.FindAllString(strings.ToLower(text), -1) {
 		v.terms[id]++
 	}
+	// The first line is the approved title in both recall and reranking.
+	// A query for BUSINESS_FLOWS must also find BUSINESS_FLOWS.md.
+	title, _, _ := strings.Cut(text, "\n")
+	if stem, ok := strings.CutSuffix(title, ".md"); ok {
+		stem = strings.Trim(strings.ToLower(stem), "._-")
+		if compoundIdentifier.MatchString(stem) {
+			v.terms[stem]++
+		}
+	}
 	// Preserve the number's association with a management listener.
 	// A ticket number elsewhere in the same paragraph is not a match.
 	if v.terms["端口"] > 0 && v.terms["管理"] > 0 {
