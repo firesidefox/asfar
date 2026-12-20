@@ -50,9 +50,12 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 	if s.cfg.ComposeGuidance {
 		m.Text = passwordLoginMethod.ReplaceAllString(m.Text, "${1}${2}用口令。")
 	}
+	var indexID string
 	if s.canClarifyIssue(m) {
 		if match := issueLink.FindStringSubmatch(m.Text); match != nil {
 			m.Text = "工单 #" + match[1]
+		} else if match := symptomIssueLink.FindStringSubmatch(m.Text); match != nil && singleTicket(m.Text) == match[1] {
+			indexID = match[1]
 		}
 	}
 	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil {
@@ -61,7 +64,7 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 		m.Text = s.sanitizeMessage(m.Text)
 	}
 	m.QuotedText, m.QuotedImages = "", nil
-	in := input{Message: m, Webhook: m.Webhook, Expiry: m.WebhookExpiry}
+	in := input{Message: m, IssueIndexID: indexID, Webhook: m.Webhook, Expiry: m.WebhookExpiry}
 	for _, im := range m.Images {
 		in.Codes = append(in.Codes, im.Code)
 	}

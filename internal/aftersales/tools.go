@@ -51,6 +51,7 @@ type turnTools struct {
 	libraryReady   bool
 	history        []Issue
 	issueNotices   map[string]string
+	issueIndexID   string // a scoped, turn-local link beside the user's symptom
 	issueReply     string // latest scoped lookup, including a miss without a citation handle
 	evidence       map[string]citation
 	evidenceRefs   map[string]string

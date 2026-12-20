@@ -28,9 +28,11 @@ var devicePair = regexp.MustCompile(`^\s*(?:现场有?|客户现场|目前|这|�
 var sharedRelease = regexp.MustCompile(`^\s*(?:网关|设备)?\s*(?:当前)?(?:版本号?)?\s*(?:都是|均为|均是|都为)\s*(?:版本号?)?\s*` + releaseNumber + `\s*(?:$|[，,。；;])`)
 var anotherRelease = regexp.MustCompile(releaseNumber)
 
-var transition = regexp.MustCompile(`^\s*(?:网关)?\s*(计划|准备|拟|打算|将)?\s*(?:从|由)\s*` + releaseNumber + `\s*(?:版本)?\s*(?:已)?升级(?:至|到)\s*` + releaseNumber + `\s*(?:版本)?\s*(成功后|完成后|之后|后)?`)
+var transition = regexp.MustCompile(`^\s*(?:网关)?\s*(已经?|计划|准备|拟|打算|将)?\s*(?:从|由)?\s*` + releaseNumber +
+	`\s*(?:版本)?\s*(已经?)?升级(?:至|到)\s*` + releaseNumber + `\s*(?:版本)?\s*(成功后?|完成后?|之后|后)?`)
 var hypothetical = regexp.MustCompile(`(?:如果|若|假如|假设|计划|准备|拟|打算|将)\s*$`)
 var upgradeQuestion = regexp.MustCompile(`^[\s，,]*(?:是否|能否|会不会|需要|能不能|可否|如何|怎么)`)
+var unconfirmedUpgrade = regexp.MustCompile(`^[\s，,]*(?:了?[吗么？?]|失败|未成功|未完成|没成功|没完成)`)
 
 var logClause = regexp.MustCompile(`[^，,。；;\n]+`)
 var logExample = regexp.MustCompile(`^(?:日志对照样例来自(.+)|日志中的(.+)只是对照环境)$`)
@@ -126,14 +128,23 @@ func Observe(products []Product, text, src string, at int64) Observations {
 				before, after := "current", "target"
 				if hypothetical.MatchString(text[:a]) {
 					before = ""
-				} else if change[1] == "" && change[4] != "" && !upgradeQuestion.MatchString(rest) {
-					before, after = "previous", "current"
+				} else if !unconfirmedUpgrade.MatchString(rest) {
+					// “已” may precede the starting version or the upgrade verb.
+					declared := strings.HasPrefix(change[1], "已") || change[3] != ""
+					planned := change[1] != "" && !strings.HasPrefix(change[1], "已")
+					if !planned && (declared || change[5] != "" && !upgradeQuestion.MatchString(rest)) {
+						before, after = "previous", "current"
+					}
 				}
 				if before != "" {
 					out = append(out, Observation{ProductID: id, ObjectRef: ref, Version: change[2], Role: before, Source: src, At: at})
 				}
-				out = append(out, Observation{ProductID: id, ObjectRef: ref, Version: change[3], Role: after, Source: src, At: at})
+				out = append(out, Observation{ProductID: id, ObjectRef: ref, Version: change[4], Role: after, Source: src, At: at})
 				found, tail = true, rest
+			} else {
+				// An unrecognized destination (e.g. a patch package) must
+				// not turn the starting version into the current release.
+				tail = ""
 			}
 		}
 		for {

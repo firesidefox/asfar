@@ -260,6 +260,93 @@ func TestIssueLinkDoesNotLoosenURLRedaction(t *testing.T) {
 	}
 }
 
+// router-agent/evals/cases/direct.yaml, redmine-link-with-product.
+func TestNSAGIssueLinkBesideSymptom(t *testing.T) {
+	const link = "https://dev.koal.com/issues/321"
+	const problem = "NSAG 管理页面登录后转圈，工单 "
+	for _, tc := range []struct {
+		name, text        string
+		use, search, skip bool
+	}{
+		{name: "detail", text: problem + link, use: true},
+		{name: "search", text: problem + link, use: true, search: true},
+		{name: "skipped", text: problem + link, use: true, skip: true},
+		{name: "unbound", text: problem + link},
+		{name: "untrusted", text: problem + "https://dev.koal.com.invalid/issues/321"},
+		{name: "query", text: problem + link + "?token=private"},
+		{name: "second link", text: "NSAG 对照 " + link + "，工单 " + link},
+		{name: "another ticket", text: "NSAG 对照 #222，工单 " + link},
+		{name: "withdrawn", text: "NSAG 登录转圈，不要查工单，工单 " + link},
+		{name: "mixed", text: "NSAG 和 CA 登录失败，工单 " + link},
+		{name: "no product", text: "管理页面登录后转圈，工单 " + link},
+		{name: "quoted", text: problem + link},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := setup(t)
+			c.Products, c.ComposeGuidance = pair(t), true
+			c.Groups = map[string][]string{"room": {"nsag"}}
+			if tc.name != "unbound" {
+				c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}}}
+			}
+			reads := 0
+			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+				reads++
+				require.Equal(t, "nsag-redmine", q.Project)
+				require.False(t, q.Explicit || q.ReadBody)
+				require.Empty(t, q.Attachment)
+				require.Equal(t, "321", q.ID+q.IndexTicketID())
+				return []a.Issue{{ID: "321", Summary: "本地快照"}}, nil
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				var p struct {
+					Message string
+					Hint    string `json:"issue_index_hint"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				require.NotContains(t, in.Prompt, "dev.koal.com")
+				require.NotContains(t, p.Message, "321")
+				require.NotContains(t, in.Prompt, "private")
+				if !tc.use {
+					require.Empty(t, p.Hint)
+					return ask("time", "请补充故障时间。"), nil
+				}
+				require.Contains(t, p.Message, "管理页面登录后转圈")
+				require.Contains(t, p.Hint, "nsag-redmine/321")
+				require.Contains(t, p.Hint, "本地索引")
+				if !tc.skip {
+					name, args := "get_issue", map[string]any{"product_id": "nsag", "issue_id": "nsag-redmine/321"}
+					if tc.search {
+						name, args = "search_issues", map[string]any{"product_id": "nsag", "query": "321"}
+					}
+					raw := toolResult(t, in, name, args)
+					require.Contains(t, raw, "本地快照")
+					require.NotContains(t, raw, "evidence_id")
+				}
+				return ask("time", "工单已关闭，附件已读，几点开始转圈？"), nil
+			})
+			s := open(t, c)
+			m := message("link", "one", tc.text, 100)
+			m.Quoted = tc.name == "quoted"
+			receive(t, s, m)
+			process(t, s)
+			d := deliver(t, s, "sent")
+			require.Empty(t, d.AtUserIDs)
+			require.NotContains(t, d.Text, "已关闭")
+			require.NotContains(t, d.Text, "附件已读")
+			if tc.use && !tc.skip {
+				require.Equal(t, 1, reads)
+				require.Contains(t, d.Text, "工单 #321")
+				require.Contains(t, d.Text, "本地索引已匹配")
+			} else {
+				require.Zero(t, reads)
+				if tc.skip {
+					require.Contains(t, d.Text, "未核实")
+				}
+			}
+		})
+	}
+}
+
 func TestNSAGNamedTicketAndPatchList(t *testing.T) {
 	c := setup(t)
 	c.Products = pair(t)
@@ -392,6 +479,36 @@ func TestNSAGIssueLookupNoMatch(t *testing.T) {
 			}
 			require.Empty(t, events)
 		})
+	}
+}
+
+func TestNSAGIssueSkippedLookupCannotClaimAResult(t *testing.T) {
+	c := setup(t)
+	c.Products, c.ComposeGuidance = pair(t), true
+	c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}}}
+	c.ReadIssues = func(context.Context, a.IssueQuery) ([]a.Issue, error) {
+		t.Error("unexpected lookup")
+		return nil, nil
+	}
+	var draft string
+	c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+		return ask("time", draft), nil
+	})
+	s := open(t, c)
+	const safe = "请补充发生时间。"
+	for i, question := range []string{"工单已关闭，现场何时恢复的？", "附件已读，什么时候重试过？", "这张工单没有权限，请反馈时间。", safe} {
+		id := strconv.Itoa(i)
+		draft = question
+		receive(t, s, message(id, id, "NSAG 7.0.29.2 登录转圈，请查工单 #321。", 100))
+		process(t, s)
+		reply := deliver(t, s, "sent")
+		require.Empty(t, reply.AtUserIDs)
+		if draft == safe {
+			require.Equal(t, safe, reply.Text)
+		} else {
+			require.NotContains(t, reply.Text, draft)
+			require.Contains(t, reply.Text, "未核实")
+		}
 	}
 }
 

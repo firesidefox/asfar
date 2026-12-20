@@ -84,12 +84,14 @@ var ticketMention = regexp.MustCompile(`(?i)(?:工单(?:号)?[：:]?\s*|redmine\
 // Only a whole trusted URL with an optional generic request counts as a
 // bare reference. Never strip a product, restriction or another issue.
 const issueCourtesy = `(?:请|麻烦)?(?:帮我|帮忙)?(?:查看|看看|看(?:一?下)?)(?:这个问题|这个工单|这张工单)?`
+const trustedIssueURL = `https://dev\.koal\.com/issues/([1-9][0-9]{0,8})`
 
 var (
-	issueLink = regexp.MustCompile(`^\s*(?:` + issueCourtesy + `[\s，,：:]+)?https://dev\.koal\.com/issues/([1-9][0-9]{0,8})` +
+	issueLink = regexp.MustCompile(`^\s*(?:` + issueCourtesy + `[\s，,：:]+)?` + trustedIssueURL +
 		`(?:[\s，,。]+` + issueCourtesy + `[。！]?)?\s*$`)
-	bareIssue   = regexp.MustCompile(`^(?:工单\s*)?[#＃][1-9][0-9]{0,8}$`)
-	issueChange = regexp.MustCompile(`取消|撤销|暂停|停止|不查|别查|不再|不用|不要|算了|换单|另.*单|不是|[＃#]`)
+	symptomIssueLink = regexp.MustCompile(`[，,。；;\n]\s*工单[：:]?\s*` + trustedIssueURL + `。?\s*$`)
+	bareIssue        = regexp.MustCompile(`^(?:工单\s*)?[#＃][1-9][0-9]{0,8}$`)
+	issueChange      = regexp.MustCompile(`取消|撤销|暂停|停止|不查|别查|不再|不用|不要|算了|换单|另.*单|不是|[＃#]`)
 )
 
 func (s *Service) canClarifyIssue(m ingress.Message) bool {
@@ -217,14 +219,42 @@ func (q *IssueQuery) request(message string) {
 	}
 }
 
+// A link beside an incident description is an index lead, not an explicit
+// request for status or attachments. Never put it back into tools.message.
+func (tools *turnTools) attachIssueIndex(p *modelInput, m ingress.Message, id string) {
+	if id == "" || !tools.service.canClarifyIssue(m) || !tools.singleCurrentNSAG() ||
+		p.Previous != nil || tools.site[0].Source != p.MessageRef || !p.onlyProduct("nsag", m.Text) ||
+		strings.Count(m.Text, types.RedactedMemoryPlaceholder) != 1 || issueLookupWithdrawn(m.Text) ||
+		issueChange.MatchString(m.Text) || ticketMention.MatchString(m.Text) || requestsHandoff(m) {
+		return
+	}
+	product, ok := catalog.Find(tools.service.cfg.Products, "nsag")
+	if ok && slices.ContainsFunc(product.Resources, func(r catalog.Resource) bool {
+		return r.Kind == "issue" && r.Ref == "nsag-redmine" && r.Scope.Covers(tools.site[0].Version)
+	}) {
+		tools.issueIndexID = id
+		p.IssueIndexHint = "关联工单 nsag-redmine/" + id + "，仅供查本地索引。未查证实时状态、正文或附件。请继续处理现场现象。"
+	}
+}
+
 // An index hit can answer a question about a specific ticket, including
 // the bare number from a product clarification. Never authorize live
 // access or issue a technical citation based on that match.
 func (tools *turnTools) indexTicket() string {
+	if tools.issueIndexID != "" {
+		return tools.issueIndexID
+	}
 	if bareIssue.MatchString(tools.question) && !ticketMention.MatchString(tools.message) {
 		return singleTicket(tools.question)
 	}
 	return singleTicket(tools.message)
+}
+
+func (tools *turnTools) unverifiedIssueQuestion(question string) bool {
+	if ticketMention.MatchString(tools.message) && issueLookupWithdrawn(tools.message) {
+		return issueSubject.MatchString(question) || issueClosure.MatchString(tools.message)
+	}
+	return tools.indexTicket() != "" && issueSubject.MatchString(question)
 }
 
 // A miss or a failed reader has a safe explanation, but cannot issue an

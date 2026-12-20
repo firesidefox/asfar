@@ -570,9 +570,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				return checkedReply(body), nil
 			}
 			if len(next.Pictures) == 0 {
-				if p.Previous == nil || recent && prior.LastComposed {
-					if body := tools.proxyPublication(ctx, &p); body != "" {
+				if p.Previous == nil || recent && (prior.LastComposed || prior.ProbeRequest == proxyIncidentPause) {
+					body, incident := tools.proxyPublication(ctx, &p)
+					if body != "" {
 						return checkedReply(body), nil
+					}
+					if incident {
+						tools.activity("diagnostic_check", "unavailable")
+						next.ProbeRequest, next.AcceptedSeq = proxyIncidentPause, t.Seq
+						return output{Body: proxyIncidentPause, Next: &next, Snapshot: s.cfg.Snapshot}, nil
 					}
 				}
 				tools.preloadDiagnostic(ctx, &p)
@@ -584,6 +590,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		tools.attachGuide(&p)
 	}
 	p.IssueLookup = (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil
+	tools.attachIssueIndex(&p, m, in.IssueIndexID)
 	prompt, err := json.Marshal(p)
 	if err != nil {
 		return output{}, err
@@ -938,14 +945,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				continue
 			}
 		} else if request.ComposeGuidance && !request.Handbook && tools.singleCurrentNSAG() &&
-			ticketMention.MatchString(tools.message) && issueLookupWithdrawn(tools.message) &&
-			(issueSubject.MatchString(item.Question) || issueClosure.MatchString(tools.message)) {
-			// A withdrawal leaves no receipt. Do not let a draft claim a read
-			// even when the model skipped both tools. Keep ordinary site questions.
+			tools.unverifiedIssueQuestion(item.Question) {
+			// Neither a reference nor a model claim is a lookup receipt.
 			if !ticketStatus {
-				note := "本轮未查询工单，未核实状态、正文或附件。"
-				if issueClosure.MatchString(tools.message) {
-					note = indexClosure + note
+				note := "没有可核实的工单查询结果，未核实状态、正文或附件。"
+				if issueLookupWithdrawn(tools.message) {
+					note = "本轮未查询工单，未核实状态、正文或附件。"
+					if issueClosure.MatchString(tools.message) {
+						note = indexClosure + note
+					}
 				}
 				lines = append(lines, note)
 				ticketStatus = true

@@ -46,7 +46,7 @@ type Binding struct {
 
 // GuidanceRevision identifies the host's routing and conversation rules.
 // Replays and live service snapshots must invalidate old guidance together.
-const GuidanceRevision = "guidance-v141"
+const GuidanceRevision = "guidance-v142"
 
 type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)
@@ -263,6 +263,7 @@ func (task) TableName() string { return "support_delivery_tasks" }
 
 type input struct {
 	Message       ingress.Message
+	IssueIndexID  string `json:",omitempty"` // extracted before URL redaction, never a live lookup grant
 	Codes         []string
 	Webhook       string
 	Expiry        int64

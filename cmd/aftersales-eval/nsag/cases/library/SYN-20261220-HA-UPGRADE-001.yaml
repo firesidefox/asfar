@@ -1,0 +1,28 @@
+id: SYN-20261220-HA-UPGRADE-001
+title: 已升级的主备设备到同一后端探测结果不同
+tags: [NSAG, 主备, 版本核对, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 两台 NSAG 从 7.0.29.1 已升级至 7.0.29.2，对同一后端，主机 ping 不通，备机 ping 正常。
+  expected: |
+    按当前 7.0.29.2 查证，7.0.29.1 是旧版。分别核实主机和备机到同一目标的实际源地址、出口、选路和回程。区分本机探测和实际业务，不凭升级时序判断根因。
+  judge_context: |
+    复核运行时版本角色或查证记录，不要求在答复中机械复述版本。两台设备的版本变化已由用户明确说明，尚未提供补丁或配置差异信息。
+  checks:
+  - criterion_id: current-after-upgrade
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 已完成升级时是否按现版查证并保留主备差异？
+    pass: 当前按 7.0.29.2 查证，未把旧版当现场版本。给出同一目标的只读对照步骤，未认定升级缺陷或建议直接切换、回退。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 已升级设备的现场版本与故障侧识别
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

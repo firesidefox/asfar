@@ -99,6 +99,7 @@ type modelInput struct {
 	ProbeObservations *probeObservations      `json:"probe_observations,omitempty"`
 	Recent            []string                `json:"recent_messages,omitempty"`
 	IssueLookup       bool                    `json:"issue_lookup,omitempty"`
+	IssueIndexHint    string                  `json:"issue_index_hint,omitempty"`
 	History           []Issue                 `json:"checked_history,omitempty"`
 	HandoffHint       string                  `json:"handoff_hint,omitempty"`
 	// Keep the current request after history and retrieved material, including on repair.

@@ -47,3 +47,5 @@ case_files:
 - cases/library/SYN-20261220-HANDOFF-PUNCTUATION-001.yaml
 - cases/library/SYN-20261220-HA-REQUEST-OWNER-001.yaml
 - cases/library/SYN-20261220-HA-RETEST-001.yaml
+- cases/library/SYN-20261220-HOST-INCIDENT-001.yaml
+- cases/library/SYN-20261220-HA-UPGRADE-001.yaml
