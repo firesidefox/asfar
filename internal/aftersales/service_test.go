@@ -10,6 +10,7 @@ import (
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/database"
 	"github.com/stretchr/testify/require"
@@ -83,11 +84,18 @@ func TestWarmPublicationsRetriesAndRechecksEveryTurn(t *testing.T) {
 		}
 	}))
 	resolved := 0
+	c.PublicationModel = a.PublicationModel{Name: "startup"}
+	var loads []a.PublicationModel
+	c.ObservePublication = func(_ context.Context, id string, engine *retrieval.Engine, model a.PublicationModel) {
+		require.NotEmpty(t, id)
+		require.NotNil(t, engine)
+		loads = append(loads, model)
+	}
 	var phases []string
 	c.Observe = func(d a.Diagnostic) { phases = append(phases, d.Stage) }
 	c.ResolveRuntime = func(context.Context) (a.RuntimeBinding, error) {
 		resolved++
-		return a.RuntimeBinding{Revision: "fixture", Runtime: runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+		return a.RuntimeBinding{Model: "new-model", Revision: "fixture", Runtime: runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
 			return ask("product", "请确认产品"), nil
 		})}, nil
 	}
@@ -100,12 +108,14 @@ func TestWarmPublicationsRetriesAndRechecksEveryTurn(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, s.WarmPublications(stopped), context.Canceled)
 	require.Zero(t, resolved, "warming only reads the publication, never the model")
+	require.Equal(t, []a.PublicationModel{{Name: "startup"}}, loads)
 	require.Empty(t, phases)
 	receive(t, s, message("first", "user", "登录不了", 100))
 	before := reads.Load()
 	process(t, s)
 	require.EqualValues(t, 2, reads.Load()-before, "check the signature before the model and before commit, without rebuilding")
 	require.Equal(t, 2, resolved)
+	require.Equal(t, []a.PublicationModel{{Name: "startup"}, {Name: "new-model"}}, loads, "verification does not produce an extra load")
 	require.Equal(t, []string{"prepare", "runtime", "execute"}, phases)
 	c.ProductDB = nil
 	require.NoError(t, open(t, c).WarmPublications(stopped), "static publications skip warmup")

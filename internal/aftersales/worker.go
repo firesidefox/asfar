@@ -148,6 +148,11 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 	}
 	started := time.Now()
 	view, runErr := s.executionView(run)
+	// Only actual loads for a new turn are recorded. Delivery and
+	// verification also resolve a view but do not start a new turn.
+	if runErr == nil && view.publicationID != "" && view.cfg.ObservePublication != nil {
+		view.cfg.ObservePublication(run, view.publicationID, view.cfg.Knowledge, view.cfg.PublicationModel)
+	}
 	if s.cfg.ProductDB != nil {
 		s.observePhase(t, "prepare", started, runErr)
 	}

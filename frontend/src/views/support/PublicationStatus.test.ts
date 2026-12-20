@@ -98,3 +98,88 @@ test('NSAG Git attempts keep their own last successful HEAD across failures and 
     assert.match(vm.syncMessage, /unavailable/i)
   }
 })
+
+const latest = {
+  loaded_at: '2026-12-20T00:27:36Z', connection_epoch: 131, publication: '6bf0d3be63f1',
+  documents: 449, model: 'MiniMax-M3.1-Flash', guidance: 'guidance-v143', bridge: 'eeeeeeeeeeee',
+  snapshot: '11147e760010', direct_images: true,
+}
+const prior = {
+  ...latest, loaded_at: '2026-12-19T23:10:00Z', connection_epoch: 130, publication: '345678901abc',
+  changes: { added: 0, removed: 0, originals: 0, scopes: 0, reviews: 148, references_changed: false, skills_changed: false },
+}
+
+test('load history compares a chosen record with the latest and keeps review changes separate', async t => {
+  const older = {
+    ...prior, loaded_at: '2026-12-19T22:10:00Z', connection_epoch: 129, documents: 448, model: 'another',
+    guidance: 'guidance-v140', bridge: 'ffffffffffff', snapshot: undefined, direct_images: false,
+    changes: { added: 2, removed: 1, originals: 1, scopes: 2, reviews: 3, references_changed: true, skills_changed: true },
+  }
+  const locale = ref('zh-CN')
+  const { vm } = fixture(t).component(new URL('./PublicationStatus.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => ({ locale, t: (key: string) => key }) },
+    '@/api/support': {
+      async getPublicationStatus(id: string) {
+        return {
+          publication: { version: latest.publication },
+          history: { state: 'ready', current: true, loads: id === 'first' ? [latest, prior, older] : [latest, prior] },
+        }
+      },
+    },
+  }, { channelId: 'first' })
+  await flush()
+  assert.match(vm.matchLabel, /一致/)
+  assert.equal(vm.earlierLoad.connection_epoch, 130)
+  assert.equal(vm.loadOptions.length, 2)
+  assert.match(vm.loadOptions[0].label, /07:10:00/)
+  assert.equal(vm.earlierLoad.changes.reviews, 148)
+  assert.equal(vm.earlierLoad.changes.originals, 0)
+  vm.compareIndex = vm.loadOptions[1].value
+  assert.equal(vm.earlierLoad.connection_epoch, 129)
+  assert.equal(vm.earlierLoad.changes.skills_changed, true)
+  assert.equal(vm.latestLoad.connection_epoch, 131)
+  const rows = vm.loadRows
+  assert.ok(rows.some((r: any) => r.before === 'another' && r.latest === latest.model))
+  assert.ok(rows.some((r: any) => r.before === '—' && r.latest === latest.snapshot))
+  assert.ok(rows.some((r: any) => r.before === '关闭' && r.latest === '开启'))
+  assert.ok(rows.some((r: any) => r.before === older.guidance && r.latest === latest.guidance))
+  assert.ok(rows.some((r: any) => r.before === older.bridge && r.latest === latest.bridge))
+  locale.value = 'en'
+  assert.match(vm.matchLabel, /matches/i)
+  vm.$.props.channelId = 'second'
+  await flush()
+  assert.equal(vm.earlierLoad.connection_epoch, 130)
+  assert.equal(vm.loadOptions.length, 1)
+})
+
+test('an empty, missing or unavailable load history cannot report a match or a stale comparison', async t => {
+  const records: Record<string, unknown> = {
+    first: { state: 'ready', current: false, loads: [latest] },
+    unknown: { state: 'ready', loads: [latest] },
+    empty: { state: 'empty', loads: [] },
+    failed: { state: 'unavailable', current: true, loads: [latest, prior] },
+  }
+  const { vm } = fixture(t).component(new URL('./PublicationStatus.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => ({ locale: ref('zh-CN'), t: (key: string) => key }) },
+    '@/api/support': {
+      async getPublicationStatus(id: string) {
+        return { publication: { version: 'aaaaaaaaaaaa' }, history: records[id] }
+      },
+    },
+  }, { channelId: 'first' })
+  await flush()
+  assert.match(vm.matchLabel, /不同/)
+  assert.equal(vm.latestLoad.publication, latest.publication)
+  assert.equal(vm.earlierLoad, undefined)
+  assert.equal(vm.loadOptions.length, 0)
+  for (const channel of ['unknown', 'failed', 'empty', 'absent']) {
+    vm.$.props.channelId = channel
+    await flush()
+    assert.equal(vm.matchLabel, '')
+    assert.equal(vm.earlierLoad, undefined)
+    if (channel !== 'unknown') {
+      assert.equal(vm.latestLoad, undefined)
+      assert.equal(vm.loadRows.length, 0)
+    }
+  }
+})

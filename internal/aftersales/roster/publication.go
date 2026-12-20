@@ -60,9 +60,12 @@ func RegisterPublication(group *gin.RouterGroup, db *gorm.DB) {
 			"snapshot": readSnapshot(tenant, channel.ID),
 			"git_sync": readGitSync(tenant, channel.ID),
 		}
+		var current string
 		if pub, err := publications.Load(ctx, db, tenant, "D"); err == nil {
+			current = pub.ID
 			data["publication"] = gin.H{"version": pub.ID[:12], "group": pub.Engine.Group(), "git": pub.Engine.GitPublication()}
 		}
+		data["history"] = publicationHistory(db.WithContext(ctx), tenant, channel.ID, current)
 		c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
 	})
 }

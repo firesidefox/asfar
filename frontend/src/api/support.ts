@@ -33,8 +33,35 @@ export async function getRoster(channel?: string) {
   return read(await get<Response<Roster>>(`${api}/roster`, { params: { channel_id: channel } }))
 }
 
+export interface PublicationLoad {
+  loaded_at: string
+  connection_epoch: number
+  publication: string
+  documents: number
+  model: string
+  guidance: string
+  bridge: string
+  snapshot?: string
+  direct_images: boolean
+  // For each earlier record the server compares it with the latest load.
+  changes?: {
+    added: number
+    removed: number
+    originals: number
+    scopes: number
+    reviews: number
+    references_changed: boolean
+    skills_changed: boolean
+  }
+}
+
 export interface PublicationStatus {
   enabled: boolean
+  history?: {
+    state: 'ready' | 'empty' | 'unavailable'
+    current?: boolean
+    loads: PublicationLoad[]
+  }
   git_sync?: {
     product_id: string
     state: 'unbound' | 'unknown' | 'unavailable' | 'started' | 'ready' | 'failed'

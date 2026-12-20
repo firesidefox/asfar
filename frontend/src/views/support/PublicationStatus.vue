@@ -50,6 +50,53 @@
       </template>
     </article>
 
+    <article v-if="data.history">
+      <header>
+        <h3>{{ copy.history }}</h3>
+        <t-tag v-if="matchLabel" :theme="data.history.current ? 'success' : 'warning'" variant="light" size="small">
+          {{ matchLabel }}
+        </t-tag>
+      </header>
+      <p v-if="data.history.state === 'empty'">{{ copy.emptyHistory }}</p>
+      <t-alert v-else-if="!latestLoad" theme="warning" :message="copy.noHistory" />
+      <template v-else>
+        <p>{{ copy.historyNote }}</p>
+        <div v-if="loadOptions.length" class="load-picker">
+          <span>{{ copy.compareFrom }}</span>
+          <t-select v-model="compareIndex" :options="loadOptions" :aria-label="copy.compareFrom" />
+        </div>
+        <table class="loads" :aria-label="copy.history">
+          <thead><tr>
+            <th scope="col">{{ copy.field }}</th>
+            <th v-if="earlierLoad" scope="col">{{ copy.earlier }}</th>
+            <th scope="col">{{ copy.latest }}</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="row in loadRows" :key="row.label">
+              <th scope="row">{{ row.label }}</th>
+              <td v-if="earlierLoad">{{ row.before }}</td>
+              <td :class="{ changed: earlierLoad && row.before !== row.latest }">{{ row.latest }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="!earlierLoad">{{ copy.oneLoad }}</p>
+        <t-alert v-else-if="!changes" theme="warning" :message="copy.noChanges" />
+        <template v-else>
+          <strong>{{ copy.gitChanges }}</strong>
+          <dl class="load-changes">
+            <div><dt>{{ copy.added }}</dt><dd>{{ changes.added }}</dd></div>
+            <div><dt>{{ copy.removed }}</dt><dd>{{ changes.removed }}</dd></div>
+            <div><dt>{{ copy.originals }}</dt><dd>{{ changes.originals }}</dd></div>
+            <div><dt>{{ copy.scopes }}</dt><dd>{{ changes.scopes }}</dd></div>
+            <div><dt>{{ copy.reviews }}</dt><dd>{{ changes.reviews }}</dd></div>
+            <div><dt>{{ copy.references }}</dt><dd>{{ changes.references_changed ? copy.changed : copy.unchanged }}</dd></div>
+            <div><dt>{{ copy.skills }}</dt><dd>{{ changes.skills_changed ? copy.changed : copy.unchanged }}</dd></div>
+          </dl>
+          <p>{{ copy.changesNote }}</p>
+        </template>
+      </template>
+    </article>
+
     <article v-if="snapshot">
       <header>
         <h3>{{ copy.snapshot }}</h3>
@@ -79,7 +126,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getPublicationStatus, type PublicationStatus } from '@/api/support'
+import { getPublicationStatus, type PublicationLoad, type PublicationStatus } from '@/api/support'
 
 const props = defineProps<{ channelId: string }>()
 const { locale, t } = useI18n()
@@ -90,6 +137,41 @@ const snapshot = computed(() => data.value?.snapshot)
 const validDate = (value?: string): value is string => !!value && Number.isFinite(Date.parse(value))
 const date = (value?: string) => validDate(value)
   ? new Date(value).toLocaleString(locale.value, { timeZone: 'Asia/Shanghai', hour12: false }) : '—'
+
+const loads = computed(() => data.value?.history?.state === 'ready' ? data.value.history.loads : [])
+const latestLoad = computed(() => loads.value[0])
+const compareIndex = ref(1)
+const earlierLoad = computed(() => loads.value[compareIndex.value])
+const changes = computed(() => earlierLoad.value?.changes)
+const loadOptions = computed(() => loads.value.slice(1).map((load, index) => ({
+  value: index + 1,
+  label: `${date(load.loaded_at)} · #${load.connection_epoch} · ${load.publication}`,
+})))
+const matchLabel = computed(() => {
+  const current = data.value?.history?.current
+  if (!latestLoad.value || !publication.value || current == null) return ''
+  return current ? copy.value.match : copy.value.different
+})
+const loadRows = computed(() => {
+  const latest = latestLoad.value
+  if (!latest) return []
+  const prior = earlierLoad.value
+  const labels = copy.value
+  const row = (label: string, value: (load: PublicationLoad) => string | number) => ({
+    label, before: prior && value(prior), latest: value(latest),
+  })
+  return [
+    row(labels.loadTime, l => date(l.loaded_at)),
+    row(labels.connection, l => l.connection_epoch),
+    row(labels.release, l => l.publication),
+    row(labels.documents, l => l.documents),
+    row(labels.model, l => l.model),
+    row(labels.images, l => l.direct_images ? labels.on : labels.off),
+    row(labels.guidance, l => l.guidance),
+    row(labels.bridge, l => l.bridge),
+    row(labels.snapshot, l => l.snapshot || '—'),
+  ]
+})
 
 const gitSync = computed(() => {
   const sync = data.value?.git_sync
@@ -111,6 +193,7 @@ watch(() => props.channelId, async (channel, _, cleanup) => {
   let current = true
   cleanup(() => { current = false })
   data.value = undefined
+  compareIndex.value = 1
   loading.value = true
   try {
     const result = await getPublicationStatus(channel)
@@ -138,6 +221,15 @@ const copy = computed(() => locale.value.startsWith('zh') ? {
   group: '检索组', documents: 'NSAG 正式文档', references: 'NSAG 参考文件', guide: '产品指南指纹', skills: '可查阅技能',
   unversioned: '未指定版本可检索',
   rules: '正式文档按已发布的 Git 文件去重。未指定版本时只检索通用文档，指定版本后按适用范围筛选。参考文件含指南与技能，仅用于导航和核对。',
+  history: '机器人加载记录', match: '与当前知识发布一致', different: '与当前知识发布不同',
+  historyNote: '仅列出机器人最近 20 次成功加载的记录。同一进程连续加载相同配置和资料时只记一次，未加载的发布不会显示。时间为北京时间。',
+  emptyHistory: '当前频道尚无成功加载记录。', noHistory: '暂时无法核验加载记录。', oneLoad: '已有一条记录，后续加载后可对比变化。',
+  compareFrom: '选择对比记录', field: '项目', earlier: '所选记录', latest: '最近加载', loadTime: '加载时间', connection: '连接序号',
+  release: '知识发布版本', model: '模型', images: '图片直传模型', on: '开启', off: '关闭', guidance: '指令版本', bridge: '桥接文件指纹',
+  gitChanges: 'NSAG Git 资料变化 · 所选记录 → 最近加载', noChanges: '暂时无法核对两次加载的资料变化。',
+  added: '新增文档', removed: '移出文档', originals: '原文变化', scopes: '适用范围变化', reviews: '审核指纹变化',
+  changed: '有变化', unchanged: '无变化',
+  changesNote: '原文、适用范围和审核指纹分别统计两次都加载的 Git 全文。同一篇文档可计入多项，审核指纹变化不一定意味着原文变化。',
   snapshot: '独立快照', ready: '刷新成功', pending: '待重载', confirmed: '已确认重载',
   unbound: '当前频道未绑定独立快照状态。', unavailable: '无法读取或核验快照状态。',
   installed: '已安装版本', refreshed: '最近成功刷新', loaded: '已确认重载版本', loadedAt: '重载确认时间', gaps: '可选清单中未镜像的仓库',
@@ -158,6 +250,15 @@ const copy = computed(() => locale.value.startsWith('zh') ? {
   published: 'Local publication · Current tenant', missing: 'Publication unavailable. Please refresh later.',
   group: 'Retrieval group', documents: 'Published NSAG documents', unversioned: 'Available without a version', references: 'NSAG references', guide: 'Guide fingerprint', skills: 'Available skills',
   rules: 'Published documents count unique Git files. Without a version only general documents are eligible. References include guides and skills for navigation and verification only.',
+  history: 'Bot load history', match: 'Matches current publication', different: 'Differs from current publication',
+  historyNote: 'Up to 20 successful bot loads, in UTC+8. Consecutive identical loads in one process count once. Publications the bot has not loaded are omitted.',
+  emptyHistory: 'No successful loads recorded for this channel.', noHistory: 'Load history unavailable.', oneLoad: 'One load recorded. The next load will enable comparison.',
+  compareFrom: 'Compare from', field: 'Field', earlier: 'Selected load', latest: 'Latest load', loadTime: 'Load time', connection: 'Connection number',
+  release: 'Publication version', model: 'Model', images: 'Direct image input', on: 'On', off: 'Off', guidance: 'Instruction version', bridge: 'Bridge fingerprint',
+  gitChanges: 'NSAG Git changes · Selected load → Latest load', noChanges: 'Cannot verify changes between these loads.',
+  added: 'Added documents', removed: 'Removed documents', originals: 'Originals changed', scopes: 'Scope changed', reviews: 'Review fingerprints changed',
+  changed: 'Changed', unchanged: 'Unchanged',
+  changesNote: 'Originals, scopes and review fingerprints count only full Git documents in both loads. A file may count in several categories. Review fingerprints can change even when the text stays the same.',
   snapshot: 'Independent snapshot', ready: 'Refresh succeeded', pending: 'Reload pending', confirmed: 'Reload confirmed',
   unbound: 'No snapshot status is bound to this channel.', unavailable: 'Snapshot status cannot be read or verified.',
   installed: 'Installed version', refreshed: 'Last successful refresh', loaded: 'Confirmed version', loadedAt: 'Reload confirmed at', gaps: 'Optional repositories without mirrors',
@@ -177,4 +278,13 @@ p { margin: 8px 0 0; }
 dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(164px, 100%), 1fr)); gap: 16px; margin: 14px 0; }
 dd { margin: 4px 0 0; font-variant-numeric: tabular-nums; font-weight: 500; }
 code { overflow-wrap: anywhere; }
+.load-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.load-picker > :deep(.t-select__wrap) { width: min(100%, 390px); }
+.loads { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 12px 0; }
+.loads th, .loads td { padding: 6px 8px; text-align: left; overflow-wrap: anywhere; border-bottom: 1px solid var(--td-component-stroke); }
+.loads thead { background: var(--td-bg-color-secondarycontainer); }
+.loads tbody th { font-weight: 400; color: var(--td-text-color-secondary); }
+.loads td { font-variant-numeric: tabular-nums; }
+.loads .changed { font-weight: 600; color: var(--td-brand-color); }
+.load-changes { grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)); gap: 12px; margin: 8px 0; }
 </style>

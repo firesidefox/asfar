@@ -152,6 +152,9 @@ func TestStreamDeliversControlsWhileWarmingBeforeQuestionClaim(t *testing.T) {
 	}
 	require.NoError(t, o.serve(ctx, live, b, connect, post, nil))
 	require.True(t, fake.closed)
+	var loads int64
+	require.NoError(t, db.Table("support_publication_loads").Count(&loads).Error)
+	require.Zero(t, loads, "cancelled warmup did not load a publication")
 	require.Equal(t, context.Canceled, ctx.Err())
 	require.Contains(t, reply, "已清空")
 	require.Equal(t, "queued", status)
@@ -276,6 +279,12 @@ func serveEscalation(t *testing.T, sdk, model string) dingtalk.SupportDelivery {
 	}
 	require.NoError(t, o.serve(ctx, live, b, connect, post, nil))
 	require.True(t, fake.closed)
+	var profiles []string
+	require.NoError(t, db.Table("support_publication_loads").Where("channel_id = ?", ch.ChannelID).Pluck("profile", &profiles).Error)
+	require.Len(t, profiles, 1, "warmup and an identical question load share a record")
+	require.Contains(t, profiles[0], `"model":"`+model+`"`)
+	require.Contains(t, profiles[0], codex.BridgeRevision())
+	require.NotContains(t, profiles[0], msg.Webhook)
 	var outside int64
 	require.NoError(t, db.Table("support_turns").Where("chat_id <> ?", "room").Count(&outside).Error)
 	require.Zero(t, outside)

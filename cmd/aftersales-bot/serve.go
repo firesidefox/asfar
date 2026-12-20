@@ -15,6 +15,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/aftersales/roster"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/im/dingtalk"
@@ -55,12 +56,13 @@ func (o options) runtime(ctx context.Context, db *gorm.DB) (aftersales.RuntimeBi
 		return aftersales.RuntimeBinding{}, codex.ErrSDK
 	}
 	id := fmt.Sprintf("%x/%x/images=%t/configured=%t/bridge=%s", scope, sha256.Sum256(sdk), o.images, o.configuredGroupsOnly, codex.BridgeRevision())
-	return aftersales.RuntimeBinding{Runtime: rt, Revision: id, DirectImages: direct}, nil
+	return aftersales.RuntimeBinding{Runtime: rt, Revision: id, Model: model.Model, DirectImages: direct}, nil
 }
 
 func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, connect func(receiver) stream, post func(context.Context, dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error), directory roster.DirectoryReader) error {
 	resolve := func(ctx context.Context) (aftersales.RuntimeBinding, error) { return o.runtime(ctx, db) }
-	if _, err := resolve(ctx); err != nil {
+	initial, err := resolve(ctx)
+	if err != nil {
 		return err
 	}
 
@@ -86,6 +88,17 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 	cfg.MaxMentions = o.maxMentions
 	cfg.ConfiguredGroupsOnly, cfg.OnlyChatID = o.configuredGroupsOnly || o.chat != "", o.chat
 	cfg.ComposeGuidance = true
+	history := &roster.LoadRecorder{DB: db, Tenant: b.TenantID, Channel: b.ChannelID,
+		Revision: b.Revision, Connection: b.Connection, Snapshot: cfg.Supplements.Version(),
+		Guidance: aftersales.GuidanceRevision, Bridge: codex.BridgeRevision()}
+	cfg.PublicationModel = aftersales.PublicationModel{Name: initial.Model, DirectImages: initial.DirectImages}
+	cfg.ObservePublication = func(ctx context.Context, id string, engine *retrieval.Engine, model aftersales.PublicationModel) {
+		write, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if err := history.Record(write, id, engine, model.Name, model.DirectImages); err != nil {
+			log.Print("support_publication_history outcome=unavailable")
+		}
+	}
 	cfg.Observe = func(d aftersales.Diagnostic) {
 		record, err := json.Marshal(d)
 		if err == nil {

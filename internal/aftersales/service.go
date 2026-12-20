@@ -57,6 +57,14 @@ type Runtime interface {
 type RuntimeBinding struct {
 	Runtime      Runtime
 	Revision     string
+	Model        string
+	DirectImages bool
+}
+
+// PublicationModel contains only display metadata. Revision includes
+// credentials in its digest and must never be exported to load history.
+type PublicationModel struct {
+	Name         string
 	DirectImages bool
 }
 
@@ -82,8 +90,12 @@ type Config struct {
 	// ResolveRuntime reads the agent's current model for live publications.
 	// Include its revision in the same snapshot checked before delivery.
 	ResolveRuntime func(context.Context) (RuntimeBinding, error)
-	Knowledge      *retrieval.Engine
-	Handbook       *Handbook
+	// Warmup uses the model verified at startup. Live turns replace that
+	// label when resolving the agent, before observing the loaded engine.
+	PublicationModel   PublicationModel
+	ObservePublication func(context.Context, string, *retrieval.Engine, PublicationModel)
+	Knowledge          *retrieval.Engine
+	Handbook           *Handbook
 	// ComposeGuidance permits a scoped reply based on published excerpts.
 	// It does not grant access to unpublished documents or a full handbook.
 	ComposeGuidance bool
@@ -334,7 +346,10 @@ func (s *Service) WarmPublications(ctx context.Context) error {
 	if s.coldPublication == nil {
 		return nil
 	}
-	_, err := s.loadPublications(ctx)
+	bundle, err := s.loadPublications(ctx)
+	if err == nil && s.cfg.ObservePublication != nil {
+		s.cfg.ObservePublication(ctx, bundle.ID, bundle.Engine, s.cfg.PublicationModel)
+	}
 	return err
 }
 
@@ -393,6 +408,7 @@ func (s *Service) runtimeConfig(ctx context.Context) (Config, error) {
 			return Config{}, ErrRuntime
 		}
 		c.Runtime = binding.Runtime
+		c.PublicationModel = PublicationModel{Name: binding.Model, DirectImages: binding.DirectImages}
 		c.Snapshot += fmt.Sprintf("/%s/direct_images=%t", binding.Revision, binding.DirectImages)
 		if binding.DirectImages {
 			c.ImageOCR = nil
