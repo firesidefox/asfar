@@ -327,6 +327,10 @@ func TestSDKClassifiesOnlyExplicitProviderFailures(t *testing.T) {
 		"busy-after-start": codex.ErrTurn, "plan-after-output": codex.ErrTurn,
 		"busy-after-startup-notice": codex.ErrProviderUnavailable,
 		"busy-before-turn":          codex.ErrTurn, "busy-after-turn-error": codex.ErrTurn,
+		"unauthorized": codex.ErrProviderAuth, "forbidden": codex.ErrProviderAuth,
+		"auth-after-start": codex.ErrTurn, "user-403": codex.ErrTurn,
+		"rate-limited": codex.ErrProviderRateLimit, "quota": codex.ErrProviderQuota,
+		"service-down": codex.ErrProviderHTTP503, "non-provider-status": codex.ErrTurn,
 	} {
 		got, err := rt.Run(t.Context(), codex.Input{Prompt: prompt})
 		require.ErrorIs(t, err, codex.ErrTurn)

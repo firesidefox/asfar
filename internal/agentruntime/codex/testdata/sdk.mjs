@@ -270,6 +270,17 @@ export class Codex {
           if (prompt === "busy") yield {type:"error", message:"We’re currently experiencing high demand, which may cause temporary errors."}
           if (prompt === "plan") yield {type:"turn.failed", error:{message:"unexpected status 500: Token Plan 套餐用量已达上限 private-input"}}
           if (prompt === "other-error") yield {type:"error", message:"private-input"}
+          if (prompt === "unauthorized") yield {type:"error", message:"unexpected status 401 Unauthorized: private-input, url: https://example.invalid/responses"}
+          if (prompt === "forbidden") yield {type:"turn.failed",error:{message:"unexpected status 403 Forbidden: private-input"}}
+          if (prompt === "auth-after-start") {
+            yield {type:"item.started",item:{type:"mcp_tool_call"}}
+            yield {type:"error",message:"unexpected status 403 Forbidden: private-input"}
+          }
+          if (prompt === "user-403") yield {type:"error", message:"private-input: unexpected status 403 Forbidden: NSAG"}
+          if (prompt === "rate-limited") yield {type:"error", message:"exceeded retry limit, last status: 429 Too Many Requests"}
+          if (prompt === "quota") yield {type:"error", message:"Quota exceeded. Check your plan and billing details."}
+          if (prompt === "service-down") yield {type:"error", message:"unexpected status 503 Service Unavailable: private-input"}
+          if (prompt === "non-provider-status") yield {type:"error", message:"unexpected status 400 Bad Request: private-input 401 403 429 503 Quota exceeded."}
           yield {type: "item.completed", item: {type: "agent_message", text: "过程消息"}}
           yield {type: "item.completed", item: {type: "agent_message", text}}
           if (prompt === "interrupted") return

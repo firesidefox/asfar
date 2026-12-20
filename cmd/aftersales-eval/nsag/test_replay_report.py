@@ -1309,10 +1309,25 @@ class ReplayReportTest(unittest.TestCase):
             row["trace"][0]["outcome"] = "private-text"
             self.assertNotIn("failure_reply", audit.outcome(row))
         self.assertNotIn("failure_reply", audit.outcome(self.row(0, "timeout")))
-        for action in ("provider_unavailable", "provider_usage_limit"):
+        for action in ("provider_unavailable", "provider_usage_limit", "provider_rate_limit", "provider_auth"):
             result = audit.outcome(self.row(0, action))
             self.assertEqual(result["output"], "failed")
             self.assertEqual(result["provider_failure"], action)
+
+    def test_provider_denial_cannot_explain_host_planning_or_handoff(self):
+        for action in ("provider_rate_limit", "provider_auth"):
+            row = self.row(0, action)
+            row.update(composed=True, execution_failed=True)
+            row["trace"][:0] = [
+                dict(stage="runtime", outcome="failed"),
+                dict(stage="direct_handoff", origin="host", outcome=action),
+                dict(stage="deployment_check", outcome="accepted"),
+                dict(stage="failure_reply", outcome="deployment_check"),
+            ]
+            result = audit.outcome(row)
+            self.assertEqual(result["provider_failure"], action)
+            self.assertNotIn("failure_reply", result)
+            self.assertNotIn("direct_handoff", result)
 
     def test_probe_comparison_does_not_turn_an_outage_into_model_success(self):
         row = self.row(0, "provider_usage_limit")

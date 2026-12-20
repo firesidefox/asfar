@@ -474,8 +474,9 @@ def outcome(row):
         elif (replies == ["diagnostic_check"] and action == "invalid_model_result" and row["composed"]
               and ("structure_repair", "timeout") in stages and accepted == ["diagnostic_check"]):
             result["failure_reply"] = "diagnostic_check"
-        if action in ("provider_unavailable", "provider_usage_limit"):
+        if action in ("provider_auth", "provider_rate_limit", "provider_unavailable", "provider_usage_limit"):
             result["provider_failure"] = action
+        if action in ("provider_unavailable", "provider_usage_limit"):
             # The host can deliver an independently checked plan after the
             # provider fails. Attribute only the reply, never a model success.
             if (row["execution_failed"] and row["composed"] and receipt == "sent" and row["simulated_reply"].strip()

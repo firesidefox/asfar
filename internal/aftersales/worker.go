@@ -3,6 +3,7 @@ package aftersales
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/duty"
@@ -108,6 +109,8 @@ func (s *Service) current(ctx context.Context, t turn) error {
 	return nil
 }
 
+// Only the original two failures permit independent recovery, including
+// a directly requested handoff. New HTTP diagnostics are informational.
 func providerFailure(err error) bool {
 	return errors.Is(err, codex.ErrProviderUsageLimit) || errors.Is(err, codex.ErrProviderUnavailable)
 }
@@ -168,9 +171,13 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			failure = "agent_unavailable"
 		case errors.Is(runErr, ErrRuntime), errors.Is(runErr, codex.ErrSDK), errors.Is(runErr, codex.ErrConfiguration):
 			failure = "runtime_unavailable"
-		case errors.Is(runErr, codex.ErrProviderUsageLimit):
+		case errors.Is(runErr, codex.ErrProviderAuth):
+			failure = "provider_auth"
+		case errors.Is(runErr, codex.ErrProviderRateLimit):
+			failure = "provider_rate_limit"
+		case errors.Is(runErr, codex.ErrProviderUsageLimit), errors.Is(runErr, codex.ErrProviderQuota):
 			failure = "provider_usage_limit"
-		case errors.Is(runErr, codex.ErrProviderUnavailable):
+		case errors.Is(runErr, codex.ErrProviderUnavailable), errors.Is(runErr, codex.ErrProviderHTTP503):
 			failure = "provider_unavailable"
 		case errors.Is(runErr, codex.ErrTurn):
 			failure = "sdk_turn_failed"
@@ -190,6 +197,12 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		}
 		out = output{Body: "本轮未能完成排查，请稍后重试。", TicketCaseID: caseID}
 		switch failure {
+		case "provider_auth":
+			out.Body = "模型服务拒绝访问，本轮未完成排查。请联系管理员核对模型服务的鉴权配置和使用权限。"
+		case "provider_rate_limit":
+			out.Body = "模型服务繁忙，请求受到限流。本轮未完成排查，请稍后重试。"
+		case "timeout":
+			out.Body = "本轮排查超时，请稍后重试。"
 		case "provider_usage_limit":
 			out.Body = "模型服务用量已达上限，本轮未完成排查。请联系管理员核对可用额度。"
 		case "provider_unavailable":
@@ -201,6 +214,12 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			handoffFailed = true
 			out.Body = handoffFailure
 			switch failure {
+			case "provider_auth":
+				out.Body = "模型服务拒绝访问，本轮未登记转研，未通知研发。请联系管理员核对模型服务的鉴权配置和使用权限，恢复后再提交原问题和转研请求。"
+			case "provider_rate_limit":
+				out.Body = "模型服务繁忙，请求受到限流。本轮未登记转研，未通知研发。请稍后重发原问题和转研请求。"
+			case "timeout":
+				out.Body = "本轮处理超时，未登记转研，未通知研发。请稍后重发原问题和转研请求。"
 			case "provider_usage_limit":
 				out.Body = "模型服务用量已达上限，本轮未登记转研，未通知研发。请联系管理员核对可用额度，恢复后再提交原问题和转研请求。"
 			case "provider_unavailable":
@@ -382,7 +401,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			default:
 				kind = "packet"
 			}
-		} else if failure == "provider_usage_limit" || failure == "provider_unavailable" {
+		} else if strings.HasPrefix(failure, "provider_") {
 			kind = "provider"
 		}
 		s.observe(t, time.Time{}, Diagnostic{Stage: "failure_reply", Outcome: kind})

@@ -34,6 +34,10 @@ var (
 	ErrTurn                = errors.New("codex: SDK turn did not complete")
 	ErrProviderUnavailable = fmt.Errorf("%w: provider unavailable", ErrTurn)
 	ErrProviderUsageLimit  = fmt.Errorf("%w: provider usage limit", ErrTurn)
+	ErrProviderAuth        = fmt.Errorf("%w: provider access denied", ErrTurn)
+	ErrProviderRateLimit   = fmt.Errorf("%w: provider rate limit", ErrTurn)
+	ErrProviderQuota       = fmt.Errorf("%w: provider quota exceeded", ErrTurn)
+	ErrProviderHTTP503     = fmt.Errorf("%w: provider HTTP 503", ErrTurn)
 	ErrResult              = errors.New("codex: invalid structured answer")
 	ErrInput               = errors.New("codex: invalid turn input")
 )
@@ -193,6 +197,14 @@ func (r *Runtime) Run(ctx context.Context, in Input) (Result, error) {
 				return Result{}, ErrProviderUnavailable
 			case 74:
 				return Result{}, ErrProviderUsageLimit
+			case 75:
+				return Result{}, ErrProviderAuth
+			case 76:
+				return Result{}, ErrProviderRateLimit
+			case 77:
+				return Result{}, ErrProviderQuota
+			case 78:
+				return Result{}, ErrProviderHTTP503
 			}
 		}
 		return Result{}, ErrTurn

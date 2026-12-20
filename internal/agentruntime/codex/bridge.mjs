@@ -348,7 +348,7 @@ for await (const event of events) {
     turnStarted = true
   }
   // The SDK emits configuration notices as completed errors before
-  // turn.started. Any in-turn item, even a partial one, rules out 73/74.
+  // turn.started. Any in-turn item rules out provider error classification.
   const startupNotice = !turnStarted && event.type === "item.completed" && event.item?.type === "error"
   if (event.type.startsWith("item.") && !startupNotice) sawItem = true
   if (event.type === "turn.failed" || event.type === "error") {
@@ -357,6 +357,10 @@ for await (const event of events) {
     const message = event.type === "error" ? event.message : event.error?.message
     if (turnStarted && !sawItem && remoteProvider && typeof message === "string") {
       if (/^We['’]re currently experiencing high demand\b/.test(message)) process.exit(73)
+      if (/^unexpected status (?:401 Unauthorized|403 Forbidden):/.test(message)) process.exit(75)
+      if (message === "exceeded retry limit, last status: 429 Too Many Requests") process.exit(76)
+      if (message === "Quota exceeded. Check your plan and billing details.") process.exit(77)
+      if (message.startsWith("unexpected status 503 Service Unavailable:")) process.exit(78)
       if (remoteProvider.name === "MiniMax" && /Token Plan/i.test(message) &&
           message.includes("套餐") && message.includes("用量") && /已达(?:到)?.{0,10}上限/.test(message)) process.exit(74)
     }

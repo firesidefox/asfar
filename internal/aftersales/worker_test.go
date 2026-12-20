@@ -84,3 +84,60 @@ func TestStopInterruptsOnlyRunningTurn(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok)
 }
+
+// Distinguish a model service failure from a denial reported on the gateway.
+// A more precise error message must not create a new escalation path.
+func TestProviderErrorsShowCauseWithoutTriggeringHandoff(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}})
+	p.c.ComposeGuidance = true
+	var failure error
+	var trace []string
+	p.c.Observe = func(d a.Diagnostic) {
+		trace = append(trace, d.Stage+"/"+d.Outcome)
+	}
+	p.c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+		return codex.Result{}, failure
+	})
+	s := open(t, p.c)
+	for _, tc := range []struct {
+		err               error
+		code, cause, hint string
+	}{
+		{codex.ErrProviderAuth, "provider_auth", "模型服务", "鉴权"},
+		{codex.ErrProviderRateLimit, "provider_rate_limit", "模型服务", "繁忙"},
+		{codex.ErrProviderQuota, "provider_usage_limit", "模型服务", "额度"},
+		{codex.ErrProviderHTTP503, "provider_unavailable", "模型服务", "暂时不可用"},
+		{context.DeadlineExceeded, "timeout", "超时", "稍后"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			failure = tc.err
+			for _, action := range []string{"question", "handoff"} {
+				trace = nil
+				user := tc.code + "-" + action
+				query, kind := "NSAG 7.0.29.2 管理台登录失败。", "provider"
+				if action == "handoff" {
+					query += "请转研发。"
+					kind = "handoff"
+				} else if tc.err == context.DeadlineExceeded {
+					kind = "retry"
+				}
+				receive(t, s, message(user, user, query, p.now.UnixMilli()))
+				worked, err := s.Process(t.Context())
+				require.True(t, worked)
+				require.ErrorIs(t, err, tc.err)
+				d := deliver(t, s, "sent")
+				require.Empty(t, d.AtUserIDs)
+				require.False(t, d.Composed)
+				require.Contains(t, d.Text, tc.cause)
+				require.Contains(t, d.Text, tc.hint)
+				if action == "handoff" {
+					require.Contains(t, d.Text, "未登记转研，未通知研发")
+				}
+				require.Contains(t, trace, "execute/"+tc.code)
+				require.Contains(t, trace, "failure_reply/"+kind)
+				none(t, s)
+			}
+		})
+	}
+}
