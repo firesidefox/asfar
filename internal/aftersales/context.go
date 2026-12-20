@@ -18,7 +18,8 @@ import (
 type conversation struct {
 	VerifiedUsage                                           string
 	PendingVersion                                          *catalog.Selection
-	PendingImageVersion                                     string `json:",omitempty"`
+	PendingImageVersion                                     string       `json:",omitempty"`
+	PendingScreen                                           *screenOwner `json:",omitempty"`
 	Site                                                    catalog.Observations
 	CaseID, ThreadID, Instance, Snapshot, Original, ReplyID string
 	Revision, AskedAt                                       int64

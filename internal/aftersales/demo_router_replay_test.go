@@ -546,10 +546,8 @@ func checkProductGitDelivery(t *testing.T, question, suffix, wrongProduct string
 	require.Zero(t, d.Mentions+d.Registered)
 }
 
-// TestDemoRouterReplay runs the complete external corpus. Test success covers
-// harness integrity. Business mismatches and unexercised checks are reported
-// separately. The synthetic runtime cannot measure live answer quality.
-func TestDemoRouterReplay(t *testing.T) {
+func demoInputs(t *testing.T) (string, nsagImages) {
+	t.Helper()
 	root := os.Getenv("WEKNORA_DEMO_ROUTER_CASES")
 	if root == "" {
 		t.Skip("set WEKNORA_DEMO_ROUTER_CASES to the demo evals/cases directory")
@@ -564,6 +562,58 @@ func TestDemoRouterReplay(t *testing.T) {
 		images[key], err = base64.StdEncoding.DecodeString(string(encoded[i][1]))
 		require.NoError(t, err)
 	}
+	return root, images
+}
+
+// Keep the real demo's two-turn mismatch visible in the regular report.
+// This extra turn verifies the V1.7 alternative with the same PNG and text.
+func TestDemoRouterImageOwner(t *testing.T) {
+	root, images := demoInputs(t)
+	raw, err := os.ReadFile(filepath.Join(root, "multi-turn.yaml"))
+	require.NoError(t, err)
+	var cases []demoCase
+	require.NoError(t, yaml.Unmarshal(raw, &cases))
+	i := slices.IndexFunc(cases, func(c demoCase) bool { return c.ID == "continue-image" })
+	require.NotEqual(t, -1, i)
+	turns := cases[i].Turns
+	require.Len(t, turns, 2)
+	cfg := demoFixture(t, "", nil)
+	now := time.UnixMilli(1000)
+	var d demoTrace
+	var input demoStimulus
+	cfg.Clock = func() time.Time { return now }
+	cfg.Image = images.read
+	cfg.Runtime = runtimeFunc(func(_ context.Context, req codex.Input) (codex.Result, error) {
+		require.Empty(t, req.ThreadID)
+		return d.run(t, req, input, images)
+	})
+	s := open(t, cfg)
+	for n, step := range []demoStimulus{turns[0].demoStimulus, turns[1].demoStimulus, {Text: "同一台设备"}} {
+		now = now.Add(time.Second)
+		d, input = demoTrace{}, step
+		d.replay(t, cfg, s, n, input)
+		require.False(t, d.ExecutionFailed)
+		require.Zero(t, d.Mentions+d.Registered)
+		if n == 1 {
+			require.False(t, d.Previous)
+			require.Empty(t, d.Targets)
+			require.Equal(t, []string{turns[1].Image}, d.Images)
+			require.Contains(t, d.body, "同一台设备")
+		}
+		t.Logf("supplement turn=%d images=%v previous=%v versions=%v knowledge=%v", n+1, d.Images, d.Previous, d.Versions, d.Knowledge)
+	}
+	require.True(t, d.Previous)
+	require.Contains(t, d.context, turns[0].Text)
+	require.Equal(t, []string{turns[1].Image}, d.Images)
+	require.Equal(t, []string{turns[1].Version}, d.Versions)
+	require.Equal(t, turns[1].Routes, d.Knowledge)
+}
+
+// TestDemoRouterReplay runs the complete external corpus. Test success covers
+// harness integrity. Business mismatches and unexercised checks are reported
+// separately. The synthetic runtime cannot measure live answer quality.
+func TestDemoRouterReplay(t *testing.T) {
+	root, images := demoInputs(t)
 	var rows []demoRow
 	seen := map[string]bool{}
 	for _, suite := range []string{"direct", "clarification", "multi-turn", "edge-cases", "escalation", "product-groups"} {

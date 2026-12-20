@@ -49,7 +49,7 @@ func dependentQuote(m ingress.Message) bool {
 	if len(m.Images) > 0 || newTopic.MatchString(text) {
 		return false
 	}
-	return text == "" || faultTime.MatchString(text) || statusTime.MatchString(text) || displayReply.MatchString(text) ||
+	return text == "" || sameScreen.MatchString(text) || faultTime.MatchString(text) || statusTime.MatchString(text) || displayReply.MatchString(text) ||
 		versionAnswer.MatchString(text) || imageSelection.MatchString(text) || siteNode.MatchString(text) ||
 		stepFeedback.MatchString(text) || stepQuestion.MatchString(text) || accessMethod.MatchString(text)
 }
@@ -271,7 +271,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		// A failed delivery may leave an older extract available for repeat.
 		// Only the immediately preceding accepted guidance can take feedback.
-		if prior.Question != nil || prior.AcceptedSeq == previousSeq {
+		if prior.PendingScreen == nil && (prior.Question != nil || prior.AcceptedSeq == previousSeq) {
 			if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && s.cfg.ReadIssues != nil &&
 				prior.Question != nil && (prior.Question.Field == "product" || prior.Question.Field == "product_id") &&
 				len(prior.Site) == 0 && ticketMention.MatchString(prior.Original) {
@@ -335,6 +335,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 		}
 	}
+	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && prior.PendingScreen != nil {
+		p.confirmScreen(m, &prior, &next, previousSeq, s.now())
+	}
 	if s.cfg.Runtime == nil {
 		return output{}, ErrRuntime
 	}
@@ -361,7 +364,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 			next.Pictures = append(next.Pictures, pic)
 		}
-	} else {
+	} else if len(next.Pictures) == 0 {
 		pics, err := s.pictures(ctx, t, in, &p)
 		if err != nil {
 			return output{}, err
@@ -667,6 +670,16 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if reason := codex.ResultFailureReason(err); reason != "" {
 		tools.activity("model_result", reason)
+	}
+	if request.ComposeGuidance && !request.Handbook && !request.Repair && len(m.Images) == 1 && ctx.Err() == nil {
+		tools.mu.Lock()
+		needsOwner := tools.needsScreenOwner(res, err)
+		tools.mu.Unlock()
+		if needsOwner {
+			if owner := s.screenCandidate(&p, m, prior, next, previousSeq); owner != nil {
+				return next.askScreenOwner(owner, t.Seq), err
+			}
+		}
 	}
 	// Keep the provider error for diagnostics. A completed ticket lookup
 	// can supply its own receipt without a second read or any model text.

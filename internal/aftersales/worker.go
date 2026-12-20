@@ -235,6 +235,10 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			case "provider_unavailable":
 				out.Body = "模型服务暂时不可用，本轮未登记转研，未通知研发。请稍后重发原问题和转研请求。"
 			}
+		} else if screenLimit(runErr) && next != nil && next.PendingScreen != nil && next.Question != nil &&
+			next.Question.Question == screenOwnerQuestion && next.Snapshot != "" && s.accepts(run, next.Snapshot) {
+			out.Body += "\n\n" + screenOwnerQuestion
+			out.Next, out.Snapshot = next, next.Snapshot
 		} else if providerFailure(runErr) && receipt != "" && snapshot != "" && s.accepts(run, snapshot) {
 			out = output{Body: receipt, Snapshot: snapshot, TicketCaseID: caseID, verifiedStage: "issue_reply"}
 		} else if (providerFailure(runErr) || failure == "invalid_model_result") && verifiedCheck != "" && next != nil &&
@@ -279,6 +283,20 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		caseID := out.TicketCaseID
 		if out.Next != nil {
 			caseID = out.Next.CaseID
+		}
+		// A bare image starts on a provisional ticket. Only a confirmed
+		// same-device answer can move its original, already delivered turn.
+		// The attachment stays keyed by its own turn ID and image number.
+		if owner := prior.PendingScreen; owner != nil && caseID == owner.CaseID && caseID != "" && (runErr == nil || screenLimit(runErr)) {
+			r := tx.Model(&turn{}).Where("id=? AND ticket_id=id AND state_id=? AND session_epoch=? AND binding_revision=?",
+				prior.CaseID, t.StateID, t.SessionEpoch, t.BindingRevision).
+				Where("seq=? AND kind='question' AND status='sent'", prior.AcceptedSeq).Update("ticket_id", caseID)
+			if r.Error != nil {
+				return r.Error
+			}
+			if r.RowsAffected != 1 {
+				return ErrStale
+			}
 		}
 		if caseID != "" && caseID != head.TicketID {
 			if err := tx.Model(&head).Update("ticket_id", caseID).Error; err != nil {
