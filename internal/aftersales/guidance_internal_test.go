@@ -1083,6 +1083,76 @@ func TestProbeRequiresVerifiedCommandsInsteadOfGuessedArguments(t *testing.T) {
 	}
 }
 
+func TestClientResourceVisibilityIsNotPolicyReceipt(t *testing.T) {
+	tools := turnTools{question: "OneConnect 门户可见反向代理，客户端资源列表里没有。", evidence: map[string]citation{
+		"doc": {product: "nsag", original: true, item: retrieval.Evidence{SourceType: "document",
+			ReviewStatus: "approved", Readable: true, Excerpt: "检查客户端资源列表和发布给客户端的开关。核对实际返回的策略。"}},
+	}}
+	for _, tc := range []struct{ text, reason string }{
+		{"门户可见，说明策略未下发至客户端。请检查客户端资源列表。", "policy_inference"},
+		{"发布给客户端开关已关闭。请检查客户端资源列表。", "policy_inference"},
+		{"不能说明策略未下发。请检查客户端资源列表。", ""},
+		{"若发布给客户端开关已关闭，先检查客户端资源列表。", ""},
+		{"请核对发布给客户端的开关以及实际返回的策略。", ""},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**" + tc.text + "**", EvidenceIDs: []string{"doc"}})
+		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
+func TestClientDNSDistinguishesUpstreamsAndTopology(t *testing.T) {
+	tools := turnTools{question: "OneConnect 经 L3VPN 用网关 DNS，只发布 CIDR 够吗？", evidence: map[string]citation{
+		"doc": {product: "nsag", original: true, item: retrieval.Evidence{SourceType: "document",
+			ReviewStatus: "approved", Readable: true, Excerpt: "网关 DNS 服务，核对终端策略。只需一个 DNS 地址时使用该主机的 /32。"}},
+	}}
+	tools.answers = []string{"指定网关 DNS 能解析这个域名，默认查询还是失败。"}
+	for _, tc := range []struct{ text, reason string }{
+		{"网关 DNS 仅在绑定的专用 /32 地址上开放 UDP/TCP 53。", "resolver_inference"},
+		{"网关 DNS 需绑定上游 DNS IP。", "resolver_inference"},
+		{"不要绑定上游 DNS IP。请核对终端策略。", ""},
+		{"默认查询仍失败，说明终端策略未生效或客户端未应用下发的 DNS 配置。", "resolver_inference"},
+		{"指定查询成功不能说明终端策略未生效。请核对终端策略。", ""},
+		{"核对终端策略。只需一个 DNS 地址时使用该主机的 /32。", ""},
+	} {
+		_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**" + tc.text + "**", EvidenceIDs: []string{"doc"}})
+		require.Equal(t, tc.reason, reason, tc.text)
+	}
+}
+
+func TestClientCitedServiceCheck(t *testing.T) {
+	const first = "**核对网关服务。**"
+	const check = "该 DNS IP 是否已在网关的 DNS代理服务中正确绑定，并确认其 UDP/TCP 53 服务可用。"
+	original := citation{product: "nsag", original: true, item: retrieval.Evidence{
+		SourceType: "document", ReviewStatus: "approved", Readable: true,
+		Excerpt: "核对网关服务。在 DNS代理服务绑定计划中的 DNS IP，确认该地址的 UDP/TCP 53 服务可用。",
+	}}
+	hit := original
+	hit.original = false
+	tools := turnTools{evidence: map[string]citation{"doc": original, "hit": hit}}
+	for _, tc := range []struct{ id, text, reason string }{
+		{"doc", check, ""},
+		{"doc", "请确认该地址的 UDP/TCP 53 服务是否可用。", ""},
+		{"doc", "检查绑定（需 UDP/TCP 53 服务可用）。", ""},
+		{"doc", "无需 UDP/TCP 53 服务可用。", "unverified_claim"},
+		{"doc", "检查绑定（需 UDP/TCP 53 服务可用），所有版本均支持。", "unverified_claim"},
+		{"doc", "检查绑定（需 UDP/TCP 53 服务可用后一定能解析）。", "unverified_claim"},
+		{"hit", check, "unverified_claim"},
+		{"doc", "已确认其 UDP/TCP 53 服务可用。", "unverified_claim"},
+		{"doc", "我确认该地址的 UDP/TCP 53 服务可用。", "unverified_claim"},
+		{"doc", "请确认其 UDP/TCP 5353 服务可用。", "unverified_claim"},
+		{"doc", check + "这个版本可用。", "unverified_claim"},
+		{"doc", strings.Replace(check, "可用。", "可用于其他版本。", 1), "unverified_claim"},
+	} {
+		body, reason := tools.publishedGuidance(codex.AnswerItem{
+			Kind: "guidance", Text: first + " " + tc.text, EvidenceIDs: []string{tc.id},
+		})
+		require.Equal(t, tc.reason, reason, tc.text)
+		if reason == "" {
+			require.Contains(t, body, tc.text)
+		}
+	}
+}
+
 func TestGuidanceDistinguishesCitedLabelsFromCapabilityClaims(t *testing.T) {
 	const common = "核对部署清单。"
 	const title = "《设备级高可用与双机热备》"

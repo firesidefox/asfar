@@ -154,16 +154,68 @@ func (tools *turnTools) diagnosticScope(p modelInput) bool {
 	return tools.singleCurrentNSAG() || len(tools.site) == 0 && len(p.Defaults) == 1 && p.Defaults[0] == "nsag"
 }
 
+var clientLookupLimit = regexp.MustCompile(onlyLookup + "|" + declineLookup +
+	`|仅用|只用|仅根据|只根据|工单|转研|研发|兼容|(?:不是|不走|未用|不用|没有|并非|改用|换成|不再|不经|排除)[^，。；,;]{0,12}(?:ONE\s*CONNECT|L3VPN|网关\s*DNS)`)
+var missingClientResource = regexp.MustCompile(`客户端(?:资源)?列表[^，。；,;]{0,8}(?:没有|不见|未显示|不显示|看不到|找不到|为空)`)
+var dnsTopology = regexp.MustCompile(`双机|主备|专用|/32|浮动|防火墙|入站|网卡|VIP`)
+
+const clientDNS = "OneConnect DNS"
+const clientPublication = "OneConnect 发布给客户端"
+
+// Open the gateway side of a client workflow only when the user identified
+// the path. A client name, a lead or an earlier assistant reply is not enough.
+func (tools *turnTools) clientGatewayTopic(p *modelInput) diagnosticTopic {
+	if !tools.singleCurrentNSAG() || tools.site[0].Version == "" ||
+		singleClient(tools.clientContext()) != "oneconnect" {
+		return diagnosticTopic{}
+	}
+	scope := tools.question + "\n" + strings.Join(tools.answers, "\n")
+	if clientLookupLimit.MatchString(strings.ToUpper(scope)) || ticketMention.MatchString(scope) ||
+		sourceRequest.MatchString(scope) || clientTopic.MatchString(scope) ||
+		catalog.WithoutLogExamples(scope, namedClient.FindAllString(scope, -1)) != scope {
+		return diagnosticTopic{}
+	}
+	if p.Previous != nil && (p.Previous.Original != tools.question || p.Previous.Question != nil) {
+		return diagnosticTopic{}
+	}
+	text := strings.ToUpper(tools.question)
+	if p.Previous == nil && missingClientResource.MatchString(text) && strings.Contains(text, "门户") &&
+		strings.Contains(text, "反向代理") && !strings.Contains(text, "DNS") {
+		return diagnosticTopic{
+			query:    clientPublication,
+			anchors:  []string{"## 反向代理发布给客户端", "OneConnect", "接管", "门户和客户端策略", tools.site[0].Version},
+			boundary: "PPS 实际返回",
+			focus:    "先核对是否需要客户端接管和目标资源的发布设置。依据原文按同一用户实际收到的策略是否含目标资源，分别说明只读排查方法。门户可见不能证明策略已下发。",
+		}
+	}
+	if strings.Contains(text, "L3VPN") && strings.Contains(strings.ReplaceAll(text, " ", ""), "网关DNS") &&
+		strings.Contains(strings.ToUpper(tools.message), "DNS") && !dnsTopology.MatchString(strings.ToUpper(scope)) {
+		return diagnosticTopic{
+			query:    clientDNS,
+			anchors:  []string{"OneConnect", "L3VPN", "DNS", "CIDR", "终端", "策略", "实际 DNS"},
+			boundary: "不等于网关自己的 CoreDNS",
+			focus:    "只引用本轮已打开的网关原文。区分客户端应查询的网关服务地址和网关的上游列表。分别核对资源授权、终端策略和实际查询。用同一域名对照，勿举例或写地址、命令。先回应本次结果，再给下一项核查，控制在 220 字内。",
+		}
+	}
+	return diagnosticTopic{}
+}
+
 func (tools *turnTools) preloadDiagnostic(ctx context.Context, p *modelInput) {
 	if tools.service.cfg.Knowledge == nil || tools.probe != unspecified || len(p.Manual) != 0 ||
 		tools.skipRecovery(*p) || strings.Contains(tools.message, "工单") || strings.Contains(tools.message, "源码") ||
-		ticketMention.MatchString(tools.message) || len(tools.clientContext()) != 0 {
+		ticketMention.MatchString(tools.message) {
 		return
 	}
 	if !tools.diagnosticScope(*p) {
 		return
 	}
 	topic := p.lookupDiagnostic(tools.message)
+	if len(tools.clientContext()) != 0 {
+		topic = tools.clientGatewayTopic(p)
+		if topic.query == "" {
+			return
+		}
+	}
 	scope := tools.question + "\n" + tools.message
 	if certificateIssuer.MatchString(scope) || otherDiagnosticGateway.MatchString(scope) {
 		return
@@ -179,6 +231,14 @@ func (tools *turnTools) preloadDiagnostic(ctx context.Context, p *modelInput) {
 	q := tools.knowledgeQuery(o, "answer", topic.query)
 	if tools.preloadOriginal(ctx, p, q, "diagnostic_lookup", topic.matches, topic.boundary) != "" {
 		p.DiagnosticFocus = topic.focus
+		if topic.query == clientDNS && len(p.Manual) == 2 {
+			// The qualifier ends before a separate dual-node deployment
+			// example. Keep the full source in the underlying citation.
+			qualifier, _, _ := strings.Cut(p.Manual[1].Text, "\n\n")
+			if strings.Contains(qualifier, topic.boundary) {
+				p.Manual[1].Text = qualifier
+			}
+		}
 		if p.Previous != nil {
 			p.DiagnosticFocus += "以本轮新增问题为主，重新按原文查证，给出下一步和判断依据，勿复述上轮。"
 		}

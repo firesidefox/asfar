@@ -32,6 +32,8 @@ var (
 	quotedTitle      = regexp.MustCompile(`《[^《》\n]+》`)
 	diagnosticIssue  = regexp.MustCompile(`(?:页面|内容|其他)兼容性?问题`)
 	resourceSymptom  = regexp.MustCompile(`(^|[。；\n])\s*(?:[0-9]+[.、]\s*)?(?:若|如果|当)(?:已连接但|连接后)(?:个别|部分)?资源不可用[，,]\s*(?:请)?(?:另查|核对|查看|检查|记录)`)
+	policyVerdict    = regexp.MustCompile(`(?:^|[，,。；;：:\n]|门户可见|列表里?没有)(?:说明|表明|证明|可以确定|意味着)?(?:客户端)?(?:个人)?策略(?:尚未|未|没有|已)下发`)
+	switchVerdict    = regexp.MustCompile(`(?:^|[，,。；;：:\n])(?:说明|表明|证明|可以确定|意味着)?[「“]?发布给客户端[」”]?的?开关(?:当前|已经|已|为|是|[：:])+(?:关闭|开启|打开)`)
 	fieldCheck       = regexp.MustCompile(`(?:核对|确认|检查|验证|实测)(?:(?:用户|两端|对端|本机|业务|客户端)?能否(?:正常)?(?:访问|登录|打开|连通)|(?:业务|服务|链路)是否可用|(?:同一)?(?:终端|客户端)访问(?:该|同一|目标)资源能否(?:看到|获取)(?:业务|目标)内容)`)
 	portExclusion    = regexp.MustCompile(`(?:\b[0-9]{2,5}\b|端口)[^。；;！？\n]{0,40}(?:不适用|没有对应依据|不能用于|不再使用)|` +
 		`(?:不适用|不要检查|不用检查|无需检查)[^，,。；;！？\n]{0,18}\b[0-9]{2,5}\b\s*端口`)
@@ -47,8 +49,10 @@ var (
 	offerFromCert = regexp.MustCompile(`(?i)(?:^|[，,。；;！？\n]|因此)\s*(?:本次|这次)?(?:浏览器|客户端|抓包)?(?:只|仅)?(?:抓到|看到|见到|见|收到|拿到|返回)\s*RSA\s*(?:站点证书|证书)?` +
 		`[，,]?\s*(?:就)?(?:证明|说明|属于|意味着|是因为)\s*` +
 		`(?:(?:客户端|浏览器)(?:未|没有)发起国密握手|SM2\s*(?:站点证书|证书)?(?:配置)?(?:已经?)?(?:失效|生效|配错))`)
-	browserStep     = regexp.MustCompile(`(改用|使用)支持国密模式的浏览器`)
-	signatureCheck  = regexp.MustCompile(`(^|[。；！？\n])\s*(?:[0-9]+[.、]\s*)?(?:请|建议)?(?:先|优先)?(?:核查|检查|排查|核对)签名算法兼容性(?:问题)?([，。；\n]|$)`)
+	browserStep    = regexp.MustCompile(`(改用|使用)支持国密模式的浏览器`)
+	signatureCheck = regexp.MustCompile(`(^|[。；！？\n])\s*(?:[0-9]+[.、]\s*)?(?:请|建议)?(?:先|优先)?(?:核查|检查|排查|核对)签名算法兼容性(?:问题)?([，。；\n]|$)`)
+	serviceCheck   = regexp.MustCompile(`(?:(?:请(?:检查|确认|核对)|是否[^，,。；;！？\n]{1,48}[，,]并确认)(?:其|该地址的)|(?:^|[，,。；;（(\n])\s*需要?)` +
+		`\s*((?:UDP/TCP|TCP/UDP|UDP|TCP) [0-9]{1,5} 服务)(?:是否)?可用([，,。；;！？）)\n]|$)`)
 	hypothesis      = regexp.MustCompile(`支持(\s*(?:该|这个|这一|上述|[A-Za-z0-9_-]+\s*(?:方向)?的)假设)`)
 	commandTemplate = regexp.MustCompile(`\x60([\w./-]+(?:[ \t]+[\w./-]+)*)[ \t]+<([^<>\x60\n]+)>`)
 	runCommand      = regexp.MustCompile(`(?:执行|运行|查看|看)[ \t:：]*(?:\x60[^\x60\n]+\x60[ \t、，,和]+)*$`)
@@ -66,6 +70,19 @@ func diagnosticContent(text string) string {
 // Titles and menu paths must be cited verbatim. Field names also need a
 // read-only action. The original reply still goes through all other checks.
 func (tools *turnTools) maskCitedLabels(text string, ids []string) string {
+	// A request to verify a particular listener is not a report of its
+	// status. Keep any other assertions, including ones in the same clause.
+	text = serviceCheck.ReplaceAllStringFunc(text, func(check string) string {
+		m := serviceCheck.FindStringSubmatch(check)
+		for _, id := range ids {
+			c := tools.evidence[id]
+			if c.original && approvedNSAGDocument(c.product, &c.item) &&
+				strings.Contains(c.item.Excerpt, "确认该地址的 "+m[1]+"可用") {
+				return strings.TrimSuffix(check, "可用"+m[2]) + "响应" + m[2]
+			}
+		}
+		return check
+	})
 	// A conditional check after connecting describes the observed symptom,
 	// not a claim about a release or the result of the business request.
 	if resourceSymptom.MatchString(text) {
@@ -369,6 +386,10 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	switch reason {
 	case "product_mismatch":
 		p.RepairHint = "只回答引用原文所属的产品，不将其操作用于查询失败的产品。服务会另行提示查询失败。"
+	case "policy_inference":
+		p.RepairHint = "门户可见和客户端列表缺项不能确认发布开关状态、个人策略是否包含目标资源或客户端是否已接管。先说明核对哪个设置，再按策略有无该资源分别说明下一步。不写示例值，不建议直接重装。"
+	case "resolver_inference":
+		p.RepairHint = "按原文核对终端实际使用的网关 DNS 服务地址，区分网关对外提供服务的地址与它查询的上游列表。"
 	case "menu_route":
 		p.RepairHint = "菜单入口和开关设置页是两个页面。若要打开页面，写明具体页面名，保留协议、主机和端口，替换路径和查询参数。不要用“该路由”指代多个页面，也不要把通用的路由检查说成某一页必然执行的步骤。"
 	case "menu_inference", "menu_change":
@@ -827,6 +848,8 @@ func (tools *turnTools) missingProbeBasis(ids []string) string {
 }
 
 var clientTraffic = regexp.MustCompile(`(?i)VPN|客户端|用户访问`)
+var resolverVerdict = regexp.MustCompile(`(?i)(?:需|必须|应该|应当|请|^|[。；，,\n])\s*绑定上游\s*DNS|(?:仅在|只在|必须使用|只能使用)[^，,。；;\n]{0,15}专用\s*/32`)
+var resolverCause = regexp.MustCompile(`(?:^|[，,。；;：:\n])\s*(?:说明|表明|证明|可以确定|意味着)(?:终端策略|客户端|DNS 策略)(?:没有|未|没)(?:生效|应用|收到|下发)`)
 
 // A forwarding example may explain a comparison the operator reported.
 // It cannot be the only basis for a gateway-originated packet check.
@@ -878,6 +901,10 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		}
 	}
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
+	if hasDiagnosticTerms(inputs, "L3VPN", "网关 DNS") && !dnsTopology.MatchString(inputs) &&
+		(resolverVerdict.MatchString(plain) || hasDiagnosticTerms(inputs, "指定", "默认", "失败") && resolverCause.MatchString(plain)) {
+		return "", "resolver_inference"
+	}
 	if tools.beforeStandbyJoin() && (prematureComparison(plain) ||
 		resourceGap.MatchString(tools.message) && (!stopJoin.MatchString(plain) || assumedOverwrite.MatchString(plain))) {
 		return "", "deployment_stage"
@@ -894,6 +921,12 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 	if strings.Contains(inputs, "自负载") && loadStatusVerdict.MatchString(plain) {
 		return "", "reachability_inference"
+	}
+	// Visibility alone cannot establish a server setting or prove receipt.
+	// Keep conditional troubleshooting branches and attributed reports.
+	if missingClientResource.MatchString(inputs) && strings.Contains(inputs, "反向代理") &&
+		(policyVerdict.MatchString(plain) || switchVerdict.MatchString(plain)) {
+		return "", "policy_inference"
 	}
 	if absentClientProbe(tools.message) {
 		if probeVerdict.MatchString(plain) || loginAsBusiness.MatchString(plain) {

@@ -137,11 +137,22 @@ function singleImageNumber() {
 const pictureNumber = singleImageNumber()
 // Keep the output example consistent with the host's evidence grouping.
 // Only service-issued handles and fixed labels belong in the instructions.
-function comparisonExample() {
+function manualExample() {
   if (!req.compose_guidance || req.handbook || req.repair || req.library) return
   let input
   try { input = JSON.parse(req.prompt) } catch { return }
   const clients = input?.client_comparison
+  const pages = input?.manual
+  // A value-copying example invites made-up addresses and switch states
+  // in a diagnostic. Do not interpolate a passage or the user's question.
+  if (!clients && input?.diagnostic_focus && Array.isArray(pages) && pages.length >= 1 && pages.length <= 2 &&
+      pages.every(p => p?.document_id && p.document_id === pages[0].document_id &&
+        typeof p.evidence_id === "string" && /^ev_[0-9]{15}$/.test(p.evidence_id))) {
+    const item = {kind:"guidance", evidence_ids:pages.map(p => p.evidence_id),
+      text:"**本次现象能确认的范围。**\n\n1. 下一项只读核查。\n2. 根据不同结果分别判断。"}
+    return "格式示意 " + JSON.stringify({answer_items:[item], escalations:[]}) +
+      "。按 diagnostic_focus 和本轮反馈填写，保留实际使用的原文编号。不要给示例值、代码块或假设开关状态。"
+  }
   const names = new Map(["OneConnect", "SSLClient", "SSLProxy", "TBSG", "SCP"].map(name => [name.toLowerCase(), name]))
   if (!Array.isArray(clients) || clients.length < 2 || clients.length !== input.manual?.length ||
       new Set(clients).size !== clients.length || !clients.every(client => names.has(client))) return
@@ -182,7 +193,7 @@ const instructions = (req.library ? libraryInstructions : req.compose_guidance &
       '先确定每次操作的发起方、目标和实际协议。核对 probe_target 与用户原话，删去仅适用于另一条链路的步骤。网络探测只做只读对照。分别确认本机探测和用户经设备转发的实际业务。索取同一时段、同一目标、相同操作的两侧完整结果，逐端核对出接口、实际源地址、命中路由和直连目标或下一跳的邻居解析。地址不同本身不代表异常。区分目标收到请求、发出响应和源端收到响应。仅知请求到达而源端未收到响应时，还需确认目标是否发出，不能断定回程异常。未确认部署时只给共通检查。参考资料中的专用命令、地址和参数不能移植。工具参数优先只传 product_id 及查询词或路径，除非要区分对象或版本角色，不自行填 version、object_ref。',
       'previous_case 和 last_delivered_reply 用来理解这次补充对应哪一步。复用用户确认的结果，不沿用旧编号或把建议当作已执行的事实。配置续问先用前文涉及的字段查原文，核对原操作的生效和恢复方法。逐项区分界面保存、发布目标、节点实际加载与原业务复测。目标收到新值只能证明传递到了该处，不能证明取值正确或排除该因素。',
       '单项临时改动已生效但原故障未改善时，停止叠加试改。用户已确认原值留存、影响范围明确、其他业务正常且有资料依据时，先说明只在原范围恢复记录的原值，按原流程保存、发布并逐端核实加载，再复测原请求和原有正常业务，保留对照结果。撤销测试不代表业务已恢复。条件不清时只读核对。若新业务受损或恢复失败，停改、保留证据并交接。',
-      '查客户端正式资料时，若有 search_client_knowledge，用它定位，read_client_document 传同一命中的 id、product 作为 client、match_start 作为起始页 start，product_id 仍为 nsag。缺少 match_start 时从第 1 页读起，续读用 page.next。优先读同一客户端的相关可答页。客户端检索为空、只有 reference_only 线索或原文未覆盖时，在用户允许的范围内用客户端名与问题关键词调用 search_product_knowledge，再按 match_start 用 read_document 核对同一客户端、接入方式和现场条件。只引用本轮实际读到的一类正式原文的 evidence_id，不混用网关和客户端证据，不用搜索卡片编号，不据此承诺版本或兼容。',
+      '查客户端正式资料时，若有 search_client_knowledge，用它定位，read_client_document 传同一命中的 id、product 作为 client、match_start 作为起始页 start，product_id 仍为 nsag。缺少 match_start 时从第 1 页读起，续读用 page.next。优先读同一客户端的相关可答页。涉及策略下发、VPN 接入或资源转发时，即使客户端已有可答页，也要在用户允许的范围内核对网关原文。本轮 manual 已含适用段落时不必重复查询。客户端检索为空、只有 reference_only 线索、原文未覆盖或需要核对网关时，在用户允许的范围内用客户端名与问题关键词调用 search_product_knowledge，再按 match_start 用 read_document 核对同一客户端、接入方式和现场条件。只引用本轮实际读到的一类正式原文的 evidence_id，不混用网关和客户端证据，不用搜索卡片编号，不据此承诺版本或兼容。',
       '若 issue_lookup 为真且用户追问工单或补丁，search_issues 用单号或完整补丁号，get_issue 传返回的 issue_id。按结果明确区分离线范围、补丁目录与实时状态。不能将命中等同于读过工单正文、日志或附件。未命中不重试。仅有索引时请说明缺少的材料。',
       '仅当用户点名多个客户端并要求分别核对时，按提问顺序为每个客户端各写一个 guidance，以加粗的该客户端全名开头，仅引用本轮读到的该客户端原文。manual 中按客户端给出的原文已打开，直接用对应的 evidence_id。缺少时逐个检索并读取，独立说明检查方法和需记录的信息，不能套用其他客户端步骤。资料不齐时针对缺项提问。仅辨别产品身份时保留一条 guidance，涉及多个客户端时使用同一发行矩阵中包含双方及限定条件的完整原句。',
       '除上述分客户端核对外，一条普通排障答复只能生成一个 guidance。把相关步骤合到同一段 text 中，不拆多条。先分清本次现象、影响范围、尚未确认的假设。相同操作在不同设备上结果不同时，围绕同一对象做成对的只读对照，说明哪些证据决定下一步。先核对实际业务，不从单项测试推断整体可用性；时间先后不能证明因果。升级后异常需逐台确认完整安装包及补丁号，不能从文件有无推断安装状态。仅当用户明确给出对应现象时引用具体告警含义，不能把相似提示当同一告警。只写用户此刻能执行的优先步骤，不预设现场部署方式，未核实前不建议变更。用最少的查询补齐关键依据，连续两次没有新线索就按现有证据作答。',
@@ -211,7 +222,7 @@ const instructions = (req.library ? libraryInstructions : req.compose_guidance &
   '只输出一个 JSON 对象 {"answer_items":[],"escalations":[]}，不要用代码块包裹 JSON。正文中的换行按 JSON 规则转义。',
   '普通检查建议使用 kind=guidance、text 及有效 evidence_ids。澄清使用 kind=clarify、field、question 与可选 options。',
   ...(req.handbook ? [] : req.compose_guidance ? [
-    comparisonExample() ?? '格式示意 {"answer_items":[{"kind":"guidance","evidence_ids":["本轮有效ID"],"text":"**有依据的现场判断。**\\n\\n1. 检查位置和判据。\\n2. 需要对照的具体值如下。\\n\\n```\\n用户给出的完整值\\n```\\n\\n3. 验证结果与下一步。"}],"escalations":[]}。示意仅说明排版，按实际问题取舍，没有具体值时不要输出代码块，不要照抄示意内容。',
+    manualExample() ?? '格式示意 {"answer_items":[{"kind":"guidance","evidence_ids":["本轮有效ID"],"text":"**有依据的现场判断。**\\n\\n1. 检查位置和判据。\\n2. 需要对照的具体值如下。\\n\\n```\\n用户给出的完整值\\n```\\n\\n3. 验证结果与下一步。"}],"escalations":[]}。示意仅说明排版，按实际问题取舍，没有具体值时不要输出代码块，不要照抄示意内容。',
   ] : ['检索示例：{"answer_items":[{"kind":"guidance","text":"核查操作步骤","evidence_ids":["本次检索返回的 evidence_id"]}],"escalations":[]}。只取 evidence 数组中的真实 ID。']),
   'field 使用 product、version、fault_time、affected_object 或 purpose。选项含 label，在 question 中写清各选项。涉及图片时使用原始 image_no。不要编造引用。',
   ...(req.compose_guidance ? ['提问人需要选图时，只返回一条 field 为 affected_object 的 clarify。options 每项仅填 label 和对应的原始 image_no，例如 {"label":"图二","image_no":2}。不要输出 description 或内部编号。'] : ['图片选项照用平台提供的 object_ref、message_ref 和 image_no。']),

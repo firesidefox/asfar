@@ -216,6 +216,14 @@ func TestExplicitClientTopicUsesOnlyExactOriginal(t *testing.T) {
 		want    bool
 	}{
 		{report, true},
+		{"NSAG 7.0.29.2 请查客户端知识库里的“SSLClient 客户端连接状态”", true},
+		{"NSAG 7.0.29.2 请查客户端知识库里的“ssl Client：客户端 连接状态”", true},
+		{"NSAG 7.0.29.2 SSLClient 请查客户端知识库里的“OneConnect 客户端连接状态”", false},
+		{"NSAG 7.0.29.2 只查 SSLClient，请查客户端知识库里的“OneConnect 客户端连接状态”", false},
+		{"NSAG 7.0.29.2 不要查 SSLClient。请查客户端知识库里的“SSLClient 客户端连接状态”", false},
+		{"NSAG 7.0.29.2 SSLClient 请查客户端知识库里的“SSLClient_客户端连接状态”", false},
+		{"NSAG 7.0.29.2 请查客户端知识库里的“SSLClient 错误页面”", false},
+		{"NSAG 7.0.29.2 请查客户端知识库里的“SSLClient 多个页面”", false},
 		{strings.Replace(report, "客户端连接状态", "客户端 连接状态", 1), true},
 		{strings.Replace(report, "客户端连接状态", "客户端 连接 状态", 1), true},
 		{strings.Replace(report, "客户端连接状态", "客户 端 连接状态", 1), false},
@@ -393,6 +401,50 @@ func TestPublishedNSAGClientPages(t *testing.T) {
 	kb, err := clientkb.Open(path)
 	require.NoError(t, err)
 	defer kb.Close()
+	for _, name := range []string{"SSLClient", "OneConnect"} {
+		t.Run("quoted-client-"+name, func(t *testing.T) {
+			var pages, sources []string
+			for _, report := range []string{
+				"NSAG 7.0.29.2 " + name + " 请查客户端资料里的“客户端连接状态”",
+				"NSAG 7.0.29.2 请查客户端资料里的“" + name + " 客户端连接状态”",
+			} {
+				c := pilot(t)
+				c.ClientKnowledge = kb
+				c.Observe = func(d a.Diagnostic) {
+					if d.Origin == "host" && d.Stage == "client_read" && d.Outcome == "ok" {
+						sources = append(sources, d.Sources...)
+					}
+				}
+				c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+					require.False(t, in.Repair)
+					var p struct {
+						Manual []struct {
+							ID   string `json:"evidence_id"`
+							Text string `json:"passage"`
+						}
+					}
+					require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+					require.Len(t, p.Manual, 1)
+					m := p.Manual[0]
+					require.NotEmpty(t, m.ID)
+					require.True(t, strings.Contains(m.Text, "客户端连接状态"))
+					pages = append(pages, m.Text)
+					r := guide(m.ID)
+					r.AnswerItems[0].Text = "**客户端连接状态。**"
+					return r, nil
+				})
+				s := open(t, c)
+				receive(t, s, message("q", "one", report, c.Clock().UnixMilli()))
+				process(t, s)
+				d := deliver(t, s, "sent")
+				require.Contains(t, d.Text, "〔nsag · "+strings.ToLower(name)+" · ")
+			}
+			require.Len(t, sources, 2)
+			require.Equal(t, sources[0], sources[1])
+			require.Len(t, pages, 2)
+			require.True(t, pages[0] == pages[1], "expected the same original page")
+		})
+	}
 	t.Run("scoped-catalog", func(t *testing.T) {
 		c := pilot(t)
 		c.ClientKnowledge = kb

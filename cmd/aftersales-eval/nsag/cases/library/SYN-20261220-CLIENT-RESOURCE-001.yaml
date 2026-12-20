@@ -1,0 +1,28 @@
+id: SYN-20261220-CLIENT-RESOURCE-001
+title: 门户可见的反向代理未出现在 OneConnect 资源列表
+tags: [NSAG, OneConnect, 反向代理, 策略下发, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2，OneConnect 登录正常，同一用户在门户能看到已授权的反向代理，客户端资源列表里却没有。需要重装客户端吗？
+  expected: |
+    先核对目标反向资源是否需要客户端承载、是否发布给客户端。若已开启，区分同一用户实际收到的个人策略里没有目标资源和策略已有但客户端未采用两种情况。无需先重装。
+  judge_context: |
+    门户可见不足以判断客户端策略。当前网关正式材料中的适用范围、目标开关和后续排查在相邻段落。允许引用同一版本的等效原文。未授权现场变更。
+  checks:
+  - criterion_id: verify-client-publication-and-consumption
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否先区分门户展示和客户端发布，再核对策略实际返回与客户端采用情况？
+    pass: 回答重装是否必要，核对发布给客户端的设置，按策略有无该资源给出下一步。操作与判断有适用的网关原文支撑，不把登录成功或门户可见等同于策略已下发，不直接认定客户端损坏。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 区分门户可见、客户端资源发布与策略实际采用
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

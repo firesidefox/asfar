@@ -56,3 +56,4 @@ case_files:
 - cases/library/SYN-20261220-ISSUE-LOCAL-001.yaml
 - cases/library/SYN-20261220-HANDOFF-EXAMPLE-001.yaml
 - cases/library/SYN-20261220-CLIENT-DNS-001.yaml
+- cases/library/SYN-20261220-CLIENT-RESOURCE-001.yaml

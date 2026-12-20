@@ -262,6 +262,7 @@ func (tools *turnTools) retainClientPage(q retrieval.Query, page clientkb.Page, 
 }
 
 var clientTopic = regexp.MustCompile(`(?:^|[，。！?,!？；;\s])(?:请|麻烦)?(?:帮忙|帮我)?(?:查阅|查询|查|核对|找)(?:一下)?客户端(?:知识库|手册|资料)(?:里|中)?的?\s*[“「"]([^”」"\r\n]{2,64})[”」"]`)
+var clientTopicPrefix = regexp.MustCompile(`^(` + namedClient.String() + `)[ \t:：]+`)
 
 // Only an unambiguous original can answer a matrix question directly. Other
 // explicit requests still supply the scoped page to the regular model turn.
@@ -288,6 +289,12 @@ func (tools *turnTools) preloadClientTopic(ctx context.Context, p *modelInput) s
 		topic, matrix = comparisonTopic(tools.message), ""
 	} else if len(matches) == 1 {
 		topic = strings.TrimSpace(matches[0][1])
+		// The client's name can be inside the quotes. Remove only a
+		// separate scope label, keeping the exact topic for both checks.
+		if prefix := clientTopicPrefix.FindStringSubmatch(topic); matrix == "" && prefix != nil &&
+			strings.EqualFold(clientkb.CompactNames(prefix[1]), client) {
+			topic = topic[len(prefix[0]):]
+		}
 		if !strings.Contains(topic, matrix) {
 			matrix = ""
 		}

@@ -88,6 +88,19 @@ export class Codex {
           assert.match(policy, /边界.*版本号.*不重叠/)
           assert.match(policy, /HA.*可用.*实测/)
         }
+        if (prompt.startsWith('{"diagnostic_focus":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          assert.doesNotMatch(policy, /private-instruction|private-material|untrusted-value/)
+          const example = policy.split("\n").find(line => line.startsWith("格式示意 "))
+          if (prompt.includes("untrusted-value")) {
+            assert.match(example, /本轮有效ID/)
+          } else {
+            const [item] = JSON.parse(example.slice(example.indexOf("{"), example.lastIndexOf("}") + 1)).answer_items
+            assert.deepEqual(item.evidence_ids, ["ev_123456789012345"])
+            assert.doesNotMatch(item.text, /具体值|```/)
+            assert.match(example, /diagnostic_focus/)
+          }
+        }
         if (prompt.startsWith('{"client_comparison":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
           const example = policy.split("\n").find(line => line.startsWith("格式示意 "))
@@ -126,6 +139,7 @@ export class Codex {
           assert.match(policy, /coverage\.no_source_files.*可检索.*no_match.*status_evidence_id/)
           assert.match(policy, /reference_only.*search_product_knowledge.*read_document.*evidence_id/)
           assert.match(policy, /客户端检索为空.*线索.*客户端名.*search_product_knowledge.*read_document.*接入方式/)
+          assert.match(policy, /策略下发.*VPN.*即使客户端.*网关原文.*本轮 manual.*不必重复/)
           assert.match(policy, /分别.*每个客户端.*guidance.*加粗.*仅引用.*原文/)
           assert.match(policy, /同一.*矩阵.*完整原句/)
           assert.match(policy, /description.*read_product_reference.*path.*正式资料/)

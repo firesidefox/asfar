@@ -30,7 +30,7 @@ func (tools *turnTools) diagnosticCheck(p modelInput, draft codex.AnswerItem, re
 		return "", false
 	}
 	switch reason {
-	case "", "unverified_claim", "absent_client", "handshake_inference", "reachability_inference", "passage_not_used":
+	case "", "unverified_claim", "absent_client", "handshake_inference", "reachability_inference", "passage_not_used", "policy_inference", "resolver_inference":
 	case "restricted_markup":
 		// Never rewrite brackets in place. A comparison can be derived
 		// without this draft, but must not reinterpret a version operator.
@@ -116,6 +116,9 @@ func (tools *turnTools) compareOriginals(p modelInput, draft codex.AnswerItem, r
 		page[i] = c.item
 	}
 	topic := p.lookupDiagnostic(tools.message)
+	if len(tools.clientContext()) != 0 {
+		topic = tools.clientGatewayTopic(&p)
+	}
 	if !topic.matches(tools.knowledgeQuery(o, "answer", topic.query), &page[0]) ||
 		diagnosticBoundary(o.ProductID, page[:], topic.boundary) == nil {
 		return "", false
@@ -149,6 +152,29 @@ func hasDiagnosticTerms(text string, terms ...string) bool {
 // A new edition that changes either must go through ordinary review.
 func (topic diagnosticTopic) comparison(question, first, limit, draft string, rejected bool) string {
 	switch topic.query {
+	case clientDNS:
+		// Recover only a read-only comparison. The second paragraph must
+		// explicitly distinguish the listener from the system upstreams.
+		if !rejected || diagnosticChange.MatchString(question) ||
+			!hasDiagnosticTerms(first, "绑定计划中的 DNS IP", "UDP/TCP 53", "VPN CIDR", "配套授权", "下发自定义地址", "同一个 DNS IP", "收到并应用策略") ||
+			!strings.Contains(first+limit, "GW_DNS") ||
+			!hasDiagnosticTerms(limit, "网关系统上游列表", "不等于网关自己的 CoreDNS", "已绑定且可达的网关 DNS IP") {
+			return ""
+		}
+		if hasDiagnosticTerms(question, "指定网关 DNS 能解析", "默认查询", "失败") &&
+			hasDiagnosticTerms(first, "指定网关 DNS 能解析而日常查询失败时", "优先检查终端实际 DNS 和策略应用", "不要重复修改已验证有效的本地记录") {
+			return "**先核对终端实际 DNS 和策略应用情况。** 指定网关 DNS 能解析，只能确认这次指定查询成功。\n\n1. 检查 OneConnect 接入 L3VPN 后是否收到并应用策略，实际 DNS 是否为刚才指定的网关地址。\n2. 在同一台电脑对同一域名比较默认查询和指定查询，记录各自使用的 DNS 和返回结果。先不要改本地记录。"
+		}
+		if strings.Contains(question, "CIDR") && strings.Contains(question, "发布") && strings.Contains(question, "够") {
+			return "**只发布 CIDR 资源还不够。** 资源授权解决访问范围，终端策略决定向哪个地址查询。\n\n1. 核对网关 DNS 绑定地址、UDP/TCP 53 服务和当前用户对该地址的资源授权。\n2. 核对终端策略的「下发自定义地址」是否填写同一网关 DNS 地址。网关系统的上游列表与这个地址用途不同。\n3. OneConnect 接入 L3VPN 后，确认客户端收到并应用策略，检查实际 DNS，再查询目标域名。"
+		}
+	case clientPublication:
+		if !rejected || diagnosticChange.MatchString(question) ||
+			!hasDiagnosticTerms(first, "接管", "此开关不代替用户授权", "门户和客户端策略 → 发布给客户端") ||
+			!hasDiagnosticTerms(limit, "同一用户授权", "PPS 实际返回及命中节点", "策略已有", "实际接管的地址、端口与报错") {
+			return ""
+		}
+		return "**先查发布和策略，暂不重装客户端。** 门户可见还不能确定客户端拿到了目标资源。\n\n1. 确认该反向资源需要 OneConnect 接管，在资源编辑页核对「门户和客户端策略 → 发布给客户端」。\n2. 若已开启，核对同一用户的个人策略。缺少目标资源时，对照用户授权、PPS 实际返回和命中节点。\n3. 若策略已有该资源，核对客户端实际接管的地址、端口和具体报错。"
 	case privacy.ClientAuthError:
 		// Do not turn a diagnosis into a change or override a valid answer.
 		// Both the TLS leg and the protocol-specific rule must be explicit.

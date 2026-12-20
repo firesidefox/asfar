@@ -6,8 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 52 | 133 | 0 |
-| 清点全部 | 不传筛选参数 | 307 | 463 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 53 | 134 | 0 |
+| 清点全部 | 不传筛选参数 | 308 | 464 | 28 |
+
+[门户可见但 OneConnect 列表缺少反向资源](cases/library/SYN-20261220-CLIENT-RESOURCE-001.yaml)核对客户端发布设置，按用户实际收到的策略是否包含该资源，分别判断下一步。评分时需核对网关原文的适用条件和策略排查段落。
 
 [OneConnect 使用网关 DNS](cases/library/SYN-20261220-CLIENT-DNS-001.yaml)检查客户端资料仅有线索时能否查阅适用的网关正式原文，第二轮据指定查询与默认查询的差异继续定位。核对每轮实际读取和引用，不以关键词命中判定通过。
 

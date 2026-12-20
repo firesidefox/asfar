@@ -4,10 +4,44 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestClientGatewayScope(t *testing.T) {
+	const dns = "OneConnect 经 L3VPN 用网关 DNS，怎么核对？"
+	site := catalog.Observations{{ProductID: "nsag", ObjectRef: "gateway", Role: "current", Version: "7.0.29.2"}}
+	topic := func(question string, replies ...string) diagnosticTopic {
+		tools := turnTools{question: question, message: question, answers: replies, site: site}
+		var p modelInput
+		if len(replies) > 0 {
+			p.Previous = &previousCase{Original: question}
+			tools.message = replies[len(replies)-1]
+		}
+		return tools.clientGatewayTopic(&p)
+	}
+	require.NotEmpty(t, topic(dns).query)
+	require.NotEmpty(t, topic(dns, "再查一次 DNS").query)
+	for _, q := range []string{
+		"OneConnect 登录失败", "OneConnect 和 SSLClient 经 L3VPN 用网关 DNS",
+		"OneConnect 不走 L3VPN，用网关 DNS", "OneConnect 经 L3VPN 用其他 DNS",
+		"OneConnect 只查客户端手册，经 L3VPN 用网关 DNS", "请查源码。" + dns,
+		"不要查网关原文。" + dns, "工单 #123 提到了 " + dns,
+		"配置示例：{\"text\":\"OneConnect 经 L3VPN 用网关 DNS\"}",
+		"OneConnect 门户可见，反向代理握手报错", "OneConnect 反向代理在客户端列表里，已能打开",
+	} {
+		require.Empty(t, topic(q).query, q)
+	}
+	require.Empty(t, topic(dns, "先不查网关", "DNS 再看下").query)
+	require.Empty(t, topic(dns, "SSLClient 呢，DNS 也一样吗").query)
+	require.Empty(t, topic(dns, "现在登录不上了").query)
+	site[0].Role = "target"
+	require.Empty(t, topic(dns).query)
+	site[0].Role, site[0].Version = "current", ""
+	require.Empty(t, topic(dns).query)
+}
 
 func TestBrowserErrorLookupScope(t *testing.T) {
 	const code = "ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS"
@@ -90,6 +124,19 @@ func TestBrowserErrorReviewNeedsReadOnlyRequestAndBothLimits(t *testing.T) {
 	require.Empty(t, topic.comparison(ask, first, strings.ReplaceAll(second, "使用", "禁止使用"), "", true))
 	require.Empty(t, topic.comparison(ask, first, strings.ReplaceAll(second, "不能", "可以"), "", true))
 	require.Empty(t, topic.comparison(ask, first, second, "可信的有效答复", false))
+}
+
+func TestClientGatewayReviewRequiresBothInstructions(t *testing.T) {
+	const first = "绑定计划中的 DNS IP，UDP/TCP 53，VPN CIDR，配套授权。下发自定义地址，同一个 DNS IP，收到并应用策略。GW_DNS"
+	const boundary = "下发的是网关系统上游列表，不等于网关自己的 CoreDNS。已绑定且可达的网关 DNS IP。"
+	const question = "只发布 CIDR 资源够吗？"
+	topic := diagnosticTopic{query: "OneConnect DNS"}
+	require.NotEmpty(t, topic.comparison(question, first, boundary, "", true))
+	require.Empty(t, topic.comparison(question, first, boundary, "有效回答", false))
+	require.Empty(t, topic.comparison(question, first, strings.Replace(boundary, "不等于", "等于", 1), "", true))
+	require.Empty(t, topic.comparison(question, strings.Replace(first, "配套授权", "", 1), boundary, "", true))
+	require.Empty(t, topic.comparison("指定网关 DNS 也失败了", first, boundary, "", true))
+	require.Empty(t, topic.comparison("修改后只发布 CIDR 资源够吗？", first, boundary, "", true))
 }
 
 func TestDiagnosticReviewRequiresTwoCurrentOriginals(t *testing.T) {
