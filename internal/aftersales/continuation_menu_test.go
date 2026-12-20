@@ -19,6 +19,10 @@ func configuredMenuPilot(t *testing.T, method string) a.Config {
 	t.Helper()
 	const row = "| 3 | linkTest | 启用链路检测 | false | sys「维护 → 链路检测」（/check/link） | 共有 |"
 	c := nsagPilotConfig(t)
+	// The simulated follow-up must always follow the first delivery, even
+	// when that turn takes longer than the 100 ms between test messages.
+	at := c.Clock()
+	c.Clock = func() time.Time { return at }
 	c.ComposeGuidance = true
 	all := retrieval.Scope{All: true}
 	c.Products = pair(t)
