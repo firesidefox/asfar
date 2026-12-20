@@ -104,6 +104,69 @@ const latest = {
   documents: 449, model: 'MiniMax-M3.1-Flash', guidance: 'guidance-v143', bridge: 'eeeeeeeeeeee',
   snapshot: '11147e760010', direct_images: true,
 }
+
+test('local Git publication stays independent of scheduled sync, manual publication and bot loads', async t => {
+  const locale = ref('zh-CN')
+  const pinned = { state: 'pinned', commit: '23df677a9f6d', recorded_at: '2026-12-20T00:45:03.123Z', revision: 13 }
+  const invalid = {
+    unavailable: { ...pinned, state: 'unavailable' },
+    unknown: { ...pinned, state: 'ready' },
+    malformed: { ...pinned, commit: 'main' },
+    missingTime: { ...pinned, recorded_at: undefined },
+    localTime: { ...pinned, recorded_at: '2026-12-20T00:45:03' },
+    invalidTime: { ...pinned, recorded_at: '2026-13-20T00:45:03Z' },
+    nextDay: { ...pinned, recorded_at: '2026-02-30T00:45:03Z' },
+    midnight: { ...pinned, recorded_at: '2026-02-20T24:00:00Z' },
+    invalidRevision: { ...pinned, revision: 0 },
+    decimal: { ...pinned, revision: 1.5 },
+  }
+  const records: Record<string, unknown> = {
+    ...invalid,
+    pinned,
+    following: { ...pinned, state: 'following', commit: '248e0c2cd395', revision: 14, recorded_at: '2026-12-20T09:01:02+08:00' },
+  }
+  const { vm } = fixture(t).component(new URL('./PublicationStatus.vue', import.meta.url), {
+    'vue-i18n': { useI18n: () => ({ locale, t: (key: string) => key }) },
+    '@/api/support': {
+      async getPublicationStatus(id: string) {
+        return {
+          git_sync: { product_id: 'nsag', state: 'ready', attempted_at: '2026-12-20T00:39:00Z',
+            last_success_at: '2026-12-20T00:40:00Z', last_success_commit: '248e0c2cd395' },
+          git_release: records[id],
+          publication: { version: 'aaaaaaaaaaaa' },
+          history: { state: 'ready', current: false, loads: [latest] },
+        }
+      },
+    },
+  }, { channelId: 'pinned' })
+  await flush()
+  assert.equal(vm.gitRelease.commit, pinned.commit)
+  assert.equal(vm.gitRelease.revision, 13)
+  assert.match(vm.date(vm.gitRelease.recorded_at), /08:45:03/)
+  assert.match(vm.releaseMessage, /已回退，自动发布已暂停.*main.*管理员/)
+  assert.equal(vm.gitSync.last_success_commit, '248e0c2cd395')
+  assert.equal(vm.publication.version, 'aaaaaaaaaaaa')
+  assert.equal(vm.latestLoad.publication, latest.publication)
+  assert.match(vm.matchLabel, /不同/)
+  locale.value = 'en'
+  assert.match(vm.releaseMessage, /paused.*main.*administrator/i)
+  vm.$.props.channelId = 'following'
+  await flush()
+  assert.match(vm.releaseMessage, /following main/i)
+  assert.equal(vm.gitRelease.revision, 14)
+  assert.match(vm.date(vm.gitRelease.recorded_at), /09:01:02/)
+  for (const id of Object.keys(invalid)) {
+    vm.$.props.channelId = id
+    await flush()
+    assert.equal(vm.gitRelease, undefined, id)
+    assert.match(vm.releaseMessage, /unavailable/i, id)
+  }
+  vm.$.props.channelId = 'absent'
+  await flush()
+  assert.equal(vm.gitRelease, undefined)
+  assert.equal(vm.releaseMessage, '')
+})
+
 const prior = {
   ...latest, loaded_at: '2026-12-19T23:10:00Z', connection_epoch: 130, publication: '345678901abc',
   changes: { added: 0, removed: 0, originals: 0, scopes: 0, reviews: 148, references_changed: false, skills_changed: false },

@@ -2,6 +2,7 @@
 import argparse
 import concurrent.futures
 from datetime import datetime
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -32,11 +33,24 @@ class FetchError(RuntimeError):
     """A fetch stopped before the offline import could begin."""
 
 
-def git(repo, *args):
+def git(repo, *args, stdin=None, retain_main=False):
     cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
            "-c", "protocol.ssh.allow=always", "--git-dir=" + str(repo), *args]
     if args[0] != "fetch":
-        return subprocess.check_output(cmd, timeout=1200).decode().strip()
+        return subprocess.check_output(cmd, timeout=1200, input=stdin).decode().strip()
+    if not retain_main:
+        return fetch_remote(repo, cmd)
+    # Serialize command-line and scheduled fetches through the ref update.
+    fd = os.open(repo, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        retain_knowledge_main(repo)
+        return fetch_remote(repo, cmd)
+    finally:
+        os.close(fd)
+
+
+def fetch_remote(repo, cmd):
     # Repeat only a failed SSH connection, never a rejected tag, trust
     # check, authentication or an interrupted transfer.
     for attempt in (1, 2):
@@ -60,6 +74,46 @@ def git(repo, *args):
               file=sys.stderr, flush=True)
         if not retry:
             raise FetchError(reason)
+
+
+def direct_ref(repo, ref):
+    # --no-deref alone can still replace a dangling symbolic ref.
+    path = repo
+    for component in ref.split("/"):
+        path /= component
+        if path.is_symlink():
+            raise ValueError("知识镜像不允许引用路径为链接")
+    try:
+        git(repo, "symbolic-ref", "--quiet", "--no-recurse", ref)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1:
+            raise
+    else:
+        raise ValueError("知识镜像不允许符号引用")
+    try:
+        return git(repo, "rev-parse", "--verify", "--quiet", ref)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1:
+            raise
+        return None
+
+
+def retain_knowledge_main(repo):
+    # A depth-one update can orphan the previous tree. Retention alone
+    # never grants permission to publish a commit.
+    main = "refs/heads/main"
+    sha = direct_ref(repo, main)
+    if sha is None:
+        return
+    if not re.fullmatch("[0-9a-f]{40}", sha) or git(repo, "--no-replace-objects", "cat-file", "-t", sha) != "commit":
+        raise ValueError("知识镜像 main 必须指向有效提交")
+    pin = "refs/weknora/knowledge/" + sha
+    existing = direct_ref(repo, pin)
+    if existing is not None and existing != sha:
+        raise ValueError("知识镜像留存引用与提交不符")
+    operation = "verify" if existing else "create"
+    git(repo, "update-ref", "--no-deref", "--stdin",
+        stdin=f"verify {main} {sha}\n{operation} {pin} {sha}\n".encode())
 
 
 def prepare(repo):
@@ -138,7 +192,7 @@ def fetch(root, modules=(), *, on_sources=None, select_versions=None):
     kb = root / "knowledge.git"
     prepare(kb)
     git(kb, "fetch", "-q", "--depth=1", "--no-tags", "--no-recurse-submodules", KB,
-        "+refs/heads/main:refs/heads/main")
+        "+refs/heads/main:refs/heads/main", retain_main=True)
     sha = git(kb, "rev-parse", "refs/heads/main")
     if modules:
         if on_sources:

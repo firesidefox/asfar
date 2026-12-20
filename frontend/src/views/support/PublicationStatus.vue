@@ -28,6 +28,22 @@
       </template>
     </article>
 
+    <article v-if="releaseMessage">
+      <header>
+        <h3>{{ copy.releaseTitle }}</h3>
+        <t-tag v-if="gitRelease?.state === 'following'" theme="success" variant="light" size="small">{{ releaseMessage }}</t-tag>
+      </header>
+      <t-alert v-if="gitRelease?.state !== 'following'" theme="warning" :message="releaseMessage" />
+      <template v-if="gitRelease">
+        <dl>
+          <div><dt>{{ copy.releaseCommit }}</dt><dd><code>{{ gitRelease.commit }}</code></dd></div>
+          <div><dt>{{ copy.releaseTime }}</dt><dd>{{ date(gitRelease.recorded_at) }}</dd></div>
+          <div><dt>{{ copy.releaseRevision }}</dt><dd>{{ gitRelease.revision }}</dd></div>
+        </dl>
+        <p>{{ copy.releaseNote }}</p>
+      </template>
+    </article>
+
     <article>
       <header>
         <h3>{{ copy.published }}</h3>
@@ -189,6 +205,23 @@ const syncMessage = computed(() => {
   return [states.failed, sync.stage && stages[sync.stage], sync.reason && reasons[sync.reason]].filter(Boolean).join(' · ')
 })
 
+const gitRelease = computed(() => {
+  const release = data.value?.git_release
+  if (release?.state !== 'following' && release?.state !== 'pinned') return
+  if (typeof release.commit !== 'string' || !/^[a-f0-9]{12}$/.test(release.commit)) return
+  if (!Number.isSafeInteger(release.revision) || (release.revision ?? 0) < 1) return
+  const at = release.recorded_at
+  if (typeof at !== 'string' || !validDate(at)) return
+  const parts = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.exec(at)
+  // Date.parse can silently move impossible dates such as February 30 into the next month.
+  if (!parts || !new Date(parts[1] + 'Z').toISOString().startsWith(parts[1])) return
+  return release
+})
+const releaseMessage = computed(() => {
+  if (!data.value?.git_release) return ''
+  return copy.value.releaseStates[gitRelease.value?.state ?? 'unavailable']
+})
+
 watch(() => props.channelId, async (channel, _, cleanup) => {
   let current = true
   cleanup(() => { current = false })
@@ -217,6 +250,14 @@ const copy = computed(() => locale.value.startsWith('zh') ? {
   reasons: { connect_timeout: '连接超时', process_timeout: '执行超时', host_key: '主机密钥校验失败', permission: '权限不足', git_error: 'Git 操作失败', invalid: '数据无效', failed: '' },
   attempted: '最近尝试时间', lastPublished: '上次完整发布成功时间', commit: '上次成功的 Git HEAD',
   syncNote: '拉取并完整发布后才记录成功，仓库没有变更时也会更新成功时间。时间为北京时间。',
+  releaseTitle: 'NSAG 知识库 · 最近一次本机 Git 全文发布',
+  releaseStates: {
+    following: '跟随 main 分支',
+    pinned: '已回退，自动发布已暂停。仍可拉取 main 分支的更新，需管理员核对后恢复发布。',
+    unavailable: '暂时无法核验本机 Git 全文发布记录。',
+  },
+  releaseCommit: '发布的 Git 提交', releaseTime: '记录时间（北京时间）', releaseRevision: '发布时的审批修订号',
+  releaseNote: '此记录仅反映当次全文发布。后续人工审核和机器人实际加载情况请分别核对。',
   published: '本机发布 · 当前租户', missing: '暂时无法核对发布资料，请稍后刷新。',
   group: '检索组', documents: 'NSAG 正式文档', references: 'NSAG 参考文件', guide: '产品指南指纹', skills: '可查阅技能',
   unversioned: '未指定版本可检索',
@@ -247,6 +288,14 @@ const copy = computed(() => locale.value.startsWith('zh') ? {
   reasons: { connect_timeout: 'Connection timed out', process_timeout: 'Process timed out', host_key: 'Host key verification failed', permission: 'Permission denied', git_error: 'Git operation failed', invalid: 'Invalid data', failed: '' },
   attempted: 'Latest attempt', lastPublished: 'Last successful fetch and full publication', commit: 'Last successful Git HEAD',
   syncNote: 'A successful sync requires both a fetch and full publication, even when the content is unchanged. Times use UTC+8.',
+  releaseTitle: 'NSAG knowledge base · Latest local full Git publication',
+  releaseStates: {
+    following: 'Following main',
+    pinned: 'Rolled back. Automatic publication is paused. Fetches from main can continue. An administrator must review the changes before resuming publication.',
+    unavailable: 'Local Git publication record unavailable.',
+  },
+  releaseCommit: 'Published Git commit', releaseTime: 'Recorded at (UTC+8)', releaseRevision: 'Approval revision at publication',
+  releaseNote: 'This record covers the full Git publication only. Check subsequent manual reviews and bot loads separately.',
   published: 'Local publication · Current tenant', missing: 'Publication unavailable. Please refresh later.',
   group: 'Retrieval group', documents: 'Published NSAG documents', unversioned: 'Available without a version', references: 'NSAG references', guide: 'Guide fingerprint', skills: 'Available skills',
   rules: 'Published documents count unique Git files. Without a version only general documents are eligible. References include guides and skills for navigation and verification only.',

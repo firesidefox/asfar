@@ -108,6 +108,54 @@ PY
 - 启用时 JSON 额外返回 `published_git_documents`（当前发布的 Git 文档总数）和 `publication_changed`（本轮是否更新审批记录）。`revision` 仍表示产品修订号。
 - `-refresh-links -publish-full` 仅用于同一快照的链接回补。如果版本、正式文档或查证资料发生变化，回补会回滚。去掉 `-refresh-links` 后重新同步。仅更新查证资料时，`publication_changed` 可以为假。
 
+### 回退 Git 知识并恢复自动发布
+
+本机 SQLite 的 `support_git_publications` 从首次成功的全文同步开始记录。常规同步即使正文没有变化，也能建立第一条记录，之后相同输入不会重复写入。管理端在“机器人与知识来源”分开显示本机 Git 全文发布、最近定时同步和机器人加载记录。只有最后一项能说明机器人读到的发布版本。
+
+回退仅适用于同一租户、NSAG 知识库和绑定曾成功全文发布的 Git 提交。目标的版本清单必须与当前 main 一致，产品档案和源码映射必须已经同步。客户端知识卷、独立工单索引、源码和其他库保持原样。Git 浅镜像更新前会将旧 main 保存在本机 `refs/weknora/knowledge/<SHA>` 下。这个引用只保留对象，不能充当发布记录。旧数据库备份、单篇文档的提交号、机器人加载时间也不能代替成功发布记录。
+
+沿用上文的 DATA、DB 和 TENANT。下例使用试点的 `config/git-kb`，首次接入示例使用 `git-kb`。先在数据库副本验证。正式切换前备份当前库。用以下只读查询找到本库的完整提交号。
+
+```sh
+KB="$(cat "$DATA/config/git-kb")"
+python3 -B - "$DB" "$TENANT" "$KB" <<'PY'
+from pathlib import Path
+import sqlite3, sys
+db = sqlite3.connect(Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True)
+for row in db.execute("""SELECT id,revision,commit_sha,pinned,datetime(recorded_ms/1000,'unixepoch')
+    FROM support_git_publications WHERE tenant_id=? AND kb_id=? ORDER BY id DESC LIMIT 20""", sys.argv[2:]):
+    print(*row)
+PY
+```
+
+选择目标后，将完整提交号赋给 TARGET。在 Bash 或 zsh 中预览。检查源文件差异、正式文档的增减、更新数量、查证资料和版本清单。Git 差异仅在本机核对。
+
+```sh
+REPO="$DATA/git/knowledge.git"
+MAIN=$(git --git-dir="$REPO" rev-parse --verify refs/heads/main)
+git --no-replace-objects --git-dir="$REPO" diff --no-ext-diff --no-textconv --stat "$MAIN" "${TARGET:?请指定历史提交}"
+ARGS=(-db "$DB" -tenant "$TENANT" -root "$DATA/git" -kb "$KB" -publish-full)
+"$DATA/bin/aftersales-sync" "${ARGS[@]}" -expected-commit "$MAIN" -restore-commit "$TARGET"
+```
+
+预览会在写事务中执行导入、重算审核、重建检索并检查加载，最后撤销该事务。返回的 `preview=true`、`publication_revision` 和 `pinned` 表示预期结果。核对后单独设置 PLAN 为本次预览给出的完整 64 位摘要。计划摘要用于核对同一批变更，操作者须有本机数据库写权限。
+
+```sh
+"$DATA/bin/aftersales-sync" "${ARGS[@]}" -expected-commit "$MAIN" -restore-commit "$TARGET" -approve-plan "${PLAN:?请核对回退预览}"
+```
+
+返回 `preview=false`、`pinned=true` 后，新的全文审核修订已经生效。该库的普通导入、自动发布、链接回补和指定文件重处理都会被拒绝。定时任务仍可抓取 main，发布阶段会报告暂停。管理页可查看回退状态。保留 Git 分支、人工审批和其他资料。若当前 Git 文档仅有摘录、已撤回、范围与目标不符，或移除文档会丢失单独的范围限制，须先核对差异，不能直接套用历史审批。
+
+恢复前再次确认本地 main 是否为准备发布的版本。重新预览，检查暂停期间的变更。只有核对完成后才将新的摘要赋给 RESUME_PLAN 并执行最后一行。
+
+```sh
+MAIN=$(git --git-dir="$REPO" rev-parse --verify refs/heads/main)
+"$DATA/bin/aftersales-sync" "${ARGS[@]}" -expected-commit "$MAIN" -resume-main
+"$DATA/bin/aftersales-sync" "${ARGS[@]}" -expected-commit "$MAIN" -resume-main -approve-plan "${RESUME_PLAN:?请核对恢复预览}"
+```
+
+返回 `preview=false`、`pinned=false` 后，核对当前知识发布和下一次机器人成功加载。切换失败会同时撤销本轮文档、索引、查证资料、审核、产品变更和发布记录。主分支、审批或产品配置在预览后变化时须重新核对。暂停期间不要换用不识别该保护的旧版同步程序。
+
 ### 重新处理未变更的 Git 文件
 
 更新导入规则后，可在已有全文发布库的一次同步中追加 `-refresh-blob <完整的 40 位 Git blob ID>`，多个文件可重复指定。先核对当前库的全文发布范围和目标文件，备份数据库，在副本上验证。此参数需要 `-publish-full`，仍执行该命令原有的同步及全文发布流程，会扩展摘录和未发布文件。它只指定额外重读的对象，不会把查证参考变成可引用的知识。

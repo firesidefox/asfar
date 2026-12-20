@@ -2,6 +2,7 @@ package publication
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
@@ -14,7 +15,7 @@ import (
 // PublishGitDocuments runs inside the caller's NSAG sync transaction. priorIDs
 // are the Git tracking rows before sync, paths is the verified current snapshot
 // returned by gitknowledge.Sync. Manual approvals are outside both sets.
-func PublishGitDocuments(ctx context.Context, tx *gorm.DB, productID, kbID string, priorIDs []string, paths map[string]string) (bool, error) {
+func PublishGitDocuments(ctx context.Context, tx *gorm.DB, productID, kbID string, priorIDs []string, paths map[string]string, controlled bool) (bool, error) {
 	tenant, ok := types.TenantIDFromContext(ctx)
 	if !ok || tenant == 0 || productID != "nsag" || kbID == "" || len(paths) == 0 {
 		return false, errInvalid
@@ -75,6 +76,11 @@ func PublishGitDocuments(ctx context.Context, tx *gorm.DB, productID, kbID strin
 	for _, id := range priorIDs {
 		k := "document:" + id
 		if _, ok := prior[k]; ok && len(revisions[id]) == 0 {
+			// Recreating a deleted path gives it a new ID and default scope.
+			// Don't allow a round trip to lose an individual restriction.
+			if controlled && digest(prior[k].Scope) != digest(binding.Scope) {
+				return false, errors.New("切换将移除单独限定范围的文档，请核对适用范围")
+			}
 			delete(prior, k)
 			changed = true
 		}
@@ -98,7 +104,9 @@ func PublishGitDocuments(ctx context.Context, tx *gorm.DB, productID, kbID strin
 		prior[k] = stamp{selection: selection{ID: k, Scope: scope}, Hash: hash}
 		changed = true
 	}
-	if !changed {
+	// A deliberate restore/resume is a fresh review, even if only the
+	// reference library changed. Scheduled no-ops remain read-only.
+	if !changed && !controlled {
 		return false, nil
 	}
 	if err := saveStamps(ctx, tx, tenant, productID, binding, revision, prior); err != nil {

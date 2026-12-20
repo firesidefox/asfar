@@ -1,12 +1,110 @@
 from contextlib import ExitStack
+from datetime import date
+import fcntl
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import fetch_nsag as sync
+
+
+class KnowledgeHistoryTest(unittest.TestCase):
+    main = "refs/heads/main"
+
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory(
+            prefix=date.today().strftime("tmp-%Y%m%d-knowledge-history-"))))
+        self.kb = self.root / "knowledge.git"
+        self.upstream = self.root / "fixture.git"
+        # Only a local file transport is available in the test.
+        stack.enter_context(patch.dict(os.environ, {
+            "GIT_ALLOW_PROTOCOL": "file", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }))
+        stack.enter_context(patch.object(sync, "KB", self.upstream.as_uri()))
+        stack.enter_context(patch.object(os, "umask"))
+        stack.enter_context(patch("builtins.print"))
+        sync.prepare(self.upstream)
+        self.first = self.advance("original")
+        self.pin = "refs/weknora/knowledge/" + self.first
+        self.assertEqual(sync.fetch(self.root), self.first)
+        self.second = self.advance("changed", self.first)
+
+    def advance(self, text, parent=None):
+        def local(*args, body=""):
+            return subprocess.check_output(
+                ["git", "-c", "core.hooksPath=/dev/null", "--git-dir=" + str(self.upstream), *args],
+                text=True, input=body).strip()
+        blob = local("hash-object", "-w", "--stdin", body=text)
+        tree = local("mktree", body=f"100644 blob {blob}\tmanual.md\n")
+        sha = local("commit-tree", tree, "-m", text, *(["-p", parent] if parent else []))
+        local("update-ref", self.main, sha)
+        return sha
+
+    def test_shallow_fetch_keeps_previous_tree_after_pruning(self):
+        self.assertEqual(sync.git(self.kb, "for-each-ref", "refs/weknora"), "")
+        self.assertEqual(sync.fetch(self.root), self.second)
+        self.assertEqual(sync.git(self.kb, "rev-list", "--count", self.main), "1")
+        self.assertEqual(sync.git(self.kb, "rev-parse", self.pin), self.first)
+        self.assertEqual(sync.fetch(self.root), self.second)
+        sync.git(self.kb, "gc", "--prune=now")
+        self.assertEqual(sync.fetch(self.root), self.second)
+        self.assertEqual(sync.git(self.kb, "show", self.pin + ":manual.md"), "original")
+        self.assertEqual(sync.git(self.kb, "for-each-ref", "--format=%(refname)", "refs/weknora").splitlines(),
+                         sorted([self.pin, "refs/weknora/knowledge/" + self.second]))
+        self.assertEqual(sync.git(self.upstream, "for-each-ref", "refs/weknora"), "")
+
+    def test_conflicting_and_symbolic_refs_stop_before_overwriting_main(self):
+        tree = sync.git(self.kb, "rev-parse", self.first + "^{tree}")
+        sync.git(self.kb, "update-ref", self.pin, tree)
+        with self.assertRaises(ValueError):
+            sync.fetch(self.root)
+        self.assertEqual(sync.git(self.kb, "rev-parse", self.pin), tree)
+        for target in (self.main, "refs/heads/missing"):
+            sync.git(self.kb, "symbolic-ref", self.pin, target)
+            with self.assertRaises(ValueError):
+                sync.fetch(self.root)
+            self.assertEqual(sync.git(self.kb, "symbolic-ref", self.pin), target)
+        self.assertEqual(sync.git(self.kb, "rev-parse", self.main), self.first)
+
+    def test_symbolic_main_never_updates_another_branch(self):
+        sync.git(self.kb, "update-ref", "refs/heads/other", self.first)
+        sync.git(self.kb, "symbolic-ref", self.main, "refs/heads/other")
+        with self.assertRaises(ValueError):
+            sync.fetch(self.root)
+        self.assertEqual(sync.git(self.kb, "symbolic-ref", self.main), "refs/heads/other")
+        self.assertEqual(sync.git(self.kb, "rev-parse", "refs/heads/other"), self.first)
+        self.assertEqual(sync.git(self.kb, "for-each-ref", "refs/weknora"), "")
+
+    def test_busy_mirror_stops_before_retention_and_fetch(self):
+        fd = os.open(self.kb, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with self.assertRaises(BlockingIOError):
+            sync.fetch(self.root)
+        self.assertEqual(sync.git(self.kb, "rev-parse", self.main), self.first)
+        self.assertEqual(sync.git(self.kb, "for-each-ref", "refs/weknora"), "")
+
+    def test_main_changed_during_retention_cannot_create_a_stale_pin(self):
+        original = subprocess.check_output
+
+        def change(cmd, **kwargs):
+            if "update-ref" in cmd:
+                original(cmd[:cmd.index("update-ref")] + ["update-ref", "-d", self.main])
+                kwargs["stderr"] = subprocess.PIPE
+            return original(cmd, **kwargs)
+
+        with patch.object(subprocess, "check_output", side_effect=change), self.assertRaises(subprocess.CalledProcessError):
+            sync.fetch(self.root)
+        self.assertEqual(sync.git(self.kb, "for-each-ref", "refs/weknora", self.main), "")
 
 
 class FetchTransportTest(unittest.TestCase):

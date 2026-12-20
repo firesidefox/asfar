@@ -55,10 +55,16 @@ func RegisterPublication(group *gin.RouterGroup, db *gorm.DB) {
 		}
 		// Match the D publication used by the DingTalk service. Never include
 		// the runtime binding digest, which also depends on model credentials.
+		sync := readGitSync(tenant, channel.ID)
 		data := gin.H{
 			"enabled":  channel.Enabled,
 			"snapshot": readSnapshot(tenant, channel.ID),
-			"git_sync": readGitSync(tenant, channel.ID),
+			"git_sync": sync,
+		}
+		if sync.State != "unbound" {
+			if release := gitReleaseStatus(db.WithContext(ctx), tenant, os.Getenv("WEKNORA_SUPPORT_GIT_SYNC_KB")); release != nil {
+				data["git_release"] = release
+			}
 		}
 		var current string
 		if pub, err := publications.Load(ctx, db, tenant, "D"); err == nil {
@@ -68,6 +74,21 @@ func RegisterPublication(group *gin.RouterGroup, db *gorm.DB) {
 		data["history"] = publicationHistory(db.WithContext(ctx), tenant, channel.ID, current)
 		c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
 	})
+}
+
+func gitReleaseStatus(db *gorm.DB, tenant uint64, kb string) gin.H {
+	r, err := publication.ReadGitRelease(db, tenant, kb, "")
+	if err == nil && r.ID == 0 {
+		return nil
+	}
+	if err != nil || !syncCommit.MatchString(r.CommitSHA) || r.Revision < 1 || r.RecordedMS < 1 || r.RecordedMS > 253402300799999 {
+		return gin.H{"state": "unavailable"}
+	}
+	state := "following"
+	if r.Pinned {
+		state = "pinned"
+	}
+	return gin.H{"state": state, "commit": r.CommitSHA[:12], "recorded_at": time.UnixMilli(r.RecordedMS).UTC(), "revision": r.Revision}
 }
 
 type snapshotStatus struct {

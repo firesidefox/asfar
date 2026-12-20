@@ -321,6 +321,133 @@ exec "` + realGit + `" "$@"
 		require.Empty(t, search("revisedtext", ""))
 		require.Len(t, search("addedtext", ""), 1)
 		require.Empty(t, search("excludedtext", ""))
+		t.Run("controlled rollback and resume", func(t *testing.T) {
+			head := func() string { return git("knowledge", "", "rev-parse", "refs/heads/main") }
+			release := func() publication.GitRelease {
+				last, err := publication.ReadGitRelease(db, opt.tenant, opt.kb, "")
+				require.NoError(t, err)
+				return last
+			}
+			call := func(o options) map[string]any {
+				buf := new(bytes.Buffer)
+				o.out = buf
+				require.NoError(t, run(ctx, o))
+				var result map[string]any
+				require.NoError(t, json.Unmarshal(buf.Bytes(), &result))
+				return result
+			}
+			active := release()
+			require.Equal(t, candidate, active.CommitSHA)
+			require.False(t, active.Pinned)
+			restore := opt
+			restore.restoreCommit = published
+			require.ErrorContains(t, run(ctx, restore), "-expected-commit")
+			restore.expectedCommit = head()
+			unseen := restore
+			unseen.restoreCommit = git("knowledge", "", "commit-tree", git("knowledge", "", "write-tree"), "-m", "unpublished")
+			require.ErrorContains(t, run(ctx, unseen), "成功发布")
+			wrong := restore
+			wrong.expectedCommit = strings.Repeat("0", 40)
+			require.ErrorContains(t, run(ctx, wrong), "main 已更新")
+			preview := call(restore)
+			require.Equal(t, true, preview["preview"])
+			require.Equal(t, published, preview["commit"])
+			require.EqualValues(t, 1, preview["removed"])
+			require.Equal(t, active, release())
+			require.Len(t, search("addedtext", ""), 1)
+			restore.approvePlan = strings.Repeat("b", 64)
+			require.ErrorContains(t, run(ctx, restore), "预览")
+			require.Equal(t, active, release())
+			restore.approvePlan = preview["plan"].(string)
+			// A manual review after preview cannot be silently widened.
+			where := " WHERE kb_id=? AND purpose='answer'"
+			var saved string
+			require.NoError(t, db.Raw("SELECT body FROM support_publication_sets"+where, opt.kb).Scan(&saved).Error)
+			var approvals map[string]map[string]any
+			require.NoError(t, json.Unmarshal([]byte(saved), &approvals))
+			key := "document:" + hits[0].DocumentID
+			require.Contains(t, approvals, key)
+			approvals[key]["excerpt"] = "摘录"
+			for _, partial := range []bool{true, false} {
+				if !partial {
+					delete(approvals, key)
+				}
+				body, err := json.Marshal(approvals)
+				require.NoError(t, err)
+				require.NoError(t, db.Exec("UPDATE support_publication_sets SET body=?"+where, string(body), opt.kb).Error)
+				require.ErrorContains(t, run(ctx, restore), "审核不完整")
+				require.Equal(t, active, release())
+			}
+			require.NoError(t, db.Exec("UPDATE support_publication_sets SET body=?"+where, saved, opt.kb).Error)
+			require.NoError(t, db.Exec("UPDATE support_publication_sets SET revision=revision+1"+where, opt.kb).Error)
+			require.ErrorContains(t, run(ctx, restore), "审核")
+			require.NoError(t, db.Exec("UPDATE support_publication_sets SET revision=revision-1"+where, opt.kb).Error)
+			require.Equal(t, false, call(restore)["preview"])
+			pin := release()
+			require.True(t, pin.Pinned)
+			require.Equal(t, published, pin.CommitSHA)
+			require.Greater(t, pin.Revision, active.Revision)
+			require.Equal(t, candidate, head())
+			require.Empty(t, search("addedtext", ""))
+			require.NotEmpty(t, search("运行状态", "7.0.21.1"))
+			require.Empty(t, search("运行状态", ""))
+			require.NotEmpty(t, search("reviewedalpha", ""))
+			require.Empty(t, search("hiddenbeta", ""))
+			require.Empty(t, search("unreviewedgamma", ""))
+			require.ErrorContains(t, run(ctx, opt), "暂停")
+			require.ErrorContains(t, run(ctx, o), "暂停")
+			require.ErrorContains(t, syncSnapshot(ctx, opt, filepath.Join(root, "knowledge.git"), candidate), "暂停")
+			resume := opt
+			resume.expectedCommit = candidate
+			resume.resumeMain = true
+			approved := call(resume)
+			require.Equal(t, pin, release())
+			resume.approvePlan = approved["plan"].(string)
+			require.NoError(t, db.Exec("CREATE TRIGGER fail_receipt BEFORE INSERT ON support_git_publications BEGIN SELECT RAISE(ABORT,'receipt failed'); END").Error)
+			require.ErrorContains(t, run(ctx, resume), "receipt failed")
+			require.Equal(t, pin, release())
+			require.Empty(t, search("addedtext", ""))
+			require.NoError(t, db.Exec("DROP TRIGGER fail_receipt").Error)
+			// A manual review of unrelated material invalidates the preview
+			// without making a fresh resume impossible.
+			require.NoError(t, db.Exec("UPDATE support_publication_sets SET revision=revision+1"+where, opt.kb).Error)
+			require.ErrorContains(t, run(ctx, resume), "预览")
+			resume.approvePlan = ""
+			resume.approvePlan = call(resume)["plan"].(string)
+			call(resume)
+			require.False(t, release().Pinned)
+			require.Greater(t, release().Revision, pin.Revision)
+			require.Len(t, search("addedtext", ""), 1)
+			require.Len(t, search("revisedtext", "7.0.21.1"), 1)
+			require.Empty(t, search("revisedtext", ""))
+			require.ErrorContains(t, run(ctx, resume), "未处于")
+			require.ErrorContains(t, run(ctx, restore), "预览")
+			current := release()
+			publish(false, 2)
+			require.Equal(t, current, release())
+			// During a hold the fetched main may gain a new version. New
+			// catalog IDs are random and cannot be used as preview keys.
+			restore.approvePlan = ""
+			restore.approvePlan = call(restore)["plan"].(string)
+			call(restore)
+			git("sources/nsag", "", "tag", "7.0.21.2", sha)
+			put(indexPath, strings.ReplaceAll(index, "7.0.21.1", "7.0.21.2"))
+			change()
+			require.ErrorContains(t, run(ctx, resume), "main 已更新")
+			resume.expectedCommit = head()
+			resume.approvePlan = ""
+			resume.approvePlan = call(resume)["plan"].(string)
+			call(resume)
+			updated, err := product(ctx, db, opt.tenant)
+			require.NoError(t, err)
+			require.Len(t, updated.Versions, 2)
+			restore.expectedCommit = head()
+			restore.approvePlan = ""
+			require.ErrorContains(t, run(ctx, restore), "版本清单不一致")
+			put(indexPath, index)
+			change()
+			publish(false, 2)
+		})
 
 		// An older job has resolved main, but a second job publishes a
 		// withdrawal before the first acquires the SQLite writer slot.

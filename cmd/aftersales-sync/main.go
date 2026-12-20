@@ -39,15 +39,18 @@ const indexPath = ".agents/skills/nsag-version-capability-verification/reference
 var fullCommit = regexp.MustCompile("^[0-9a-f]{40}$")
 
 type options struct {
-	path, root, kb, template string
-	expectedCommit           string
-	tenant                   uint64
-	publishFull              bool
-	refreshLinks             bool
-	bindIssues               bool
-	listSources              bool
-	listVersions             bool
-	refresh                  []string
+	path, root, kb, template   string
+	expectedCommit             string
+	restoreCommit, approvePlan string
+	resumeMain                 bool
+	out                        io.Writer
+	tenant                     uint64
+	publishFull                bool
+	refreshLinks               bool
+	bindIssues                 bool
+	listSources                bool
+	listVersions               bool
+	refresh                    []string
 }
 
 func main() {
@@ -66,6 +69,21 @@ func main() {
 	flag.StringVar(&o.kb, "kb", "", "Dedicated Git document knowledge base UUID")
 	flag.StringVar(&o.template, "create-from", "", "First run only: bound NSAG document KB to copy storage and model settings from")
 	flag.BoolVar(&o.publishFull, "publish-full", false, "Publish all tracked NSAG Git documents for answers, including previously excerpt-only documents")
+	flag.Func("restore-commit", "Preview restoring an earlier publication by full Git SHA and suspending automatic publication", func(value string) error {
+		if !fullCommit.MatchString(value) {
+			return errors.New("请提供完整的回退提交 SHA-1")
+		}
+		o.restoreCommit = value
+		return nil
+	})
+	flag.BoolVar(&o.resumeMain, "resume-main", false, "Preview returning to the current main and resuming automatic publication")
+	flag.Func("approve-plan", "Apply a reviewed restore or resume plan using its full preview digest", func(value string) error {
+		if !planID.MatchString(value) {
+			return errors.New("请提供完整的预览摘要")
+		}
+		o.approvePlan = value
+		return nil
+	})
 	flag.BoolVar(&o.refreshLinks, "refresh-links", false, "Backfill missing document and section links on an unchanged Git snapshot (requires -publish-full)")
 	flag.Func("refresh-blob", "Reprocess one unchanged Git blob by full SHA-1 (repeatable, requires -publish-full)", func(id string) error {
 		o.refresh = append(o.refresh, id)
@@ -146,6 +164,9 @@ func listSourceModules(ctx context.Context, o options, out io.Writer) error {
 }
 
 func run(ctx context.Context, o options) error {
+	if err := o.validateRestore(); err != nil {
+		return err
+	}
 	if o.listVersions && (o.listSources || o.publishFull || o.refreshLinks || len(o.refresh) != 0 || o.bindIssues || o.template != "") {
 		return errors.New("-list-source-versions 须单独使用")
 	}
@@ -175,6 +196,14 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 	if err != nil {
 		return fmt.Errorf("读取版本清单失败: %w", err)
 	}
+	target := sha
+	if o.restoreCommit != "" {
+		target = o.restoreCommit
+		old, err := readGit(ctx, repo, "show", target+":"+indexPath)
+		if err != nil || !bytes.Equal(index, old) {
+			return errors.New("目标快照缺失或版本清单不一致，不能回退知识")
+		}
+	}
 	path, err := filepath.Abs(o.path)
 	if err != nil {
 		return err
@@ -202,7 +231,9 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 	var docs gitknowledge.Report
 	var publicationChanged bool
 	var referenceCount int
-	checkOnly := o.template == "" && len(o.refresh) == 0 && !o.refreshLinks
+	checkOnly := o.template == "" && len(o.refresh) == 0 && !o.refreshLinks && !o.controlled()
+	var plan string
+	var receipt publication.GitRelease
 	syncOnce := func(tx *gorm.DB) error {
 		// A document-only publication leaves the product revision unchanged.
 		// Recheck main after acquiring the writer slot so a delayed job
@@ -219,6 +250,18 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 		}
 		if current.Revision != p.Revision {
 			return errors.New("同步期间产品已更新，请重试")
+		}
+		last, err := publication.ReadGitRelease(tx, o.tenant, o.kb, "")
+		if err != nil {
+			return err
+		}
+		if last.Pinned && !o.resumeMain {
+			return errors.New("Git 知识已回退，自动发布已暂停，请用 -resume-main 预览恢复")
+		}
+		if o.controlled() {
+			if err := o.checkRelease(tx, current, last); err != nil {
+				return err
+			}
 		}
 		if err := o.bind(tx, &p); err != nil {
 			return err
@@ -239,6 +282,9 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 			return err
 		}
 		if !bytes.Equal(before, after) {
+			if o.restoreCommit != "" {
+				return errors.New("产品版本或源码映射有变化，不能回退知识")
+			}
 			if o.refreshLinks {
 				return errors.New("产品版本有变化，请先执行普通同步")
 			}
@@ -275,7 +321,7 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 		} else if checkOnly {
 			docs, err = gitknowledge.Check(ctx, tx, o.kb, repo, sha)
 		} else {
-			docs, err = gitknowledge.Sync(ctx, tx, o.kb, repo, sha, o.refresh...)
+			docs, err = gitknowledge.Sync(ctx, tx, o.kb, repo, target, o.refresh...)
 		}
 		if err != nil {
 			return fmt.Errorf("写入知识库: %w", err)
@@ -293,7 +339,7 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 					return err
 				}
 			}
-			referenceCount, err = gitknowledge.SyncReferences(ctx, tx, o.tenant, o.kb, repo, sha, o.refresh...)
+			referenceCount, err = gitknowledge.SyncReferences(ctx, tx, o.tenant, o.kb, repo, target, o.refresh...)
 			if err != nil {
 				return fmt.Errorf("同步 Git 参考资料: %w", err)
 			}
@@ -306,16 +352,37 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 					return errors.New("Git 参考资料有变化，请去掉 -refresh-links 后执行 -publish-full")
 				}
 			}
-			publicationChanged, err = publication.PublishGitDocuments(ctx, tx, p.ID, o.kb, priorIDs, docs.Paths)
+			publicationChanged, err = publication.PublishGitDocuments(ctx, tx, p.ID, o.kb, priorIDs, docs.Paths, o.controlled())
 			if err != nil {
 				return fmt.Errorf("发布 Git 文档: %w", err)
 			}
+			receipt, err = publication.GitReview(tx, o.tenant, p, o.kb, target, o.restoreCommit != "")
+			if err != nil {
+				return err
+			}
+			if o.controlled() {
+				plan, err = o.reviewPlan(tx, current, last, receipt)
+				if err != nil {
+					return err
+				}
+			}
+			if last.CommitSHA != target || last.Revision != receipt.Revision || last.Source != receipt.Source || last.Approval != receipt.Approval || last.Pinned != receipt.Pinned {
+				if checkOnly {
+					return gitknowledge.ErrNeedsWrite
+				}
+				if err := publication.SaveGitRelease(tx, receipt); err != nil {
+					return err
+				}
+			}
 		}
 		_, err = publication.Load(ctx, tx, o.tenant, "D")
-		if err == nil && o.expectedCommit != "" {
+		if err == nil && (o.expectedCommit != "" || !checkOnly) {
 			// Check before returning to GORM so a mid-sync fetch rolls back
 			// documents, references and publication in the same transaction.
-			_, err = resolveMain(ctx, repo, o.expectedCommit)
+			_, err = resolveMain(ctx, repo, sha)
+		}
+		if err == nil && o.controlled() && o.approvePlan == "" {
+			return errPreview
 		}
 		return err
 	}
@@ -335,19 +402,26 @@ func syncSnapshot(ctx context.Context, o options, repo, sha string) error {
 	if !checkOnly {
 		err = db.Transaction(syncOnce)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errPreview) {
 		return err
 	}
 	report := map[string]any{
-		"time": time.Now().Format(time.RFC3339), "commit": sha, "kb_id": o.kb, "revision": p.Revision,
+		"time": time.Now().Format(time.RFC3339), "commit": target, "kb_id": o.kb, "revision": p.Revision,
 		"releases": releases, "added": docs.Added, "updated": docs.Updated, "removed": docs.Removed, "unchanged": docs.Unchanged,
 	}
 	if o.publishFull {
+		report["publication_revision"] = receipt.Revision
 		report["publication_changed"] = publicationChanged
 		report["published_git_documents"] = len(docs.Paths)
 		report["git_references"] = referenceCount
 	}
-	return json.NewEncoder(os.Stdout).Encode(report)
+	if o.controlled() {
+		report["plan"], report["preview"], report["main"], report["pinned"] = plan, errors.Is(err, errPreview), sha, receipt.Pinned
+	}
+	if o.out == nil {
+		o.out = os.Stdout
+	}
+	return json.NewEncoder(o.out).Encode(report)
 }
 
 func product(ctx context.Context, db *gorm.DB, tenant uint64) (catalog.Product, error) {

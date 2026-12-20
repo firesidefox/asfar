@@ -71,6 +71,12 @@ export interface PublicationStatus {
     stage?: 'list_source_modules' | 'fetch_knowledge' | 'fetch_sources' | 'publish_full'
     reason?: 'connect_timeout' | 'process_timeout' | 'host_key' | 'permission' | 'git_error' | 'invalid' | 'failed'
   }
+  git_release?: {
+    state: 'following' | 'pinned' | 'unavailable'
+    commit?: string
+    recorded_at?: string
+    revision?: number
+  }
   publication?: {
     group: string
     version: string
