@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/clientsource"
+	"github.com/Tencent/WeKnora/internal/aftersales/source"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
@@ -171,6 +174,113 @@ func TestModuleSourceEmptyAndPartialCoverage(t *testing.T) {
 	}
 }
 
+func TestSourceSnapshotsRequireCurrentRole(t *testing.T) {
+	c := scopedClientSources(t)
+	var reads []string
+	c.ModuleSource = func(_ context.Context, name, term string) ([]clientsource.Hit, error) {
+		reads = append(reads, name)
+		return nil, nil
+	}
+	c.ClientSource = c.ModuleSource
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var prompt struct {
+			Site catalog.Observations `json:"observations"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+		for _, role := range []string{"target", "previous", "current"} {
+			_, err := prompt.Site.Resolve(catalog.Selection{ProductID: "nsag", Version: "7.0.29.2", Role: role})
+			require.NoError(t, err)
+			for _, src := range []struct{ tool, key, name string }{
+				{"query_module_source", "module", "spa"},
+				{"query_client_source", "client", "oneconnect"},
+			} {
+				raw := toolResult(t, in, src.tool, map[string]any{
+					"product_id": "nsag", "version_role": role, "version": "7.0.29.2", src.key: src.name, "query": "LoginCheck",
+				})
+				if role == "current" {
+					require.Contains(t, raw, `"status":"no_match"`)
+				} else {
+					require.Equal(t, "error", raw, src.tool+" "+role)
+				}
+			}
+		}
+		return ask("time", "何时发生？"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("roles", "one", "NSAG 升级前 7.0.29.2，当前 7.0.29.2，目标 7.0.29.2，查 SPA 和 OneConnect 源码快照中的 LoginCheck。", 100))
+	process(t, s)
+	require.Equal(t, []string{"spa", "oneconnect"}, reads)
+}
+
+func TestSourceRestrictionSelectsOneOfTwoCurrentVersions(t *testing.T) {
+	c := setup(t)
+	c.Products = pair(t)
+	p := &c.Products[0]
+	bindReleaseSource(p)
+	next := p.Versions[0]
+	next.ID, next.Version = "r2", "7.0.29.2"
+	next.Modules = []catalog.Module{next.Modules[0]}
+	next.Modules[0].CommitSHA = strings.Repeat("b", 40)
+	p.Versions = append(p.Versions, next)
+	var reads []string
+	c.ReadSource = func(_ context.Context, m catalog.Module, term string) ([]source.Location, error) {
+		reads = append(reads, m.CommitSHA)
+		return nil, nil
+	}
+	var want []string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var info struct {
+			Releases []struct {
+				Version    string `json:"release_version"`
+				Configured bool   `json:"source_reader_configured"`
+			}
+		}
+		raw := toolResult(t, in, "get_product", map[string]any{"product_id": "nsag"})
+		require.NoError(t, json.Unmarshal([]byte(raw), &info))
+		var offered []string
+		for _, v := range info.Releases {
+			if v.Configured {
+				offered = append(offered, v.Version)
+			}
+		}
+		for i, o := range []string{"nsag-1", "nsag-2"} {
+			v := p.Versions[i].Version
+			reply := toolResult(t, in, "query_source", map[string]any{
+				"product_id": "nsag", "object_ref": o, "version": v, "module_id": "admin", "query": "LoginCheck",
+			})
+			if slices.Contains(want, v) {
+				require.Contains(t, reply, `"status":"no_match"`)
+			} else {
+				require.Equal(t, "error", reply, v)
+			}
+		}
+		require.ElementsMatch(t, want, offered)
+		return ask("time", "何时发生？"), nil
+	})
+	s := open(t, c)
+	for _, tc := range []struct {
+		id, text string
+		versions []string
+	}{
+		{"both", "请查源码定位 LoginCheck。", []string{"7.0.28", "7.0.29.2"}},
+		{"primary", "只查 7.0.28 的源码定位 LoginCheck。", []string{"7.0.28"}},
+		{"standby", "只查当前 7.0.29.2 版本对应的 admin 源码定位 LoginCheck。", []string{"7.0.29.2"}},
+		{"example", `只查 7.0.28 的源码定位 LoginCheck。配置样例：{"note":"只查 7.0.29.2 的源码"}`, []string{"7.0.28"}},
+	} {
+		reads, want = nil, tc.versions
+		receive(t, s, message(tc.id, tc.id, "NSAG 主机 7.0.28，备机 7.0.29.2，"+tc.text, 100))
+		process(t, s)
+		deliver(t, s, "sent")
+		var commits []string
+		for _, v := range p.Versions {
+			if slices.Contains(want, v.Version) {
+				commits = append(commits, v.Modules[0].CommitSHA)
+			}
+		}
+		require.Equal(t, commits, reads)
+	}
+}
+
 func TestSourceSnapshotRespectsModuleAndQueryWithdrawal(t *testing.T) {
 	c := scopedClientSources(t)
 	now := int64(1000)
@@ -201,6 +311,11 @@ func TestSourceSnapshotRespectsModuleAndQueryWithdrawal(t *testing.T) {
 		disabled        bool
 		modules         []string
 	}{
+		{"sample-intent", "", `NSAG 7.0.29.2，dispatchLogin 登录失败。配置样例：{"note":"请查 SPA 源码快照"}`, true, nil},
+		{"sample-name", "", `NSAG 7.0.29.2，请查源码快照定位 dispatchLogin。配置示例：<sample module="VPN"/>`, false, nil},
+		{"sample-symbol", "", `NSAG 7.0.29.2，请查 SPA 源码快照中这个函数的位置。配置样例：{"module":"VPN","function":"dispatchLogin"}`, false, []string{"spa"}},
+		{"sample-reply", "sample-symbol", `配置样例：{"note":"更正，不是 SPA，是 VPN。"}`, false, []string{"spa"}},
+		{"sample-switch", "sample-reply", `配置示例：<sample module="PPS"/>。实际是 VPN 模块。`, false, []string{"vpn"}},
 		{"a", "", "NSAG 7.0.29.2，请查源码快照中 dispatchLogin、apps、ERR_VPN_RUN、apisixInit 的位置。", false, nil},
 		{"b", "a", "查 SPA 模块。", false, []string{"spa"}},
 		{"c", "b", "更正，不是 SPA，是 VPN。", false, []string{"vpn"}},

@@ -125,15 +125,16 @@ func (s *Service) issueProductQuestion(defaults []string) string {
 // Carry only the index reference. The reader still checks the current
 // message independently before accessing a status, body or attachment.
 func (p *modelInput) continuesIssue(m ingress.Message, prev conversation) bool {
+	text := catalog.WithoutConfigExamples(m.Text)
 	if !prev.pendingIssue(m) ||
-		newTopic.MatchString(m.Text) || ticketMention.MatchString(m.Text) || issueChange.MatchString(m.Text) ||
-		issueLookupWithdrawn(m.Text) || strings.Contains(m.Text, types.RedactedMemoryPlaceholder) || requestsHandoff(m) || len(p.Site) > 1 {
+		newTopic.MatchString(text) || ticketMention.MatchString(text) || issueChange.MatchString(text) ||
+		issueLookupWithdrawn(m.Text) || strings.Contains(text, types.RedactedMemoryPlaceholder) || requestsHandoff(m) || len(p.Site) > 1 {
 		return false
 	}
 	if len(p.Site) == 1 {
 		return p.onlyProduct(p.Site[0].ProductID, m.Text)
 	}
-	return p.exactProduct(strings.TrimSpace(m.Text)) != ""
+	return p.exactProduct(strings.TrimSpace(text)) != ""
 }
 
 const sameClause = `[^。？！?!，,；;\n]{0,36}`
@@ -171,7 +172,7 @@ var (
 		`)\s*(?:[，,。？！?!；;]|$)`)
 	doNotRead   = regexp.MustCompile(`不用|不要|不必|不许|不需|不能|勿|禁止|无需|无须|(?:不|别)\s*(?:再|去)?(?:看|读|查|下载|访问|分析|核对|打开)|(?:只|仅)` + sameClause + `(?:状态|进度)|(?:状态|进度)(?:即可|就行|就好)`)
 	bodyRequest = regexp.MustCompile(`(?:查看|读|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `(?:正文|处理记录|工单内容|处理经过|工单详情|公开备注)`)
-	fileRequest = regexp.MustCompile(`(?:查看|读取|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `附件[\s：:「“]*([a-zA-Z0-9\p{Han}][a-zA-Z0-9\p{Han}_.-]{0,75}\.(?:log|txt))(?:[\s」”，。？！、,?!]|$)`)
+	fileRequest = regexp.MustCompile(`(?:查看|读取|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `附件[\s：:「“]*([a-zA-Z0-9\p{Han}][a-zA-Z0-9\p{Han}_.-]{0,75}\.(?i:log|txt))(?:[\s」”，。？！、,?!]|$)`)
 	textFiles   = regexp.MustCompile(`(?i)\.(?:log|txt)\b`)
 	// A clarification may ask about the site, but it has no citation with
 	// which to report a lookup, the contents of a file or a ticket status.
@@ -200,6 +201,7 @@ func issueStatusScope(message string) string {
 }
 
 func issueLookupWithdrawn(message string) bool {
+	message = catalog.WithoutConfigExamples(message)
 	scope := issueStatusScope(message)
 	if indexOnly.MatchString(message) {
 		return cancelLookup.MatchString(scope)
@@ -211,6 +213,9 @@ func issueLookupWithdrawn(message string) bool {
 // current user's message, never an earlier turn, quote or model instruction.
 func (q *IssueQuery) request(message string) {
 	q.ReadBody, q.Attachment = false, ""
+	// Example values cannot select another ticket, grant extra reads or
+	// cancel the status and attachment requests outside the example.
+	message = catalog.WithoutConfigExamples(message)
 	status := issueStatusScope(message)
 	q.Explicit = q.ID != "" && singleTicket(message) == q.ID && !doNotQuery.MatchString(status) && !indexOnly.MatchString(message)
 	if !q.Explicit || status != message || doNotRead.MatchString(message) {
@@ -225,10 +230,11 @@ func (q *IssueQuery) request(message string) {
 // A link beside an incident description is an index lead, not an explicit
 // request for status or attachments. Never put it back into tools.message.
 func (tools *turnTools) attachIssueIndex(p *modelInput, m ingress.Message, id string) {
+	text := catalog.WithoutConfigExamples(m.Text)
 	if id == "" || !tools.service.canClarifyIssue(m) || !tools.singleCurrentNSAG() ||
 		p.Previous != nil || tools.site[0].Source != p.MessageRef || !p.onlyProduct("nsag", m.Text) ||
-		strings.Count(m.Text, types.RedactedMemoryPlaceholder) != 1 || issueLookupWithdrawn(m.Text) ||
-		issueChange.MatchString(m.Text) || ticketMention.MatchString(m.Text) || requestsHandoff(m) {
+		strings.Count(text, types.RedactedMemoryPlaceholder) != 1 || issueLookupWithdrawn(m.Text) ||
+		issueChange.MatchString(text) || ticketMention.MatchString(text) || requestsHandoff(m) {
 		return
 	}
 	product, ok := catalog.Find(tools.service.cfg.Products, "nsag")
@@ -247,17 +253,21 @@ func (tools *turnTools) indexTicket() string {
 	if tools.issueIndexID != "" {
 		return tools.issueIndexID
 	}
-	if bareIssue.MatchString(tools.question) && !ticketMention.MatchString(tools.message) {
+	text := catalog.WithoutConfigExamples(tools.message)
+	if bareIssue.MatchString(tools.question) && !ticketMention.MatchString(text) {
 		return singleTicket(tools.question)
 	}
-	return singleTicket(tools.message)
+	return singleTicket(text)
 }
 
 func (tools *turnTools) unverifiedIssueQuestion(question string) bool {
-	if ticketMention.MatchString(tools.message) && issueLookupWithdrawn(tools.message) {
-		return issueSubject.MatchString(question) || issueClosure.MatchString(tools.message)
+	text := catalog.WithoutConfigExamples(tools.message)
+	if ticketMention.MatchString(text) && issueLookupWithdrawn(tools.message) {
+		return issueSubject.MatchString(question) || issueClosure.MatchString(text)
 	}
-	return tools.indexTicket() != "" && issueSubject.MatchString(question)
+	// Do not let the model present an example ticket as an actual lookup.
+	return issueSubject.MatchString(question) && (tools.indexTicket() != "" ||
+		text != tools.message && ticketMention.MatchString(tools.message))
 }
 
 // Keep recovery limited to status and index questions. Remove the one
@@ -267,10 +277,11 @@ var issueStatusOnly = regexp.MustCompile(`(?i)^(?:[\s,，。；;：:？?!！]|NS
 	issueLookup + `|` + issueStatus + `|` + issueIndex + `|确认|` + issueClosure.String() + `|` + issueDecline + `(?:联网|线上|在线|实时))+$`)
 
 func (tools *turnTools) statusAfterFailure(m ingress.Message, p modelInput) string {
+	text := catalog.WithoutConfigExamples(m.Text)
 	if !tools.service.canClarifyIssue(m) || p.Previous != nil || requestsHandoff(m) || p.HandoffHint != "" ||
 		m.ReplyToBot || m.QuotedID != "" || m.QuotedText != "" || len(p.Missing) != 0 ||
-		!tools.singleCurrentNSAG() || tools.site[0].Source != tools.turn.ID || singleTicket(m.Text) == "" ||
-		issueLookupWithdrawn(m.Text) || !issueStatusOnly.MatchString(ticketMention.ReplaceAllString(m.Text, "")) {
+		!tools.singleCurrentNSAG() || tools.site[0].Source != tools.turn.ID || singleTicket(text) == "" ||
+		issueLookupWithdrawn(m.Text) || !issueStatusOnly.MatchString(ticketMention.ReplaceAllString(text, "")) {
 		return ""
 	}
 	tools.mu.Lock()
@@ -335,10 +346,11 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 		}
 	}
 	rows := []Issue{}
-	start, limit := req.GetInt("start", 1), 20
-	if start < 1 {
-		return mcp.NewToolResultError("起始位置从 1 开始"), nil
+	start, valid := readStart(req)
+	if !valid {
+		return mcp.NewToolResultError("起始位置须为正整数"), nil
 	}
+	limit := 20
 	if product.ID == "nsag" && strings.Contains(q.Query, "-patch") {
 		limit = 50
 	}
@@ -401,7 +413,7 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 			}
 			if item.ID == indexID {
 				note := "本地索引已匹配，未读取工单正文、附件或实时状态。"
-				if issueClosure.MatchString(tools.message) {
+				if issueClosure.MatchString(catalog.WithoutConfigExamples(tools.message)) {
 					note = indexClosure + note
 				}
 				if tools.rememberIssue(item.ID, "", note, q.ID == "") {

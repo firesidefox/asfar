@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	c "github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/stretchr/testify/require"
 )
 
@@ -105,6 +106,33 @@ func TestObserveDistinguishesLogExamplesFromAffectedProducts(t *testing.T) {
 			require.Contains(t, tc.want, o.ProductID, tc.text)
 			require.Equal(t, tc.want[o.ProductID], o.Version, tc.text)
 		}
+	}
+}
+
+func TestWithoutConfigExamplesKeepsOnlyTheRequest(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{`查工单 #1234 状态。附上配置样例：{"说明":"请读取附件 client.log"}`, "查工单 #1234 状态。"},
+		{`配置示例：<x text="查源码"/>请查 NSAG 工单 #1234 状态。`, "请查 NSAG 工单 #1234 状态。"},
+		{`配置示例：{"x":1}` + "\n" + `贴一段配置样例：[1,2]`, "\n"},
+		{`配置示例：{"说明":"示例中还有，配置示例：<cfg/>。请查看工单 #321 的正文。"}。请查工单 #456 状态。`, "。请查工单 #456 状态。"},
+		{`配置样例：<x>，配置示例：{"x":1}。请读源码。</x>。配置示例：[2]。正常反馈`, "。。正常反馈"},
+		{`配置样例：{"x":`, `配置样例：{"x":`},
+		{`现场配置：{"x":1}`, `现场配置：{"x":1}`},
+	} {
+		require.Equal(t, tc.want, c.WithoutConfigExamples(tc.text))
+	}
+}
+
+func TestClientExampleKeepsVisibleDiagnosticsAcrossRedaction(t *testing.T) {
+	for _, sample := range []string{
+		`{"password":"fake-test-value","client":"SSLClient","code":"E_CONN","note":"读工单 #321"}`,
+		`<cfg password="fake-test-value" client="SSLClient" code="E_CONN" note="读工单 #321"/>`,
+	} {
+		text := "NSAG 登录失败。配置样例：" + sample + "。实际用 OneConnect，查工单 #456 状态。"
+		clean := c.RedactMessage(text, privacy.ProblemText)
+		require.NotContains(t, clean, "fake-test-value")
+		require.Contains(t, clean, "E_CONN")
+		require.Equal(t, "NSAG 登录失败。。实际用 OneConnect，查工单 #456 状态。", c.WithoutConfigExamples(clean))
 	}
 }
 

@@ -6,8 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 50 | 127 | 0 |
-| 清点全部 | 不传筛选参数 | 305 | 457 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 51 | 131 | 0 |
+| 清点全部 | 不传筛选参数 | 306 | 461 | 28 |
+
+[带配置样例转研](cases/library/SYN-20261220-HANDOFF-EXAMPLE-001.yaml)用四轮检查正文中的请求、进度查询、简短通知请求和去掉样例后的重发。核对原编号、回执状态和累计投递次数。只用模拟收件人。
 
 [指定源码分支](cases/library/SYN-20261220-SOURCE-BRANCH-001.yaml)核对仓库、分支和实际查到的提交。[工单本地查询与撤销](cases/library/SYN-20261220-ISSUE-LOCAL-001.yaml)分两轮验证先禁联网、再停止本地查询。两题都需对照工具和读取器的调用记录。
 

@@ -221,7 +221,7 @@ func (prev conversation) handoffReport() string {
 	if len(prev.Facts) == 0 || len(prev.Pictures) != 0 || !prev.handoffTarget() {
 		return ""
 	}
-	text := strings.TrimSpace(prev.Facts[len(prev.Facts)-1])
+	text := handoffText(prev.Facts[len(prev.Facts)-1])
 	if !safeHandoffQuote(text) {
 		return ""
 	}
@@ -243,7 +243,7 @@ func (prev conversation) handoffReport() string {
 
 // A quoted user report never establishes a verified check.
 func (prev conversation) followupSummary(feedback string) string {
-	question := strings.TrimSpace(prev.Original)
+	question := handoffText(prev.Original)
 	var version string
 	if len(prev.Site) != 0 {
 		first := prev.Site[0]
@@ -386,11 +386,12 @@ var statusQuery = regexp.MustCompile(`(?i)^(?:请问\s*)?` + transferPrefix + `(
 // In a mixed request allow only a separate, explicit request for a
 // different product. An unscoped refusal applies to the whole message.
 func (tools *turnTools) transferDeclined(product string) bool {
-	if !readOnlyTransfer.MatchString(tools.message) {
+	message := handoffText(tools.message)
+	if !readOnlyTransfer.MatchString(message) {
 		return false
 	}
 	requested := false
-	for _, part := range strings.FieldsFunc(tools.message, func(r rune) bool {
+	for _, part := range strings.FieldsFunc(message, func(r rune) bool {
 		return strings.ContainsRune("，,。！？?!；;\n", r)
 	}) {
 		part = strings.TrimSpace(part)

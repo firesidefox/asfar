@@ -152,6 +152,12 @@ var handoffTail = regexp.MustCompile(`^[ \t]*` + transferSeparator + `\s*(.+)$`)
 
 var handoffComma = regexp.MustCompile(`[ \t]*[,，][ \t]*`)
 
+// Keep example payloads in the diagnostic prompt, not in the request,
+// the incident summary, or the comparison with an earlier registration.
+func handoffText(text string) string {
+	return strings.TrimSpace(catalog.WithoutConfigExamples(text))
+}
+
 // Only fold the case of an enabled product code. Keep device names,
 // version strings, and the rest of the report case sensitive.
 func handoffComparison(text string, products []catalog.Product) string {
@@ -192,7 +198,7 @@ func directHandoffReport(m ingress.Message) string {
 	if m.Quoted || len(m.Images)+len(m.QuotedImages) != 0 {
 		return ""
 	}
-	parts := directTransfer.FindStringSubmatch(strings.TrimSpace(m.Text))
+	parts := directTransfer.FindStringSubmatch(handoffText(m.Text))
 	if parts == nil || !safeHandoffQuote(parts[1]) || strings.Contains(parts[1], "转研") {
 		return ""
 	}
@@ -204,7 +210,7 @@ func directHandoffReport(m ingress.Message) string {
 }
 
 func requestsHandoff(m ingress.Message) bool {
-	text := strings.TrimSpace(m.Text)
+	text := handoffText(m.Text)
 	return linkedTransfer.MatchString(text) || failedTransfer.MatchString(text) || m.Quoted && quotedTransfer.MatchString(text)
 }
 
@@ -232,7 +238,7 @@ func handoffReference(m ingress.Message) (string, bool) {
 	if requestsHandoff(m) {
 		return "", true
 	}
-	text := strings.TrimSpace(m.Text)
+	text := handoffText(m.Text)
 	id := transferProduct.FindString(text)
 	if id == "" {
 		return "", false

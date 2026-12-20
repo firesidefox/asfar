@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/roster"
@@ -79,12 +80,12 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 	if s.canClarifyIssue(m) {
 		if match := issueLink.FindStringSubmatch(m.Text); match != nil {
 			m.Text = "工单 #" + match[1]
-		} else if match := symptomIssueLink.FindStringSubmatch(m.Text); match != nil && singleTicket(m.Text) == match[1] {
+		} else if match := symptomIssueLink.FindStringSubmatch(m.Text); match != nil && singleTicket(catalog.WithoutConfigExamples(m.Text)) == match[1] {
 			indexID = match[1]
 		}
 	}
 	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil {
-		m.Text = privacy.ProblemText(m.Text)
+		m.Text = catalog.RedactMessage(m.Text, privacy.ProblemText)
 	} else {
 		m.Text = s.sanitizeMessage(m.Text)
 	}

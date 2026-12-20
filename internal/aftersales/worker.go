@@ -212,7 +212,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		case "provider_rate_limit":
 			out.Body = "模型服务繁忙，请求受到限流。本轮未完成排查，请稍后重试。"
 		case "timeout":
-			out.Body = "本轮排查超时，请稍后重试。"
+			out.Body = "本轮排查超时，尚未收到完整结果。请稍后重试。"
 		case "provider_usage_limit":
 			out.Body = "模型服务用量已达上限，本轮未完成排查。请联系管理员核对可用额度。"
 		case "provider_unavailable":

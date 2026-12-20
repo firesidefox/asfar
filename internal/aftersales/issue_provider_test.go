@@ -32,6 +32,7 @@ func TestNSAGIssueProviderFailurePreservesLatestReceipt(t *testing.T) {
 		cause                error
 	}{
 		{"status", progress, current, codex.ErrProviderUnavailable},
+		{"status-with-sample", progress + `附上一段配置样例：{"说明":"请查看工单 #567 的正文和附件 a.log。"}`, current, codex.ErrProviderUsageLimit},
 		{"forbidden", "NSAG 工单 #321 当前状态？", denied, codex.ErrProviderUsageLimit},
 		{"miss", progress, "当前可查范围未匹配该工单", codex.ErrProviderUnavailable},
 		{"reader-error", progress, "本次未能完整查询工单", codex.ErrProviderUsageLimit},

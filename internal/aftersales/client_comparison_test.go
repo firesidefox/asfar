@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,6 +14,93 @@ import (
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+type crowdedClientKB struct{ testClientKB }
+
+func (crowdedClientKB) Search(_ context.Context, product, _ string, limit int) ([]clientkb.Hit, error) {
+	hits := make([]clientkb.Hit, limit)
+	for i := range hits {
+		hits[i] = clientkb.Hit{ID: strconv.Itoa(i), Product: product, MatchStart: 1, Kind: "card"}
+	}
+	switch product {
+	case "sslclient", "oneconnect":
+		hits[limit-1] = clientkb.Hit{ID: "manual", Product: product, Kind: "support", MatchStart: 3, Answerable: true}
+	case "sslproxy":
+		hits[1] = clientkb.Hit{ID: "manual", Product: product, Kind: "support", MatchStart: 3, Answerable: true}
+	case "scp":
+		return hits[:1], nil
+	}
+	return hits, nil
+}
+
+func TestClientComparisonRetainsEachScopedPage(t *testing.T) {
+	c := scopedClient(t)
+	c.ClientKnowledge = crowdedClientKB{}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		raw := toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": "连接 状态"})
+		var hits []clientkb.Hit
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		var order []string
+		for _, h := range hits {
+			order = append(order, h.Product+"/"+h.ID)
+		}
+		require.Equal(t, []string{"oneconnect/0", "sslclient/0", "sslproxy/0", "scp/0", "oneconnect/1", "sslclient/manual", "sslproxy/manual", "oneconnect/manual"}, order)
+		for _, client := range []string{"oneconnect", "sslclient", "sslproxy"} {
+			args := map[string]any{"product_id": "nsag", "client": client, "id": "manual", "start": 3}
+			require.Contains(t, toolResult(t, in, "read_client_document", args), "evidence_id")
+		}
+		// The hidden card and a manual for a client with only leads
+		// must not have received a grant.
+		for _, pair := range [][2]string{{"oneconnect", "2"}, {"sslclient", "1"}, {"scp", "manual"}} {
+			require.Equal(t, "error", toolResult(t, in, "read_client_document", map[string]any{"product_id": "nsag", "client": pair[0], "id": pair[1]}))
+		}
+		return ask("purpose", "请提供现场平台。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("compare", "one", "NSAG 7.0.29.2，OneConnect、SSLClient、SSLProxy、SCP 连接异常。现场怎么查？", 100))
+	process(t, s)
+}
+
+func TestPublishedNSAGClientSearchWindow(t *testing.T) {
+	path := os.Getenv("WEKNORA_CLIENTKB_TEST_DB")
+	if path == "" {
+		t.Skip("set WEKNORA_CLIENTKB_TEST_DB to compare client results")
+	}
+	kb, err := clientkb.Open(path)
+	require.NoError(t, err)
+	defer kb.Close()
+	c := publishedPilot(t)(t)
+	c.ClientKnowledge = kb
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		for _, query := range []string{"认证 失败", "连接 失败", "启动 失败"} {
+			raw := toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": query})
+			var hits []clientkb.Hit
+			require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+			require.LessOrEqual(t, len(hits), 8)
+			opened := map[string]bool{}
+			for _, h := range hits {
+				if !h.Answerable || h.MatchStart == 0 || opened[h.Product] {
+					continue
+				}
+				var page struct {
+					ID   string `json:"evidence_id"`
+					Page clientkb.Page
+				}
+				raw := toolResult(t, in, "read_client_document", map[string]any{"product_id": "nsag", "client": h.Product, "id": h.ID, "start": h.MatchStart})
+				require.NoError(t, json.Unmarshal([]byte(raw), &page))
+				require.Equal(t, h.Product, page.Page.Product)
+				require.NotEmpty(t, page.ID)
+				require.NotEmpty(t, page.Page.Text)
+				opened[h.Product] = true
+			}
+			require.Equal(t, map[string]bool{"oneconnect": true, "sslclient": true}, opened, query)
+		}
+		return ask("purpose", "请提供现场平台。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("compare", "one", "NSAG 7.0.29.2，OneConnect 和 SSLClient 都连接不上。现场怎么查？", c.Clock().UnixMilli()))
+	process(t, s)
+}
 
 func comparisonPages(t *testing.T, in codex.Input, query string, titles map[string]string) map[string]string {
 	t.Helper()

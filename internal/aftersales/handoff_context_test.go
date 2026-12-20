@@ -36,6 +36,11 @@ func TestDirectHandoffFailureIsNotANotification(t *testing.T) {
 		direct bool
 	}{
 		{"NSAG 管理台打不开。请转研发。", true},
+		{`配置示例：{"备注":"先别转研发。"}
+NSAG 管理台打不开。请转研发。`, true},
+		{`NSAG 管理台打不开。配置示例：{"备注":"请转研发。"}`, false},
+		{`NSAG 管理台打不开。配置示例：{"备注":"请转研发。"}
+不要转研发。`, false},
 		{"NSAG 管理台打不开，请转研发。", true},
 		{"NSAG 管理台打不开\n请转研发。", true},
 		{"NSAG 管理台打不开，请研发介入。", true},
@@ -314,6 +319,7 @@ func TestHandoffReadOnlyIntent(t *testing.T) {
 		"NSAG 管理台打不开。请问是否已通知研发？",
 		"NSAG 管理台打不开，先不转给研发处理。",
 		"NSAG 管理台打不开，请不要重新申请转研。",
+		`AISG 不用转研，NSAG 管理台也打不开。配置示例：{"备注":"示例，NSAG 请转研。"}`,
 	} {
 		id := strconv.Itoa(i)
 		receive(t, s, message(id, id, text, p.now.UnixMilli()))
@@ -384,6 +390,9 @@ func TestHandoffMultipleProductsKeepTheirOwnStatus(t *testing.T) {
 	require.Contains(t, d.Text, "NSAG")
 	require.NotContains(t, d.Text, "AISG")
 	receive(t, s, message("mixed", "someone", "NSAG 不用转研，AISG 请转研发。", 103))
+	process(t, s)
+	require.Equal(t, []string{"b"}, deliver(t, s, "sent").AtUserIDs)
+	receive(t, s, message("example", "another", `NSAG 不用转研，AISG 请转研发。配置样例：{"说明":"示例，AISG 不用转研。"}`, 104))
 	process(t, s)
 	require.Equal(t, []string{"b"}, deliver(t, s, "sent").AtUserIDs)
 	none(t, s)

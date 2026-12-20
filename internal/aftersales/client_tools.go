@@ -91,7 +91,8 @@ func (tools *turnTools) latestNames(name, correction *regexp.Regexp) []string {
 		}
 		// Excluding one module narrows a previous comparison. It does
 		// not select that module in place of all previously named ones.
-		text = excludedModule.ReplaceAllString(text, " ")
+		subject = catalog.WithoutLogExamples(text, name.FindAllString(text, -1))
+		text = excludedModule.ReplaceAllString(subject, " ")
 		return name.FindAllString(strings.ToLower(text), -1)
 	}
 	var names []string
@@ -396,12 +397,41 @@ func searchClientScope(ctx context.Context, kb ClientKnowledge, scope []string, 
 			if rank < len(group) {
 				hits = append(hits, group[rank])
 				if len(hits) == limit {
+					if len(groups) > 1 {
+						for _, ranked := range groups {
+							keepClientPage(hits, ranked)
+						}
+					}
 					return hits, nil
 				}
 			}
 		}
 	}
 	return hits, nil
+}
+
+// Interleaving can leave a client with only leads even though its own
+// results included a matching page. Use its last slot, never another
+// client's slot. A title match alone does not identify a page.
+func keepClientPage(hits, ranked []clientkb.Hit) {
+	usable := func(h clientkb.Hit) bool { return clientGuidance(h) && h.MatchStart > 0 }
+	i := slices.IndexFunc(ranked, usable)
+	if i <= 0 {
+		return
+	}
+	last := -1
+	for j, h := range hits {
+		if h.Product != ranked[i].Product {
+			continue
+		}
+		if usable(h) {
+			return
+		}
+		last = j
+	}
+	if last >= 0 {
+		hits[last] = ranked[i]
+	}
 }
 
 // Clients are associated materials of the selected NSAG publication. A

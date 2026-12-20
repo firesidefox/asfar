@@ -19,7 +19,7 @@ func TestImageFailureKeepsOriginalNumbersOnRuntimeError(t *testing.T) {
 		want    string
 	}{
 		{"direct", false, codex.ErrProviderUsageLimit, "模型服务用量已达上限"},
-		{"ocr", true, context.DeadlineExceeded, "本轮排查超时"},
+		{"ocr", true, context.DeadlineExceeded, "本轮排查超时，尚未收到完整结果。请稍后重试。"},
 		{"invalid", false, codex.ErrResult, "本轮未能完成排查"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

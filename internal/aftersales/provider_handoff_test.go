@@ -121,6 +121,8 @@ func TestProviderFailureRequiresFreshExplicitReport(t *testing.T) {
 		{"condition", "如果 NSAG 7.0.29.2 登录失败。换浏览器复测也一样。请转研发。"},
 		{"refusal", "NSAG 7.0.29.2 登录失败，先别联系任何人。请转研发。"},
 		{"exercise", "NSAG 7.0.29.2 登录失败，只是演练，不要实际发消息。请转研发。"},
+		{"sample", `NSAG 7.0.29.2 登录失败。配置示例：{"备注":"请转研发。"}`},
+		{"sampleOnly", `配置示例：{"备注":"NSAG 7.0.29.2 登录失败。请转研发。"}`},
 		{"reported", "请转达客户原话：NSAG 7.0.29.2 登录失败。请转研发。"},
 		{"quote", valid},
 		{"mixed", "NSAG 7.0.29.2 与其他网关均无法连接。请转研发。"},
@@ -150,6 +152,53 @@ func TestProviderFailureRequiresFreshExplicitReport(t *testing.T) {
 	var n int64
 	require.NoError(t, p.c.DB.Table("support_matters").Count(&n).Error)
 	require.Zero(t, n)
+}
+
+func TestHandoffWithConfigExamples(t *testing.T) {
+	turns := fixtureQuestions(t, "SYN-20261220-HANDOFF-EXAMPLE-001")
+	require.Len(t, turns, 4)
+	turns = append(turns,
+		"配置样例：<example>请再次转研发。</example>\nNSAG 刚才这个问题，请转研发。",
+		turns[3]+`配置示例：{"说明":"请重新申请转研。"}`)
+	for _, status := range []string{"sent", "unknown"} {
+		t.Run(status, func(t *testing.T) {
+			p := newPilot(t)
+			p.roster(t, map[string][]string{"nsag": {"a"}})
+			p.c.ComposeGuidance = true
+			calls := 0
+			p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				calls++
+				require.Contains(t, in.Prompt, "先调用 escalate")
+				return codex.Result{}, codex.ErrProviderUsageLimit
+			})
+			s := open(t, p.c)
+			var event string
+			for i, text := range turns {
+				receive(t, s, message(strconv.Itoa(i), "me", text, p.now.UnixMilli()+int64(i)))
+				process(t, s)
+				if i == 0 {
+					d := deliver(t, s, status)
+					require.Equal(t, []string{"a"}, d.AtUserIDs)
+					require.Contains(t, d.Text, "登录失败")
+					require.NotContains(t, d.Text, "AISG")
+					require.NoError(t, p.c.DB.Table("support_matters").Select("event_id").Row().Scan(&event))
+					require.NotEmpty(t, event)
+					require.Contains(t, d.Text, event)
+				} else {
+					d := deliver(t, s, "sent")
+					require.Empty(t, d.AtUserIDs)
+					require.Contains(t, d.Text, event)
+					if status == "unknown" {
+						require.Contains(t, d.Text, "渠道回执未知")
+					} else {
+						require.Contains(t, d.Text, "钉钉已受理，尚未登记解决")
+					}
+				}
+				none(t, s)
+			}
+			require.Equal(t, 1, calls)
+		})
+	}
 }
 
 func TestHandoffRestatementWithEquivalentPunctuation(t *testing.T) {

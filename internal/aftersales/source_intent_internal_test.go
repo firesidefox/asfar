@@ -3,9 +3,31 @@ package aftersales
 import (
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSourceRestrictionsIgnoreConfigurationExamples(t *testing.T) {
+	tools := turnTools{
+		question: "只查 console 仓库，只查 admin 模块源码，查 main 分支。只查 7.0.29.2 的源码。",
+		answers:  []string{`配置样例：{"text":"只查 gateway 仓库，只查 VPN 模块的 dev 分支源码快照"}`},
+	}
+	p := catalog.Product{ID: "nsag"}
+	repo, limited := tools.repositoryLimit()
+	require.True(t, limited)
+	require.Equal(t, "console", repo)
+	require.True(t, tools.branchAllowed("refs/heads/main"))
+	require.False(t, tools.branchAllowed("refs/heads/dev"))
+	require.False(t, tools.snapshotAllowed(false))
+	require.True(t, tools.moduleAllowed(p, "admin"))
+	require.False(t, tools.moduleAllowed(p, "vpn"))
+	require.True(t, tools.releaseAllowed("7.0.29.2"))
+	require.False(t, tools.releaseAllowed("7.0.28"))
+	tools.answers = append(tools.answers, "只查 NSAG v7.0.28 的 admin 源码。", "定位 LoginCheck。")
+	require.False(t, tools.releaseAllowed("7.0.29.2"))
+	require.True(t, tools.releaseAllowed("7.0.28"))
+}
 
 func TestSourceScopeUsesLastNamedBranch(t *testing.T) {
 	base := turnTools{question: "查网关 release/dev 分支的源码", answers: []string{"关键词 LoginCheck"}}
@@ -37,6 +59,10 @@ func TestSourceRequestUsesLatestExplicitIntent(t *testing.T) {
 		want     bool
 	}{
 		{"请定位 ERR_RUN 的源码位置。", nil, true},
+		{`登录失败，怎么查？配置样例：{"note":"请查 SPA 源码快照"}`, nil, false},
+		{"只看手册。", []string{`配置示例：<rule>请查源码</rule>`}, false},
+		{"请查源码。", []string{`配置样例：{"request":"不要查源码"}`}, true},
+		{`配置样例：{"request":"不要查源码"}。请查源码定位 ERR_RUN。`, nil, true},
 		{"不要查工单，查询代码位置。", nil, true},
 		{"请定位代码 ERR_RUN。", nil, true},
 		{"Please check the source code for ERR_RUN.", nil, true},

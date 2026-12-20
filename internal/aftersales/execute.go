@@ -43,7 +43,7 @@ func (prev conversation) quoteStatus(m ingress.Message, revision int64, snapshot
 // question can stand on its own without carrying over any quoted context.
 func dependentQuote(m ingress.Message) bool {
 	text := strings.TrimSpace(m.Text)
-	if requestsHandoff(m) || shortTransfer.MatchString(text) {
+	if requestsHandoff(m) || shortTransfer.MatchString(handoffText(text)) {
 		return true
 	}
 	if len(m.Images) > 0 || newTopic.MatchString(text) {
@@ -133,14 +133,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			return output{}, err
 		}
 		defaults = g.DefaultProducts
-		text := strings.TrimSpace(m.Text)
+		text := handoffText(m.Text)
+		original := handoffText(prior.Original)
 		sameCase := prior.CaseID != "" && prior.Revision == t.BindingRevision && len(m.Images) == 0 &&
 			(!m.Quoted || m.ReplyToBot && m.QuotedID != "" && m.QuotedID == prior.ReplyID)
 		// Apply the same receipt and product checks when a command follows
 		// an unchanged report. Never strip facts from an unrelated incident.
 		command := text
 		if sameCase {
-			if tail := repeatedHandoffCommand(prior.Original, text, s.cfg.Products); tail != "" {
+			if tail := repeatedHandoffCommand(original, text, s.cfg.Products); tail != "" {
 				command = tail
 			}
 		}
@@ -159,7 +160,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			linked = related && (prior.LastGuidance != "" || prior.ProbeRequest != "" || prior.HandoffOnly) &&
 				prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == previousSeq
 			product, reference := handoffReference(m)
-			repeat := reference || short != nil || strings.TrimSpace(prior.Original) == text ||
+			repeat := reference || short != nil || text != "" && original == text ||
 				command != text && quotedTransfer.MatchString(command)
 			if query != nil || renew != nil || repeat {
 				regs, err := registrations(s.cfg.DB.WithContext(ctx), t, prior.CaseID)
@@ -187,7 +188,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 					if prior.Snapshot != s.cfg.Snapshot {
 						return output{Body: progress(regs), Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
 					}
-					targets, notice := renewalTarget(s.cfg.Products, regs, prior.Original, renew[1], renew[2])
+					targets, notice := renewalTarget(s.cfg.Products, regs, original, renew[1], renew[2])
 					if notice != "" {
 						return output{Body: notice, Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
 					}
@@ -469,7 +470,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		tools.displayProduct = prior.MenuProduct
 	}
 	if linked && p.Previous != nil {
-		tools.handoffSummary = prior.followupSummary(m.Text)
+		tools.handoffSummary = prior.followupSummary(handoffText(m.Text))
 	} else if s.cfg.CorpID != "" && p.Previous == nil && len(p.Matters) == 0 && next.handoffTarget() {
 		if report := directHandoffReport(m); report != "" && p.onlyProduct(next.Site[0].ProductID, report) {
 			p.HandoffHint = "本轮末句明确请求研发介入。确认责任对象后先调用 escalate，保留提问人的现象及复测反馈。用工具返回的 event_id 和 matter_ref 确认登记。仅转研时 answer_items 和 images 为空数组，不生成技术引用，不声称通知已发出。"
@@ -1015,7 +1016,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				note := "没有可核实的工单查询结果，未核实状态、正文或附件。"
 				if issueLookupWithdrawn(tools.message) {
 					note = "本轮未查询工单，未核实状态、正文或附件。"
-					if issueClosure.MatchString(tools.message) {
+					if issueClosure.MatchString(catalog.WithoutConfigExamples(tools.message)) {
 						note = indexClosure + note
 					}
 				}

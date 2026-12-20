@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"regexp"
 	"slices"
 	"strings"
@@ -49,7 +50,7 @@ func snapshotBinding(p catalog.Product, ref, version string) bool {
 }
 
 func (tools *turnTools) releaseReader(p catalog.Product, m catalog.Module, version string) bool {
-	if !tools.moduleAllowed(p, m.ModuleID) || !tools.branchAllowed(m.Ref) {
+	if !tools.releaseAllowed(version) || !tools.moduleAllowed(p, m.ModuleID) || !tools.branchAllowed(m.Ref) {
 		return false
 	}
 	ref := m.RepositoryRef
@@ -90,7 +91,7 @@ func (tools *turnTools) sourceTools() (release, client, module bool) {
 					return snapshotBinding(p, ref, "")
 				}
 				return slices.ContainsFunc(tools.site, func(o catalog.Observation) bool {
-					return o.ProductID == p.ID && snapshotBinding(p, ref, o.Version)
+					return o.ProductID == p.ID && catalog.Role(o.Role) == "current" && snapshotBinding(p, ref, o.Version)
 				})
 			}
 			client, module = inScope(clientSnapshots), inScope(moduleSnapshots)
@@ -120,7 +121,8 @@ const (
 	moduleTarget  = moduleList + `(?:的?\s*` + sourceNoun + `)?(?:快照)?`
 	shortSource   = moduleIDs + `的?\s*` + sourceNoun + `(?:快照)?`
 	releaseLabel  = `(?:发布版|发行版|(?:现场|当前|本机)(?:已?安装|对应)?的?版本?)`
-	releaseNumber = `(?:(?:现场|当前|本机)\s*)?v?[0-9]+(?:\.[0-9]+){2,}\b\s*(?:版本?)?`
+	releaseDigits = `[0-9]+(?:\.[0-9]+){2,}`
+	releaseNumber = `(?:(?:现场|当前|本机)\s*)?v?` + releaseDigits + `\b\s*(?:版本?)?`
 	releaseSuffix = `(?:所?对应)?的?`
 )
 
@@ -130,8 +132,9 @@ var declinedSource = regexp.MustCompile(`(?i)` + declineLookup + sourceTarget + 
 var declinedSourceEdit = regexp.MustCompile(`(?i)` + declineEdit + sourceTarget + `|` + sourceNoun + `\s*(?:先|暂时)?` + declineEdit)
 var locateSymbol = regexp.MustCompile(`(?:只|仅)定位\s*[a-zA-Z_][a-zA-Z0-9_.]+`)
 var manualOnly = regexp.MustCompile(`(?:只|仅)(?:需要|需)?(?:按|根据|参考|查阅?|查看|看|用)\s*(?:产品|使用|操作)?(?:手册|文档|知识库)`)
-var releaseOnly = regexp.MustCompile(`(?i)` + onlyLookup + `\s*(?:` + moduleName + `\s+)?(?:` + releaseLabel + `|` +
-	releaseNumber + releaseSuffix + `(?:` + sourceTarget + `|` + moduleList + `|` + shortSource + `))`)
+var releaseOnly = regexp.MustCompile(`(?i)` + onlyLookup + `\s*(?:` + moduleName + `\s+)?(?:` + releaseLabel + `|(` +
+	releaseNumber + `)` + releaseSuffix + `(?:` + sourceTarget + `|` + moduleList + `|` + shortSource + `))`)
+var sourceVersion = regexp.MustCompile(releaseDigits)
 var declinedRelease = regexp.MustCompile(`(?i)` + declineLookup + `\s*(?:` + moduleName + `\s+)?(?:` + releaseLabel + `|` +
 	releaseNumber + `)` + releaseSuffix + `\s*` + sourceNoun)
 var declinedSnapshot = regexp.MustCompile(`(?i)` + declineLookup + sourcePrefix + `(?:` + sourceNoun + `)?快照|(?:源码)?快照\s*(?:先|暂时)?` + declineLookup)
@@ -146,10 +149,34 @@ var excludedModule = regexp.MustCompile(`(?i)` + declineLookup + moduleTarget + 
 var onlyRepository = regexp.MustCompile(`(?i)` + onlyLookup + `\s*(?:(` + moduleName + `)\s*(?:的)?仓库|[^，。；,;\n]*仓库)`)
 var declinedRepository = regexp.MustCompile(`(?i)` + declineLookup + `[^，。；,;\n]*仓库|仓库\s*(?:先|暂时)?` + declineLookup)
 
+// Pasted configuration may contain an example request, but never selects
+// a reader. sourceTerm still checks symbols against the original messages.
+func (tools *turnTools) sourceInstructions() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, answer := range slices.Backward(tools.answers) {
+			if !yield(catalog.WithoutConfigExamples(answer)) {
+				return
+			}
+		}
+		yield(catalog.WithoutConfigExamples(tools.question))
+	}
+}
+
+// An exclusive version narrows the already confirmed current devices.
+// It never establishes a new site observation.
+func (tools *turnTools) releaseAllowed(version string) bool {
+	for text := range tools.sourceInstructions() {
+		if match := releaseOnly.FindStringSubmatch(text); match != nil && match[1] != "" {
+			return sourceVersion.FindString(match[1]) == version
+		}
+	}
+	return true
+}
+
 // A short follow-up retains the last exclusive selection. An ambiguous
 // selection must not authorize the full family just because "spa" matched.
 func (tools *turnTools) repositoryLimit() (string, bool) {
-	for _, text := range slices.Backward(slices.Concat([]string{tools.question}, tools.answers)) {
+	for text := range tools.sourceInstructions() {
 		if match := onlyRepository.FindStringSubmatch(text); match != nil {
 			return match[1], true
 		}
@@ -178,7 +205,7 @@ var declinedBranch = regexp.MustCompile(declineLookup + `[^，。；,;\n]*分支
 // Neither a tag of the same name nor an unlabelled HEAD proves which
 // branch was read. Short follow-ups retain the last explicit branch.
 func (tools *turnTools) branchAllowed(ref string) bool {
-	for _, text := range slices.Backward(slices.Concat([]string{tools.question}, tools.answers)) {
+	for text := range tools.sourceInstructions() {
 		if !strings.Contains(text, "分支") {
 			continue
 		}
@@ -213,7 +240,7 @@ func sourceReadRequest(text string) bool {
 func (tools *turnTools) sourceRequested() bool {
 	// A later withdrawal overrides the original request. A short reply
 	// with just an error code or a corrected name preserves that decision.
-	for _, answer := range slices.Backward(slices.Concat([]string{tools.question}, tools.answers)) {
+	for answer := range tools.sourceInstructions() {
 		// Declining a snapshot or one module still permits a separate request.
 		if declinedRelease.MatchString(answer) {
 			return false
@@ -233,7 +260,7 @@ func (tools *turnTools) sourceRequested() bool {
 // A versioned module needs explicit consent to use a non-release snapshot.
 // Short follow-ups preserve the most recent decision about snapshots.
 func (tools *turnTools) snapshotAllowed(requireExplicit bool) bool {
-	for _, text := range slices.Backward(slices.Concat([]string{tools.question}, tools.answers)) {
+	for text := range tools.sourceInstructions() {
 		// A module-specific exclusion is neither a snapshot request for
 		// other modules nor a withdrawal of an independent request.
 		text = excludedModule.ReplaceAllString(text, " ")
@@ -264,7 +291,7 @@ func (tools *turnTools) moduleAllowed(p catalog.Product, module string) bool {
 			return strings.EqualFold(id, module)
 		})
 	}
-	for _, text := range slices.Backward(slices.Concat([]string{tools.question}, tools.answers)) {
+	for text := range tools.sourceInstructions() {
 		for _, match := range excludedModule.FindAllStringSubmatch(text, -1) {
 			if module == "" || listed(match[1], false) || listed(match[2], false) ||
 				slices.ContainsFunc(match[3:], func(list string) bool { return listed(list, true) }) {
@@ -336,7 +363,7 @@ func (tools *turnTools) sourceTerm(req mcp.CallToolRequest) (string, *mcp.CallTo
 func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequest, product catalog.Product) (*mcp.CallToolResult, error) {
 	cfg := tools.service.cfg
 	o, err := tools.site.Resolve(selection(req, ""))
-	if err != nil || !cfg.ComposeGuidance || cfg.Knowledge == nil || !tools.sourceRequested() {
+	if err != nil || o.Role != "current" || !cfg.ComposeGuidance || cfg.Knowledge == nil || !tools.sourceRequested() {
 		return mcp.NewToolResultError("请明确要定位源码的产品范围"), nil
 	}
 	if _, err := cfg.Knowledge.GitReferences(tools.knowledgeQuery(o, "answer", "")); err != nil {

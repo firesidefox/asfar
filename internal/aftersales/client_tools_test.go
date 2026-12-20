@@ -935,6 +935,8 @@ func TestClientSearchUsesNamedClientBeforeRanking(t *testing.T) {
 		{"OneConnect，日志对照样例来自 SSL Client。再对比 SSLClient。", ""},
 		{`OneConnect 连接失败。附上一段配置样例：{"client":"SSLClient"}`, "oneconnect"},
 		{`OneConnect 认证失败，怎么查？附上一段配置样例：{"client":"SSLClient"}`, "oneconnect"},
+		{`OneConnect。配置样例：{"password":"fake-test-value","client":"SSLClient"}`, "oneconnect"},
+		{`OneConnect。配置样例：<config password="fake-test-value" client="SSLClient"/>`, "oneconnect"},
 		{`OneConnect。配置示例：<config client="SSL Client"/>。再对比 SSLClient。`, ""},
 		{`对比 OneConnect 和 SSLClient。配置示例：{"说明":"更正，不是 SSLClient，是 OneConnect。"}`, ""},
 		{`OneConnect。配置样例：{"client":"SSLClient"`, ""},

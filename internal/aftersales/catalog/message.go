@@ -39,23 +39,42 @@ var unconfirmedUpgrade = regexp.MustCompile(`^[\s，,]*(?:了?[吗么？?]|失�
 var logClause = regexp.MustCompile(`[^，,。；;\n]+`)
 var logExample = regexp.MustCompile(`^(?:日志对照样例来自(.+)|日志中的(.+)只是对照环境)$`)
 var logExampleVersion = regexp.MustCompile(`[ \t]+` + releaseNumber + `$`)
-var configExample = regexp.MustCompile(`(?m)(?:^|[，,。；;？！?!])[ \t]*(?:附上?|贴上?)?(?:一段|一个)?配置(?:样例|示例)[ \t]*[:：]\s*[{\[<]`)
+var configExample = regexp.MustCompile(`(?m)(?:^|[，,。；;？！?!])([ \t]*(?:附上?|贴上?)?(?:一段|一个)?配置(?:样例|示例)[ \t]*[:：]\s*)[{\[<]`)
 
-// A pasted example can name other products or versions. Skip just one
-// complete structured value per explicit label in the matching view.
-func withoutConfigExamples(text string) string {
+// WithoutConfigExamples omits one complete structured value per explicit
+// example label when matching intent. Keep the original text for diagnosis.
+func WithoutConfigExamples(text string) string {
+	return mapConfigExamples(text, func(_, _ string) string { return "" })
+}
+
+// RedactMessage keeps the boundary of a pasted example when redaction
+// removes the quotes or delimiters of a field. In that case retain the
+// visible text as a quoted sample. Redact the entire message as usual too.
+func RedactMessage(text string, redact func(string) string) string {
+	return redact(mapConfigExamples(text, func(label, value string) string {
+		clean := redact(value)
+		if clean != value && WithoutConfigExamples(label+clean) != "" {
+			quoted, _ := json.Marshal([]string{clean})
+			return label + string(quoted)
+		}
+		return label + value
+	}))
+}
+
+func mapConfigExamples(text string, replace func(label, value string) string) string {
 	if !strings.Contains(text, "配置") {
 		return text
 	}
 	var out strings.Builder
 	last := 0
-	labels := configExample.FindAllStringIndex(text, -1)
-	for i, label := range labels {
-		start, end := label[1]-1, len(text)
-		if i+1 < len(labels) {
-			end = labels[i+1][0]
+	for _, label := range configExample.FindAllStringSubmatchIndex(text, -1) {
+		// A second label may itself be a string in the first sample.
+		// Only the decoder can identify the end of that value.
+		if label[2] < last {
+			continue
 		}
-		r := strings.NewReader(text[start:end])
+		start := label[1] - 1
+		r := strings.NewReader(text[start:])
 		var size int64
 		if text[start] == '<' {
 			d := xml.NewDecoder(r)
@@ -72,8 +91,9 @@ func withoutConfigExamples(text string) string {
 			}
 			size = d.InputOffset()
 		}
-		out.WriteString(text[last:start])
+		out.WriteString(text[last:label[2]])
 		last = start + int(size)
+		out.WriteString(replace(text[label[2]:start], text[start:last]))
 	}
 	if last == 0 {
 		return text
@@ -85,7 +105,7 @@ func withoutConfigExamples(text string) string {
 // WithoutLogExamples excludes examples from product and version matching.
 // Keep any later mention and the original user message.
 func WithoutLogExamples(text string, names []string) string {
-	text = withoutConfigExamples(text)
+	text = WithoutConfigExamples(text)
 	if !strings.Contains(text, "对照") {
 		return text
 	}

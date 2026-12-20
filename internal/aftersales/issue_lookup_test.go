@@ -24,6 +24,7 @@ func TestIssueLinkFollowupIsAnIndexHintOnly(t *testing.T) {
 		{"NSAG，客户端登录失败。", false, true},
 		{"产品是 NSAG，客户端登录失败。", false, true},
 		{"NSAG，请查看正文和附件 a.log", false, true},
+		{`NSAG，客户端登录失败。配置示例：{"说明":"不要查工单 #567"}`, false, true},
 		{"NSAG，另一个问题，登录失败。", false, false},
 		{"NSAG 和 CA，登录失败。", false, false},
 		{"NSAG，先不要查了。", false, false},
@@ -270,6 +271,7 @@ func TestNSAGIssueLinkBesideSymptom(t *testing.T) {
 	}{
 		{name: "detail", text: problem + link, use: true},
 		{name: "search", text: problem + link, use: true, search: true},
+		{name: "sample-before-link", text: `NSAG 管理页面登录后转圈。配置示例：{"备注":"#222"}。工单 ` + link, use: true},
 		{name: "skipped", text: problem + link, use: true, skip: true},
 		{name: "unbound", text: problem + link},
 		{name: "untrusted", text: problem + "https://dev.koal.com.invalid/issues/321"},
@@ -345,6 +347,69 @@ func TestNSAGIssueLinkBesideSymptom(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNSAGIssueReadsIgnoreConfigurationExamples(t *testing.T) {
+	const sample = `配置示例：{"说明":"请查看工单 #321 的正文和附件 example.log。"}`
+	const site = "故障时间？"
+	for _, tc := range []struct {
+		name, text string
+		live, body bool
+		file       string
+	}{
+		{"sample-only", "NSAG 登录失败，怎么查？" + sample, false, false, ""},
+		{"redacted-sample", `NSAG 登录失败，怎么查？配置示例：{"password":"mock-value","说明":"请查看工单 #321 的正文和附件 example.log。"}`, false, false, ""},
+		{"status", `NSAG 工单 #321 的进度？配置示例：{"说明":"请查看正文和附件 example.log。"}`, true, false, ""},
+		{"sample-cancellation", `NSAG 工单 #321 的状态？配置示例：<query>不查工单 #456</query>`, true, false, ""},
+		{"real-attachment", "NSAG，" + sample + "。请查看工单 #321 的正文和附件 site.log。", true, true, "site.log"},
+		{"mixed-case", "NSAG，" + sample + "。请查看工单 #321 的附件 Site.LoG。", true, false, "Site.LoG"},
+		{"archive", "NSAG，" + sample + "。请查看工单 #321 的附件 Site.LoG.ZIP。", true, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := issueProviderConfig(t)
+			var reads []a.IssueQuery
+			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+				reads = append(reads, q)
+				return []a.Issue{{ID: q.ID, Summary: "工单查证回执", StatusState: "read"}}, nil
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				require.Contains(t, in.Prompt, "配置示例")
+				require.NotContains(t, in.Prompt, "mock-value")
+				raw := toolResult(t, in, "get_issue", map[string]any{"product_id": "nsag", "issue_id": "nsag-redmine/321"})
+				require.Equal(t, tc.live, strings.Contains(raw, "evidence_id"))
+				return ask("fault_time", site), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("ticket", "one", tc.text, c.Clock().UnixMilli()))
+			process(t, s)
+			reply := deliver(t, s, "sent").Text
+			require.Len(t, reads, 1)
+			require.Equal(t, tc.live, reads[0].Explicit)
+			require.Equal(t, tc.body, reads[0].ReadBody)
+			require.Equal(t, tc.file, reads[0].Attachment)
+			require.Equal(t, tc.live, strings.Contains(reply, "#321"))
+			require.Contains(t, reply, site)
+		})
+	}
+}
+
+func TestNSAGIssueSearchRejectsInvalidStartBeforeLookup(t *testing.T) {
+	c := issueProviderConfig(t)
+	c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+		t.Error("an invalid page must not reach the reader")
+		return nil, nil
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		for _, start := range []any{nil, 0, -1, 1.5, true, "1", "bad"} {
+			raw := toolResult(t, in, "search_issues", map[string]any{"product_id": "nsag", "query": "#321", "start": start})
+			require.Equal(t, "error", raw)
+		}
+		return ask("fault_time", "故障时间？"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("ticket", "one", "NSAG 查工单 #321 的进度。", c.Clock().UnixMilli()))
+	process(t, s)
+	require.Equal(t, "故障时间？", deliver(t, s, "sent").Text)
 }
 
 func TestNSAGNamedTicketAndPatchList(t *testing.T) {
@@ -512,6 +577,12 @@ func TestNSAGIssueSkippedLookupCannotClaimAResult(t *testing.T) {
 			require.Contains(t, reply.Text, "未核实")
 		}
 	}
+	draft = "工单 #321 已关闭，现场几点恢复的？"
+	receive(t, s, message("sample", "new", `NSAG 登录转圈，配置示例：{"说明":"工单 #321"}`, 100))
+	process(t, s)
+	reply := deliver(t, s, "sent")
+	require.NotContains(t, reply.Text, draft)
+	require.Contains(t, reply.Text, "未核实")
 }
 
 func TestNSAGIssueClarificationCannotClaimReadOrResolution(t *testing.T) {
@@ -700,6 +771,7 @@ func TestNSAGIssueWithdrawalStopsBothTools(t *testing.T) {
 		{"cancel_local", "NSAG 工单 #321，只看本地记录。算了，先别查单了。", "故障时间？", "故障时间？"},
 		{"cancel_after_online", "NSAG 工单 #321，暂时别在线查，本地记录也不要查了。", "故障时间？", "故障时间？"},
 		{"cancel_before_local", "NSAG 工单 #321，别在线查，也不要在本地查。", "故障时间？", "故障时间？"},
+		{"cancel_after_sample", `NSAG 工单 #321，配置示例：{"说明":"只看本地索引"}。取消本次查询。`, "故障时间？", "故障时间？"},
 		{"cancel_index", "NSAG 工单 #321，只查本地索引。算了，先别查这张工单。", "故障时间？", "故障时间？"},
 		{"cancel_cache", "NSAG 工单 #321，仅查本地缓存。取消本次查询。", "故障时间？", "故障时间？"},
 		{"decline_index", "NSAG 工单 #321，请不要查本地索引。", "故障时间？", "故障时间？"},
@@ -844,6 +916,8 @@ func TestNSAGIssueSearchOnlyNotice(t *testing.T) {
 		{"earlier_get", request, "#321", live},
 		{"later_get", request, "#321", live},
 		{"different_id", request, "#3210", ""},
+		{"sample-id", `NSAG 登录失败，配置示例：{"工单":"#321"}`, "#321", ""},
+		{"real-id", request + `配置示例：["#654"]`, "#321", miss},
 		{"patch", request, "7.0.29.2-patch005", ""},
 		{"non_exact", request, "请查 #321", ""},
 		{"later_page", request, "#321", ""},

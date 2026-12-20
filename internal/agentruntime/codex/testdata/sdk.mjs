@@ -121,6 +121,7 @@ export class Codex {
           assert.match(policy, /related_references.*_MODULE_REGISTRY\.toml.*_FACTS\.toml/)
           assert.match(policy, /事实表.*related_documents.*read_document/)
           assert.match(policy, /产品指引.*AGENTS\.md.*原始素材.*related_documents.*read_document/)
+          assert.match(policy, /配置样例.*工单.*源码.*转研/)
           assert.match(policy, /coverage\.unavailable.*已配置.*不可读.*status_evidence_id/)
           assert.match(policy, /coverage\.no_source_files.*可检索.*no_match.*status_evidence_id/)
           assert.match(policy, /reference_only.*search_product_knowledge.*read_document.*evidence_id/)

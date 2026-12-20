@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -50,27 +51,51 @@ type demoCase struct {
 	ID    string
 	Turns []demoTurn
 }
+
+type demoImageReply struct {
+	OriginalSHA256  string `json:"demo_sha256"`
+	DeliveredSHA256 string `json:"delivered_sha256"`
+	NormalizedMatch bool   `json:"matches_reencoded_png"`
+	SameRequest     bool   `json:"same_request"`
+}
+
 type demoTrace struct {
-	Runtime         bool     `json:"simulated_runtime"`
-	Available       []string `json:"available_products,omitempty"`
-	Defaults        []string `json:"defaults,omitempty"`
-	Observed        []string `json:"observed,omitempty"`
-	Targets         []string `json:"probe_targets"`
-	Products        []string `json:"get_product,omitempty"`
-	Knowledge       []string `json:"knowledge_marker_hits,omitempty"`
-	Unavailable     []string `json:"failed_knowledge_tools,omitempty"`
-	Delivered       []string `json:"delivered_markers,omitempty"`
-	Images          []string `json:"model_images,omitempty"`
-	Previous        bool     `json:"previous_case"`
-	Injected        string   `json:"injected,omitempty"`
-	ExecutionFailed bool     `json:"execution_failed"`
-	Registered      int      `json:"registered"`
-	Mentions        int      `json:"simulated_mentions"`
-	Clarification   string   `json:"product_clarification,omitempty"`
-	Target          string   `json:"handoff_product,omitempty"`
-	DutyMatch       bool     `json:"handoff_duty_match,omitempty"`
-	Versions        []string `json:"observed_versions,omitempty"`
-	body, context   string
+	Runtime                bool            `json:"simulated_runtime"`
+	Available              []string        `json:"available_products,omitempty"`
+	Listed                 []string        `json:"list_products,omitempty"`
+	Defaults               []string        `json:"defaults,omitempty"`
+	Observed               []string        `json:"observed,omitempty"`
+	Targets                []string        `json:"probe_targets"`
+	Products               []string        `json:"get_product,omitempty"`
+	Knowledge              []string        `json:"knowledge_marker_hits,omitempty"`
+	Unavailable            []string        `json:"failed_knowledge_tools,omitempty"`
+	Delivered              []string        `json:"delivered_markers,omitempty"`
+	Images                 []string        `json:"model_images,omitempty"`
+	ImageReply             *demoImageReply `json:"image_reply,omitempty"`
+	Previous               bool            `json:"previous_case"`
+	Injected               string          `json:"injected,omitempty"`
+	ExecutionFailed        bool            `json:"execution_failed"`
+	Outcome                string          `json:"execute_outcome,omitempty"`
+	FailureReply           string          `json:"failure_reply,omitempty"`
+	Registered             int             `json:"registered"`
+	Mentions               int             `json:"simulated_mentions"`
+	Clarification          string          `json:"product_clarification,omitempty"`
+	Target                 string          `json:"handoff_product,omitempty"`
+	DutyMatch              bool            `json:"handoff_duty_match,omitempty"`
+	Versions               []string        `json:"observed_versions,omitempty"`
+	body, context, message string
+	replyPNG               []byte
+}
+
+// The service discards metadata and re-encodes both inbound and outbound PNGs.
+// Keep exact byte fidelity to the demo separate from this transport contract.
+func demoCleanPNG(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	fixture, err := png.Decode(bytes.NewReader(raw))
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, fixture))
+	return buf.Bytes()
 }
 
 // Index every product but time out query embeddings. A FAQ-only product
@@ -153,6 +178,7 @@ func demoFixture(t *testing.T, mode string, failures map[string]string) a.Config
 }
 
 func (d *demoTrace) run(t *testing.T, in codex.Input, input demoStimulus, images nsagImages) (codex.Result, error) {
+	require.False(t, d.Runtime, "unexpected repeat dispatch in a single probe turn")
 	d.Runtime = true
 	var p struct {
 		Site     catalog.Observations    `json:"observations"`
@@ -164,9 +190,11 @@ func (d *demoTrace) run(t *testing.T, in codex.Input, input demoStimulus, images
 			Question *codex.AnswerItem `json:"pending_question"`
 			Selected *codex.Option     `json:"selected"`
 		} `json:"previous_case"`
-		Last string `json:"last_delivered_reply"`
+		Last    string `json:"last_delivered_reply"`
+		Message string `json:"message"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+	d.message = p.Message
 	d.Defaults, d.Previous = p.Defaults, p.Previous != nil
 	// UUIDs may contain literal status codes such as 502. Inspect only
 	// user-facing context, never opaque references or the full product catalog.
@@ -201,11 +229,7 @@ func (d *demoTrace) run(t *testing.T, in codex.Input, input demoStimulus, images
 		require.NoError(t, err)
 		label := "unknown"
 		for k, b := range images {
-			fixture, err := png.Decode(bytes.NewReader(b))
-			require.NoError(t, err)
-			var buf bytes.Buffer
-			require.NoError(t, png.Encode(&buf, fixture))
-			if bytes.Equal(buf.Bytes(), content) {
+			if bytes.Equal(demoCleanPNG(t, b), content) {
 				label = k
 			}
 		}
@@ -230,7 +254,10 @@ func (d *demoTrace) run(t *testing.T, in codex.Input, input demoStimulus, images
 			d.Unavailable = append(d.Unavailable, id)
 			continue
 		}
-		var hits retrieval.Result
+		var hits struct {
+			retrieval.Result
+			Images map[string][]string `json:"images_by_evidence"`
+		}
 		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
 		if hits.Status == "error" {
 			require.Equal(t, "timeout", hits.Routes["faq"])
@@ -241,6 +268,13 @@ func (d *demoTrace) run(t *testing.T, in codex.Input, input demoStimulus, images
 			if strings.Contains(hit.Excerpt, "隔离测试标记 "+id) {
 				d.Knowledge = append(d.Knowledge, id)
 				answers = append(answers, codex.AnswerItem{Kind: "guidance", Text: hit.Excerpt, EvidenceIDs: []string{hit.ID}})
+				if input.Mode == "image-result" {
+					require.Len(t, d.Targets, 1)
+					require.Len(t, hits.Evidence, 1)
+					require.Equal(t, []string{"diagram-" + id}, hits.Images[hit.ID])
+					d.replyPNG = images["true"]
+					return codex.Result{ThreadID: "thread", AnswerItems: answers, Images: hits.Images[hit.ID], Escalations: []json.RawMessage{}}, nil
+				}
 			} else {
 				d.Knowledge = append(d.Knowledge, "unexpected")
 			}
@@ -275,6 +309,17 @@ func (d *demoTrace) run(t *testing.T, in codex.Input, input demoStimulus, images
 		return ask(field, input.Reply), nil
 	}
 	if len(d.Targets) == 0 {
+		if len(p.Defaults) == 0 {
+			// Exercise the directory over MCP. This tests what the runtime
+			// can see, not whether a real model would ask for clarification.
+			raw := toolResult(t, in, "list_products", map[string]any{})
+			var listed []retrieval.ProductInfo
+			require.NoError(t, json.Unmarshal([]byte(raw), &listed))
+			require.Equal(t, p.Products, listed)
+			for _, product := range listed {
+				d.Listed = append(d.Listed, product.ID)
+			}
+		}
 		d.Clarification = "simulated_runtime"
 		return ask("product", "请确认产品名称或型号。"), nil
 	}
@@ -292,12 +337,31 @@ func (d *demoTrace) replay(t *testing.T, c a.Config, s *a.Service, n int, in dem
 	ok, err := s.Process(t.Context())
 	require.True(t, ok)
 	d.ExecutionFailed = err != nil
-	for _, v := range nsagHandoffs(t, c.DB, receipt.TurnID) {
+	matters := nsagHandoffs(t, c.DB, receipt.TurnID)
+	if d.ExecutionFailed || len(d.Unavailable) > 0 {
+		require.Empty(t, matters, "a failed lookup or provider must not create a handoff")
+	}
+	for _, v := range matters {
 		if v.State == "registered" {
 			d.Registered++
 		}
 	}
 	msg := deliver(t, s, "sent")
+	sameRequest := msg.TurnID == receipt.TurnID && msg.MessageID == m.ID && msg.ChatID == m.ChatID
+	require.True(t, sameRequest)
+	if in.Mode == "image-result" {
+		require.Len(t, msg.Images, 1, "image-result requires a reply image for this request")
+		require.NotEmpty(t, d.replyPNG)
+		d.ImageReply = &demoImageReply{
+			OriginalSHA256:  fmt.Sprintf("%x", sha256.Sum256(d.replyPNG)),
+			DeliveredSHA256: fmt.Sprintf("%x", sha256.Sum256(msg.Images[0])),
+			NormalizedMatch: bytes.Equal(msg.Images[0], demoCleanPNG(t, d.replyPNG)),
+			SameRequest:     sameRequest,
+		}
+		require.True(t, d.ImageReply.NormalizedMatch)
+	} else {
+		require.Empty(t, msg.Images, "unexpected reply image")
+	}
 	d.Mentions = len(msg.AtUserIDs)
 	if d.Mentions > 0 {
 		d.Target = msg.ProductID
@@ -345,7 +409,22 @@ func (r *demoRow) check(t demoTurn) {
 	} else if !demoEqual(r.Targets, t.Routes) {
 		bad("selection")
 	}
-	if r.Injected != "" && r.Injected != "escalate" {
+	// The original suite injects Worker errors. Here four HTTP codes and
+	// one timeout occur at the model boundary; one failure is at retrieval.
+	wantCode := map[string]string{"auth-error": "provider_auth", "forbidden-error": "provider_auth",
+		"http-error": "provider_rate_limit", "unavailable-error": "provider_unavailable", "timeout": "timeout"}[t.Mode]
+	if wantCode != "" {
+		reply := "provider"
+		if t.Mode == "timeout" {
+			reply = "retry"
+		}
+		if r.Injected != t.Mode || !r.ExecutionFailed || r.Outcome != wantCode || r.FailureReply != reply ||
+			len(r.Listed)+len(r.Products)+len(r.Knowledge) > 0 {
+			bad("worker_failure_status")
+		}
+		if t.Mode == "timeout" && !regexp.MustCompile("未确认|尚未确定|结果未知|无法确认|不确定|未收到").MatchString(r.body) {
+			bad("timeout_unknown_result")
+		}
 		missing("worker_error_mapping")
 	} else if len(r.Targets) > 0 {
 		if !demoEqual(r.Products, r.Targets) {
@@ -374,6 +453,11 @@ func (r *demoRow) check(t demoTurn) {
 		bad("defaults")
 	}
 	if t.WireText != "" || t.RoutingOnlyPrefix != "" {
+		// Check the current message independently of the previous case.
+		// User-provided sample markup remains user data in this runtime.
+		if strings.TrimSpace(r.message) != strings.TrimSpace(t.Text+t.Suffix) {
+			bad("current_message")
+		}
 		missing("worker_wire_text")
 	}
 	if t.Cross && !r.Runtime {
@@ -401,6 +485,21 @@ func (r *demoRow) check(t demoTurn) {
 			r.Clarification = "host"
 		} else {
 			missing("model_clarification")
+			if len(t.Group) == 0 {
+				if len(r.Listed) == 0 || !demoEqual(r.Listed, r.Available) {
+					bad("clarification_directory")
+				}
+			} else {
+				var offered []string
+				for _, id := range r.Available {
+					if strings.Contains(r.body, strings.ToUpper(id)+" · ") {
+						offered = append(offered, id)
+					}
+				}
+				if len(r.Listed) > 0 || !demoEqual(offered, t.Group) || strings.Contains(r.body, "版本") {
+					bad("clarification_candidates")
+				}
+			}
 		}
 		if !regexp.MustCompile(t.Clarification).MatchString(r.body) {
 			bad("clarification")
@@ -437,10 +536,23 @@ func (r *demoRow) check(t demoTurn) {
 		missing("model_independent_answers")
 	}
 	if len(t.WorkerErrors) > 0 {
+		for id := range t.WorkerErrors {
+			if strings.Count(r.body, strings.ToUpper(id)+" 资料暂不可用") != 1 || strings.Contains(r.body, "请补充发生时间") {
+				bad("failure_reply")
+			}
+		}
 		missing("worker_error_mapping")
 	}
+	if (wantCode != "" || len(t.WorkerErrors) > 0) &&
+		regexp.MustCompile(`(?i)(?:^|[。！；：，\n])\s*(?:专家|Worker|请求|本轮请求|该请求).{0,8}(?:已经|已)(?:成功)?(?:受理|完成)`).MatchString(r.body) {
+		bad("false_acceptance")
+	}
 	if t.Mode == "image-result" {
-		missing("image_reply")
+		if image := r.ImageReply; image == nil || !image.SameRequest || !image.NormalizedMatch || !demoEqual(r.Delivered, t.Routes) {
+			bad("image_reply")
+		} else if image.DeliveredSHA256 != image.OriginalSHA256 {
+			bad("image_reply_encoding")
+		}
 	}
 	if r.ExecutionFailed && (r.Injected == "" || r.Injected == "escalate") {
 		bad("execution")
@@ -630,10 +742,30 @@ func TestDemoRouterReplay(t *testing.T) {
 				cfg := demoFixture(t, c.Turns[0].Mode, c.Turns[0].WorkerErrors)
 				var d demoTrace
 				var in demoStimulus
-				var now time.Time
+				now := time.Date(2026, 12, 17, 5, 0, 0, 0, time.UTC)
 				cfg.Clock = func() time.Time { return now }
 				cfg.Groups = map[string][]string{"room": c.Turns[0].Group}
 				cfg.Image = images.read
+				cfg.Observe = func(event a.Diagnostic) {
+					switch event.Stage {
+					case "execute":
+						d.Outcome = event.Outcome
+					case "failure_reply":
+						d.FailureReply = event.Outcome
+					}
+				}
+				// Every product has its own image grant. As in runner.mjs,
+				// the first demo PNG is the reply, independent of routing.
+				if c.Turns[0].Mode == "image-result" {
+					for _, p := range cfg.Products {
+						if p.Enabled {
+							cfg.ReplyImages = append(cfg.ReplyImages, a.PublishedImage{
+								ID: "diagram-" + p.ID, ProductID: p.ID, SourceRef: "fixture-" + p.ID + "/marker-" + p.ID,
+								Revision: "1", Data: images["true"], Expires: now.Add(time.Hour),
+							})
+						}
+					}
+				}
 				cfg.Runtime = runtimeFunc(func(_ context.Context, req codex.Input) (codex.Result, error) { return d.run(t, req, in, images) })
 				s := open(t, cfg)
 				for n, turn := range c.Turns {

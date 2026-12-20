@@ -49,9 +49,13 @@ WEKNORA_DEMO_ROUTER_REPORT="$PWD/tmp-$(date +%Y%m%d)-router-replay.jsonl" \
 go test -tags sqlite_fts5 -count=1 -v ./internal/aftersales -run '^TestDemoRouter(Replay|ImageOwner)$'
 ```
 
-使用隔离的产品、标记文档、排班和投递回执。同题沿用同一会话。模拟运行时仅按当轮产品观察或唯一群默认值选取工具目标，实际调用 MCP 和知识检索。原题的预期产品在回信后才参与比较。停用、未接入产品不得提供查询或通知。图片只核对传递，故障注入只核对服务处理，转研只用模拟收件人。
+使用隔离的产品、标记文档、排班和投递回执。同题沿用同一会话。模拟运行时仅按当轮产品观察或唯一群默认值选取工具目标，实际调用 MCP 和知识检索。原题的预期产品在回信后才参与比较。停用、未接入产品不得提供查询或通知。转研只用模拟收件人。
+
+图片输入核对传递。`image-result` 另外核对随答复发出的唯一图片、请求归属与重编码后的内容。`image_reply_encoding` 表示与原 PNG 的文件字节不同，`image_reply` 表示回图或归属核对失败。产品澄清题检查 `list_products` 返回的目录或群候选范围，真实模型是否会主动追问仍标为 `model_clarification`。
 
 逐轮比较 `demo_routes`、`observed`、`probe_targets`、`get_product` 和 `knowledge_marker_hits`。对双产品独立问题，`delivered_markers` 记录最终回信中带来源且只出现一次的标记。原题的 `workerErrors` 指定某产品不可用时，为该产品只建 FAQ，另一产品使用文档。模拟查询向量超时，检查 FAQ 检索失败的 `failed_knowledge_tools` 和另一产品关键词检索成功后的实际回信。该注入覆盖 WeKnora 的知识工具错误，未模拟独立进程的 HTTP 响应。
+
+模型故障注入检查服务的错误分类、回信、重复执行和转研副作用。请求超时时应明确结果尚未收到。转发题核对运行时看到的当轮原话，独立 Worker 实际接收的报文仍标为 `worker_wire_text`。
 
 查看 `mismatches` 中的已知差异及 `unverified` 中本次无法判定的维度。两者可以同时存在。测试退出成功只说明回放完整运行，不能据此计算真实模型、群答复或排障通过率。本套件独立于 253 道 NSAG 在用题。
 
