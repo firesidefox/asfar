@@ -7,9 +7,25 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 )
 
-// The runtime has stopped. Never combine its partial work with this
-// independent read. Outages cannot grant access to any additional source.
-func (tools *turnTools) providerPlanningCheck(ctx context.Context, p modelInput, inputs string) (string, string, int) {
+// Probe only questions covered by the complete checklist or access intake.
+// A missing row must leave the agent's lookup budget and citation grants
+// intact. In particular, do not copy the locks or share the evidence map.
+func (tools *turnTools) directPlanningCheck(ctx context.Context, p modelInput, inputs string) (string, int) {
+	if tools.service.cfg.Knowledge == nil || !tools.singleCurrentNSAG() || tools.skipRecovery(p) ||
+		!(p.Previous == nil && tools.directDeploymentPlan(p) || tools.directAccessPlan(p)) {
+		return "", 0
+	}
+	pre := turnTools{
+		service: tools.service, turn: tools.turn, site: tools.site, question: tools.question,
+		message: tools.message, answers: tools.answers, evidence: make(map[string]citation),
+	}
+	body, _, link := pre.planFromOriginals(ctx, p, inputs)
+	return body, link
+}
+
+// Called before running the model or after its tools have closed. Never
+// combine a partial model answer or earlier tool grants with a fresh plan.
+func (tools *turnTools) planFromOriginals(ctx context.Context, p modelInput, inputs string) (string, string, int) {
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
 	if tools.called || tools.service.cfg.Knowledge == nil || !tools.singleCurrentNSAG() || len(p.Manual) != 0 ||
@@ -18,11 +34,11 @@ func (tools *turnTools) providerPlanningCheck(ctx context.Context, p modelInput,
 		tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
 		return "", "", 0
 	}
-	if p.Previous == nil && tools.standbyPlanning() && !alreadyJoined.MatchString(inputs) {
+	if p.Previous == nil && tools.standbyPlanning() && !alreadyJoined.MatchString(inputs) && !standbyExtra.MatchString(inputs) {
 		body, link := tools.readStandbyPlan(ctx, p)
 		return body, "deployment_check", link
 	}
-	if needsAccessVersion(tools.site) && (tools.openAccessProposal() || tools.planningAccess(p)) {
+	if needsAccessVersion(tools.site) && tools.accessPlanSupported(p) {
 		return tools.readAccessPlan(ctx, p), "access_intake", 0
 	}
 	return "", "", 0

@@ -557,6 +557,14 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				}
 				return checkedReply(body), nil
 			}
+			if request.ThreadID == "" && p.PreviousUsage == "" {
+				if body, link := tools.directPlanningCheck(ctx, p, observations); body != "" {
+					next.LastLinkIndex = link
+					out := checkedReply(body)
+					out.LinkIndex = link
+					return out, nil
+				}
+			}
 		}
 		p.ProbeTarget = tools.probe.hint(observations)
 		if tools.probe == applicationEndpoint && pairedProbe.MatchString(tools.question) && echoOnly(observations) {
@@ -689,7 +697,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 					return output{Next: &next, Snapshot: s.cfg.Snapshot, verifiedCheck: check, verifiedStage: "diagnostic_check"}, err
 				}
 			}
-			if check, stage, link := tools.providerPlanningCheck(ctx, p, observations); check != "" {
+			if check, stage, link := tools.planFromOriginals(ctx, p, observations); check != "" {
 				next.LastGuidance, next.LastComposed, next.AcceptedSeq, next.LastLinkIndex = check, true, t.Seq, link
 				return output{Next: &next, Snapshot: s.cfg.Snapshot, verifiedCheck: check, verifiedStage: stage}, err
 			}
@@ -1183,7 +1191,7 @@ const symptom = `(?:无法登录|服务不可用)`
 
 var (
 	pageFailure = regexp.MustCompile(`(?:页面|界面|管理台|菜单).{0,24}(?:没有选项|报错|失败|没有权限|卡住|点不了|无法保存)`)
-	wiringPlan  = regexp.MustCompile(`(?:进场前|还没(?:有)?(?:接线|开始配置)|尚未(?:接线|配置)|首次组建|(?:首次|第一次)(?:组|做|部署)(?:双机)?热备)[^\n]{0,100}(?:连线|接线|接口|地址|网段)|(?:还没|尚未)接线`)
+	wiringPlan  = regexp.MustCompile(`(?:进场前|还没(?:有)?(?:接线|开始配置)|尚未(?:接线|配置)|首次组建|(?:首次|第一次)(?:组|做|部署|搭建)(?:双机)?热备)[^\n]{0,100}(?:连线|接线|接口|地址|网段)|(?:还没|尚未)接线`)
 	// Match the command and its error together. A later observation such
 	// as a missing menu option may concern a different operation.
 	commandFailure = regexp.MustCompile(`(?i)(?:命令|\b(?:docker|podman|kubectl|systemctl)[ \t]+[\w-]+)[^。！？；;，,\n]{0,80}[，,：:\s]*` +

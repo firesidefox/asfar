@@ -373,6 +373,43 @@ class ReplayReportTest(unittest.TestCase):
             row["trace"] = [*events, execute, delivery]
             self.assertEqual(audit.outcome(row)["answer_origin"], "unknown", events)
 
+    def test_direct_plans_require_accepted_sources_from_earlier_host_reads(self):
+        a, b, extra = "a"*16, "b"*16, "e"*16
+        row = self.row(0)
+        _, execute, delivery = row["trace"]
+        read = dict(stage="read_document", outcome="ok", origin="host", sources=[extra, a])
+        marker = dict(stage="answer_path", outcome="host_direct")
+        for stage in ("deployment_check", "access_intake"):
+            accepted = dict(stage=stage, outcome="accepted", sources=[b, a])
+            supplement = dict(read, sources=[b])
+            if stage == "access_intake":
+                supplement.update(stage="management_authentication", outcome="matched")
+
+            def origin(*events):
+                row["trace"] = [*events, execute, delivery]
+                return audit.outcome(row)["answer_origin"]
+
+            self.assertEqual(origin(read, supplement, accepted, marker), "host_direct")
+            self.assertEqual(origin(read, dict(accepted, sources=[a]), marker), "host_direct")
+            self.assertEqual(origin(dict(stage="runtime", outcome="ok"), read, supplement, accepted),
+                             "host_checked")
+            auth = dict(read, stage="management_authentication", outcome="matched", sources=[a, b])
+            self.assertEqual(origin(auth, accepted, marker), "unknown")
+            if stage == "deployment_check":
+                self.assertEqual(origin(read, auth, accepted, marker), "unknown")
+            for events in (
+                [accepted, marker], [read, accepted, marker], [read, accepted, supplement, marker],
+                [read, dict(supplement, origin="mcp"), accepted, marker],
+                [dict(read, stage="retrieval"), supplement, accepted, marker],
+                [dict(read, outcome="unavailable"), supplement, accepted, marker],
+                [dict(read, origin="unknown"), supplement, accepted, marker],
+                [read, dict(accepted, sources=[]), marker],
+                [read, dict(stage=stage, outcome="accepted"), marker],
+                [read, dict(accepted, sources=[a, a]), marker],
+            ):
+                with self.subTest(stage=stage, events=events):
+                    self.assertEqual(origin(*events), "unknown")
+
     def test_answer_origin_requires_consistent_events_and_receipt(self):
         row = self.row(0)
         approved, execute, delivery = row["trace"]

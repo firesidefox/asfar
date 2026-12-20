@@ -6,8 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 47 | 121 | 0 |
-| 清点全部 | 不传筛选参数 | 302 | 451 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 48 | 124 | 0 |
+| 清点全部 | 不传筛选参数 | 303 | 454 | 28 |
+
+[管理台接入三轮](cases/library/SYN-20261220-MGMT-INTAKE-001.yaml)从发布管理台的可行性开始。后两轮只补充本机维护和 UKey 使用阶段，检查同一会话能否从访问范围推进到登录验证和版本确认。
 
 [备机连续复测](cases/library/SYN-20261220-HA-RETEST-MISS-001.yaml)分别给出后端已发响应、新请求未到、再次收到请求。逐轮检查是否只按本次观察选择核对方向，避免将前一次响应当作本次的依据。
 
@@ -226,7 +228,7 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 | --- | --- |
 | `model_first` | 首次运行成功，初稿由 `guidance` 接受，未见修订或拒绝 |
 | `model_repair` | 校订运行成功，修订稿由 `repair` 接受，或结构、引用重建成功后由 `guidance` 接受 |
-| `host_direct` | 服务查证后明确记录 `answer_path/host_direct`，没有模型或 MCP 调用痕迹 |
+| `host_direct` | 服务查证后明确记录 `answer_path/host_direct`，没有模型或 MCP 调用痕迹。热备规划及管理台接入的采信来源都要能从本轮先读到的原文核对，管理台比较可另含已核实的认证段落 |
 | `host_checked` | 已调用模型，最终由服务进行原文核验并组织答复。主备问题中可见初稿校验拒绝、修订超时和 `probe_check/accepted` |
 | `host_fallback` | 服务明确回退，另看 `fallback_evidence` 核对是否读到原文 |
 | `unknown` | 缺轮、投递未确认、执行失败、追问、转研、事件冲突或历史记录不足。旧回放仅有 `probe_check/accepted` 时无法确认是否调用过模型 |

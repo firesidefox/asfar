@@ -125,6 +125,45 @@ func (tools *turnTools) standbyPlanning() bool {
 	return false
 }
 
+// Only the standard first-build checklist and pre-site inventory are covered
+// by checkedStandbyPlan. An extra condition, symptom or request in any clause
+// needs the normal agent path even when the first clause is a deployment plan.
+var (
+	standbyPair    = regexp.MustCompile(`两台|2\s*台|一对`)
+	firstStandby   = regexp.MustCompile(`(?:首次|第一次)(?:组建?|做|部署|搭建)(?:双机)?热备`)
+	standbyInquiry = regexp.MustCompile(`怎么|怎样|如何|哪些|什么|建议|请|[？?]`)
+	standbyExtra   = regexp.MustCompile(`(?i)已(?:经)?(?:接线|上线|部署|配置|接入|投产)|正在|在线|占用|冲突|异常|报错|超时|排查|连通性|不一致|差异|` +
+		`有限|不足|共用|复用|跨|直连|网卡|网线|几[个张根]|多少|VLAN|VPN|交换机|拓扑|防火墙|证书|登录|反代|脚本|命令|日志|链接|修改|切换|回滚|覆盖|另外|顺便|仅|只`)
+	standbyTopic = regexp.MustCompile(`(?i)NSAG|热备|(?:还没(?:有)?|尚未|未)(?:开始)?配置|连线|接线|接口|地址|(?:避免|保护|不影响).*(?:业务|现网)`)
+	// A bare request for the sequence can be a separate clause. Steps for
+	// another subject are not covered by the deployment checklist.
+	standbySequence = regexp.MustCompile(`^(?:请问?)?(?:怎么|怎样|如何)?(?:安排|规划|提供)?(?:组建|部署|实施|操作)?(?:步骤|流程)(?:怎么安排|是什么|有哪些)?$`)
+)
+
+func (tools *turnTools) directDeploymentPlan(p modelInput) bool {
+	text := tools.message
+	if !firstStandby.MatchString(text) || !standbyPair.MatchString(text) || !standbyInquiry.MatchString(text) ||
+		standbyExtra.MatchString(text) || otherDiagnosticSite.MatchString(text) || riskyOperation.MatchString(text) ||
+		!tools.standbyPlanning() {
+		return false
+	}
+	o := tools.site[0]
+	versions := deploymentRelease.FindAllString(text, 2)
+	if o.VersionGranularity != "exact" || o.Model != "" || p.MessageRef == "" || o.Source != p.MessageRef ||
+		strings.Count(o.Version, ".") != 3 || len(versions) != 1 || versions[0] != o.Version {
+		return false
+	}
+	for _, clause := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("，,。；;！？!?\n", r) }) {
+		if clause = strings.TrimSpace(clause); clause != "" && !standbyTopic.MatchString(clause) && !standbySequence.MatchString(clause) {
+			return false
+		}
+	}
+	if strings.Contains(text, "步骤") || strings.Contains(text, "流程") {
+		return strings.Contains(text, "连线") || strings.Contains(text, "接线")
+	}
+	return reserveAddresses.MatchString(text) && strings.Contains(text, "接口")
+}
+
 const managementRule = "管理口 IP 必须是真实网卡 IP，不应配置为 VRRP VIP"
 const standbyPlanTerms = "热备模式 部署介绍 首次组建"
 

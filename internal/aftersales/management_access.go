@@ -238,6 +238,48 @@ func (tools *turnTools) openAccessProposal() bool {
 		!loginGiven.MatchString(q) && !passwordMethod.MatchString(q) && !strings.Contains(strings.ToLower(q), "ukey")
 }
 
+// The object being published must be the management page itself. A
+// question about publishing a business application from that page needs
+// a different procedure.
+var managementAsTarget = regexp.MustCompile(`(?i)^(?:请问\s*)?(?:NSAG\s*(?:网关)?的?\s*)?` + managementPage +
+	`\s*(?:能否|能不能|可不可以|是否可以|可以)(?:作为|用作|通过|使用|用|走|做)?(?:反向代理|反代)(?:资源|入口)?(?:发布(?:出去)?|开放)?(?:吗|呢)?[?？。]?$`)
+
+var accessPeerTarget = regexp.MustCompile(`内网(?:用户|人员|终端)?(?:访问|维护|运维)(?:另一台|对端)的?` + managementPage)
+var accessOtherTask = regexp.MustCompile(`配置|操作|步骤|命令|修改|关闭|撤销|下线|已(?:经)?发布|国密|证书|握手|端口|老版本|补丁|定制|不(?:想|需要|访问|是|用)|另一个|另外|顺便`)
+
+// Do not use a general recommendation to answer a different question
+// when the provider is unavailable either.
+func (tools *turnTools) accessPlanSupported(p modelInput) bool {
+	if tools.openAccessProposal() {
+		return managementAsTarget.MatchString(strings.TrimSpace(tools.question))
+	}
+	return tools.planningAccess(p) && (keyStage.MatchString(tools.message) ||
+		!accessOtherTask.MatchString(tools.message) && !accessIncident.MatchString(tools.message) &&
+			!accessAcceptance.MatchString(tools.message))
+}
+
+func (tools *turnTools) directAccessPlan(p modelInput) bool {
+	if !needsAccessVersion(tools.site) || !managementAsTarget.MatchString(strings.TrimSpace(tools.question)) {
+		return false
+	}
+	if p.Previous == nil {
+		return tools.openAccessProposal()
+	}
+	// A new subject or an unconfirmed previous recommendation is not a
+	// license to choose a route for the current device.
+	asked := requestedAccessFacts(p.LastReply)
+	if asked.stage && keyStage.MatchString(tools.message) {
+		return tools.planningAccess(p)
+	}
+	if !asked.scope || !asked.method || !tools.accessPlanSupported(p) {
+		return false
+	}
+	if accessScopeAnswer(tools.message) {
+		return localKeyLogin.MatchString(tools.message)
+	}
+	return keyAccessComparison(tools.message) && accessPeerTarget.MatchString(tools.message)
+}
+
 // Ask for the next missing fact on a bare proposal or a short reply
 // about the target and UKey. The site has not supplied any listener or
 // proxy configuration. Do not promote an example port or infer TLS.

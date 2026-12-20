@@ -390,6 +390,8 @@ def answer_origin(events, stages, result):
         # Missing runtime telemetry alone never establishes a direct check.
         if (not rejected and chain == [(accepted, "accepted"), ("answer_path", "host_direct")]
                 and not any(e["stage"] == "mcp_dispatch" or e.get("origin") == "mcp" for e in events)):
+            if accepted in ("deployment_check", "access_intake") and not checked_plan_originals(events, accepted):
+                return "unknown"
             return "host_direct"
         if ([v for k, v in chain if k == "runtime"] == ["ok"]
                 and not any(k == "answer_path" for k, _ in chain)
@@ -406,6 +408,25 @@ def answer_origin(events, stages, result):
             and chain[3] == ("guidance", "accepted")):
         return "model_repair"
     return "unknown"
+
+
+def checked_plan_originals(events, accepted):
+    # Deployment can span multiple pages. A management comparison can also
+    # use a separately opened authentication row, never that row alone.
+    pages, auth = set(), set()
+    for event in events:
+        pair = event["stage"], event["outcome"]
+        if pair == (accepted, "accepted"):
+            cited = source_digests(event) if "sources" in event else []
+            selected = set(cited)
+            return len(cited) == len(selected) and bool(selected & pages) and selected <= pages | auth
+        if event.get("origin") != "host" or "sources" not in event:
+            continue
+        if pair == ("read_document", "ok"):
+            pages.update(source_digests(event))
+        elif accepted == "access_intake" and pair == ("management_authentication", "matched"):
+            auth.update(source_digests(event))
+    return False
 
 
 def checked_diagnostic_originals(events):
