@@ -91,20 +91,25 @@ func key(item retrieval.Item) string {
 // only a matching chunk can be rendered. Check the redacted text again
 // before releasing it, including excerpts containing a redaction marker.
 func redact(ctx context.Context, items []retrieval.Item, prior map[string]stamp, publishedOnly bool) error {
+	return redactItems(ctx, items, func(item *retrieval.Item) {
+		excerpt := prior[key(*item)].Excerpt
+		if publishedOnly && item.Kind == "document" && excerpt != "" &&
+			!strings.Contains(excerpt, types.RedactedMemoryPlaceholder) && !strings.Contains(item.Content, excerpt) {
+			item.Content = ""
+		} else {
+			item.Content = privacy.Text(item.Content)
+		}
+		item.Title = privacy.Text(item.Title)
+	})
+}
+
+func redactItems(ctx context.Context, items []retrieval.Item, apply func(*retrieval.Item)) error {
 	workers := min(runtime.GOMAXPROCS(0), 6, 1+len(items)/128)
 	var wg sync.WaitGroup
 	for w := range workers {
 		wg.Go(func() {
 			for i := w; i < len(items) && ctx.Err() == nil; i += workers {
-				item := &items[i]
-				excerpt := prior[key(*item)].Excerpt
-				if publishedOnly && item.Kind == "document" && excerpt != "" &&
-					!strings.Contains(excerpt, types.RedactedMemoryPlaceholder) && !strings.Contains(item.Content, excerpt) {
-					item.Content = ""
-				} else {
-					item.Content = privacy.Text(item.Content)
-				}
-				item.Title = privacy.Text(item.Title)
+				apply(&items[i])
 			}
 		})
 	}

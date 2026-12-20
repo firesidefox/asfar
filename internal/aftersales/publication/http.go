@@ -51,7 +51,7 @@ func Load(ctx context.Context, db *gorm.DB, tenant uint64, group string) (Snapsh
 					return err
 				}
 				if p.ID == "nsag" && r.Kind == "document" && r.Purpose == "answer" {
-					if err := s.attachOriginals(tx, tenant); err != nil {
+					if err := s.attachOriginals(ctx, tx, tenant); err != nil {
 						return err
 					}
 					if tx.Dialector.Name() == "sqlite" {

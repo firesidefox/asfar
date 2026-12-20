@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"sync/atomic"
+	"sync"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/center"
@@ -16,7 +16,10 @@ import (
 // Cache belongs to a single live service. Never cache a draft or the mutable
 // product slice. Readers share only the immutable engine from a successful Load.
 type Cache struct {
-	last atomic.Pointer[cachedEngine]
+	mu       sync.Mutex
+	last     *cachedEngine
+	building map[string]chan struct{}
+	newest   chan struct{}
 }
 
 type cachedEngine struct {
@@ -31,8 +34,62 @@ func (c *Cache) Load(ctx context.Context, db *gorm.DB, tenant uint64, group stri
 	if id, ok := types.TenantIDFromContext(ctx); ok && id != tenant {
 		return Snapshot{}, errInvalid
 	}
+	for {
+		snap, wait, err := c.tryLoad(ctx, db, tenant, group)
+		if err != nil || wait == nil {
+			return snap, err
+		}
+		// Never wait inside our read transaction. The builder may have
+		// been cancelled, or the publication may have changed in the meantime.
+		select {
+		case <-ctx.Done():
+			return Snapshot{}, ctx.Err()
+		case <-wait:
+		}
+	}
+}
+
+// A miss with no waiter gives the caller ownership of this key until finish.
+func (c *Cache) claim(key string) (*cachedEngine, <-chan struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.last != nil && c.last.key == key {
+		return c.last, nil
+	}
+	if wait := c.building[key]; wait != nil {
+		return nil, wait
+	}
+	if c.building == nil {
+		c.building = make(map[string]chan struct{})
+	}
+	c.newest = make(chan struct{})
+	c.building[key] = c.newest
+	return nil, nil
+}
+
+func (c *Cache) finish(key string, next *cachedEngine) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	done := c.building[key]
+	// A late build still answers its own reader, but must not replace
+	// the newer publication now serving the next request.
+	if next != nil && done == c.newest {
+		c.last = next
+	}
+	delete(c.building, key)
+	close(done)
+}
+
+func (c *Cache) tryLoad(ctx context.Context, db *gorm.DB, tenant uint64, group string) (Snapshot, <-chan struct{}, error) {
 	var result Snapshot
+	var wait <-chan struct{}
+	var building string
 	var next *cachedEngine
+	defer func() {
+		if building != "" {
+			c.finish(building, next)
+		}
+	}()
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		products, err := center.List(ctx, tx, tenant)
 		if err != nil {
@@ -42,24 +99,27 @@ func (c *Cache) Load(ctx context.Context, db *gorm.DB, tenant uint64, group stri
 		if err != nil {
 			return err
 		}
-		if old := c.last.Load(); old != nil && old.key == key {
+		var old *cachedEngine
+		old, wait = c.claim(key)
+		if old != nil {
 			result = Snapshot{Products: products, Engine: old.engine, ID: old.id}
 			return nil
 		}
+		if wait != nil {
+			return nil
+		}
+		building = key
 		// The signature and the actual publication must see the same database.
 		result, err = Load(ctx, tx, tenant, group)
-		if err == nil {
-			next = &cachedEngine{key, result.ID, result.Engine}
-		}
 		return err
 	}, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, nil, err
 	}
-	if next != nil {
-		c.last.Store(next)
+	if building != "" {
+		next = &cachedEngine{building, result.ID, result.Engine}
 	}
-	return result, nil
+	return result, wait, nil
 }
 
 // Sign every input of ReadDraftForDocuments and the review ledger, including

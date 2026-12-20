@@ -2,13 +2,131 @@ package publication_test
 
 import (
 	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
+
+// Pause a real build after its input signature has been read. A matching
+// request must release its transaction while waiting for that build.
+func TestConcurrentPublicationBuild(t *testing.T) {
+	for _, mode := range []string{"share", "cancel-waiter", "cancel-builder", "revision"} {
+		t.Run(mode, func(t *testing.T) {
+			db, call := reviewAPI(t)
+			product := call("POST", "", map[string]any{"code": "EDGE", "name": "旧版", "enabled": true}, 200)
+			require.NoError(t, db.Exec("PRAGMA journal_mode=WAL").Error)
+			var file string
+			require.NoError(t, db.Raw("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&file).Error)
+			require.NotEmpty(t, file)
+			read := func() *gorm.DB {
+				r, err := gorm.Open(sqlite.Open(file+"?mode=ro"), &gorm.Config{Logger: logger.Discard})
+				require.NoError(t, err)
+				conn, err := r.DB()
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = conn.Close() })
+				return r
+			}
+			leader, follower := read(), read()
+			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			hold, building, started := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var reads atomic.Int32
+			require.NoError(t, leader.Callback().Query().After("gorm:query").Register("pause", func(tx *gorm.DB) {
+				if strings.Contains(tx.Statement.SQL.String(), "support_products") && reads.Add(1) == 2 {
+					close(building)
+					select {
+					case <-hold:
+					case <-ctx.Done():
+					}
+				}
+			}))
+			var first sync.Once
+			require.NoError(t, follower.Callback().Query().After("gorm:query").Register("checked", func(tx *gorm.DB) {
+				if strings.Contains(tx.Statement.SQL.String(), "support_products") {
+					first.Do(func() { close(started) })
+				}
+			}))
+			type result struct {
+				publication.Snapshot
+				err error
+			}
+			var cache publication.Cache
+			load := func(ctx context.Context, reader *gorm.DB) <-chan result {
+				out := make(chan result, 1)
+				go func() { s, err := cache.Load(ctx, reader, 1, "D"); out <- result{s, err} }()
+				return out
+			}
+			parent, cancelParent := context.WithCancel(ctx)
+			defer cancelParent()
+			other, cancelOther := context.WithCancel(ctx)
+			defer cancelOther()
+			a := load(parent, leader)
+			select {
+			case <-building:
+			case <-ctx.Done():
+				t.Fatal("builder did not start")
+			}
+			b := load(other, follower)
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("reader did not check inputs")
+			}
+			conn, _ := follower.DB()
+			require.Eventually(t, func() bool { return conn.Stats().InUse == 0 }, 2*time.Second, time.Millisecond)
+			var newer publication.Snapshot
+			if mode == "revision" {
+				product["name"] = "新版"
+				call("PUT", "/edge", product, 200)
+				// A new input key must be able to build even with the old one paused.
+				var err error
+				newer, err = cache.Load(other, follower, 1, "D")
+				require.NoError(t, err)
+				require.Equal(t, "新版", newer.Products[0].Name)
+			}
+			if mode == "cancel-builder" {
+				cancelParent()
+			}
+			if mode == "cancel-waiter" {
+				cancelOther()
+				require.ErrorIs(t, (<-b).err, context.Canceled)
+			}
+			close(hold)
+			one := <-a
+			if mode == "cancel-builder" {
+				require.Error(t, one.err)
+			} else {
+				require.NoError(t, one.err)
+			}
+			if mode == "cancel-waiter" {
+				return
+			}
+			two := <-b
+			require.NoError(t, two.err)
+			require.NotNil(t, two.Engine)
+			switch mode {
+			case "share":
+				require.Same(t, one.Engine, two.Engine)
+				one.Products[0].Name = "私有副本"
+				require.Equal(t, "旧版", two.Products[0].Name)
+			case "revision":
+				require.NotEqual(t, one.ID, two.ID)
+				require.Equal(t, "新版", two.Products[0].Name)
+				require.Same(t, newer.Engine, two.Engine, "a slow old build must not evict the new revision")
+			}
+		})
+	}
+}
 
 func TestCacheRevalidatesLivePublicationInputs(t *testing.T) {
 	db, call := reviewAPI(t)

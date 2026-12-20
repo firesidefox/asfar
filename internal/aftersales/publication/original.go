@@ -1,11 +1,13 @@
 package publication
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 )
@@ -13,7 +15,7 @@ import (
 // Reconstruct only from the exact chunks covered by the active approval.
 // The importer prepends table headers and repeats overlapping context;
 // start_at/end_at refer to rune offsets in the sanitized original Markdown.
-func (s sheet) attachOriginals(tx *gorm.DB, tenant uint64) error {
+func (s sheet) attachOriginals(ctx context.Context, tx *gorm.DB, tenant uint64) error {
 	if tx.Dialector.Name() != "sqlite" || !tx.Migrator().HasTable("support_git_documents") {
 		return nil
 	}
@@ -21,6 +23,7 @@ func (s sheet) attachOriginals(tx *gorm.DB, tenant uint64) error {
 		ID, Path, Content, SourceType string
 		Metadata, Imported, Origin    []byte
 		StartAt, EndAt, ChunkIndex    int
+		original                      string
 	}
 	var rows []segment
 	if err := tx.Table("support_git_documents AS g").
@@ -91,14 +94,24 @@ func (s sheet) attachOriginals(tx *gorm.DB, tenant uint64) error {
 			}
 			item.GitLinks = meta.Links
 		}
-		// Only a fully approved Git document may use the publication
-		// filter. The search chunk keeps its overlapping table headers.
-		item.Content = privacy.PublishedText(seg.Content)
-		item.Original = privacy.PublishedText(string(span[end-seg.StartAt:]))
+		seg.original = string(span[end-seg.StartAt:])
+		chunks[item.ID] = seg
 		end = seg.EndAt
 	}
 	if original != nil && end != len(original) {
 		return errChanged
 	}
-	return nil
+	// Validate all spans in order before filtering independent passages.
+	// A repeated header or overlap can change how credentials are matched.
+	return redactItems(ctx, s.binding.Items, func(item *retrieval.Item) {
+		if item.GitPart == 0 {
+			return
+		}
+		seg := chunks[item.ID]
+		item.Content = privacy.PublishedText(seg.Content)
+		item.Original = item.Content
+		if seg.original != seg.Content {
+			item.Original = privacy.PublishedText(seg.original)
+		}
+	})
 }

@@ -1,6 +1,7 @@
 package publication_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -9,6 +10,43 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGitOriginalAcrossRedactionBatches(t *testing.T) {
+	db, call := reviewAPI(t)
+	require.NoError(t, db.Exec("CREATE TABLE support_git_documents(tenant_id integer,kb_id text,path text,knowledge_id text)").Error)
+	require.NoError(t, db.Exec("INSERT INTO support_git_documents VALUES (1,'git','docs/menu.md','doc')").Error)
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "git", TenantID: 1, Name: "Git", Type: "document"}).Error)
+	require.NoError(t, db.Create(&types.Knowledge{ID: "doc", FileName: "菜单.md", TenantID: 1, KnowledgeBaseID: "git", ParseStatus: "completed", EnableStatus: "enabled"}).Error)
+	// Exercise both equal and different search/original inputs across worker boundaries.
+	var chunks []types.Chunk
+	var want strings.Builder
+	end := 0
+	for i := range 259 {
+		text := fmt.Sprintf("%03d 密码登录。token=VerySecret\n", i)
+		start := end
+		end += len([]rune(text))
+		if i%2 == 1 {
+			text = "重复表头\n" + text
+		}
+		chunks = append(chunks, types.Chunk{ID: fmt.Sprint(i), TenantID: 1, KnowledgeBaseID: "git", KnowledgeID: "doc",
+			ChunkIndex: i, ChunkType: "text", IndexStatus: "ready", Content: text, StartAt: start, EndAt: end})
+		fmt.Fprintf(&want, "%03d 密码登录。%s\n", i, types.RedactedMemoryPlaceholder)
+	}
+	require.NoError(t, db.CreateInBatches(&chunks, 30).Error)
+	scope := map[string]bool{"all": true}
+	call("POST", "", map[string]any{"code": "NSAG", "name": "网关", "enabled": true, "resources": []map[string]any{{"kind": "document", "ref": "git", "scope": scope}}}, 200)
+	req := map[string]any{"kb_id": "git", "purpose": "answer"}
+	r := call("POST", "/nsag/review", req, 200)
+	req["revision"], req["fingerprint"], req["items"] = r["revision"], r["fingerprint"], []any{map[string]any{"id": "document:doc", "scope": scope}}
+	call("PUT", "/nsag/review", req, 200)
+	snap, err := publication.Load(t.Context(), db, 1, "D")
+	require.NoError(t, err)
+	page, err := snap.Engine.ReadGitDocument(t.Context(), retrieval.Query{ProductID: "nsag", Purpose: "answer"}, "doc", 1)
+	require.NoError(t, err)
+	require.NotEmpty(t, page.Passages)
+	require.NotNil(t, page.Passages[0].OriginalSpan)
+	require.Equal(t, want.String(), page.Passages[0].OriginalSpan.Text)
+}
 
 func TestGitDocumentOnlyReassemblesFullApprovedText(t *testing.T) {
 	db, call := reviewAPI(t)
