@@ -118,6 +118,29 @@ func readPrivateStatus(root string) ([]byte, error) {
 	return raw, err
 }
 
+func installedProjectionPair(root string, versions map[string]string) bool {
+	// refresh_snapshots.py publishes a relative link named by the two
+	// projections alone. Optional source changes do not move current.
+	pair, _ := json.Marshal(map[string]string{"client": versions["client"], "scope": versions["scope"]})
+	generation := fmt.Sprintf("%x", sha256.Sum256(pair))
+	active, err := os.Readlink(filepath.Join(root, "current"))
+	if err != nil || active != generation {
+		return false
+	}
+	path := filepath.Join(root, generation)
+	dir, err := os.Lstat(path)
+	if err != nil || !dir.IsDir() || dir.Mode().Perm()&0077 != 0 {
+		return false
+	}
+	// Keep this status check metadata-only. Refresh and reload verify contents.
+	present := func(name string, limit int64) bool {
+		info, err := os.Lstat(filepath.Join(path, name))
+		return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0077 == 0 &&
+			info.Mode().Perm()&0400 != 0 && info.Size() > 0 && info.Size() <= limit
+	}
+	return present("knowledge.sqlite", 128<<20) && present("nsag-redmine.json", 2<<20)
+}
+
 func readSnapshot(tenant uint64, channel string) snapshotStatus {
 	root := os.Getenv("WEKNORA_SUPPORT_SNAPSHOT_ROOT")
 	if root == "" || os.Getenv("WEKNORA_SUPPORT_SNAPSHOT_TENANT") != strconv.FormatUint(tenant, 10) ||
@@ -171,6 +194,9 @@ func readSnapshot(tenant uint64, channel string) snapshotStatus {
 		return bad
 	}
 	if (s.LoadedVersion != "" || s.LoadedAt != nil) && (!snapshotDigest.MatchString(s.LoadedVersion) || s.LoadedAt == nil) {
+		return bad
+	}
+	if !installedProjectionPair(root, file.Versions) {
 		return bad
 	}
 	s.NeedsReload = s.Version != s.LoadedVersion

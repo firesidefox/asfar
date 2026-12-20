@@ -47,6 +47,12 @@ func TestPublicationChannelIsolationAndReload(t *testing.T) {
 	require.Contains(t, body, `"state":"unavailable"`)
 	require.Contains(t, body, `"git_sync":{"product_id":"nsag","state":"unbound"}`)
 
+	// The very first refresh can fail before any installation exists.
+	path := filepath.Join(root, "status.json")
+	firstFailure := `{"attempted_at":"2026-12-18T03:04:05Z","error_source":"storage"}`
+	require.NoError(t, os.WriteFile(path, []byte(firstFailure), 0600))
+	require.Contains(t, get(1, admin, "c", 200), `"snapshot":{"state":"failed"`)
+
 	versions := map[string]string{"client": strings.Repeat("a", 64), "scope": strings.Repeat("b", 64),
 		"client_sources": strings.Repeat("c", 64), "gateway_sources": strings.Repeat("d", 64)}
 	raw, err := json.Marshal(versions)
@@ -55,13 +61,26 @@ func TestPublicationChannelIsolationAndReload(t *testing.T) {
 	state := map[string]any{"versions": versions, "version": version, "attempted_at": "2026-12-18T03:04:05Z",
 		"last_success_at": "2026-12-18T03:04:05Z", "source_gaps": []string{"private-name"},
 		"needs_reload": false, "extra": "private-info"}
-	path := filepath.Join(root, "status.json")
 	save := func() {
 		raw, err := json.Marshal(state)
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(path, raw, 0600))
 	}
 	save()
+	unavailable := func() {
+		t.Helper()
+		require.Contains(t, get(1, admin, "c", 200), `"snapshot":{"state":"unavailable","needs_reload":false}`)
+	}
+	// A successful refresh record alone cannot establish an installed pair.
+	unavailable()
+	// refresh_snapshots.py digest(projection_pair(versions)) for this fixture.
+	const pair = "c7b1842e4b282ef16945414fe8158e090923564167492a37b90dece4c5788fe5"
+	generation := filepath.Join(root, pair)
+	require.NoError(t, os.Mkdir(generation, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(generation, "knowledge.sqlite"), []byte("client"), 0400))
+	require.NoError(t, os.WriteFile(filepath.Join(generation, "nsag-redmine.json"), []byte("scope"), 0600))
+	current := filepath.Join(root, "current")
+	require.NoError(t, os.Symlink(pair, current))
 	body = get(1, types.TenantRoleOwner, "c", 200)
 	for _, want := range []string{`"state":"ready"`, `"needs_reload":true`, `"missing_mirrors":1`, version[:12], `"documents":0`, `"group":"D"`} {
 		require.Contains(t, body, want)
@@ -78,6 +97,38 @@ func TestPublicationChannelIsolationAndReload(t *testing.T) {
 	t.Setenv("WEKNORA_SUPPORT_SNAPSHOT_CHANNEL", "c")
 
 	state["loaded_version"], state["loaded_at"] = version, "2026-12-18T03:05:05Z"
+	save()
+	require.Contains(t, get(1, admin, "c", 200), `"loaded_version":"`+version[:12]+`"`)
+	// A prior acknowledgment must not hide missing or replaced projections.
+	for name, limit := range map[string]int64{"knowledge.sqlite": 128 << 20, "nsag-redmine.json": 2 << 20} {
+		file := filepath.Join(generation, name)
+		require.NoError(t, os.Rename(file, file+".target"))
+		unavailable()
+		require.NoError(t, os.Symlink(name+".target", file))
+		unavailable()
+		require.NoError(t, os.Remove(file))
+		require.NoError(t, os.WriteFile(file, nil, 0600))
+		unavailable()
+		require.NoError(t, os.Truncate(file, limit+1))
+		unavailable()
+		require.NoError(t, os.Truncate(file, 1))
+		require.NoError(t, os.Chmod(file, 0644))
+		unavailable()
+		require.NoError(t, os.Rename(file+".target", file))
+	}
+	other := filepath.Join(root, version)
+	require.NoError(t, os.Rename(generation, other))
+	unavailable()
+	require.NoError(t, os.Remove(current))
+	require.NoError(t, os.Symlink(version, current))
+	unavailable()
+	require.NoError(t, os.Remove(current))
+	require.NoError(t, os.Symlink(pair, current))
+	require.NoError(t, os.Symlink(version, generation))
+	unavailable()
+	require.NoError(t, os.Remove(generation))
+	require.NoError(t, os.Rename(other, generation))
+
 	state["error_source"] = "client"
 	save()
 	body = get(1, admin, "c", 200)
