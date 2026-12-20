@@ -191,6 +191,31 @@ func (tools *turnTools) failedSiteQuestion(p modelInput) string {
 	return ""
 }
 
+var sourceSubject = regexp.MustCompile(`(?i)源码|源代码|仓库|分支|提交号|source code`)
+var sourceConclusion = regexp.MustCompile(`根据|显示|证实|表明|可见|后确认|最新源码`)
+var sourceAssertion = regexp.MustCompile(`(?i)(?:已(?:经)?|刚|未(?:能)?|没有)(?:在线|联网|从远端)?(?:拉取|同步|读|查|检索|搜索|核对|核实|定位|命中|找到|确认)|` +
+	`(?:查到|查过|查阅|命中|定位到|位于)|第\s*\d+\s*行|\.[a-z0-9]+:\d+\b|\b[0-9a-f]{7,40}\b`)
+
+// Clarifications have no evidence IDs. Only the host can render a
+// location or lookup result, even when a separate item cites a real hit.
+func (tools *turnTools) sourceClaim(item codex.AnswerItem) bool {
+	requested := tools.sourceRequested()
+	claim := func(text string) bool {
+		q := inlineText(text)
+		mentions := sourceSubject.MatchString(q)
+		return (requested || mentions) && sourceAssertion.MatchString(q) || mentions && sourceConclusion.MatchString(q)
+	}
+	if claim(item.Question) {
+		return true
+	}
+	for _, option := range item.Options {
+		if claim(option.Label) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *modelInput) checkedClarification(item codex.AnswerItem, observations string) (codex.AnswerItem, string) {
 	q := inlineText(item.Question)
 	// A question can smuggle in the same unsupported diagnosis as a draft.

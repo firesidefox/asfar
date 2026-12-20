@@ -144,7 +144,8 @@ const (
 	issueStatus  = `(?:实时|当前|最新)?(?:状态|进度)`
 	issueRef     = `(?:工单|(?:(?:这|那)一?[张个条]?|该|本)(?:工单|单子?))`
 	issueCancel  = `(?:取消|撤销|暂停|停止)\s*(?:这次|本次|本轮)?`
-	issueIndex   = `(?:(?:本地|离线)(?:工单)?(?:索引|快照|缓存)|索引)`
+	issueLocal   = `(?:本地|离线)\s*`
+	issueIndex   = `(?:` + issueLocal + `的?(?:工单)?(?:索引|快照|缓存|记录|资料|结果)|索引)`
 	issueEnd     = `了?\s*(?:[，,。？！?!；;\n]|$)`
 	indexClosure = "仅凭本地索引无法确认工单是否关闭。"
 	issueDetails = `(?:(?:正文和)?附件(?:\s+[a-zA-Z0-9_.-]+)?|正文)`
@@ -154,13 +155,15 @@ var (
 	// An offline-only request permits the index despite a ban on live
 	// access. It must never override a cancellation of the lookup itself.
 	cancelLookup = regexp.MustCompile(issueCancel + `(?:工单|` + issueIndex + `)?` + issueLookup +
-		`|` + issueDecline + issueLookup + `(?:` + issueIndex + `|(?:` + issueRef + `\s*)?(?:[#＃]|/issues/)|(?:` + issueRef + `|它)?` + issueEnd + `)`)
+		`|` + issueDecline + `在?` + issueLocal + issueLookup +
+		`|` + issueDecline + issueLookup + `(?:` + issueIndex + `|(?:` + issueRef + `\s*)?(?:[#＃]|/issues/)|(?:` + issueRef + `|它|单子?)?` + issueEnd + `)`)
 	doNotQuery = regexp.MustCompile(`(?i)` + cancelLookup.String() + `|` + issueDecline +
-		`(?:联网|(?:` + issueLookup + `)?(?:实时|在线)?(?:` + issueRef + `|redmine|kws\b|[#＃]|/issues/)|` +
+		`(?:联网|(?:` + issueLookup + `)?(?:实时|在线|线上)?(?:` + issueRef + `|redmine|kws\b|[#＃]|/issues/)|` +
 		issueLookup + `(?:它的?)?` + issueStatus + `)` +
-		`|` + issueCancel + `(?:实时|在线)(?:工单)?` + issueLookup +
+		`|` + issueCancel + `(?:实时|在线|线上)(?:工单)?` + issueLookup +
 		`|` + issueDecline + `(?:使用|用|调用|通过)\s*(?:kws|redmine)\b`)
-	indexOnly       = regexp.MustCompile(`(?:只|仅)(?:` + issueLookup + `)?` + sameClause + `(?:` + issueIndex + `|(?:本地|离线)\s*(?:[，,。？！?!；;]|$))|离线\s*` + issueLookup)
+	indexOnly = regexp.MustCompile(`(?:只|仅)(?:` + issueLookup + `)?` + sameClause + `(?:` + issueIndex + `|` + issueLocal + `(?:工单)?` + issueEnd + `)` +
+		`|` + issueLocal + issueLookup + `|` + issueDecline + `(?:在线|线上|联网|实时)\s*` + issueLookup)
 	statusRequest   = regexp.MustCompile(issueLookup + sameClause + issueStatus)
 	declinedDetails = regexp.MustCompile(`(?:^|[，,。；;\n])\s*(?:` +
 		issueDetails + `\s*(?:暂时|先)?` + issueDecline + issueLookup + `了?|` +
@@ -261,7 +264,7 @@ func (tools *turnTools) unverifiedIssueQuestion(question string) bool {
 // evidence handle. A search must never replace a get_issue receipt,
 // regardless of which request finished first.
 func (tools *turnTools) rememberIssue(id, handle, note string, search bool) bool {
-	if !tools.service.cfg.ComposeGuidance {
+	if !tools.service.cfg.ComposeGuidance || id == "" || id != tools.indexTicket() {
 		return false
 	}
 	tools.mu.Lock()
@@ -272,9 +275,9 @@ func (tools *turnTools) rememberIssue(id, handle, note string, search bool) bool
 	tools.issueReply = "工单 #" + id + " · " + note
 	if handle != "" {
 		if tools.issueNotices == nil {
-			tools.issueNotices = make(map[string]string)
+			tools.issueNotices = make(map[string]bool)
 		}
-		tools.issueNotices[handle] = tools.issueReply
+		tools.issueNotices[handle] = true
 	}
 	return true
 }
@@ -335,29 +338,33 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 		}
 		named := nsag && q.ID != "" && (q.Explicit || q.ID == indexID)
 		searched := searchID != "" && searchID == indexID
+		local := named && !q.Explicit
 		items, err := read(ctx, q)
 		// A response to an exact lookup must not expose rows for a
 		// different ticket or be mistaken for an empty index.
 		if err != nil || searched && (len(items) > 1 || len(items) == 1 && items[0].ID != searchID) {
-			if named && o.Source != "" {
-				tools.rememberIssue(q.ID, "", "本次未能完整查询工单，无法核实状态、正文或附件。", false)
-			} else if searched {
+			if searched || local {
 				tools.activity("issue_index", "unavailable")
-				tools.rememberIssue(indexID, "", "本次未能完整查询本地索引，未核实实时状态、正文或附件。", true)
+				tools.rememberIssue(indexID, "", "本次未能完整查询本地索引，未核实实时状态、正文或附件。", searched)
+			} else if named && o.Source != "" {
+				tools.rememberIssue(q.ID, "", "本次未能完整查询工单，无法核实状态、正文或附件。", false)
 			}
 			return mcp.NewToolResultError("未能完整查询工单"), nil
 		}
 		// A resolved product and a successful empty lookup say nothing
 		// about live access. A reader returning another ID is not a miss.
-		if len(items) == 0 && named && o.Source != "" {
+		if len(items) == 0 && (searched || local) {
+			const miss = "本地索引未匹配该工单，无法据此判断工单是否存在、实时状态或访问权限。"
+			tools.activity("issue_index", "no_match")
+			tools.rememberIssue(indexID, "", miss, searched)
+			if local {
+				return mcp.NewToolResultError(miss), nil
+			}
+		} else if len(items) == 0 && named && o.Source != "" {
 			const miss = "当前可查范围未匹配该工单，无法据此判断工单是否存在、实时状态或访问权限。"
 			tools.rememberIssue(q.ID, "", miss, false)
 			tools.activity("issue_lookup", "no_match")
 			return mcp.NewToolResultError(miss), nil
-		}
-		if searched && len(items) == 0 {
-			tools.activity("issue_index", "no_match")
-			tools.rememberIssue(indexID, "", "本地索引未匹配该工单，无法据此判断工单是否存在、实时状态或访问权限。", true)
 		} else if searched {
 			tools.activity("issue_index", "matched")
 		}
@@ -387,7 +394,9 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 					// A status notice is rendered verbatim. It cannot answer a
 					// product question or substantiate the resolution of a case.
 					id := uuid.NewString()
-					tools.rememberIssue(q.ID, id, item.Summary+"\n"+item.Details, false)
+					if !tools.rememberIssue(q.ID, id, item.Summary+"\n"+item.Details, false) {
+						return mcp.NewToolResultError("请核对本轮需要查询的工单编号"), nil
+					}
 					return toolJSON(struct {
 						Issue
 						ID string `json:"evidence_id"`

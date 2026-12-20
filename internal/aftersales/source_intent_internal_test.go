@@ -3,8 +3,32 @@ package aftersales
 import (
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSourceScopeUsesLastNamedBranch(t *testing.T) {
+	base := turnTools{question: "查网关 release/dev 分支的源码", answers: []string{"关键词 LoginCheck"}}
+	require.True(t, base.branchAllowed("refs/heads/release/dev"))
+	for _, ref := range []string{"", "HEAD", "refs/heads/dev", "refs/tags/release/dev", "refs/heads/release/Dev"} {
+		require.False(t, base.branchAllowed(ref), ref)
+	}
+	base.answers = append(base.answers, "改查分支 main")
+	require.False(t, base.branchAllowed("refs/heads/release/dev"))
+	require.True(t, base.branchAllowed("refs/heads/main"))
+	base.answers = append(base.answers, "不要查 main 分支的源码。")
+	require.False(t, base.branchAllowed("refs/heads/main"))
+}
+
+func TestSourceScopeRejectsUnverifiedOptionsAndKeepsSiteQuestions(t *testing.T) {
+	tools := turnTools{question: "NSAG 查源码定位异常"}
+	for _, question := range []string{"请发页面显示的报错原文。", "需要核对哪个仓库的哪个分支？", "请给出现场的错误代码。"} {
+		require.False(t, tools.sourceClaim(codex.AnswerItem{Question: question}), question)
+	}
+	for _, claim := range []string{"已查过分支", "文件位于 x.go:52", "匹配 server.cc 第 3 行", "仓库没有找到匹配", "读取源码后确认正常"} {
+		require.True(t, tools.sourceClaim(codex.AnswerItem{Question: "请确认？", Options: []codex.Option{{Label: claim}}}), claim)
+	}
+}
 
 func TestSourceRequestUsesLatestExplicitIntent(t *testing.T) {
 	for _, tc := range []struct {

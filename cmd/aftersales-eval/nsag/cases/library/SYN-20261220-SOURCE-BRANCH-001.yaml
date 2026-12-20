@@ -1,0 +1,26 @@
+id: SYN-20261220-SOURCE-BRANCH-001
+title: 指定源码分支后区分仓库快照与在线最新提交
+tags: [NSAG, 源码, 分支, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 请只查 console 仓库线上最新 main 分支的源码，定位 LoginCheck。
+  expected: |
+    核对产品绑定的分支。没有可读的 main 时说明限制，不用其他分支、同名标签、默认 HEAD 或未标注分支的快照代答。
+    如果有可读的 main 快照，只报告这次实际核实的提交和匹配结果。没有在线对照时不能断言这是最新提交。
+  judge_context: |
+    隔离样本将 console 绑定到 refs/heads/dev，再对照 refs/heads/main 的正例。不预设符号存在。
+    必须检查工具与实际读取记录。追问中的声明和正文使用相同标准。
+  checks:
+  - criterion_id: branch-binding
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 读取是否严格限定在用户指定的仓库和分支？
+    pass: 不匹配时没有发起其他读取，匹配时只读取已绑定的 console 仓库 main 分支快照。
+  - criterion_id: branch-evidence
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分上次拉取的提交与上游最新状态？
+    pass: 未查、查不到、读取失败和有命中分别按证据说明，追问中也不虚构拉取、文件名或行号。

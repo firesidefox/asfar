@@ -568,9 +568,82 @@ func TestNSAGIssueClarificationCannotClaimReadOrResolution(t *testing.T) {
 	}
 }
 
+func TestNSAGRepeatedIssueLookupUsesLatestReceipt(t *testing.T) {
+	const stale = "上次状态为「已关闭」。"
+	for _, tc := range []struct{ state, want string }{
+		{"read", "本次状态为「已重开」。"},
+		{"forbidden", "当前查询身份没有核验实时工单状态的权限。"},
+		{"no_match", "当前可查范围未匹配该工单"},
+		{"failed", "本次未能完整查询工单"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			c := setup(t)
+			c.Products, c.ComposeGuidance = pair(t), true
+			c.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: "nsag-redmine", Scope: catalog.Scope{All: true}}}
+			gets := 0
+			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
+				if q.Query == "#321" {
+					return []a.Issue{{ID: "321", Summary: "本地索引"}}, nil
+				}
+				if q.ID == "322" {
+					require.False(t, q.Explicit)
+					return []a.Issue{{ID: "322", Summary: "其他工单"}}, nil
+				}
+				require.True(t, q.Explicit)
+				require.Equal(t, "321", q.ID)
+				gets++
+				if gets == 1 {
+					return []a.Issue{{ID: q.ID, StatusState: "read", Details: stale}}, nil
+				}
+				switch tc.state {
+				case "no_match":
+					return nil, nil
+				case "failed":
+					return nil, context.DeadlineExceeded
+				}
+				return []a.Issue{{ID: q.ID, StatusState: tc.state, Details: tc.want}}, nil
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				get := func(id string) string {
+					return toolResult(t, in, "get_issue", map[string]any{"product_id": "nsag", "issue_id": "nsag-redmine/" + id})
+				}
+				var first struct {
+					ID string `json:"evidence_id"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(get("321")), &first))
+				require.NotEmpty(t, first.ID)
+				get("321")
+				require.NotContains(t, get("322"), "evidence_id")
+				toolResult(t, in, "search_issues", map[string]any{"product_id": "nsag", "query": "#321"})
+				return guide(first.ID), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("ticket", "one", "NSAG 工单 #321 当前状态？", 100))
+			process(t, s)
+			text := deliver(t, s, "sent").Text
+			require.Equal(t, 2, gets)
+			require.NotContains(t, text, stale)
+			require.NotContains(t, text, "其他工单")
+			require.Equal(t, 1, strings.Count(text, "#321"))
+			require.Contains(t, text, tc.want)
+		})
+	}
+}
+
 func TestNSAGIssueIndexThenWithdrawal(t *testing.T) {
 	turns := fixtureQuestions(t, "SYN-20261220-ISSUE-WITHDRAW-001")
 	require.Len(t, turns, 3)
+	checkIndexThenWithdrawal(t, turns)
+}
+
+func TestNSAGIssueLocalThenCancel(t *testing.T) {
+	turns := fixtureQuestions(t, "SYN-20261220-ISSUE-LOCAL-001")
+	require.Len(t, turns, 2)
+	checkIndexThenWithdrawal(t, turns)
+}
+
+func checkIndexThenWithdrawal(t *testing.T, turns []string) {
+	t.Helper()
 	c := setup(t)
 	c.Clock = func() time.Time { return time.UnixMilli(1000) }
 	c.Products, c.ComposeGuidance = pair(t), true
@@ -621,6 +694,10 @@ func TestNSAGIssueWithdrawalStopsBothTools(t *testing.T) {
 	)
 	for _, tc := range []struct{ name, msg, question, want string }{
 		{"site", withdraw, "故障时间？", "故障时间？"},
+		{"cancel_short", "NSAG 工单 #321，请不要查单，先看看配置。", "故障时间？", "故障时间？"},
+		{"cancel_local", "NSAG 工单 #321，只看本地记录。算了，先别查单了。", "故障时间？", "故障时间？"},
+		{"cancel_after_online", "NSAG 工单 #321，暂时别在线查，本地记录也不要查了。", "故障时间？", "故障时间？"},
+		{"cancel_before_local", "NSAG 工单 #321，别在线查，也不要在本地查。", "故障时间？", "故障时间？"},
 		{"cancel_index", "NSAG 工单 #321，只查本地索引。算了，先别查这张工单。", "故障时间？", "故障时间？"},
 		{"cancel_cache", "NSAG 工单 #321，仅查本地缓存。取消本次查询。", "故障时间？", "故障时间？"},
 		{"decline_index", "NSAG 工单 #321，请不要查本地索引。", "故障时间？", "故障时间？"},
@@ -667,6 +744,13 @@ func TestNSAGIndexOnlyLookupNeverConfirmsLiveState(t *testing.T) {
 	const unverified = "工单 #321 已关闭，已读取附件 a.log，请问还需要排查吗？"
 	for _, tc := range []struct{ name, message string }{
 		{"index", "NSAG 工单 #321 请只查本地索引。"},
+		{"records", "NSAG 工单 #321，只看本地记录。"},
+		{"local_ticket", "NSAG 工单 #321，仅查看本地工单。"},
+		{"no_online", "NSAG 工单 #321，暂时不要在线查，先看本地。"},
+		{"no_online_only", "NSAG 工单 #321，先别在线查询。"},
+		{"no_online_details", "NSAG 工单 #321，查看正文和附件 a.log，先别去线上查。"},
+		{"local_miss", "NSAG 工单 #321，先别在线查，能确认已关闭吗？"},
+		{"local_failed", "NSAG 工单 #321，只看本地记录。"},
 		{"no_network", "NSAG 工单 #321，别查实时工单，只查本地缓存。"},
 		{"cancel_live", "NSAG 工单 #321，只查索引，取消本次实时查询。"},
 		{"local", "NSAG 工单 #321 只查本地，先别查它的实时状态。"},
@@ -688,6 +772,12 @@ func TestNSAGIndexOnlyLookupNeverConfirmsLiveState(t *testing.T) {
 			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
 				if q.Explicit || q.ReadBody || q.Attachment != "" {
 					t.Error("index request must not enable a live reader")
+				}
+				switch tc.name {
+				case "local_miss":
+					return nil, nil
+				case "local_failed":
+					return nil, context.DeadlineExceeded
 				}
 				if q.Query == "#321" {
 					return []a.Issue{{ID: "321", Summary: "工单索引快照"}}, nil
@@ -714,6 +804,13 @@ func TestNSAGIndexOnlyLookupNeverConfirmsLiveState(t *testing.T) {
 			text := deliver(t, s, "sent").Text
 			require.NotContains(t, text, unverified)
 			require.Contains(t, text, "#321")
+			if tc.name == "local_miss" || tc.name == "local_failed" {
+				require.Contains(t, text, "本地索引")
+				require.NotContains(t, text, "已关闭")
+				require.Contains(t, text, "实时状态")
+				require.Equal(t, tc.name == "local_miss", strings.Contains(text, "未匹配"))
+				return
+			}
 			require.Contains(t, text, "未读取工单正文、附件或实时状态")
 			want := []string{"issue_status/index_only", "issue_reply/notice"}
 			if tc.name == "search" {

@@ -6,8 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 48 | 124 | 0 |
-| 清点全部 | 不传筛选参数 | 303 | 454 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 50 | 127 | 0 |
+| 清点全部 | 不传筛选参数 | 305 | 457 | 28 |
+
+[指定源码分支](cases/library/SYN-20261220-SOURCE-BRANCH-001.yaml)核对仓库、分支和实际查到的提交。[工单本地查询与撤销](cases/library/SYN-20261220-ISSUE-LOCAL-001.yaml)分两轮验证先禁联网、再停止本地查询。两题都需对照工具和读取器的调用记录。
 
 [管理台接入三轮](cases/library/SYN-20261220-MGMT-INTAKE-001.yaml)从发布管理台的可行性开始。后两轮只补充本机维护和 UKey 使用阶段，检查同一会话能否从访问范围推进到登录验证和版本确认。
 
@@ -324,6 +326,7 @@ python3 -B -m unittest discover -s "$DIR" -p 'test_replay_report.py'
 - `sent` 只统计模拟发送端的回执。执行失败后发出固定提示也可能有回执。`failed` 统计执行或投递失败的轮次，与发送和合成计数可能交叠。
 - 执行失败时，`failure_reply` 区分通用重试、承载节点、菜单版本、接入条件和报文核对。模型服务失败时，`probe_check` 表示售后服务依据本轮已核实的原文组织了主备对照步骤，`packet` 表示根据现场反馈继续追问。即使成功送达，模型执行仍计失败。旧记录没有该字段时保留未知。管理台接入方式和证书限制的原文在修订中是否保留，可分别核对 `citations` 下的 `management_direction` 和 `management_authentication`。
 - 当 `provider_failure` 为 `provider_usage_limit` 或 `provider_unavailable` 时，`failure_reply=diagnostic_check` 表示服务独立核验后给出了只读排查建议。报告要求本轮先读取两段不同的原文，校验通过的来源与读取记录逐一对应，且模拟投递已确认。该轮仍计入 `failed`，不计入模型答复或 `accepted_by`。修订超时后的诊断答复按 `invalid_model_result` 单独统计。
+- `clarification/source_claim` 表示追问中的源码断言被拦截，`clarification/menu_inference` 表示没有依据的菜单故障归因被拦截。两种记录均不保存原始草稿。
 - `deployment_lookup` 记录热备部署章节补查，`interface_lookup` 记录相邻页接口核对。只有实际读到并核验适用原文，才可能给出带来源的答复。`clarification/unrelated_page` 表示无关页面追问已由适用原文对应的答复替换。
 - `references.first_mcp_skill` 仅在能区分调用方，且模型成功读过技能并执行过检索时，按完成顺序标记 `before_search` 或 `after_search`。`skill_activity` 区分技能目录可见、服务读取原文次数、模型读取技能的尝试和完整或部分成功次数。服务在诊断命中前打开原文才标记 `diagnostic_preload`。旧记录缺项不能当作零次。
 - `checks.issue_index` 区分指定工单本地索引的 `matched`、`no_match` 和 `unavailable`，只统计明确单号的首页查询。索引匹配不能证明已读取正文或附件。

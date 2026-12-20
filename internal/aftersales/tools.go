@@ -50,9 +50,9 @@ type turnTools struct {
 	clientLookup   bool
 	libraryReady   bool
 	history        []Issue
-	issueNotices   map[string]string
-	issueIndexID   string // a scoped, turn-local link beside the user's symptom
-	issueReply     string // latest scoped lookup, including a miss without a citation handle
+	issueNotices   map[string]bool // handles for the single ticket named in this turn
+	issueIndexID   string          // a scoped, turn-local link beside the user's symptom
+	issueReply     string          // latest scoped lookup, including a miss without a citation handle
 	evidence       map[string]citation
 	evidenceRefs   map[string]string
 	accessSteps    [2]string         // route and verification from a single scoped chapter

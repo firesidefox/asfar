@@ -51,7 +51,8 @@ func (tools *turnTools) sourceRepositories(product catalog.Product) []catalog.Re
 	var repos []catalog.Resource
 	only, limited := tools.repositoryLimit()
 	for _, r := range product.Resources {
-		if r.Kind == "repository" && !r.SourceDisabled && r.GitURL != "" && r.Scope.Covers("") && (!limited || strings.EqualFold(only, r.Ref)) {
+		if r.Kind == "repository" && !r.SourceDisabled && r.GitURL != "" && r.Scope.Covers("") &&
+			(!limited || strings.EqualFold(only, r.Ref)) && tools.branchAllowed(r.GitRef) {
 			repos = append(repos, r)
 		}
 	}

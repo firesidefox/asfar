@@ -49,7 +49,7 @@ func snapshotBinding(p catalog.Product, ref, version string) bool {
 }
 
 func (tools *turnTools) releaseReader(p catalog.Product, m catalog.Module, version string) bool {
-	if !tools.moduleAllowed(p, m.ModuleID) {
+	if !tools.moduleAllowed(p, m.ModuleID) || !tools.branchAllowed(m.Ref) {
 		return false
 	}
 	ref := m.RepositoryRef
@@ -84,7 +84,7 @@ func (tools *turnTools) sourceTools() (release, client, module bool) {
 				break
 			}
 		}
-		if p.ID == "nsag" && tools.snapshotAllowed(false) {
+		if p.ID == "nsag" && tools.snapshotAllowed(false) && tools.branchAllowed("") {
 			inScope := func(ref string) bool {
 				if len(tools.site) == 0 {
 					return snapshotBinding(p, ref, "")
@@ -168,6 +168,37 @@ func lookupIntent(subject string) *regexp.Regexp {
 
 var readSource = lookupIntent(sourceNoun + `|\bsource code\b`)
 var readSnapshot = lookupIntent("快照")
+var releaseSourceRequest = lookupIntent(`(?:最新(?:发布|发行)?版|发布版|发行版|正式版|已安装版本)`)
+
+const branchName = `([a-zA-Z0-9_./-]+)`
+
+var namedBranch = regexp.MustCompile(branchName + `\s*分支|分支\s*[：:]?\s*` + branchName)
+var declinedBranch = regexp.MustCompile(declineLookup + `[^，。；,;\n]*分支|分支\s*(?:先|暂时)?` + declineLookup)
+
+// Neither a tag of the same name nor an unlabelled HEAD proves which
+// branch was read. Short follow-ups retain the last explicit branch.
+func (tools *turnTools) branchAllowed(ref string) bool {
+	for _, text := range slices.Backward(slices.Concat([]string{tools.question}, tools.answers)) {
+		if !strings.Contains(text, "分支") {
+			continue
+		}
+		if declinedBranch.MatchString(text) {
+			return false
+		}
+		matches := namedBranch.FindAllStringSubmatch(text, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		for _, match := range matches {
+			want := "refs/heads/" + strings.TrimPrefix(match[1]+match[2], "refs/heads/")
+			if ref != want {
+				return false
+			}
+		}
+		return true
+	}
+	return true
+}
 
 // “不要修改源码” alone neither asks for a lookup nor retracts a previous
 // read request. Keep an independent request to locate a named symbol.
@@ -211,6 +242,9 @@ func (tools *turnTools) snapshotAllowed(requireExplicit bool) bool {
 		}
 		if readSnapshot.MatchString(text) {
 			return true
+		}
+		if releaseSourceRequest.MatchString(text) {
+			return false
 		}
 	}
 	return !requireExplicit
@@ -319,6 +353,9 @@ func (tools *turnTools) snapshotSource(ctx context.Context, req mcp.CallToolRequ
 		// A correction replaces prior clients. A comparison can name several,
 		// but a substring of an error code is not a client selection.
 		named = slices.Contains(tools.clientContext(), name)
+	}
+	if !tools.branchAllowed("") {
+		return mcp.NewToolResultError("无法用未标注分支的快照核对指定分支"), nil
 	}
 	if !tools.snapshotAllowed(binding == moduleSnapshots && o.Version != "") {
 		return mcp.NewToolResultError("指定版本请查该发布版登记的模块"), nil

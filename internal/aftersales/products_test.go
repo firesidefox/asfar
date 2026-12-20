@@ -356,11 +356,13 @@ func TestQueryRepositoryStaysOnTheObservedProduct(t *testing.T) {
 	for id, question := range map[string]string{
 		"single": "NSAG 源码中定位 LoginCheck 和 BAD_HASH",
 		"mixed":  "CA 联调时出错，只查 NSAG 的源码定位 LoginCheck 和 BAD_HASH。",
+		"branch": "NSAG 查 web 仓库 dev 分支的源码，定位 LoginCheck 和 BAD_HASH。",
 	} {
 		receive(t, s, message(id, id, question, 100))
 		process(t, s)
 		body := deliver(t, s, "sent").Text
 		require.Contains(t, body, "NSAG 仓库快照（未关联发布版） · web · 提交 "+pin[:12]+" · session.ts 第 24 行")
+		require.Contains(t, body, "未在线核实")
 		require.NotContains(t, body, "git.example.test")
 	}
 }
@@ -416,7 +418,7 @@ func TestEmptyRepositoryReportsOnlyVerifiedCommitStatus(t *testing.T) {
 }
 
 func TestQueryRepositoryHiddenWithoutAnUnversionedBinding(t *testing.T) {
-	for _, tc := range []string{"ordinary", "no-snapshot", "only-modules", "bare-module", "main-module", "only-repository", "except-modules", "current", "target", "ambiguous", "disabled", "no-reader", "restricted", "other-product"} {
+	for _, tc := range []string{"ordinary", "no-snapshot", "latest-release", "branch-mismatch", "branch-tag", "unknown-head", "only-modules", "bare-module", "main-module", "only-repository", "except-modules", "current", "target", "ambiguous", "disabled", "no-reader", "restricted", "other-product"} {
 		t.Run(tc, func(t *testing.T) {
 			c := setup(t)
 			c.Products = pair(t)
@@ -428,6 +430,15 @@ func TestQueryRepositoryHiddenWithoutAnUnversionedBinding(t *testing.T) {
 				question = "NSAG LoginCheck 返回失败"
 			case "no-snapshot":
 				question = "NSAG 源码中定位 LoginCheck，不查快照。"
+			case "latest-release":
+				question = "NSAG 请查询最新发布版的源码定位 LoginCheck。"
+			case "branch-mismatch", "branch-tag", "unknown-head":
+				question = "NSAG 请查 web 仓库线上最新 main 分支的源码定位 LoginCheck。"
+				if tc == "branch-mismatch" {
+					repo.GitRef = "refs/heads/dev"
+				} else if tc == "branch-tag" {
+					repo.GitRef = "refs/tags/main"
+				}
 			case "only-modules":
 				question = "NSAG 只查 admin 和 gateway 模块的源码定位 LoginCheck。"
 			case "bare-module":

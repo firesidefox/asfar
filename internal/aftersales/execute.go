@@ -871,9 +871,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			// A reviewed excerpt may explain an independent operation, but
 			// cannot override a version or compatibility decision.
 			for _, id := range item.EvidenceIDs {
-				if note, ok := tools.issueNotices[id]; ok {
+				// A handle proves the lookup, but a later get can supersede
+				// its status or fail. Only render the latest receipt.
+				if tools.issueNotices[id] {
 					if !ticketStatus && !awaitingScope {
-						lines = append(lines, note)
+						lines = append(lines, tools.issueReply)
 						used[id], ticketStatus = true, true
 					}
 					continue
@@ -961,6 +963,17 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if strings.ContainsAny(item.Question, "〔〕") || strings.Contains(item.Question, " · 提交 ") {
 			return tools.rejectOutput("clarification_citation", ErrUnverified)
 		}
+		if checkClaims && tools.sourceClaim(item) {
+			tools.activity("clarification", "source_claim")
+			res.ThreadID = ""
+			q := "请补充现场报错原文或需要核对的具体行为。"
+			if len(tools.sources) == 0 && !tools.branchAllowed("") {
+				q = "本轮未核实指定分支的源码位置。请核对产品中心绑定的仓库和分支，以及最近一次拉取是否成功。"
+			} else if len(tools.sources) == 0 {
+				q = "本轮没有可核实的源码位置。" + q
+			}
+			item = codex.AnswerItem{Kind: "clarify", Field: "affected_object", Question: q}
+		}
 		// Report an explicit lookup even when the model only asks a follow-up.
 		// Keep independent site questions, never an uncited ticket claim.
 		if tools.issueReply != "" {
@@ -1044,7 +1057,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 	}
 	if matchedSource {
-		lines = append(lines, "以上仅为关键词命中的源码位置，无法据此确认功能或故障原因。")
+		lines = append(lines, "以上仅为关键词命中的源码位置，无法据此确认功能或故障原因。本轮未在线核实上游是否有更新。")
 	}
 	if len(usages) == 1 {
 		for usage := range usages {
