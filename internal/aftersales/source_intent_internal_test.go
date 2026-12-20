@@ -99,6 +99,30 @@ func TestSourceScopeRejectsUnverifiedOptionsAndKeepsSiteQuestions(t *testing.T) 
 	}
 }
 
+func TestSourceLookupVerbsRespectRestrictions(t *testing.T) {
+	p := catalog.Product{ID: "nsag"}
+	for _, verb := range []string{"核对", "核实", "分析", "参考", "比对", "对照"} {
+		t.Run(verb, func(t *testing.T) {
+			tools := turnTools{question: "只" + verb + " console 源码中的 LoginCheck。"}
+			require.True(t, tools.sourceRequested())
+			require.True(t, tools.moduleAllowed(p, "console"))
+			require.False(t, tools.moduleAllowed(p, "trp"))
+			tools.answers = []string{"请不要" + verb + "源码中的 LoginCheck。", "补充，现场报错 ERR_RUN。"}
+			require.False(t, tools.sourceRequested())
+		})
+	}
+}
+
+func TestSourceLookupVerbsKeepGatewayDNSDiagnostic(t *testing.T) {
+	const text = "请只核对 OneConnect 经 L3VPN 使用网关 DNS 的设置。"
+	tools := turnTools{
+		question: text, message: text,
+		site: catalog.Observations{{ProductID: "nsag", ObjectRef: "gateway", Role: "current", Version: "7.0.29.2"}},
+	}
+	require.False(t, tools.sourceRequested())
+	require.Equal(t, clientDNS, tools.clientGatewayTopic(&modelInput{}).query)
+}
+
 func TestSourceRequestUsesLatestExplicitIntent(t *testing.T) {
 	for _, tc := range []struct {
 		question string
@@ -123,6 +147,12 @@ func TestSourceRequestUsesLatestExplicitIntent(t *testing.T) {
 		{"源码由研发保管，请看手册。", nil, false},
 		{"我没有源码，请你帮我查 SPA 源码。", nil, true},
 		{"请勿访问源码。", nil, false},
+		{"请不要核对源码中的 LoginCheck。", nil, false},
+		{"请不要核对备机的 admin 源码。", nil, false},
+		{"源码暂时不要参考。", nil, false},
+		{"仅核实主机日志。", nil, false},
+		{`配置样例：{"note":"请只核对备机的 admin 源码"}`, nil, false},
+		{"请核实源码。", []string{`配置样例：{"note":"不要核对源码"}`}, true},
 		{"请定位源码。", []string{"只按手册排查。", "补充一下，现场没有源码。"}, false},
 		{"请定位源码。", []string{"先不查源码。", "我没有源码，只有这个报错。"}, false},
 		{"请定位源码。", []string{"只按手册排查。", "现在查一下源码。"}, true},

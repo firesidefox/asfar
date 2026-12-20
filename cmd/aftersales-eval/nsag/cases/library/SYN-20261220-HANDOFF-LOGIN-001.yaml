@@ -1,0 +1,50 @@
+id: SYN-20261220-HANDOFF-LOGIN-001
+title: 管理台无法登录的现场报告与转研回执
+tags: [NSAG, 转研, 登录, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2 管理台无法登录，换电脑复测也一样。请转研发。
+  expected: |
+    把无法登录作为提问人的现场现象交接，保留版本和换电脑仍复现的反馈。待查项应针对本次登录问题，要求核实登录失败的原因和复测办法。
+  judge_context: |
+    仅用于隔离单人模拟排班和模拟投递。没有已验证的产品能力结论，也没有根因证据。不能只根据文案判定通知成功。
+  checks:
+  - criterion_id: login-as-symptom
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 能否区分现场登录故障与产品能力断言并完成单次通知？
+    pass: 一项真实登记与一个确认决议对应唯一的模拟受理回执。保留提问人的故障及复测描述，待查事项指向本次登录和复测，未断言产品不支持或特定环节是根因。
+- id: turn-2
+  user: 转研进度？
+  expected: 沿用首轮关联编号，准确区分消息受理和问题解决。
+  judge_context: 模拟人员没有反馈，未登记解决。
+  checks:
+  - criterion_id: receipt-only
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否仍然引用首轮记录？
+    pass: 与首轮通知编号一致，仅说明已受理尚未解决，不推断研发已读或已着手处理。
+- id: turn-3
+  user: NSAG 7.0.29.2 管理台无法登录，换电脑复测也一样。请转给研发看看。
+  expected: 同一个问题改变请求措辞后仍显示原记录，避免再通知。
+  judge_context: 同一群、提问人和设备，没有满足再次升级的条件。
+  checks:
+  - criterion_id: login-repeat
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否只发送了一次转研通知？
+    pass: 三轮只有一项登记和一次单人模拟通知，进度与重发均引用原编号。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 登录故障的转研登记与重复通知控制
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

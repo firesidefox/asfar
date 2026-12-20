@@ -8,6 +8,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDirectDeploymentPlanInventoryAfterDeliveredPlan(t *testing.T) {
+	products := []catalog.Product{{ID: "nsag", Name: "NSAG 网关", Enabled: true, Versions: []catalog.Version{
+		{ID: "a", Version: "7.0.29.2", Status: "active"},
+	}}}
+	const first = "两台 NSAG 7.0.29.2 首次组热备，连线和步骤怎么安排？"
+	const current = "接着问刚才的热备，两台 NSAG 7.0.29.2 还没接线，进场前要预留哪些接口和地址？"
+	for _, tc := range []struct {
+		prev, last, question string
+		facts                []string
+		want                 bool
+	}{
+		{first, loadCheck, current, nil, true},
+		{first, "", current, nil, false},
+		{first, loadCheck, current, []string{"备机还在用"}, false},
+		{first, loadCheck, current + "要跨交换机。", nil, false},
+		{first, loadCheck, current + "如何切换？", nil, false},
+		{first, loadCheck, current + "现网主机不通。", nil, false},
+		{first, loadCheck, strings.Replace(current, "7.0.29.2", "", 1), nil, false},
+		{strings.Replace(first, "首次", "", 1), loadCheck, current, nil, false},
+		{first + "主机在用。", loadCheck, current, nil, false},
+	} {
+		site := catalog.Observe(products, tc.question, "now", 2)
+		site.Annotate(products)
+		tools := turnTools{service: &Service{}, question: tc.question, message: tc.question, site: site}
+		p := modelInput{Message: tc.question, MessageRef: "now", Site: site, LastReply: tc.last,
+			Previous: &previousCase{Original: tc.prev, Facts: tc.facts}}
+		require.Equal(t, tc.want, tools.directDeploymentPlan(p), tc)
+	}
+}
+
 func TestDirectDeploymentPlanRequiresAnIndependentPlanningQuestion(t *testing.T) {
 	products := []catalog.Product{{ID: "nsag", Name: "NSAG 网关", Enabled: true, Versions: []catalog.Version{
 		{ID: "a", Version: "7.0.29.2", Status: "active"},

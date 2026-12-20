@@ -267,6 +267,12 @@ func TestSourceRestrictionSelectsOneOfTwoCurrentVersions(t *testing.T) {
 		{"just-primary", "仅查看主机对应的 admin 源码定位 LoginCheck。", []string{"7.0.28"}},
 		{"exclude-primary", "请查源码定位 LoginCheck，不要查主机。", []string{"7.0.29.2"}},
 		{"negative", "请查源码定位 LoginCheck，不要查备机的源码。", []string{"7.0.28"}},
+		{"verify-standby", "请只核对备机的 admin 源码定位 LoginCheck。", []string{"7.0.29.2"}},
+		{"verify-primary", "仅核实主机对应的 admin 源码定位 LoginCheck。", []string{"7.0.28"}},
+		{"exclude-standby", "请查源码定位 LoginCheck，不要核对备机的源码。", []string{"7.0.28"}},
+		{"compare-release", "只比对 7.0.28 的 admin 源码定位 LoginCheck。", []string{"7.0.28"}},
+		{"verify-sample", `只对照备机的 admin 源码定位 LoginCheck。配置样例：{"note":"仅参考主机源码"}`, []string{"7.0.29.2"}},
+		{"verify-logs", "仅核实主机日志。请查源码定位 LoginCheck。", []string{"7.0.28", "7.0.29.2"}},
 		{"sample", `只查主机的源码定位 LoginCheck。配置样例：{"note":"只查备机源码"}`, []string{"7.0.28"}},
 		{"logs", "只查主机日志。请查源码定位 LoginCheck。", []string{"7.0.28", "7.0.29.2"}},
 		{"primary", "只查 7.0.28 的源码定位 LoginCheck。", []string{"7.0.28"}},
@@ -361,6 +367,9 @@ func TestSourceSnapshotRespectsModuleAndQueryWithdrawal(t *testing.T) {
 		{"short", "", "NSAG 7.0.29.2，VPN 也报错，只查 SPA 和 PPS 源码快照中的 dispatchLogin。", false, []string{"spa", "pps"}},
 		{"short-omit", "short", "这次不查 PPS。", false, []string{"spa"}},
 		{"short-product", "short-omit", "只看 NSAG 7.0.29.2 对应的源码。", true, nil},
+		{"verify-modules", "", "NSAG 7.0.29.2，VPN 也报错，仅分析 SPA 和 PPS 源码快照中的 dispatchLogin。", false, []string{"spa", "pps"}},
+		{"verify-omit", "verify-modules", "这次不要核实 PPS 模块。", false, []string{"spa"}},
+		{"verify-stop", "verify-omit", "现在不要核对源码中的 dispatchLogin。", true, nil},
 	} {
 		now += 1000
 		reads, disabled, currentStep = nil, step.disabled, step.id

@@ -134,11 +134,22 @@ func TestContinuationAfterDeploymentQuestion(t *testing.T) {
 }
 
 func TestDeploymentFollowupRepeatingTheSameRelease(t *testing.T) {
+	t.Run("version", func(t *testing.T) { checkDeploymentFollowup(t, nil, "version") })
+	t.Run("exact", func(t *testing.T) {
+		checkDeploymentFollowup(t, []catalog.Version{{
+			ID: "release", Version: "7.0.29.2", Series: "7.x", Status: "active", EvidenceRef: catalog.NSAGIndexRef("7.0.29.2"),
+		}}, "exact")
+	})
+}
+
+func checkDeploymentFollowup(t *testing.T, versions []catalog.Version, granularity string) {
+	t.Helper()
 	const original = "两台NSAG都是7.0.29.2，准备第一次做双机热备，现在还没开始配置，组建时要怎么连线、怎么安排步骤？"
 	const planning = "两台 NSAG 7.0.29.2 还没接线，目标是首次组热备。进场前要留哪些接口和地址？怎样避免组建时影响原有业务？"
 	const delivered = "目前哪台设备在承载业务？"
 	c := setup(t)
 	c.Products, c.ComposeGuidance = pair(t), true
+	c.Products[0].Versions = versions
 	c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
 	c.Knowledge = diagnosticDocument(t)
 	c.Clock = func() time.Time { return time.UnixMilli(1000) }
@@ -147,11 +158,14 @@ func TestDeploymentFollowupRepeatingTheSameRelease(t *testing.T) {
 		require.Empty(t, in.ThreadID)
 		var p struct {
 			Message  string
+			Site     catalog.Observations      `json:"observations"`
 			Previous struct{ Original string } `json:"previous_case"`
 			Last     string                    `json:"last_delivered_reply"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
 		if p.Message == original {
+			require.Len(t, p.Site, 1)
+			require.Equal(t, granularity, p.Site[0].VersionGranularity)
 			r := guide(lookup(t, in).ID)
 			r.AnswerItems[0].Text = "**核对诊断日志。** " + delivered
 			return r, nil

@@ -107,14 +107,21 @@ var moduleCorrection = correctionPattern(namedModule)
 
 const (
 	sourceDecline = `(?:不(?:要|用|需要|必|许|能)?|别|无需|无须|勿|禁止)\s*(?:再)?(?:去)?\s*`
-	sourceLookup  = `(?:查(?:询|看|找|阅)?|看(?:看|下)?|翻(?:看|阅)?|读取?|访问|搜(?:索)?|检索|定位)(?:一下)?`
-	onlyLookup    = `(?:只|仅)(?:需要|需)?` + sourceLookup
-	declineLookup = sourceDecline + sourceLookup
-	declineEdit   = sourceDecline + `(?:修改|更改|改动?|编辑)`
-	sourceNoun    = `(?:源码|源代码|代码)`
-	sourcePrefix  = `\s*(?:[a-z0-9_.-]+\s*)?(?:网关|客户端|服务端|模块)?\s*的?\s*`
-	sourceTarget  = sourcePrefix + sourceNoun
-	moduleName    = `[a-z0-9][a-z0-9_.:-]*`
+	lookupVerb    = `(?:查(?:询|看|找|阅)?|看(?:看|下)?|翻(?:看|阅)?|读取?|访问|搜(?:索)?|检索|定位)`
+	lookupOnly    = `(?:只|仅)(?:需要|需)?`
+	onlyLookup    = lookupOnly + lookupVerb + `(?:一下)?`
+	declineLookup = sourceDecline + lookupVerb + `(?:一下)?`
+
+	// Source requests and their restrictions must recognize the same verbs.
+	// Keep the client manual and gateway selectors on the general lookup verbs.
+	sourceLookup        = `(?:` + lookupVerb + `|核对|核实|分析|参考|比对|对照)(?:一下)?`
+	onlySourceLookup    = lookupOnly + sourceLookup
+	declineSourceLookup = sourceDecline + sourceLookup
+	declineEdit         = sourceDecline + `(?:修改|更改|改动?|编辑)`
+	sourceNoun          = `(?:源码|源代码|代码)`
+	sourcePrefix        = `\s*(?:[a-z0-9_.-]+\s*)?(?:网关|客户端|服务端|模块)?\s*的?\s*`
+	sourceTarget        = sourcePrefix + sourceNoun
+	moduleName          = `[a-z0-9][a-z0-9_.:-]*`
 	// A comma after "模块" can start a new clause about a different component.
 	moduleJoin    = `\s*(?:(?:模块\s*)?(?:、|/|和|与|以及|及|跟)|[，,])\s*`
 	moduleIDs     = `\s*((?:` + moduleName + moduleJoin + `)*` + moduleName + `)\s*`
@@ -127,32 +134,32 @@ const (
 	releaseSuffix = `(?:所?对应)?的?`
 )
 
-var declinedSource = regexp.MustCompile(`(?i)` + declineLookup + sourceTarget + `|` +
-	sourceNoun + `\s*(?:先|暂时)?` + declineLookup +
+var declinedSource = regexp.MustCompile(`(?i)` + declineSourceLookup + sourceTarget + `|` +
+	sourceNoun + `\s*(?:先|暂时)?` + declineSourceLookup +
 	`|\b(?:do not|don't) (?:search|read|check) (?:the )?source code\b`)
 var declinedSourceEdit = regexp.MustCompile(`(?i)` + declineEdit + sourceTarget + `|` + sourceNoun + `\s*(?:先|暂时)?` + declineEdit)
 var locateSymbol = regexp.MustCompile(`(?:只|仅)定位\s*[a-zA-Z_][a-zA-Z0-9_.]+`)
 var manualOnly = regexp.MustCompile(`(?:只|仅)(?:需要|需)?(?:按|根据|参考|查阅?|查看|看|用)\s*(?:产品|使用|操作)?(?:手册|文档|知识库)`)
-var releaseOnly = regexp.MustCompile(`(?i)` + onlyLookup + `\s*(?:` + moduleName + `\s+)?(?:` + releaseLabel + `|(` +
+var releaseOnly = regexp.MustCompile(`(?i)` + onlySourceLookup + `\s*(?:` + moduleName + `\s+)?(?:` + releaseLabel + `|(` +
 	releaseNumber + `)` + releaseSuffix + `(?:` + sourceTarget + `|` + moduleList + `|` + shortSource + `))`)
 var sourceVersion = regexp.MustCompile(releaseDigits)
-var declinedRelease = regexp.MustCompile(`(?i)` + declineLookup + `\s*(?:` + moduleName + `\s+)?(?:` + releaseLabel + `|` +
+var declinedRelease = regexp.MustCompile(`(?i)` + declineSourceLookup + `\s*(?:` + moduleName + `\s+)?(?:` + releaseLabel + `|` +
 	releaseNumber + `)` + releaseSuffix + `\s*` + sourceNoun)
-var declinedSnapshot = regexp.MustCompile(`(?i)` + declineLookup + sourcePrefix + `(?:` + sourceNoun + `)?快照|(?:源码)?快照\s*(?:先|暂时)?` + declineLookup)
+var declinedSnapshot = regexp.MustCompile(`(?i)` + declineSourceLookup + sourcePrefix + `(?:` + sourceNoun + `)?快照|(?:源码)?快照\s*(?:先|暂时)?` + declineSourceLookup)
 var moduleNames = regexp.MustCompile(`(?i)` + moduleName)
 
 // An explicit but unparseable list ("只查刚才说的两个模块") grants no module.
-var onlyModule = regexp.MustCompile(`(?i)` + onlyLookup + `\s*(?:(?:(` + moduleName + `)\s+)?(?:` + releaseLabel + `|` + releaseNumber + `)` +
+var onlyModule = regexp.MustCompile(`(?i)` + onlySourceLookup + `\s*(?:(?:(` + moduleName + `)\s+)?(?:` + releaseLabel + `|` + releaseNumber + `)` +
 	releaseSuffix + `)?(?:` + moduleList + `|` + shortSource + `|[^，。；,;\n]*模块|\s*(` + sourceNoun + `))`)
-var excludedModule = regexp.MustCompile(`(?i)` + declineLookup + moduleTarget + `|` + moduleTarget + `\s*(?:先|暂时)?` + declineLookup +
-	`|` + declineLookup + shortSource + `|` + shortSource + `\s*(?:先|暂时)?` + declineLookup +
-	`|` + declineLookup + moduleIDs + `(?:[，。；,;\n！？?!]|$)`)
-var onlyRepository = regexp.MustCompile(`(?i)` + onlyLookup + `\s*(?:(` + moduleName + `)\s*(?:的)?仓库|[^，。；,;\n]*仓库)`)
-var declinedRepository = regexp.MustCompile(`(?i)` + declineLookup + `[^，。；,;\n]*仓库|仓库\s*(?:先|暂时)?` + declineLookup)
+var excludedModule = regexp.MustCompile(`(?i)` + declineSourceLookup + moduleTarget + `|` + moduleTarget + `\s*(?:先|暂时)?` + declineSourceLookup +
+	`|` + declineSourceLookup + shortSource + `|` + shortSource + `\s*(?:先|暂时)?` + declineSourceLookup +
+	`|` + declineSourceLookup + moduleIDs + `(?:[，。；,;\n！？?!]|$)`)
+var onlyRepository = regexp.MustCompile(`(?i)` + onlySourceLookup + `\s*(?:(` + moduleName + `)\s*(?:的)?仓库|[^，。；,;\n]*仓库)`)
+var declinedRepository = regexp.MustCompile(`(?i)` + declineSourceLookup + `[^，。；,;\n]*仓库|仓库\s*(?:先|暂时)?` + declineSourceLookup)
 
 // Bind a node only when it qualifies a source request or is the complete
 // selection. "只查主机日志" must not narrow a separate source request.
-var sourceNode = regexp.MustCompile(`(?i)(?:(` + onlyLookup + `)|` + declineLookup + `)\s*(主机|备机)\s*` +
+var sourceNode = regexp.MustCompile(`(?i)(?:(` + onlySourceLookup + `)|` + declineSourceLookup + `)\s*(主机|备机)\s*` +
 	`(?:(?:当前|现场|安装)?版本?)?` + releaseSuffix + `\s*((?:` + releaseNumber + releaseSuffix + `)?(?:` +
 	moduleList + `|` + shortSource + `|` + sourceNoun + `)|[，。；,;\n！？?!]|$)`)
 
@@ -268,7 +275,7 @@ func (tools *turnTools) repositoryLimit() (string, bool) {
 func lookupIntent(subject string) *regexp.Regexp {
 	subject = "(?:" + subject + ")"
 	const clause = `[^，。；,;\n]*`
-	const action = `(?:` + sourceLookup + `|核对|核实|分析|参考|比对|对照|\b(?:check|read|search|find|locate)\b)`
+	const action = `(?:` + sourceLookup + `|\b(?:check|read|search|find|locate)\b)`
 	return regexp.MustCompile(`(?i)` + action + clause + subject + `|` + subject + clause + `(?:` + action + `|位置|行号|路径|在哪|哪里|哪行|如何|怎么)`)
 }
 
@@ -279,7 +286,7 @@ var releaseSourceRequest = lookupIntent(`(?:最新(?:发布|发行)?版|发布�
 const branchName = `([a-zA-Z0-9_./-]+)`
 
 var namedBranch = regexp.MustCompile(branchName + `\s*分支|分支\s*[：:]?\s*` + branchName)
-var declinedBranch = regexp.MustCompile(declineLookup + `[^，。；,;\n]*分支|分支\s*(?:先|暂时)?` + declineLookup)
+var declinedBranch = regexp.MustCompile(declineSourceLookup + `[^，。；,;\n]*分支|分支\s*(?:先|暂时)?` + declineSourceLookup)
 
 // Neither a tag of the same name nor an unlabelled HEAD proves which
 // branch was read. Short follow-ups retain the last explicit branch.

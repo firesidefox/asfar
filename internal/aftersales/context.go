@@ -214,7 +214,7 @@ func directHandoffReport(m ingress.Message) string {
 		return ""
 	}
 	parts := directTransfer.FindStringSubmatch(handoffText(m.Text))
-	if parts == nil || !safeHandoffQuote(parts[1]) || strings.Contains(parts[1], "转研") {
+	if parts == nil || !safeHandoffQuote(incidentClaimText(parts[1])) || strings.Contains(parts[1], "转研") {
 		return ""
 	}
 	// A comma can also end a condition or a reference to the previous case.
@@ -710,7 +710,8 @@ func (p *modelInput) sameDeployment(m ingress.Message, prev conversation, mode s
 	}
 	old, now := prev.Site[0], p.Site[0]
 	return old.ProductID == "nsag" && now.ProductID == old.ProductID && p.onlyProduct(old.ProductID, prev.Original+"\n"+m.Text) &&
-		old.VersionStatus == "confirmed" && old.VersionGranularity == "version" && now.Version == old.Version &&
+		old.VersionStatus == "confirmed" && (old.VersionGranularity == "version" || old.VersionGranularity == "exact") &&
+		now.Version == old.Version &&
 		old.ObjectRef != "" && now.ObjectRef == old.ObjectRef && catalog.Role(old.Role) == "current" && catalog.Role(now.Role) == "current" &&
 		old.Build == "" && old.Branch == "" && now.Build == "" && now.Branch == "" &&
 		now.Source != "" && now.Source == p.MessageRef && now.At == m.CreatedAt && len(deploymentRelease.FindAllString(m.Text, 2)) == 1

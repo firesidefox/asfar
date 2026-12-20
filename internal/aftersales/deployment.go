@@ -140,9 +140,22 @@ var (
 	standbySequence = regexp.MustCompile(`^(?:请问?)?(?:怎么|怎样|如何)?(?:安排|规划|提供)?(?:组建|部署|实施|操作)?(?:步骤|流程)(?:怎么安排|是什么|有哪些)?$`)
 )
 
+// Only a delivered first-build plan can supply the missing "首次" in a
+// follow-up inventory question. sameDeployment already binds the device and
+// release. No previous site answers may be discarded by the checklist.
+func (p modelInput) standbyInventory() bool {
+	prev := p.Previous
+	return prev != nil && prev.Question == nil && prev.Selected == nil && len(prev.Facts) == 0 &&
+		strings.Contains(p.LastReply, loadCheck) && firstStandby.MatchString(prev.Original) &&
+		standbyPair.MatchString(prev.Original) && planTopics.MatchString(prev.Original) &&
+		!siteConstraints.MatchString(prev.Original) && reserveAddresses.MatchString(p.Message) &&
+		strings.Contains(p.Message, "接口") && !strings.Contains(p.Message, "步骤") && !strings.Contains(p.Message, "流程")
+}
+
 func (tools *turnTools) directDeploymentPlan(p modelInput) bool {
 	text := tools.message
-	if !firstStandby.MatchString(text) || !standbyPair.MatchString(text) || !standbyInquiry.MatchString(text) ||
+	if (p.Previous == nil && !firstStandby.MatchString(text) || p.Previous != nil && !p.standbyInventory()) ||
+		!standbyPair.MatchString(text) || !standbyInquiry.MatchString(text) ||
 		standbyExtra.MatchString(text) || otherDiagnosticSite.MatchString(text) || riskyOperation.MatchString(text) ||
 		!tools.standbyPlanning() {
 		return false

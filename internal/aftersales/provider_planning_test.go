@@ -15,6 +15,59 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPublishedNSAGPlanningSameReleaseFollowup(t *testing.T) {
+	c := publishedPilot(t)(t)
+	turns := fixtureQuestions(t, "SYN-20261220-HA-SAME-RELEASE-001")
+	require.Len(t, turns, 4)
+	var scope string
+	var reads, calls int
+	c.Observe = func(d a.Diagnostic) {
+		switch d.Stage {
+		case "reply_context":
+			scope = d.Outcome
+		case "read_document":
+			if d.Outcome == "ok" {
+				reads++
+			}
+		}
+	}
+	c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+		calls++
+		return codex.Result{}, codex.ErrProviderUsageLimit
+	})
+	s := open(t, c)
+	for i, msg := range turns {
+		scope, reads = "", 0
+		receive(t, s, message(fmt.Sprint(i), "me", msg, c.Clock().UnixMilli()+int64(i)+1))
+		_, err := s.Process(t.Context())
+		require.NoError(t, err)
+		d := deliver(t, s, "sent")
+		require.Empty(t, d.AtUserIDs)
+		require.Zero(t, calls, "turn %d: %s", i+1, d.Text)
+		if i > 0 {
+			require.Equal(t, "continued", scope)
+		}
+		if i < 2 {
+			require.Equal(t, 2, reads)
+			require.Contains(t, d.Text, "〔nsag · ")
+		} else {
+			require.Zero(t, reads)
+		}
+		for _, part := range [][]string{
+			{"7.0.29.2", "高可用集群", "哪台设备在承载业务"},
+			{"管理口", "业务口", "心跳", "实地址", "业务 VIP", "哪台设备在承载业务"},
+			{"备机承载业务", "配置为准"},
+			{"备机承载业务", "以主机配置为准", "暂不覆盖", "备份", "同步方向", "回退"},
+		}[i] {
+			require.Contains(t, d.Text, part)
+		}
+		if i == 1 {
+			require.NotContains(t, d.Text, "进入「")
+		}
+		none(t, s)
+	}
+}
+
 func TestPublishedNSAGPlanningDuringProviderFailure(t *testing.T) {
 	pilot := publishedPilot(t)
 	for _, tc := range []struct {

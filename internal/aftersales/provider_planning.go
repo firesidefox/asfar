@@ -11,13 +11,23 @@ import (
 // A missing row must leave the agent's lookup budget and citation grants
 // intact. In particular, do not copy the locks or share the evidence map.
 func (tools *turnTools) directPlanningCheck(ctx context.Context, p modelInput, inputs string) (string, int) {
-	if tools.service.cfg.Knowledge == nil || !tools.singleCurrentNSAG() || tools.skipRecovery(p) ||
-		!(p.Previous == nil && tools.directDeploymentPlan(p) || tools.directAccessPlan(p)) {
+	if tools.service.cfg.Knowledge == nil || !tools.singleCurrentNSAG() || tools.skipRecovery(p) {
+		return "", 0
+	}
+	access := tools.directAccessPlan(p)
+	inventory := p.standbyInventory() && p.Previous.Original == tools.question &&
+		len(tools.answers) == 1 && tools.answers[0] == tools.message
+	if !access && !inventory && !(p.Previous == nil && tools.directDeploymentPlan(p)) {
 		return "", 0
 	}
 	pre := turnTools{
 		service: tools.service, turn: tools.turn, site: tools.site, question: tools.question,
 		message: tools.message, answers: tools.answers, evidence: make(map[string]citation),
+	}
+	if inventory {
+		// Read the new question against a fresh page, retaining both turns
+		// in inputs for the usual exclusions and publication checks.
+		pre.question = pre.message
 	}
 	body, _, link := pre.planFromOriginals(ctx, p, inputs)
 	return body, link
@@ -34,7 +44,8 @@ func (tools *turnTools) planFromOriginals(ctx context.Context, p modelInput, inp
 		tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
 		return "", "", 0
 	}
-	if p.Previous == nil && tools.standbyPlanning() && !alreadyJoined.MatchString(inputs) && !standbyExtra.MatchString(inputs) {
+	if (p.Previous == nil && tools.standbyPlanning() || p.Previous != nil && tools.directDeploymentPlan(p)) &&
+		!alreadyJoined.MatchString(inputs) && !standbyExtra.MatchString(inputs) {
 		body, link := tools.readStandbyPlan(ctx, p)
 		return body, "deployment_check", link
 	}

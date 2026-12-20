@@ -158,6 +158,85 @@ func TestExplicitHandoffDecisionUsesOnlyTheCurrentRegistration(t *testing.T) {
 	}
 }
 
+func TestExplicitHandoffMissingPendingRequests(t *testing.T) {
+	for _, tc := range []struct{ name, report, want string }{
+		{"return", "管理台登录后又回到登录页，换浏览器复测也一样", "登录请求与回跳请求"},
+		{"timeout", "认证超时，换网络重试后还是失败", "认证超时"},
+		{"login", "管理台无法登录，换电脑复测也一样", "登录失败"},
+		{"connect", "客户端连接失败", "客户端连接失败"},
+		{"page", "登录页打不开", "登录页打不开"},
+	} {
+		for _, mode := range []string{"registered", "limit", "cause", "generic"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				p := newPilot(t)
+				p.roster(t, map[string][]string{"nsag": {"a"}})
+				p.c.ComposeGuidance = true
+				calls := 0
+				p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+					calls++
+					require.Contains(t, in.Prompt, `"handoff_brief":true`)
+					if mode == "limit" {
+						return codex.Result{}, codex.ErrProviderUsageLimit
+					}
+					req := map[string]any{
+						"product_id": "nsag", "summary": "模型误判已定位根因", "reason": "提问人要求研发介入",
+					}
+					if mode == "cause" {
+						req["pending"] = []string{"核实因网关固件缺陷导致登录失败的原因"}
+					}
+					raw := toolResult(t, in, "escalate", req)
+					require.NotContains(t, raw, "固件缺陷")
+					var result struct {
+						Confirmation struct {
+							Decisions []duty.Decision `json:"escalations"`
+						} `json:"confirmation"`
+					}
+					require.NoError(t, json.Unmarshal([]byte(raw), &result))
+					require.Len(t, result.Confirmation.Decisions, 1)
+					if mode == "generic" {
+						d := result.Confirmation.Decisions[0]
+						for ref, detail := range d.Details {
+							detail.Pending = []string{"请核实原因"}
+							d.Details[ref] = detail
+						}
+					}
+					return final(t, result.Confirmation.Decisions...), nil
+				})
+				s := open(t, p.c)
+				question := "NSAG 7.0.29.2 " + tc.report + "。请转研发。"
+				var event string
+				for i, text := range []string{question, "转研进度？", question} {
+					receive(t, s, message(strconv.Itoa(i), "me", text, p.now.UnixMilli()+int64(i)))
+					process(t, s)
+					d := deliver(t, s, "sent")
+					if i == 0 {
+						require.Equal(t, []string{"a"}, d.AtUserIDs)
+						observed, pending, found := strings.Cut(d.Text, "请协助　")
+						require.True(t, found)
+						require.Contains(t, observed, tc.report)
+						require.Contains(t, pending, tc.want)
+						require.Contains(t, pending, "复测")
+						require.NotContains(t, pending, "固件缺陷")
+						if tc.name == "page" {
+							require.NotContains(t, pending, "认证请求")
+						}
+						require.NotContains(t, d.Text, "模型误判")
+						require.NotContains(t, d.Text, "已查")
+						require.NoError(t, p.c.DB.Table("support_matters").Select("event_id").Row().Scan(&event))
+						require.NotEmpty(t, event)
+					} else {
+						require.Empty(t, d.AtUserIDs)
+						require.Contains(t, d.Text, "尚未登记解决")
+					}
+					require.Contains(t, d.Text, event)
+					none(t, s)
+				}
+				require.Equal(t, 1, calls)
+			})
+		}
+	}
+}
+
 func TestProviderFailureRequiresFreshExplicitReport(t *testing.T) {
 	p := newPilot(t)
 	p.roster(t, map[string][]string{"nsag": {"a"}, "aisg": {"b"}})
@@ -200,6 +279,9 @@ func TestProviderFailureRequiresFreshExplicitReport(t *testing.T) {
 		{"other", "AISG 7.0.29.2 管理台登录失败。请转研。"},
 		{"secret", "NSAG 7.0.29.2 登录失败，现场 IP 10.1.2.3。请转研发。"},
 		{"resolution", "NSAG 7.0.29.2 登录失败，问题已恢复。请转研发。"},
+		{"login-claim", "NSAG 7.0.29.2 不支持该方式，无法登录。请转研发。"},
+		{"login-rule", "NSAG 7.0.29.2 升级后将无法登录。请转研发。"},
+		{"login-question", "NSAG 7.0.29.2 无法登录吗？请转研发。"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mode = tc.name

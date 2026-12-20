@@ -126,7 +126,7 @@ func (tools *turnTools) registerMatter(ctx context.Context, r *duty.Request, fir
 	}
 	if tools.handoffSummary != "" && r.MatterRef == "" {
 		r.Summary, r.Checked = tools.handoffSummary, nil
-		r.Pending = followupPending(r.Pending)
+		r.Pending = followupPending(r.Pending, tools.handoffSummary)
 	}
 	r.Reason, r.Summary = privacy.Text(r.Reason), privacy.Text(r.Summary)
 	for _, list := range [][]string{r.Checked, r.Pending} {
@@ -299,17 +299,27 @@ var inspectionRequest = regexp.MustCompile(`^(?:请)?(?:协助)?(?:检查|排查
 // only the modifier on the request, then verify the rest as usual.
 var requestModifier = regexp.MustCompile(`^((?:请)?(?:协助)?(?:提供|给出))可用的(.+)$`)
 
-func followupPending(items []string) []string {
+// A request can presuppose a cause the operator never reported. Replace
+// vague or leading questions on a fresh incident, without suppressing
+// claims that must be rejected by validateDetails.
+var leadingInspection = regexp.MustCompile(`(?:导致|引起|造成)|^(?:请)?(?:协助)?(?:检查|排查|分析|确认|核对|核实|复核|定位)(?:故障|问题|具体)?原因[。？?]?$`)
+
+func followupPending(items []string, summary string) []string {
+	incident := incidentReport.MatchString(incidentQuote(summary))
 	var requests []string
 	for _, v := range items {
 		if inspectionRequest.MatchString(v) && !strings.ContainsAny(v, "已曾") {
 			// Notification supplies the “请协助” heading.
 			v = strings.TrimPrefix(v, "请协助")
-			requests = append(requests, requestModifier.ReplaceAllString(v, "$1$2"))
+			v = requestModifier.ReplaceAllString(v, "$1$2")
+			if incident && leadingInspection.MatchString(v) && !claimText.MatchString(v) && !unsupportedNotice.MatchString(v) {
+				continue
+			}
+			requests = append(requests, v)
 		}
 	}
 	if len(requests) == 0 {
-		return []string{"核实现场操作及结果，给出下一步排查建议"}
+		return incidentQuestions(summary)
 	}
 	return requests
 }
@@ -334,13 +344,18 @@ func (tools *turnTools) validateDetails(events []duty.Event, regs []duty.Registr
 			}
 			if tools.handoffSummary != "" {
 				d.Summary, d.Checked = tools.handoffSummary, nil
-				d.Pending = followupPending(d.Pending)
+				d.Pending = followupPending(d.Pending, tools.handoffSummary)
 			}
 			for i, list := range [][]string{{d.Summary}, d.Checked, d.Pending} {
 				for _, v := range list {
 					// A request to verify compatibility is allowed in the list
 					// of open questions. Any accompanying assertion still fails.
 					check := v
+					if i == 0 && tools.handoffSummary != "" {
+						if report := incidentQuote(v); report != "" {
+							check = incidentClaimText(report)
+						}
+					}
 					if i == 2 {
 						check = pendingQuestion.ReplaceAllString(v, "")
 					}

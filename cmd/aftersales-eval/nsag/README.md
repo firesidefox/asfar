@@ -6,9 +6,9 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 57 | 141 | 0 |
+| 合成回归 | `--suite synthetic-regression` | 59 | 148 | 0 |
 | 合成图文回归 | `--suite synthetic-visual-regression` | 4 | 9 | 5 |
-| 清点全部 | 不传筛选参数 | 316 | 480 | 33 |
+| 清点全部 | 不传筛选参数 | 318 | 487 | 33 |
 
 图片数按用户附图次数计算。新增的 3 次附图复用基线图片，去重后仍为 28 张。模型在续问时再次收到原图不会增加附图次数。
 

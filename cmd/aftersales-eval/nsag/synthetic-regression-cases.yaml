@@ -61,3 +61,5 @@ case_files:
 - cases/library/SYN-20261220-PRODUCT-SPLIT-001.yaml
 - cases/library/SYN-20261220-ISSUE-PRODUCT-001.yaml
 - cases/library/SYN-20261220-HA-TARGET-001.yaml
+- cases/library/SYN-20261220-HANDOFF-LOGIN-001.yaml
+- cases/library/SYN-20261220-HA-SAME-RELEASE-001.yaml

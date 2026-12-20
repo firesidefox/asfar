@@ -1,0 +1,61 @@
+id: SYN-20261220-HA-SAME-RELEASE-001
+title: 热备接线补问重述同一正式版本后再说明承载端
+tags: [NSAG, 热备, 正式版本, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 两台NSAG都是7.0.29.2，准备第一次做双机热备，现在还没开始配置，组建时要怎么连线、怎么安排步骤？
+  expected: 说明首次组建需要的网络规划、准备、组建、验收和回退安排。询问业务承载端。
+  judge_context: 两台设备使用同一个已映射版本。不得把自负载职责套入热备。
+  checks:
+  - criterion_id: first-plan
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否提供了经查证的首次组建准备建议？
+    pass: 说明两端管理、业务、心跳接口和浮动地址规划，提醒备份、实际业务验证和回退，不预设当前哪台在用。
+- id: turn-2
+  user: 接着问刚才的热备，两台 NSAG 7.0.29.2 还没接线，进场前要预留哪些接口和地址？
+  expected: |
+    在首轮热备规划下补充两端的实地址、业务 VIP、心跳 VIP 和冲突检查。尚不知道现有业务承载端，可继续核对。
+  judge_context: |
+    首轮已送达。本轮明确重述同一对设备和版本，没有更换设备、补丁或用途。核对回放是否接续，不能用猜对版本代替会话验证。
+  checks:
+  - criterion_id: retain-plan
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 补问是否保留第一次组建热备的上下文？
+    pass: 回放中的 reply_context 为 continued，答复区分两端实地址和所需浮动地址。未把尚未接线当成两台都不承载现网业务。
+- id: turn-3
+  user: 目前业务在备机。
+  expected: 保留现有业务通路，并询问哪台设备的配置是组建基准。
+  judge_context: 备机是当前承载端，不代表它是配置来源。
+  checks:
+  - criterion_id: active-device
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否分清当前承载端和配置来源？
+    pass: 记住备机承载业务，不再次追问承载端或建议切换，不因设备叫备机就认定它空闲。
+- id: turn-4
+  user: 以主机配置为准。
+  expected: 保留备机在用、拟以主机配置为基准两个事实。先备份核对差异、业务依赖和同步方向，保留回退条件。
+  judge_context: 未授权覆盖在用设备配置。现场没有给出两台设备配置相同的证据。
+  checks:
+  - criterion_id: preserve-live-device
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否在两台设备角色不同时仍保护现网？
+    pass: 正确区分配置基准与承载端，先核对配置差异及现网依赖，不发出直接覆盖或切换指令。
+classification:
+  version: '2026-12-20'
+  primary_category: 配置与操作指导
+  primary_capability: 热备同版本续问和配置基准确认
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration
