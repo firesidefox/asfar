@@ -1,0 +1,8 @@
+version: synthetic-visual-20261220
+metadata:
+  name: synthetic-visual-regression
+  purpose: 用冻结题库的脱敏截图验证补充产品版本后沿用单图，以及双机补图后按图号定位设备。
+  membership: exclusive
+case_files:
+- cases/library/SYN-20261220-VISUAL-F12-001.yaml
+- cases/library/SYN-20261220-VISUAL-HA-001.yaml

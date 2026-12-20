@@ -21,7 +21,8 @@ class RegisteredCasesTest(unittest.TestCase):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
         self.assertIn("54 题，136 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 309 题，466 轮，28 张图片", self.command())
+        self.assertIn("2 题，5 轮，3 张图片", self.command("--suite", "synthetic-visual-regression"))
+        self.assertIn("合计 311 题，471 轮，31 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -683,3 +684,28 @@ class RegisteredCasesTest(unittest.TestCase):
 
         with patch.object(registry.eval_cases, "load_cases", side_effect=unmarked), self.assertRaisesRegex(ValueError, "来源"):
             registry.registered_cases()
+
+    def test_visual_cases_require_multiple_turns_and_active_baseline_images(self):
+        load = registry.eval_cases.load_cases
+
+        def changed(path):
+            cases = load(path)
+            if path.name == "synthetic-visual-regression-cases.yaml":
+                first = cases[0]
+                if edit == "source":
+                    first["source"] = "现场问题原文"
+                elif edit == "id":
+                    first["id"] = "SYN-20261220-TEXT-001"
+                elif edit == "single":
+                    first["turns"] = first["turns"][:1]
+                elif edit == "no-image":
+                    for turn in first["turns"]:
+                        turn.pop("images", None)
+                else:
+                    turn = next(t for t in first["turns"] if t.get("images"))
+                    turn["images"] = ["cases/assets/other.png"] if edit == "outside" else turn["images"] * 5
+            return cases
+
+        for edit in ("source", "id", "single", "no-image", "outside", "too-many"):
+            with self.subTest(edit=edit), patch.object(registry.eval_cases, "load_cases", side_effect=changed), self.assertRaises(ValueError):
+                registry.select(["baseline"], None)

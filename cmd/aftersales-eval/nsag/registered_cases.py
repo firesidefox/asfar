@@ -11,15 +11,32 @@ import eval_cases
 
 
 LOCAL = Path(__file__).resolve().parent
+VISUAL_SUITE = "synthetic-visual-regression"
 # d590f6ba643f4706e9931c4095986fe763c6aa5d. Includes ordered input and judge
 # fingerprints, not just counts. A baseline change needs an explicit review.
 BASELINE = "56279e8b714d3f8e029536bd5c994d89f60dc475f44580cee98403fb9d60c9b2"
 RULER = re.compile(r"(?im)^\s*(?:expected|judge_context|checks|execution_checks|skill_checks|criterion_id)\s*[:：]")
 
 
+def validate_local_case(name, case, baseline_images):
+    case_id, turns = case["id"], case["turns"]
+    visual = name == VISUAL_SUITE
+    synthetic = visual or name == "synthetic-regression"
+    if synthetic != (case["source"] == "合成回归") or synthetic != case_id.startswith("SYN-"):
+        raise ValueError(f"合成回归来源与套件不一致 {case_id}")
+    if visual != bool(re.fullmatch(r"SYN-[0-9]{8}-VISUAL-[A-Z0-9-]+-[0-9]{3}", case_id)):
+        raise ValueError(f"图文回归题号与套件不一致 {case_id}")
+    images = [t["images"] for t in turns if t.get("images")]
+    if visual != bool(images) or visual and len(turns) < 2:
+        raise ValueError(f"图文回归需多轮且至少一轮含图，文字套件不能含图 {case_id}")
+    if any(len(group) > 4 or not baseline_images.issuperset(group) for group in images):
+        raise ValueError(f"每轮最多复用四张在用基线图片 {case_id}")
+
+
 def registered_suites():
     """Validate both registries before applying any selection."""
     suites, baseline, seen = {}, [], set()
+    baseline_images = set()
     with eval_cases.read_scope():
         for root in (eval_cases.EVAL_DIR, LOCAL):
             for suite in eval_cases.read_yaml(root / "suites.yaml")["suites"]:
@@ -34,9 +51,7 @@ def registered_suites():
                     if case["id"] in seen:
                         raise ValueError(f"重复题号 {case['id']}")
                     if root == LOCAL:
-                        synthetic = name == "synthetic-regression"
-                        if synthetic != (case["source"] == "合成回归") or synthetic != case["id"].startswith("SYN-"):
-                            raise ValueError(f"合成回归来源与套件不一致 {case['id']}")
+                        validate_local_case(name, case, baseline_images)
                     seen.add(case["id"])
                     turns = case["turns"]
                     if len({t["id"] for t in turns}) != len(turns):
@@ -44,6 +59,7 @@ def registered_suites():
                     if any(RULER.search(t["user"]) for t in turns):
                         raise ValueError(f"提问中疑似混入评分字段 {case['id']}")
                 if root == eval_cases.EVAL_DIR:
+                    baseline_images.update(image for c in suites[name] for t in c["turns"] for image in t.get("images", []))
                     baseline.extend([name, t["case_id"], t["turn_id"], t["turn_index"],
                                      t["input_fingerprint"], t["evaluation_fingerprint"]]
                                     for t in eval_cases.iter_turns(suites[name]))

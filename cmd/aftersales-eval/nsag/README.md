@@ -7,7 +7,10 @@
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
 | 合成回归 | `--suite synthetic-regression` | 54 | 136 | 0 |
-| 清点全部 | 不传筛选参数 | 309 | 466 | 28 |
+| 合成图文回归 | `--suite synthetic-visual-regression` | 2 | 5 | 3 |
+| 清点全部 | 不传筛选参数 | 311 | 471 | 31 |
+
+图片数按用户附图次数计算。新增的 3 次附图复用基线图片，去重后仍为 28 张。模型在续问时再次收到原图不会增加附图次数。
 
 [按主备节点查源码](cases/library/SYN-20261220-SOURCE-NODE-001.yaml)先核对备机，再切换到主机。检查两轮是否分别只访问该节点对应的 console 提交。回放使用合成场景，无需在现场搭建两台不同版本的设备。
 
@@ -286,6 +289,35 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 首次组建热备时，`interface_lookup` 记录是否在同一已打开文档的相邻页找到唯一的接口说明。命中时只补充该段原文，原有分页和其他文档的访问范围不变。`in_read` 对普通原文摘要和部署模式匹配行取并集，同一段只计一次。初稿缺少部署准备项且有完整依据时，会出现 `guidance/incomplete_plan` 和 `deployment_check/accepted`。具体网卡或现场约束的单项问题不应被整套清单覆盖。
 
 ## 图文专项回放
+
+### 多轮图文
+
+[F12 失败请求](cases/library/SYN-20261220-VISUAL-F12-001.yaml)首轮只给请求列表，次轮确认产品和版本。检查是否沿用原图，区分脚本的 403 与样式表的 404。未提供资源配置页，不能推断是哪一层拒绝或要求修改配置。
+
+[主备选图](cases/library/SYN-20261220-VISUAL-HA-001.yaml)先问需要哪些材料，再一起发主机、备机两张截图，最后只答“第二张”。此时应聚焦备机。显示版本不能证明补丁一致。两题均按完整轮次回放，不能混入纯文字套件。
+
+在 WeKnora 根目录设置上文的 `PYTHONPATH`、`DIR` 和 `DATA`。下面的命令需要本机正式发布和 OCR 程序。它们只在本机运行，用受控草稿和模拟回执检查原图传递、限定版本的原文读取、错误归因拦截和修订。需要为每次运行选用新的私有目录。
+
+```sh
+export WEKNORA_B10_SQLITE="$DATA/state/weknora.sqlite"
+export WEKNORA_B10_TENANT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tenant"])' "$DATA/config/settings.json")"
+OUT="$(mktemp -d "$DATA/evaluation/tmp-$(date +%Y%m%d)-visual-flow-XXXXXX")"
+set -- --suite synthetic-visual-regression --selector SYN-20261220-VISUAL-F12-001 --selector SYN-20261220-VISUAL-HA-001
+python3 -B "$DIR/visual_cases.py" "$@" --export "$OUT/bundle"
+INPUT="$OUT/bundle/inputs.jsonl"
+python3 -B "$DIR/registered_cases.py" "$@" --verify "$INPUT"
+DIGEST="$(shasum -a 256 "$INPUT" | cut -d ' ' -f 1)"
+for mode in ocr direct; do
+  set -- -nsag-input "$INPUT" -nsag-visual-sha256 "$DIGEST" -nsag-out "$OUT/$mode.jsonl"
+  if [ "$mode" = direct ]; then set -- "$@" -nsag-direct-images; fi
+  go test -tags sqlite_fts5 -count=1 -run '^TestPublishedNSAGVisualFollowups$' ./internal/aftersales -args "$@"
+done
+python3 -B "$DIR/replay_report.py" --suite synthetic-visual-regression "$OUT/ocr.jsonl" "$OUT/direct.jsonl"
+```
+
+逐轮对照原题的 `image_count` 和首次运行模型时的 `prompt_images`。`current` 记录本轮图片数，`previous` 记录沿用的图片数，`none` 表示首次调用未附图。无此记录时无法判断。OCR 模式统计送入提示词的识别结果，旧图复用无需重新识别。修订不重复计数。即使有截图输入，也不能证明模型读对了图片。线上模型实答需按下节显式选题和选择模型，并加 `--suite synthetic-visual-regression`。
+
+### 基线图文和模型实答
 
 `visual_cases.py` 默认离线清点在用套件中含图的题目，保留每题全部轮次。当前有 16 题、28 张图，其中单图 6 题、双图 8 题、三图 2 题。图片按输入顺序和摘要核对，不混入评分材料。
 

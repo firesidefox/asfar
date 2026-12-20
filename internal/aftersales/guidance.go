@@ -393,6 +393,10 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	case "menu_route":
 		p.RepairHint = "菜单入口和开关设置页是两个页面。若要打开页面，写明具体页面名，保留协议、主机和端口，替换路径和查询参数。不要用“该路由”指代多个页面，也不要把通用的路由检查说成某一页必然执行的步骤。"
 	case "menu_inference", "menu_change":
+		if reason == "menu_inference" && !consoleContext.MatchString(tools.question) && !missingMenu.MatchString(strings.ReplaceAll(tools.question, " ", "")) {
+			p.RepairHint = "只按文字和截图中能核实的现象逐个请求排查，区分页面跳转和请求响应。对照同一次请求在网关与上游的访问记录，不能单凭状态码推断拒绝来源或权限。"
+			break
+		}
 		p.RepairHint = "按同一条原文保留角色、完整菜单路径和开关。沿用已反馈的状态，不从菜单缺失推断开关状态。只读核对当前菜单权限和实际显示，说明应回传的差异。不能单凭 403 或页面能打开就推断拦截原因或渲染故障。"
 	case "build_inference":
 		p.RepairHint = "选段含相邻版本反例或源码分支的交付限制。省略自动校验和报错预测，只写进场前要逐台核对的字段和停止条件。"

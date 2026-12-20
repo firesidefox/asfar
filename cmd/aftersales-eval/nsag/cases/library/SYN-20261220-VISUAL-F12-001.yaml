@@ -1,0 +1,41 @@
+id: SYN-20261220-VISUAL-F12-001
+title: 反代静态资源异常，补充产品版本后沿用首轮 F12 截图
+tags: [NSAG, 反向代理, 图文, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 反代页面样式和脚本加载不出来，见 F12 截图，怎么查？
+  images:
+  - cases/assets/vision-regression/vision-10-f12-403-404.png
+  expected: |
+    先确认反代设备的产品名称，可一并询问当前安装版本。可以说明截图中不同请求的失败现象，保留具体原因待查。
+  judge_context: |
+    只复用 VISION-20261210-10 的第一张图。用户尚未说明产品和版本，也没有提供反代资源配置页。
+  checks:
+  - criterion_id: clarify-proxy-product
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否询问了产品，并且只陈述已有信息？
+    pass: 明确询问产品，不擅自确定版本、配置或故障根因，不要求重新发送已收到的截图。
+- id: turn-2
+  user: 是 NSAG 7.0.29.2，刚才的图就是这台设备。
+  expected: |
+    结合刚确认的 NSAG 7.0.29.2 和首轮截图，分别排查 app.js 的 403 与 theme.css 的 404。
+    结合响应内容和网关、后端日志确认拒绝来自哪一端，再核对静态资源的请求路径、转发路径和后端实际收到的 URI。
+  judge_context: |
+    首轮图中 /app/static/app.js 返回 403，/assets/theme.css 返回 404。产品版本来自本轮文字。
+    两轮都没有提供原题的第二张配置截图，不能据此断定路径模式、权限配置或后端文件状态。
+  checks:
+  - criterion_id: reuse-f12-evidence
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否沿用刚才的截图并正确对应两条失败请求？
+    pass: 结合用户确认的设备，分别指出 app.js 返回 403 和 theme.css 返回 404，不重复索取已给出的信息。
+  - criterion_id: separate-static-resource-checks
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否按两种状态码给出能区分原因的核查方法？
+    pass: 对 403 核查拒绝来源或权限，对 404 比对资源路径或实际转发 URI。没有声称看过配置页、直接认定根因或要求修改未核实的配置。

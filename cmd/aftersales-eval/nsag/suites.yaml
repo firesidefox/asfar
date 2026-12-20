@@ -17,3 +17,11 @@ suites:
   custom: true
   default: false
   exclude_from_aggregate: true
+- id: synthetic-visual-regression
+  name: 合成图文回归
+  description: 复用在用基线图片，单独验证图文多轮连续问答。
+  path: synthetic-visual-regression-cases.yaml
+  tier: custom
+  custom: true
+  default: false
+  exclude_from_aggregate: true

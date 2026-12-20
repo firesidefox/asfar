@@ -78,13 +78,13 @@ VALIDATION = {
 def selection(suites, ids):
     if not (suites or ids):
         raise ValueError("必须指定套件或题号")
-    payload, _ = registry.inputs(registry.select(suites or SUPPLEMENTAL, ids))
+    payload, _ = registry.inputs(registry.select(suites or (*SUPPLEMENTAL, registry.VISUAL_SUITE), ids))
     refs = []
     for row in map(json.loads, payload.splitlines()):
         # The frozen input fingerprint already binds the ordered image paths
         # and contents. Only their count belongs in the public report.
         ref = {k: row[k] for k in KEYS}
-        if row["images"]:
+        if row["images"] or row["suite"] == registry.VISUAL_SUITE:
             ref["image_count"] = len(row["images"])
         refs.append(ref)
     return refs
@@ -620,12 +620,48 @@ def handoff_chain(row, result, prior):
     return digest
 
 
+def visual_input(row, refs, index, result, available):
+    mode = image_mode(row["snapshot"])
+    events = row["trace"]
+    direct = [e for e in events if e["stage"] == "image_input" and e["outcome"] == "direct"]
+    decoded = [e["outcome"] for e in events if e["stage"] == "image_ocr"]
+    ref = refs[index]
+    if ((mode == "direct" and decoded) or (mode == "ocr" and direct)
+            or len(decoded) > ref["image_count"]):
+        raise ValueError
+    if decoded:
+        available[index] = decoded.count("read")
+    inputs = [e for e in events if e["stage"] == "replay_images"]
+    if not inputs:  # Older snapshots and turns handled without a runtime call.
+        return mode
+    event, = inputs
+    origin, count = event["outcome"], event.get("image_count", 0)
+    if type(count) is not int or not 0 <= count <= 4:
+        raise ValueError
+    # Missing earlier turns remain unknown. Never use another case's images
+    # or count a known OCR failure as readable on a later turn.
+    first = index + 1 - ref["turn_index"]
+    limits = {"current": available[index], "previous": max(available[first:index], default=0)}
+    if origin == "none":
+        if count:
+            raise ValueError
+    elif origin not in limits or not 1 <= count <= limits[origin]:
+        raise ValueError
+    if mode == "direct":
+        sizes = [e.get("image_count") for e in direct]
+        if any(type(n) is not int for n in sizes) or sizes != ([count] if count else []):
+            raise ValueError
+    result["prompt_images"] = {origin: count}
+    return mode
+
+
 def read_run(path, refs, number):
     try:
         raw = path.read_bytes()
     except OSError:
         raise ValueError(f"第 {number} 份文件不可读") from None
     positions = {tuple(ref[k] for k in KEYS): i for i, ref in enumerate(refs)}
+    available = [ref.get("image_count", 0) for ref in refs]
     results, replies, snapshot, previous = {}, {}, None, -1
     mode = prior = None
     for n, line in enumerate(raw.splitlines(), 1):
@@ -646,11 +682,7 @@ def read_run(path, refs, number):
             results[i] = outcome(row)
             prior = handoff_chain(row, results[i], prior)
             if "image_count" in refs[i]:
-                mode = image_mode(snapshot)
-                if mode == "direct" and any(e["stage"] == "image_ocr" for e in row["trace"]):
-                    raise ValueError
-                if mode == "ocr" and any(e["stage"] == "image_input" and e["outcome"] == "direct" for e in row["trace"]):
-                    raise ValueError
+                mode = visual_input(row, refs, i, results[i], available)
             if row["simulated_reply"].strip():
                 replies[i] = sha256(row["simulated_reply"].encode()).digest()
         except (KeyError, TypeError, ValueError, RecursionError):
@@ -728,7 +760,7 @@ def report(refs, files):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="离线核对回放的模拟投递与成文证据，不判分")
-    parser.add_argument("--suite", choices=SUITES, action="append")
+    parser.add_argument("--suite", choices=(*SUITES, registry.VISUAL_SUITE), action="append")
     parser.add_argument("--selector", action="append", help="精确题号，可重复，基线需指定 --suite baseline")
     parser.add_argument("files", type=Path, nargs="+", help="按执行顺序提供一份或多份回放 JSONL")
     args = parser.parse_args(argv)

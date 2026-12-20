@@ -100,6 +100,57 @@ class ReplayReportTest(unittest.TestCase):
                 audit.report(refs, [self.write([row])])
             self.assertNotIn("private-", str(caught.exception))
 
+    def test_visual_followup_binds_prompt_and_mode_even_without_new_upload(self):
+        refs = [dict(self.refs[0], image_count=1), dict(self.refs[1], image_count=0)]
+        for mode, opposite in (("direct", dict(stage="image_ocr", outcome="read")),
+                               ("ocr", dict(stage="image_input", outcome="direct", image_count=1))):
+            row = self.visual_row(refs[1], "private-snapshot/images=" + mode)
+            row["trace"].insert(0, opposite)
+            with self.assertRaises(ValueError):
+                audit.report(refs, [self.write([row])])
+            row["trace"].pop(0)
+            if mode == "direct":
+                row["trace"].insert(0, dict(stage="image_input", outcome="direct", image_count=1))
+            row["trace"].insert(0, dict(stage="replay_images", outcome="previous", image_count=1))
+            result = audit.report(refs, [self.write([row])])
+            self.assertEqual(result["runs"][0]["image_mode"], mode)
+            self.assertEqual(result["turns"][1]["runs"][0]["prompt_images"], {"previous": 1})
+            self.assertEqual(result["turns"][0]["runs"][0], audit.MISSING)
+            for changed in (dict(outcome="current"), dict(image_count=2), dict(image_count=True),
+                            dict(outcome="private"), dict(outcome="none")):
+                bad = dict(row, trace=[dict(row["trace"][0], **changed), *row["trace"][1:]])
+                with self.assertRaises(ValueError):
+                    audit.report(refs, [self.write([bad])])
+
+    def test_visual_prompt_never_counts_another_case_or_a_repair(self):
+        first = dict(self.refs[0], image_count=2)
+        second = dict(self.refs[0], case_id="new", image_count=1)
+        refs = [first, second]
+        row = self.visual_row(second, "private-snapshot/images=ocr")
+        event = dict(stage="replay_images", outcome="current", image_count=1)
+        for extra in [[dict(event, outcome="previous")], [event, event], [dict(event, image_count=2)]]:
+            with self.assertRaises(ValueError):
+                audit.report(refs, [self.write([dict(row, trace=[*extra, *row["trace"]])])])
+        for extra, expected in [([], None), ([event], {"current": 1}),
+                                ([dict(stage="replay_images", outcome="none")], {"none": 0})]:
+            run = dict(row, trace=[*extra, *row["trace"]])
+            detail = audit.report(refs, [self.write([run])])["turns"][1]["runs"][0]
+            self.assertEqual(detail.get("prompt_images"), expected)
+
+    def test_unreadable_image_is_not_available_for_this_or_a_following_turn(self):
+        refs = [dict(self.refs[0], image_count=1), dict(self.refs[1], image_count=0)]
+        first, later = [self.visual_row(ref, "private-snapshot/images=ocr") for ref in refs]
+        unreadable = dict(stage="image_ocr", outcome="unreadable")
+        first["trace"].insert(0, unreadable)
+        later["trace"].insert(0, dict(stage="replay_images", outcome="previous", image_count=1))
+        for event in [dict(stage="replay_images", outcome="current", image_count=1),
+                      dict(stage="replay_images", outcome="none"), unreadable]:
+            with self.assertRaises(ValueError):
+                audit.report(refs, [self.write([dict(first, trace=[event, *first["trace"]]), later])])
+        first["trace"][0] = dict(stage="image_ocr", outcome="read")
+        report = audit.report(refs, [self.write([first, later])])
+        self.assertEqual(report["turns"][1]["runs"][0]["prompt_images"], {"previous": 1})
+
     def test_clarification_retains_only_known_reasons(self):
         row = self.row(0, "recorded")
         row["trace"][:0] = [dict(stage="clarification", outcome=reason)

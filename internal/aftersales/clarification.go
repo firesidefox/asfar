@@ -220,9 +220,16 @@ func (p *modelInput) checkedClarification(item codex.AnswerItem, observations st
 	q := inlineText(item.Question)
 	// A question can smuggle in the same unsupported diagnosis as a draft.
 	// Discard its choices and only ask for missing observations.
-	nsag := len(p.Site) == 1 && p.Site[0].ProductID == "nsag" ||
-		len(p.Site) == 0 && len(p.Defaults) == 1 && p.Defaults[0] == "nsag"
-	if nsag && unsupportedDenialCause(observations+"\n"+p.Message, q) {
+	nsag := len(p.Site) > 0 || len(p.Defaults) == 1 && p.Defaults[0] == "nsag"
+	for _, site := range p.Site {
+		nsag = nsag && site.ProductID == "nsag"
+	}
+	report := observations + "\n" + p.Message
+	if nsag && unsupportedDenialCause(report, q) {
+		if !mentionsDenial(report) {
+			return codex.AnswerItem{Kind: "clarify", Field: "affected_object",
+				Question: "请按同一次失败请求核对网关和上游的访问记录。两端是否收到请求，各自记录的状态码是什么？请隐去查询参数和凭据。"}, "menu_inference"
+		}
 		if p.Previous != nil && p.Previous.Question != nil && p.Previous.Question.Question == denialTimeCheck &&
 			faultTime.MatchString(strings.TrimSpace(p.Message)) {
 			return codex.AnswerItem{Kind: "clarify", Field: "affected_object",

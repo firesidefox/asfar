@@ -17,6 +17,7 @@ var (
 	otherConsoleTarget = regexp.MustCompile(`(?i)资源|业务|反代|代理|客户端|另问|工单|附件|例如|样例|其他设备|另一台|traceroute|探测|连通`)
 	consolePage        = regexp.MustCompile(`(?:打开|点击|进入|访问)[^。！？\n]{0,40}(?:页面|入口|菜单)|(?:管理台|控制台|菜单)页面`)
 	requestDenied      = regexp.MustCompile(`(?i)(?:\bHTTP(?:/[123](?:\.\d)?)?|状态码(?:为|是)?|(?:请求|接口|XHR)\s*返回(?:了|的是|为)?)\s*[:：]?\s*403\b`)
+	denialSummary      = regexp.MustCompile(`(?im)(?:(?:返回(?:了|的是|为)?|截?图(?:中|里)?的?)\s*[:：]?\s*403\b|\b403\s+Forbidden\b|^\s*403\s*(?:说明|表明|表示|代表|证明|就是))`)
 	deniedRequestRow   = regexp.MustCompile(`(?i)\b` + requestMethodPath + `[ \t]+(?:HTTP(?:/[123](?:\.\d)?)?[ \t]+)?403\b`)
 	requestTarget      = regexp.MustCompile(`(?i)\b` + requestMethodPath)
 	recordCount        = regexp.MustCompile(`\b403\s*条`)
@@ -24,10 +25,10 @@ var (
 	noPageRedirect     = regexp.MustCompile(`(?:页面|地址栏)(?:没有|没|未)跳转(?:到\s*/403)?\s*[，,。；;\n]`)
 	networkPanel       = regexp.MustCompile(`(?i)F12|\bNetwork\b|XHR|fetch|网络面板|开发者工具|地址栏`)
 	denialMethodPath   = regexp.MustCompile(`(?i)^(?:` + requestMethodPath + `[，, \t]+(.+?)|(.+?)[，, \t]+` + requestMethodPath + `)。?$`)
-	denialQualifier    = regexp.MustCompile(`(?:不|可能|若|如果|假如)$`)
+	denialQualifier    = regexp.MustCompile(`(?:不|可能|若|如果|假如|(?:没有|无|缺少)证据(?:能|可以)?|(?:核对|区分|判断)[^，,。；;！？\n]{0,24}还)$`)
 	denialCause        = regexp.MustCompile(`(?i)(?:说明|表明|表示|代表|证明|确定|确认|就是|属于?|是因为|是|由|被)(?:为|是|被)?(?:当前|该|这个)?` +
 		`(?:前端|后端|后台|代理|网关|路由|守卫|许可|License|` + denialSubject + `|权限)(?:路由|前置|守卫|接口|服务|层|权限|的){0,4}` +
-		`(?:拒绝|拦截|拦下|返回的|不足|不够|导致|问题|限制|异常|` + missingAccess + `)|(?:角色|许可|License|(?:账[号户]|帐号)权限)(?:基本|均|都|都已)?(?:正常|没问题|无异常)`)
+		`(?:拒绝|拦截|拦下|返回(?:的|[，,。；;！!\n]|$)|不足|不够|导致|问题|限制|异常|` + missingAccess + `)|(?:角色|许可|License|(?:账[号户]|帐号)权限)(?:基本|均|都|都已)?(?:正常|没问题|无异常)`)
 	// A declarative clause can assert a cause without a verb like “说明”.
 	// Require both boundaries so a check, condition or question stays intact.
 	assertedDenial = regexp.MustCompile(`(?:^|[，,。；;：:！!？?\n])(?:但|但实际上|但是|所以)?(?:当前|该|这个)?(?:` +
@@ -88,11 +89,19 @@ func (tools *turnTools) standaloneMenuDenial(p modelInput) bool {
 		!otherMenuScenario.MatchString(observation) && !backendEndpoint.MatchString(before)
 }
 
-// F12 details can change the next check, but a status alone still cannot
-// attribute a denial to a particular layer.
+func mentionsDenial(text string) bool {
+	if !strings.Contains(text, "403") {
+		return false
+	}
+	text = denialStatusText(text)
+	return observedForbidden.MatchString(text) || requestDenied.MatchString(text) ||
+		denialRoute.MatchString(text) || denialSummary.MatchString(text)
+}
+
+// A screenshot status may appear only in the draft. It can trigger the
+// same attribution check but cannot establish an observation for the user.
 func unsupportedDenialCause(message, plain string) bool {
-	message = denialStatusText(message)
-	if !observedForbidden.MatchString(message) && !requestDenied.MatchString(message) && !denialRoute.MatchString(message) {
+	if !mentionsDenial(message) && !mentionsDenial(plain) {
 		return false
 	}
 	text := strings.ReplaceAll(plain, " ", "")

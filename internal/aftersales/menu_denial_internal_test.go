@@ -3,10 +3,64 @@ package aftersales
 import (
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/assert"
 )
+
+func TestMenuDenialMultipleNodes(t *testing.T) {
+	p := modelInput{Message: "两台设备都打不开，见截图。", Defaults: []string{"nsag"},
+		Site: catalog.Observations{{ProductID: "nsag"}, {ProductID: "nsag"}}}
+	draft := codex.AnswerItem{Kind: "clarify", Field: "time", Question: "截图显示 HTTP 403，说明是后端接口拒绝。请提供时间。"}
+	for _, product := range []string{"nsag", "aisg", ""} {
+		p.Site[1].ProductID = product
+		got, why := p.checkedClarification(draft, p.Message)
+		if product == "nsag" {
+			assert.Equal(t, "menu_inference", why)
+			assert.NotContains(t, got.Question, "后端接口拒绝")
+		} else {
+			assert.NotEqual(t, "menu_inference", why)
+		}
+	}
+}
+
+func TestMenuDenialStatusOnlyInDraft(t *testing.T) {
+	const question = "反代页面打不开，请看 F12 截图。"
+	p := modelInput{Message: "是 NSAG 7.0.29.2，刚才的图就是这台设备。", Defaults: []string{"nsag"},
+		Images: []imageRef{{Number: 1, MessageRef: "other"}}}
+	for _, draft := range []string{
+		"截图显示 HTTP 403，说明是后端接口拒绝。",
+		"图中 app.js 返回 403，确定是网关拦截。",
+		"截图显示 403 Forbidden。当前账号没有权限。",
+		"请求 GET /api/deny 403，说明是代理拒绝。",
+		"截图里的 403 说明当前账号没有权限。",
+		"图中的 403 说明是后端接口拒绝。",
+		"403 说明是后端接口拒绝。",
+		"截图显示 HTTP 403，说明是后端返回。",
+	} {
+		assert.True(t, unsupportedDenialCause(question, draft), draft)
+		item, why := p.checkedClarification(codex.AnswerItem{Kind: "clarify", Field: "time", Question: draft + "请补充时间。"}, question)
+		assert.Equal(t, "menu_inference", why, draft)
+		assert.NotContains(t, item.Question, "403", "a draft cannot establish the status")
+		assert.Contains(t, item.Question, "状态码")
+	}
+	for _, draft := range []string{
+		"HTTP 403 不代表是后端接口拒绝。请核对访问日志。",
+		"截图中 app.js 返回 403，仅凭状态码不能确定是后端接口拒绝。",
+		"截图显示 HTTP 403，没有证据说明是后端接口拒绝。",
+		"截图显示 HTTP 403，尚无证据表明是后端接口拒绝。",
+		"请核对 HTTP 403 是后端返回还是代理返回。",
+		"工单 403 说明是后端接口拒绝。",
+		"请求 GET /api/403/details 200。说明是后端接口拒绝。",
+		"返回 403 条记录。说明是后端接口拒绝。",
+		"截图显示 4030，说明是后端接口拒绝。",
+		"工单编号 403，说明是后端接口拒绝。",
+		"截图只显示 HTTP 404，说明是后端接口拒绝。",
+	} {
+		assert.False(t, unsupportedDenialCause(question, draft), draft)
+	}
+}
 
 // This publication has a menu row but no original confirming the denial route.
 // The normal draft checks must still reject unsupported conclusions.

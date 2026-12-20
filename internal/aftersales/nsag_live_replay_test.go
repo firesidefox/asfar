@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -104,6 +105,10 @@ func TestNSAGReplaySelectedBaseline(t *testing.T) {
 	}
 }
 
+const visualFollowups = "synthetic-visual-regression"
+
+var visualFollowupID = regexp.MustCompile(`^SYN-[0-9]{8}-VISUAL-[A-Z0-9-]+-[0-9]{3}$`)
+
 func decodeNSAGTurns(r io.Reader, mode string) ([]nsagTurn, error) {
 	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
@@ -113,6 +118,9 @@ func decodeNSAGTurns(r io.Reader, mode string) ([]nsagTurn, error) {
 	for {
 		var row nsagTurn
 		err := dec.Decode(&row)
+		if prev.Suite == visualFollowups && row.Case != prev.Case && prev.Index < 2 {
+			return nil, errors.New("visual follow-up has no second turn")
+		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -127,14 +135,16 @@ func decodeNSAGTurns(r io.Reader, mode string) ([]nsagTurn, error) {
 		switch mode {
 		case "baseline":
 			switch row.Suite {
-			case "", "baseline", "archived-frozen", "vision-regression", "field-regression", "synthetic-regression":
+			case "", "baseline", "archived-frozen", "vision-regression", visualFollowups, "field-regression", "synthetic-regression":
 				return nil, errors.New("invalid baseline text suite")
 			}
 			if row.Case == "" || len(row.Images) != 0 || row.Case != prev.Case && len(hasImages) >= 10 {
 				return nil, errors.New("invalid baseline text selection")
 			}
 		case "visual":
-			if row.Suite != "vision-regression" || !strings.HasPrefix(row.Case, "VISION-") || len(row.Images) > 4 {
+			baseline := row.Suite == "vision-regression" && strings.HasPrefix(row.Case, "VISION-")
+			followup := row.Suite == visualFollowups && visualFollowupID.MatchString(row.Case)
+			if (!baseline && !followup) || len(row.Images) > 4 || prev.Suite != "" && row.Suite != prev.Suite {
 				return nil, errors.New("invalid visual replay turn")
 			}
 		default:
@@ -338,6 +348,40 @@ func nsagReceiptProof(t *testing.T, db *gorm.DB, d a.Delivery, matters []nsagHan
 	return []string{fmt.Sprintf("%x", key[:8])}
 }
 
+// Inspect the first runtime call only. An OCR read records decoding, not
+// whether the same text was actually supplied again on a later turn.
+func replayImageInput(t *testing.T, in codex.Input, current string, uploads map[string]int, direct bool) a.Diagnostic {
+	t.Helper()
+	var prompt struct {
+		Ref    string `json:"message_ref"`
+		Images []struct {
+			Ref    string `json:"message_ref"`
+			Number int    `json:"image_no"`
+			Text   string `json:"ocr_text"`
+		} `json:"images"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+	require.True(t, prompt.Ref == current && current != "")
+	d := a.Diagnostic{Turn: fmt.Sprintf("%x", sha256.Sum256([]byte(current)))[:16], Stage: "replay_images", Outcome: "none", ImageCount: len(prompt.Images)}
+	if direct {
+		require.Len(t, in.Images, len(prompt.Images))
+	} else {
+		require.Empty(t, in.Images)
+	}
+	last := 0
+	for _, pic := range prompt.Images {
+		require.True(t, pic.Ref == prompt.Images[0].Ref && pic.Number > last && pic.Number <= uploads[pic.Ref],
+			"image order or owner does not match a supplied attachment in this case")
+		require.Equal(t, direct, pic.Text == "")
+		last = pic.Number
+		d.Outcome = "current"
+		if pic.Ref != current {
+			d.Outcome = "previous"
+		}
+	}
+	return d
+}
+
 func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 	t.Helper()
 	var trace []a.Diagnostic
@@ -349,6 +393,16 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 	}
 	c.ComposeGuidance = true
 	c.Groups = map[string][]string{"room": {"nsag"}}
+	uploads := map[string]int{}
+	var current string
+	var observed sync.Once
+	if slices.ContainsFunc(turns, func(turn nsagTurn) bool { return len(turn.Images) > 0 }) {
+		runtime := c.Runtime
+		c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
+			observed.Do(func() { c.Observe(replayImageInput(t, in, current, uploads, c.ImageOCR == nil)) })
+			return runtime.Run(ctx, in)
+		})
+	}
 	s := open(t, c)
 	snapshot := c.Snapshot + "/replay-deadline-v2/" + a.GuidanceRevision
 	if c.CorpID != "" {
@@ -367,6 +421,7 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 		// metadata enters the message. deliver() records a simulated receipt.
 		if row.Index == 1 {
 			sender = fmt.Sprintf("sender-%d", i)
+			clear(uploads)
 		}
 		now := time.Now()
 		if c.Clock != nil {
@@ -378,6 +433,8 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 		}
 		receipt := receive(t, s, m)
 		require.Equal(t, "queued", receipt.Status)
+		current, observed = receipt.TurnID, sync.Once{}
+		uploads[current] = len(row.Images)
 		worked, err := s.Process(t.Context())
 		require.True(t, worked)
 		var matters []nsagHandoff

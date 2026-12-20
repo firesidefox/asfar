@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import registered_cases as registry
+import replay
 import visual_cases
 
 
@@ -28,6 +29,58 @@ class VisualCasesTest(unittest.TestCase):
             self.assertEqual(set(row), {"suite", "case_id", "images_per_turn"})
         self.assertEqual(sorted(sum(c["images_per_turn"]) for c in report["cases"]),
                          [1] * 6 + [2] * 8 + [3] * 2)
+
+    def test_multi_turn_export_reuses_ordered_frozen_images_and_excludes_judging(self):
+        suite = "synthetic-visual-regression"
+        f12, ha = "SYN-20261220-VISUAL-F12-001", "SYN-20261220-VISUAL-HA-001"
+        report = self.command("--suite", suite)
+        self.assertEqual(report["totals"], {"cases": 2, "turns": 5, "images": 3})
+        self.assertEqual({c["case_id"]: c["images_per_turn"] for c in report["cases"]},
+                         {f12: [1, 0], ha: [0, 2, 0]})
+        baseline = registry.select(["baseline"], ["VISION-20261210-10", "VISION-20261210-08"])
+        raw, originals = registry.inputs(baseline)
+        digests = {r["case_id"]: r["images"] for r in map(json.loads, raw.splitlines())}
+        with tempfile.TemporaryDirectory(prefix="tmp-20261220-nsag-visual-") as tmp:
+            out = Path(tmp) / "tmp-20261220-visual-bundle"
+            self.command("--suite", suite, "--selector", ha, "--selector", f12, "--export", out)
+            path = out / "inputs.jsonl"
+            rows = registry.select([suite], None)
+            registry.bundle(rows, path, verify=True)
+            payload = path.read_text()
+            turns = list(map(json.loads, payload.splitlines()))
+            for case_id, images in [(f12, [digests["VISION-20261210-10"][:1], []]),
+                                    (ha, [[], digests["VISION-20261210-08"], []])]:
+                case = [r for r in turns if r["case_id"] == case_id]
+                self.assertEqual([t["images"] for t in case], images)
+                self.assertEqual([t["turn_index"] for t in case], list(range(1, len(images) + 1)))
+            for _, case in rows:
+                for turn in case["turns"]:
+                    self.assertNotIn(turn["expected"], payload)
+            for item in (out / "inputs.jsonl.assets").iterdir():
+                self.assertEqual(item.read_bytes(), originals[item.name])
+            self.assertNotIn("VISION-", payload)
+            self.assertNotIn("judge_context", payload)
+
+    @patch("visual_cases.subprocess.run")
+    def test_multi_turn_visual_requires_explicit_suite_and_whole_case(self, run):
+        suite = ["--suite", "synthetic-visual-regression"]
+        ha = ["--selector", "SYN-20261220-VISUAL-HA-001"]
+        baseline = ["--selector", "VISION-20261210-08"]
+        for args in (ha, [*suite, *baseline], [*suite, *ha, *baseline], [*suite, "--selector", "SYN-20261220-VISUAL"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.command(*args)
+        for args in (ha, [*suite, *ha]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                replay.main(args)
+        with tempfile.TemporaryDirectory(prefix="tmp-20261220-visual-") as tmp:
+            live = ["--live-minimax", tmp, "--out", Path(tmp) / "tmp-20261220-visual.jsonl"]
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.command(*suite, *live)
+            run.assert_not_called()
+            self.assertEqual(self.command(*suite, *ha, *live)["totals"], {"cases": 1, "turns": 3, "images": 2})
+            run.assert_called_once()
+            self.assertIn("-nsag-visual-sha256", run.call_args.args[0])
+            self.assertNotIn("-nsag-direct-images", run.call_args.args[0])
 
     def test_export_requires_explicit_visual_ids_and_a_new_destination(self):
         text_id = next(c["id"] for _, c in registry.select(["baseline"], None)

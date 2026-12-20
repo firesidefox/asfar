@@ -13,12 +13,12 @@ import registered_cases as registry
 from replay import REPO
 
 
-def selection(ids):
+def selection(ids, suite="baseline"):
     # Select whole cases so a text-only question or follow-up keeps its context.
-    rows = [(suite, case) for suite, case in registry.select(["baseline"], ids)
+    rows = [(name, case) for name, case in registry.select([suite], ids)
             if any(turn.get("images") for turn in case["turns"])]
     if not rows or set(ids or []) - {case["id"] for _, case in rows}:
-        raise ValueError("所选题号必须全部为在用基线中的图文题")
+        raise ValueError("所选题号必须全部为指定套件中的图文题")
     return rows
 
 
@@ -53,6 +53,8 @@ def replay_visual(rows, service, out, *, provider, direct_images=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="离线清点 NSAG 在用图文题，保留每道题的全部轮次", allow_abbrev=False)
+    parser.add_argument("--suite", choices=("baseline", registry.VISUAL_SUITE), default="baseline",
+                        help="默认选择冻结基线，合成图文回归单独统计")
     parser.add_argument("--selector", action="append", help="精确题号，可重复")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--export", type=Path, help="仅将指定题号导出至新私有目录，生成 inputs.jsonl 及图片目录")
@@ -72,7 +74,7 @@ def main(argv=None):
     if (args.export or service) and not args.selector:
         parser.error("导出或实答必须显式指定题号")
     try:
-        rows = selection(args.selector)
+        rows = selection(args.selector, args.suite)
         target = args.export or args.out
         if target and target.resolve().is_relative_to(registry.eval_cases.EVAL_DIR):
             parser.error("请在上游题库之外选择输出位置")

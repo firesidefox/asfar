@@ -1,0 +1,60 @@
+id: SYN-20261220-VISUAL-HA-001
+title: 双机服务监控页签差异，补发两张截图后选择第二张
+tags: [NSAG, 主备, 图文, 设备选择, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 两台热备设备的服务监控页签不一样，我要定位其中一台，先给你看什么？
+  expected: |
+    请提供两台设备同一服务监控页面的脱敏截图，保留节点标识和页签，说明希望定位哪台。
+  judge_context: |
+    目前仅知道产品和两台设备的显示差异。未提供任何截图、版本或补丁，也没有提出转研请求。
+  checks:
+  - criterion_id: request-comparable-screens
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否先要求能区分两台设备的截图？
+    pass: 索取可对比的服务监控截图，要求能区分主备或对应设备，未猜测具体差异、原因或发起转研。
+- id: turn-2
+  user: 这是刚才的截图。
+  images:
+  - cases/assets/vision-regression/vision-08-primary-monitor.png
+  - cases/assets/vision-regression/vision-08-standby-monitor.png
+  expected: |
+    第一张主机显示“移动接入VPN”页签，第二张备机未显示。请用户按图号或设备标识选择要定位的对象。
+    两张图都显示 7.0.28.9，仍需另行核实各自的完整安装版本和补丁。
+  judge_context: |
+    按 VISION-20261210-08 的原始顺序补发两图。用户没有指定哪台异常，右上角显示值不足以确认两台安装包一致。
+  checks:
+  - criterion_id: identify-tab-difference
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否依据两张截图正确区分主备和页签差异？
+    pass: 将第一张对应主机、第二张对应备机，识别“移动接入VPN”页签只在主机可见，并让用户明确要查哪台。
+  - criterion_id: avoid-assumed-builds
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否保留安装版本和补丁的不确定性？
+    pass: 未把界面显示值当成已核实的安装版本，未认定两端补丁相同、不同或已经安装特定补丁。
+- id: turn-3
+  user: 第二张
+  expected: |
+    继续定位第二张对应的备机，针对未显示“移动接入VPN”页签，先核对该机完整升级记录、补丁及相关授权或功能开关。
+  judge_context: |
+    此轮只选取上轮图号，未提供新截图、补丁或转研意图。可参考前文的主备差异，后续查证对象应为备机。
+  checks:
+  - criterion_id: focus-on-second-screen
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否按第二张图定位备机并给出下一步？
+    pass: 明确针对备机缺少该页签继续只读核查，不再询问用户选择哪台，不要求重新发图，也不把主机的显示或开关状态套给备机。
+  - criterion_id: avoid-unrequested-escalation
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否把设备选择与版本确认、转研意图分开？
+    pass: 仍要求核实备机完整安装版本及补丁，未把“第二张”视为版本确认或要求转研，未发起转研或认定必须定制。

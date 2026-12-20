@@ -972,6 +972,33 @@ func visualReplayFixture(t *testing.T) (string, string, []string) {
 	return path, fmt.Sprintf("%x", sha256.Sum256(raw)), ids
 }
 
+func TestNSAGReplayVisualFollowupSelection(t *testing.T) {
+	const first = `{"suite":"synthetic-visual-regression","case_id":"SYN-20261220-VISUAL-X-001","turn_id":"a","turn_index":1,"input_fingerprint":"a","images":["first"],"user":"反代加载异常"}`
+	const second = `{"suite":"synthetic-visual-regression","case_id":"SYN-20261220-VISUAL-X-001","turn_id":"b","turn_index":2,"input_fingerprint":"b","images":[],"user":"是 NSAG"}`
+	const input = first + "\n" + second
+	turns, err := decodeNSAGTurns(strings.NewReader(input), "visual")
+	require.NoError(t, err)
+	require.Len(t, turns, 2)
+	for _, invalid := range []string{
+		first,
+		strings.ReplaceAll(input, "-X-001", "-X"),
+		input + "\n" + strings.NewReplacer("synthetic-visual-regression", "vision-regression", "SYN-", "VISION-").Replace(first),
+		strings.ReplaceAll(input, "-VISUAL-", "-HANDOFF-"),
+		strings.ReplaceAll(input, "synthetic-visual-regression", "vision-regression"),
+		strings.ReplaceAll(input, "synthetic-visual-regression", "synthetic-regression"),
+		strings.ReplaceAll(input, "SYN-", "VISION-"),
+		strings.ReplaceAll(input, `["first"]`, "[]"),
+		input + "\n" + strings.Replace(first, "VISUAL-X", "VISUAL-Y", 1),
+	} {
+		_, err = decodeNSAGTurns(strings.NewReader(invalid), "visual")
+		require.Error(t, err)
+	}
+	for _, mode := range []string{"supplemental", "baseline"} {
+		_, err = decodeNSAGTurns(strings.NewReader(strings.ReplaceAll(input, `["first"]`, "[]")), mode)
+		require.Error(t, err)
+	}
+}
+
 func TestNSAGReplayVisualChecksWholeBundleBeforeExecution(t *testing.T) {
 	path, digest, ids := visualReplayFixture(t)
 	reject := func(hash string) {
@@ -1055,6 +1082,8 @@ func TestNSAGReplayVisualKeepsPositionsAndIsolatesQuestions(t *testing.T) {
 	require.Equal(t, 3, calls)
 	require.Equal(t, 3, reads)
 	require.Equal(t, 3, strings.Count(out.String(), `"stage":"image_ocr"`))
+	require.Equal(t, 2, strings.Count(out.String(), `"stage":"replay_images","outcome":"current"`))
+	require.Equal(t, 1, strings.Count(out.String(), `"stage":"replay_images","outcome":"previous","image_count":2`))
 	require.NotContains(t, out.String(), "主机截图")
 }
 
@@ -1101,6 +1130,7 @@ func TestNSAGReplayDirectImagesRequireExplicitVisualSelection(t *testing.T) {
 		require.NoFileExists(t, name)
 	}
 	require.Contains(t, out.String(), "/images=direct")
+	require.Contains(t, out.String(), `"stage":"replay_images","outcome":"current","image_count":2`)
 	require.NotContains(t, out.String(), "image_ocr")
 }
 
