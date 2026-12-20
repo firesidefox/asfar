@@ -206,6 +206,7 @@
                       :label="`${labels.replyImage} ${number}`" @preview="showImage" />
                   </div>
                 </div>
+                <TicketReplyProvenance :reply="reply" />
               </div>
             </div>
             <div v-for="reply in turn.related_messages" :key="reply.source_message_id" class="reply" :data-message-key="groupReplyKey(turn.id, reply.source_message_id)" :class="{ 'search-target': activeHitKey === groupReplyKey(turn.id, reply.source_message_id) }">
@@ -249,6 +250,7 @@ import { copyWithToast } from '@/utils/clipboard'
 import EmptyState from '@/components/EmptyState.vue'
 import DeliveryLog from './DeliveryLog.vue'
 import TicketHighlight from './TicketHighlight.vue'
+import TicketReplyProvenance from './TicketReplyProvenance.vue'
 import TicketScreenshot from './TicketScreenshot.vue'
 import { ticketHighlight } from './ticketHighlight'
 import { departmentLeaves } from './directory'

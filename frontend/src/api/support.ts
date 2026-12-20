@@ -207,6 +207,15 @@ export interface TicketReply {
   text: string
   available: boolean
   images?: number[]
+  provenance?: {
+    publication: string
+    snapshot?: string
+    guidance: string
+    runtime_called: boolean
+    runtime_failed?: boolean
+    model?: string
+    sources?: string[]
+  }
 }
 
 export interface TicketTurn {
