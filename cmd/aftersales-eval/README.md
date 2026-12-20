@@ -38,6 +38,21 @@ go run -mod=readonly ./cmd/aftersales-eval \
 
 仅为人工标注了非空 `expected_document_ids` 的案例计算 `metrics` 和 `baseline_metrics`。按证据顺序取第一个匹配任一指定文档 ID 的位置，`first_hit_rank` 和 `baseline_first_hit_rank` 从 1 开始，未命中记 0。Hit@1、Hit@3、Hit@5 和平均倒数排名 MRR 均以 `labeled` 为分母。
 
+## 对照 demo 多产品用例
+
+在 WeKnora 根目录运行 [TestDemoRouterReplay](../../internal/aftersales/demo_router_replay_test.go)。它直接读取相邻 demo 的六份 YAML 和两张合成图片，不执行 demo 脚本。基准为 router-agent 的 `b783716`，共 65 题、83 轮。报告文件必须为新文件，去掉 `WEKNORA_DEMO_ROUTER_REPORT` 可只看终端汇总。
+
+```sh
+umask 077
+WEKNORA_DEMO_ROUTER_CASES="$PWD/../my-after-sales-ai-agent-demo/router-agent/evals/cases" \
+WEKNORA_DEMO_ROUTER_REPORT="$PWD/tmp-$(date +%Y%m%d)-router-replay.jsonl" \
+go test -tags sqlite_fts5 -count=1 -v ./internal/aftersales -run '^TestDemoRouterReplay$'
+```
+
+使用隔离的产品、标记文档、排班和投递回执。同题沿用同一会话。模拟运行时仅按当轮产品观察或唯一群默认值选取工具目标，实际调用 MCP 和知识检索。原题的预期产品在回信后才参与比较。停用、未接入产品不得提供查询或通知。图片只核对传递，故障注入只核对服务处理，转研只用模拟收件人。
+
+逐轮比较 `demo_routes`、`observed`、`probe_targets`、`get_product` 和 `knowledge_marker_hits`。查看 `mismatches` 中的已知差异及 `unverified` 中本次无法判定的维度。两者可以同时存在。测试退出成功只说明回放完整运行，不能据此计算真实模型、群答复或排障通过率。本套件独立于 253 道 NSAG 在用题。
+
 ## 整理历史群问答
 
 用 `dingtalk_cases.py` 读取同一群的 DWS 结构化消息导出。每个时间片须完整，不能混合不同的群。所有输入和输出都应保存在私有目录中。
