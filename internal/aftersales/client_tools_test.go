@@ -220,6 +220,7 @@ func TestExplicitClientTopicUsesOnlyExactOriginal(t *testing.T) {
 		{strings.Replace(report, "7.0.29.2", "7.0.28.2", 1), false},
 		{strings.Replace(report, "请查", "不用查", 1), false},
 		{report + "，One Connect 先别查", true},
+		{report + "；日志中的 OneConnect 2.2.0 只是对照环境。", true},
 		{report + "，再对比 SSLProxy", false},
 		{report + "，请转研", false},
 		{report + "，看工单 #321", false},
@@ -387,6 +388,34 @@ func TestPublishedNSAGClientPages(t *testing.T) {
 	kb, err := clientkb.Open(path)
 	require.NoError(t, err)
 	defer kb.Close()
+	t.Run("log-example", func(t *testing.T) {
+		c := pilot(t)
+		c.ClientKnowledge = kb
+		const report = "NSAG 7.0.29.2 SSLClient 请查客户端知识库里的“客户端连接状态”；日志中的 OneConnect 2.2.0 只是对照环境。"
+		c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+			require.False(t, in.Repair)
+			var p struct {
+				Message string
+				Manual  []struct {
+					ID   string `json:"evidence_id"`
+					Text string `json:"passage"`
+				}
+			}
+			require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+			require.Equal(t, report, p.Message)
+			require.Len(t, p.Manual, 1)
+			require.Contains(t, p.Manual[0].Text, "客户端连接状态")
+			r := guide(p.Manual[0].ID)
+			r.AnswerItems[0].Text = "**客户端连接状态。**"
+			return r, nil
+		})
+		s := open(t, c)
+		receive(t, s, message("q", "one", report, c.Clock().UnixMilli()))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Contains(t, d.Text, "〔nsag · sslclient · ")
+		require.NotContains(t, d.Text, "oneconnect")
+	})
 	const matrix = "网关版本与客户端版本分别记录"
 	for _, tc := range []struct{ client, topic string }{
 		{"OneConnect", matrix}, {"SSLClient", matrix}, {"SSLProxy", matrix}, {"SCP", matrix}, {"TBSG", matrix},
@@ -811,9 +840,14 @@ func TestClientExclusionAloneDoesNotAllowDiscovery(t *testing.T) {
 		return ask("purpose", "请提供客户端名称。"), nil
 	})
 	s := open(t, c)
-	receive(t, s, message("q", "one", "NSAG 7.0.29.2 不要查 SSLClient。请查客户端手册“客户端连接状态”。", 100))
-	process(t, s)
-	deliver(t, s, "sent")
+	for _, text := range []string{
+		"NSAG 7.0.29.2 不要查 SSLClient。请查客户端手册“客户端连接状态”。",
+		"NSAG 7.0.29.2，日志对照样例来自 SSL Client。请查客户端手册“客户端连接状态”。",
+	} {
+		receive(t, s, message(text, text, text, 100))
+		process(t, s)
+		deliver(t, s, "sent")
+	}
 	require.Empty(t, kb.calls)
 }
 
@@ -893,6 +927,9 @@ func TestClientSearchUsesNamedClientBeforeRanking(t *testing.T) {
 		{"tbsg网关作为后端，SSLProxy", "sslproxy"},
 		{"客户端", ""},
 		{"OneConnect 和 SSLClient", ""},
+		{"OneConnect，日志对照样例来自 SSL Client。", "oneconnect"},
+		{"OneConnect，日志对照样例来自 SSL Client。再对比 SSLClient。", ""},
+		{"OneConnect，日志中的 SSLClient 也要核对。", ""},
 		{"不要查 SSL Client、SSL Proxy，核对 One Connect", "oneconnect"},
 		{"OneConnect 和 SSLClient 都在现场，SSL Client 手册先别查。", "oneconnect"},
 		{"OneConnect，不要查 One Connect 的源码。", "oneconnect"},
@@ -948,7 +985,7 @@ func TestClientCorrectionAppliesToSearchAndLoginGuidance(t *testing.T) {
 		{"c", "b", "怎么验证？", "sslclient"},
 		{"stop", "c", "先不查 SSLClient。", ""},
 		{"d", "stop", "更正，不是 SSLClient，是 OneConnect，短信是主认证还是二次认证？", "oneconnect"},
-		{"e", "d", "再说一下怎么验证。", "oneconnect"},
+		{"e", "d", "日志中的 SSLClient 只是对照环境。再说一下怎么验证。", "oneconnect"},
 		{"f", "e", "经由 TBSG 网关连接，怎么验证？", "oneconnect"},
 		{"g", "f", "经由 TBSG-A 连接，怎么验证？", "oneconnect"},
 		{"h", "g", "先别查 SSLClient，怎么验证？", "oneconnect"},
@@ -1003,6 +1040,7 @@ func TestClientSourceFollowsLatestNamedClients(t *testing.T) {
 		{"e", "d", "更正，不是 SSLClient，是 OneConnect，短信是主认证还是二次认证？", []string{"oneconnect"}},
 		{"f", "e", "还是 ERR_SCP_RUN。", []string{"oneconnect"}},
 		{"g", "f", "不是 oneconnect, 是 SSLClient。", []string{"sslclient"}},
+		{"log", "g", "日志对照样例来自 One Connect。", []string{"sslclient"}},
 		{"module-only", "", "NSAG 7.0.29.2，OneConnect 报 ERR_SCP_RUN，只查 SPA 和 PPS 模块的源码快照。", nil},
 		{"client", "", "NSAG 7.0.29.2，SPA 模块相关，查 OneConnect 源码定位 ERR_SCP_RUN。", []string{"oneconnect"}},
 	} {

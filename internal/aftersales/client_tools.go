@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/clientkb"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
@@ -62,9 +63,15 @@ func (tools *turnTools) clientContext() []string {
 // messages from this case, never the assistant's suggestions or tool queries.
 func (tools *turnTools) latestNames(name, correction *regexp.Regexp) []string {
 	var excluded []string
+	var sawLogExample bool
 	find := func(text string) []string {
 		if name == namedClient {
 			text = clientkb.CompactNames(tbsgGateway.ReplaceAllString(text, " "))
+			if strings.Contains(text, "对照") {
+				target := catalog.WithoutLogExamples(text, namedClient.FindAllString(text, -1))
+				sawLogExample = sawLogExample || target != text
+				text = target
+			}
 			text = clientQuestions.Replace(text)
 			// Declining a source-code check still permits reading the manual.
 			text = declinedSource.ReplaceAllStringFunc(text, func(phrase string) string {
@@ -100,12 +107,14 @@ func (tools *turnTools) latestNames(name, correction *regexp.Regexp) []string {
 	if len(names) == 2 && correction.MatchString(subject) {
 		names = names[1:]
 	}
+	// A log example can leave an earlier selection intact, but alone it
+	// cannot select a client or authorize a search across all clients.
+	if len(names) == 0 && (sawLogExample || len(excluded) > 0) {
+		return []string{}
+	}
 	// Apply exclusions to the latest selection only. Removing its last
 	// client must not revive an earlier client or trigger a global search.
 	if len(excluded) > 0 {
-		if len(names) == 0 {
-			return []string{}
-		}
 		names = slices.DeleteFunc(names, func(n string) bool { return slices.Contains(excluded, n) })
 	}
 	return names

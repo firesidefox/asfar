@@ -361,6 +361,122 @@ func TestPublishedNSAGDiagnosticReports(t *testing.T) {
 	}
 }
 
+func TestPublishedNSAGDiagnosticProviderFailure(t *testing.T) {
+	pilot := publishedPilot(t)
+	for _, tc := range []struct {
+		topic         string
+		first, follow []string
+	}{
+		{"SPA-WEB", []string{"TCP", "受保护", "源地址"}, []string{"登录页", "实际返回", "时间", "受保护"}},
+		{"SM2-RECHECK", []string{"保留", "RSA", "国际 TLS"}, []string{"同一域名", "前端 SSL", "签名", "加密", "不能判定"}},
+		{"SELFLOAD-VERIFY", []string{"负载状态", "转发地址", "连接数", "包数"}, []string{"同一次", "业务 VIP", "端口", "响应"}},
+	} {
+		t.Run(tc.topic, func(t *testing.T) {
+			c := pilot(t)
+			turns := fixtureQuestions(t, "SYN-20261220-"+tc.topic+"-001")
+			require.Len(t, turns, 2)
+			var cause error
+			var opened, accepted []string
+			var reply, execution, scope string
+			c.Observe = func(d a.Diagnostic) {
+				switch d.Stage {
+				case "read_document":
+					if d.Origin == "host" && d.Outcome == "ok" {
+						opened = d.Sources
+					}
+				case "diagnostic_check":
+					if d.Outcome == "accepted" {
+						accepted = d.Sources
+					}
+				case "failure_reply":
+					reply = d.Outcome
+				case "execute":
+					execution = d.Outcome
+				case "reply_context":
+					scope = d.Outcome
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				require.Empty(t, in.ThreadID)
+				require.False(t, in.Repair)
+				return codex.Result{}, cause
+			})
+			s := open(t, c)
+			for i, text := range turns {
+				opened, accepted, reply, execution, scope = nil, nil, "", "", ""
+				cause = []error{codex.ErrProviderUsageLimit, codex.ErrProviderUnavailable}[i]
+				receive(t, s, message(strconv.Itoa(i), "me", text, c.Clock().UnixMilli()+int64(i)))
+				_, err := s.Process(t.Context())
+				require.ErrorIs(t, err, cause)
+				d := deliver(t, s, "sent")
+				require.Len(t, opened, 2)
+				require.Equal(t, opened, accepted)
+				require.Equal(t, "diagnostic_check", reply)
+				require.Equal(t, []string{"provider_usage_limit", "provider_unavailable"}[i], execution)
+				require.True(t, d.Composed)
+				require.Empty(t, d.AtUserIDs)
+				require.Contains(t, d.Text, "〔nsag · ")
+				if i == 1 {
+					require.Equal(t, "continued", scope)
+				}
+				for _, term := range [][]string{tc.first, tc.follow}[i] {
+					require.Contains(t, d.Text, term)
+				}
+				none(t, s)
+			}
+		})
+	}
+	t.Run("no-recovery", func(t *testing.T) {
+		c := pilot(t)
+		question := fixtureQuestions(t, "SYN-20261220-SPA-WEB-001")[0]
+		var cause error
+		var mode string
+		c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+			switch mode {
+			case "tool":
+				toolResult(t, in, "get_product", map[string]any{"product_id": "nsag"})
+			case "partial":
+				return ask("fault_time", "错误输出"), cause
+			case "tokens":
+				return codex.Result{Usage: codex.Usage{InputTokens: 1}}, cause
+			case "thread":
+				return codex.Result{ThreadID: "discard"}, cause
+			}
+			return codex.Result{}, cause
+		})
+		s := open(t, c)
+		for _, tc := range []struct {
+			name, extra string
+			err         error
+		}{
+			{"tool", "", nil}, {"partial", "", nil}, {"tokens", "", nil}, {"thread", "", nil},
+			{"quote", "", nil}, {"mixed", "另一个 AISG 呢？", nil}, {"change", "请顺便把 SPA 关掉。", nil},
+			{"source", "请查源代码。", nil}, {"ticket", "请读工单 #123。", nil},
+			{"quota", "", codex.ErrProviderQuota}, {"http503", "", codex.ErrProviderHTTP503},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				mode, cause = tc.name, tc.err
+				if cause == nil {
+					cause = codex.ErrProviderUnavailable
+				}
+				m := message(mode, mode, question+tc.extra, c.Clock().UnixMilli())
+				if mode == "quote" {
+					m.Quoted, m.QuotedID = true, "other"
+				}
+				receive(t, s, m)
+				_, err := s.Process(t.Context())
+				require.ErrorIs(t, err, cause)
+				d := deliver(t, s, "sent")
+				require.False(t, d.Composed, d.Text)
+				require.Empty(t, d.AtUserIDs)
+				require.NotContains(t, d.Text, "〔")
+				require.NotContains(t, d.Text, "错误输出")
+				none(t, s)
+			})
+		}
+	})
+}
+
 func TestPublishedNSAGDiagnosticRepairTimeout(t *testing.T) {
 	pilot := publishedPilot(t)
 	turns := fixtureQuestions(t, "SYN-20261220-SPA-WEB-001")

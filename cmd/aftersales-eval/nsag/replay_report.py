@@ -408,6 +408,18 @@ def answer_origin(events, stages, result):
     return "unknown"
 
 
+def checked_diagnostic_originals(events):
+    """Match the checked pair against the host's read in this turn."""
+    reads = []
+    for event in events:
+        if (event["stage"], event["outcome"], event.get("origin")) == ("read_document", "ok", "host"):
+            reads.append(source_digests(event) if "sources" in event else [])
+        if (event["stage"], event["outcome"]) == ("diagnostic_check", "accepted"):
+            pair = source_digests(event) if "sources" in event else []
+            return len(pair) == len(set(pair)) == 2 and reads == [pair]
+    return False
+
+
 def outcome(row):
     events = row["trace"]
     if not isinstance(events, list) or any(not isinstance(e, dict) or
@@ -477,11 +489,12 @@ def outcome(row):
         if action in ("provider_auth", "provider_rate_limit", "provider_unavailable", "provider_usage_limit"):
             result["provider_failure"] = action
         if action in ("provider_unavailable", "provider_usage_limit"):
-            # The host can deliver an independently checked plan after the
+            # The host can deliver an independently checked reply after the
             # provider fails. Attribute only the reply, never a model success.
             if (row["execution_failed"] and row["composed"] and receipt == "sent" and row["simulated_reply"].strip()
                     and not fallback and len(replies) == 1 and replies == accepted
-                    and replies[0] in ("deployment_check", "access_intake")
+                    and (replies[0] in ("deployment_check", "access_intake")
+                         or replies[0] == "diagnostic_check" and checked_diagnostic_originals(events))
                     and stages.index((replies[0], "accepted")) < stages.index(("failure_reply", replies[0]))):
                 result["failure_reply"] = replies[0]
     elif not action or not row["simulated_reply"].strip() or row["composed"] != (action == "composed"):

@@ -120,6 +120,12 @@ func TestMenuDenialNetworkReportContinuesOnlyDeliveredCheck(t *testing.T) {
 		continued    bool
 	}{
 		{"xhr", "同一会话，F12 里 XHR 请求返回了 403。", true},
+		{"network-row", "同一会话，F12 里 GET /diagnosis/view 403 Forbidden。", true},
+		{"network-post", "同一会话，网络面板中 POST /diag/test 403", true},
+		{"other-status", "同一会话，F12 里 GET /api/403/details 200。", false},
+		{"row-count", "同一会话，F12 里请求返回 403 条记录。", false},
+		{"sample-row", "同一会话，如果 F12 出现 GET /diagnosis/view 403 怎么办？", false},
+		{"business-row", "同一会话，业务资源的 F12 里 GET /diagnosis/view 403。", false},
 		{"no-redirect", "同一会话，F12 里页面没有跳转，XHR 请求返回了 403。", true},
 		{"no-redirect-route", "同一会话，地址栏未跳转到 /403，但 XHR 请求返回了 HTTP 403。", true},
 		{"no-redirect-address", "同一会话，地址栏未跳转，但接口返回了 HTTP 403。", true},
@@ -236,4 +242,36 @@ func TestMenuDenialRequestDetailsResumeTheSafeQuestion(t *testing.T) {
 			require.Equal(t, tc.continued, strings.Contains(prompt, safe.Text))
 		})
 	}
+}
+
+func TestMenuDenialNetworkRowKeepsRequestDetails(t *testing.T) {
+	const report = "NSAG 7.0.29.2 管理台 F12 里 GET /diagnosis/view 403 Forbidden。"
+	const draft = "后端接口拒绝了这次请求，几点出现的？"
+	c := configuredMenuPilot(t, "")
+	var prompt string
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		prompt = in.Prompt
+		if strings.Contains(prompt, `"message":"`+report+`"`) {
+			return ask("fault_time", draft), nil
+		}
+		return ask("affected_object", "后端接口拒绝了这次请求，能提供日志吗？"), nil
+	})
+	s := open(t, c)
+	now := c.Clock().UnixMilli()
+	receive(t, s, message("report", "me", report, now))
+	process(t, s)
+	reply := deliver(t, s, "sent")
+	require.NotContains(t, reply.Text, "后端接口拒绝")
+	require.Contains(t, reply.Text, "发生时间")
+	require.NotContains(t, reply.Text, "请补充发生时间、请求方法和脱敏路径")
+	require.NotContains(t, reply.Text, "/diagnosis/view")
+	receive(t, s, message("time", "me", "上午10点", now+100))
+	process(t, s)
+	follow := deliver(t, s, "sent")
+	require.NotContains(t, follow.Text, "后端接口拒绝")
+	require.NotContains(t, follow.Text, "请补充发生时间")
+	require.Contains(t, follow.Text, "记录")
+	require.Contains(t, prompt, report)
+	require.Contains(t, prompt, reply.Text)
+	require.NotContains(t, prompt, draft)
 }

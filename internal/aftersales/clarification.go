@@ -198,7 +198,15 @@ func (p *modelInput) checkedClarification(item codex.AnswerItem, observations st
 	nsag := len(p.Site) == 1 && p.Site[0].ProductID == "nsag" ||
 		len(p.Site) == 0 && len(p.Defaults) == 1 && p.Defaults[0] == "nsag"
 	if nsag && unsupportedDenialCause(observations+"\n"+p.Message, q) {
-		if requestDenied.MatchString(p.Message) {
+		if p.Previous != nil && p.Previous.Question != nil && p.Previous.Question.Question == denialTimeCheck &&
+			faultTime.MatchString(strings.TrimSpace(p.Message)) {
+			return codex.AnswerItem{Kind: "clarify", Field: "affected_object",
+				Question: "仅凭 403 还不能确定是哪一层拒绝。请按这个时间、请求方法和路径核对访问记录。网关和管理服务各自是否收到这次请求，返回的状态码分别是什么？请隐去查询参数和凭据。"}, "menu_inference"
+		}
+		if deniedRequestRow.MatchString(p.Message) && !recordCount.MatchString(p.Message) {
+			return codex.AnswerItem{Kind: "clarify", Field: "fault_time", Question: denialTimeCheck}, "menu_inference"
+		}
+		if requestDenied.MatchString(denialStatusText(p.Message)) {
 			return codex.AnswerItem{Kind: "clarify", Field: "fault_time", Question: denialRequestCheck}, "menu_inference"
 		}
 		return codex.AnswerItem{Kind: "clarify", Field: "affected_object",

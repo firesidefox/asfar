@@ -14,6 +14,7 @@ import (
 )
 
 var (
+	diagnosticChange  = regexp.MustCompile(`关掉|关闭|停用|移除|改动|修改|(?:请|帮我|直接|如何|怎么|顺便)[^，,。；;！？\n]{0,20}(?:开启|启用|删掉|保存|发布|执行)`)
 	readOnlyHandshake = regexp.MustCompile(`(?:^|[^能是])不能改配置|不改配置|(?:^|[^非要别不])只读(?:检查|核对|排查|取证)`)
 	portConnected     = regexp.MustCompile(`(?i)telnet[^，。；？\n否不没未非]{0,24}(?:能通|仍然通|连通|成功|连上了)`)
 	protectedRequest  = regexp.MustCompile(`(?i)(?:访问|打开|请求|读取|查看|GET\s+)[^，。；\n]{0,20}(?:页面|路径|接口|文件|只读资源)`)
@@ -55,8 +56,28 @@ func (tools *turnTools) diagnosticCheck(p modelInput, draft codex.AnswerItem, re
 // Only a recognized observation following a delivered diagnostic can use
 // the independent check. Keep the original execution error for the caller.
 func (tools *turnTools) reportAfterRepairTimeout(ctx context.Context, p modelInput) string {
-	if p.diagnosticReport == nil || p.Previous == nil || ctx.Err() != nil ||
-		tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
+	if p.diagnosticReport == nil || p.Previous == nil {
+		return ""
+	}
+	return tools.independentDiagnostic(ctx, p, "timeout")
+}
+
+// Only a fresh question or a recognized observation can use the two
+// originals preloaded before the provider failed. Never infer a change.
+func (tools *turnTools) diagnosticAfterProviderFailure(ctx context.Context, p modelInput, cause error) string {
+	if !providerFailure(cause) || len(p.Manual) != 2 || p.Previous != nil && p.diagnosticReport == nil {
+		return ""
+	}
+	scope := tools.question + "\n" + tools.message
+	if !p.onlyProduct("nsag", scope) || sourceRequest.MatchString(scope) || riskyOperation.MatchString(scope) ||
+		operationalChange.MatchString(scope) || clarificationChange.MatchString(scope) || diagnosticChange.MatchString(scope) {
+		return ""
+	}
+	return tools.independentDiagnostic(ctx, p, "provider_failure")
+}
+
+func (tools *turnTools) independentDiagnostic(ctx context.Context, p modelInput, reason string) string {
+	if ctx.Err() != nil || tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
 		return ""
 	}
 	tools.mu.Lock()
@@ -64,7 +85,7 @@ func (tools *turnTools) reportAfterRepairTimeout(ctx context.Context, p modelInp
 	if tools.called || len(tools.evidence) != 2 {
 		return ""
 	}
-	body, _ := tools.compareOriginals(p, codex.AnswerItem{}, "timeout", "")
+	body, _ := tools.compareOriginals(p, codex.AnswerItem{}, reason, "")
 	return body
 }
 

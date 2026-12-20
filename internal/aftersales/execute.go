@@ -666,6 +666,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				return output{Next: &next, Snapshot: s.cfg.Snapshot}, err
 			}
 		} else if request.ThreadID == "" && len(next.Pictures)+len(m.Images)+len(m.QuotedImages) == 0 {
+			if res.Usage == (codex.Usage{}) && !requestsHandoff(m) {
+				if check := tools.diagnosticAfterProviderFailure(ctx, p, err); check != "" {
+					next.LastGuidance, next.LastComposed, next.AcceptedSeq = check, true, t.Seq
+					return output{Next: &next, Snapshot: s.cfg.Snapshot, verifiedCheck: check, verifiedStage: "diagnostic_check"}, err
+				}
+			}
 			if check, stage, link := tools.providerPlanningCheck(ctx, p, observations); check != "" {
 				next.LastGuidance, next.LastComposed, next.AcceptedSeq, next.LastLinkIndex = check, true, t.Seq, link
 				return output{Next: &next, Snapshot: s.cfg.Snapshot, verifiedCheck: check, verifiedStage: stage}, err

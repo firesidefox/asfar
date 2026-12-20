@@ -17,7 +17,10 @@ var (
 	otherConsoleTarget = regexp.MustCompile(`(?i)资源|业务|反代|代理|客户端|另问|工单|附件|例如|样例|其他设备|另一台|traceroute|探测|连通`)
 	consolePage        = regexp.MustCompile(`(?:打开|点击|进入|访问)[^。！？\n]{0,40}(?:页面|入口|菜单)|(?:管理台|控制台|菜单)页面`)
 	requestDenied      = regexp.MustCompile(`(?i)(?:\bHTTP(?:/[123](?:\.\d)?)?|状态码(?:为|是)?|(?:请求|接口|XHR)\s*返回(?:了|的是|为)?)\s*[:：]?\s*403\b`)
-	denialRoute        = regexp.MustCompile(`/403\b`)
+	deniedRequestRow   = regexp.MustCompile(`(?i)\b` + requestMethodPath + `[ \t]+(?:HTTP(?:/[123](?:\.\d)?)?[ \t]+)?403\b`)
+	requestTarget      = regexp.MustCompile(`(?i)\b` + requestMethodPath)
+	recordCount        = regexp.MustCompile(`\b403\s*条`)
+	denialRoute        = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_./%-])/403(?:$|[^a-zA-Z0-9_./%-])`)
 	noPageRedirect     = regexp.MustCompile(`(?:页面|地址栏)(?:没有|没|未)跳转(?:到\s*/403)?\s*[，,。；;\n]`)
 	networkPanel       = regexp.MustCompile(`(?i)F12|\bNetwork\b|XHR|fetch|网络面板|开发者工具|地址栏`)
 	denialMethodPath   = regexp.MustCompile(`(?i)^(?:` + requestMethodPath + `[，, \t]+(.+?)|(.+?)[，, \t]+` + requestMethodPath + `)。?$`)
@@ -32,6 +35,18 @@ var (
 )
 
 const denialRequestCheck = "仅凭请求返回 403 还不能确定是哪一层拒绝。请补充发生时间、请求方法和脱敏路径，便于对照同一次请求。请去掉查询参数和凭据。"
+const denialTimeCheck = "仅凭请求返回 403 还不能确定是哪一层拒绝。请补充发生时间，便于按已提供的方法和路径对照同一次请求。"
+
+// Normalize only for status detection. A copied Network row can contain
+// 403 in the path or a record count even when the request succeeded.
+func denialStatusText(text string) string {
+	if !strings.Contains(text, "403") {
+		return text
+	}
+	text = recordCount.ReplaceAllString(text, "多条")
+	text = deniedRequestRow.ReplaceAllString(text, "HTTP 403")
+	return requestTarget.ReplaceAllString(text, "请求")
+}
 
 // Only link a concrete observation from the same session to the delivered
 // check. The status does not establish which layer rejected the request.
@@ -42,6 +57,7 @@ func denialNetworkReport(text string) bool {
 	}
 	// “页面没有跳转” negates only navigation, not a separate HTTP
 	// observation. Never treat a negated /403 target itself as evidence.
+	text = denialStatusText(text)
 	if requestDenied.MatchString(text) {
 		text = noPageRedirect.ReplaceAllString(text, "，")
 	} else if !denialRoute.MatchString(text) {
@@ -75,6 +91,7 @@ func (tools *turnTools) standaloneMenuDenial(p modelInput) bool {
 // F12 details can change the next check, but a status alone still cannot
 // attribute a denial to a particular layer.
 func unsupportedDenialCause(message, plain string) bool {
+	message = denialStatusText(message)
 	if !observedForbidden.MatchString(message) && !requestDenied.MatchString(message) && !denialRoute.MatchString(message) {
 		return false
 	}

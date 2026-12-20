@@ -1359,6 +1359,30 @@ class ReplayReportTest(unittest.TestCase):
                     self.assertNotIn("accepted_by", result)
                     self.assertNotIn("accepted", result.get("citations", {}))
 
+    def test_provider_diagnostic_reply_requires_the_two_originals_and_a_receipt(self):
+        a, b = "a" * 16, "b" * 16
+        read = dict(stage="read_document", origin="host", outcome="ok", sources=[a, b])
+        check = dict(stage="diagnostic_check", outcome="accepted", sources=[a, b])
+        reply = dict(stage="failure_reply", outcome="diagnostic_check")
+        for action in ("provider_usage_limit", "provider_unavailable"):
+            row = self.row(0, action)
+            row.update(composed=True, execution_failed=True)
+            execute, delivery = row["trace"][-2:]
+            row["trace"] = [read, check, reply, execute, delivery]
+            result = audit.outcome(row)
+            self.assertEqual(result["output"], "failed")
+            self.assertEqual(result.get("failure_reply"), "diagnostic_check")
+            self.assertNotIn("accepted_by", result)
+            for trace in (
+                [check, reply, execute, delivery],
+                [check, read, reply, execute, delivery],
+                [dict(read, origin="mcp"), check, reply, execute, delivery],
+                [dict(read, sources=[a]), check, reply, execute, delivery],
+                [dict(read, sources=[a, a]), dict(check, sources=[a, a]), reply, execute, delivery],
+                [read, check, reply, execute, dict(delivery, outcome="unknown")],
+            ):
+                self.assertNotIn("failure_reply", audit.outcome(dict(row, trace=trace)))
+
     def test_checked_failure_reply_requires_one_matching_check_and_delivery(self):
         row = self.row(0, "provider_unavailable")
         row.update(composed=True, execution_failed=True)

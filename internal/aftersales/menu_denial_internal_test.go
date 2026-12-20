@@ -85,6 +85,8 @@ func TestMenuDenialDraftWithoutPublishedRoute(t *testing.T) {
 		"NSAG 7.0.29.2 sys 登录，打开链路检测页面报错：403。",
 		"管理台 Network 里请求是 HTTP/1.1 403 Forbidden。",
 		"管理台 Network 里请求是 HTTP/2 403。",
+		"管理台 Network 里 GET /diagnosis/view 403 Forbidden",
+		"管理台 F12 里 POST /diagnosis/test 403。",
 		"网络面板有一条请求，状态码：403。",
 		"管理台地址栏跳转到了 /403。",
 	} {
@@ -93,7 +95,8 @@ func TestMenuDenialDraftWithoutPublishedRoute(t *testing.T) {
 			Text: "**请核对启用链路检测。** 说明是后端接口拒绝。"})
 		assert.Equal(t, "menu_inference", reason, observation)
 	}
-	for _, msg := range []string{"管理台请求返回了 4030。", "工单编号 403。", "查询返回了 403 条记录。"} {
+	for _, msg := range []string{"管理台请求返回了 4030。", "工单编号 403。", "查询返回了 403 条记录。",
+		"管理台 F12 里 GET /api/403/details 200。", "管理台 F12 里请求返回 403 条记录。", "管理台 F12 里 GET /diagnosis/view 4030。"} {
 		assert.False(t, unsupportedDenialCause(msg, "说明是后端接口拒绝。"), msg)
 	}
 	for _, inputs := range [][]string{
