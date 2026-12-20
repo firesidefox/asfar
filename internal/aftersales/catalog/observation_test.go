@@ -61,6 +61,36 @@ func TestObserveSameReleaseOnBothDevices(t *testing.T) {
 	require.Equal(t, "7.0.29.3", site[1].Version)
 }
 
+func TestObserveDistinguishesLogExamplesFromAffectedProducts(t *testing.T) {
+	products := []c.Product{
+		{ID: "nsag", Enabled: true},
+		{ID: "aisg", Enabled: true},
+		{ID: "ssl-client", Aliases: []string{"TBSG 客户端"}, Enabled: true},
+	}
+	// router-agent group-other-in-log and reference-not-target.
+	for _, tc := range []struct {
+		text string
+		want map[string]string
+	}{
+		{"我的问题是管理端连接失败；日志对照样例来自 AISG。", map[string]string{}},
+		{"排查 TBSG 客户端掉线，日志中的 NSAG 只是对照环境。", map[string]string{"ssl-client": ""}},
+		{"NSAG 7.0.29.2 登录超时，日志对照样例来自 AISG 7.0.6。", map[string]string{"nsag": "7.0.29.2"}},
+		{"两台 NSAG 都是 7.0.29.2，日志对照样例来自 AISG 7.0.6。", map[string]string{"nsag": "7.0.29.2"}},
+		{"日志对照样例来自 AISG 7.0.6。AISG 7.0.8 转发 502 怎么办？", map[string]string{"aisg": "7.0.8"}},
+		{"日志对照样例来自 AISG 7.0.6。AISG 控制台打不开怎么处理？", map[string]string{"aisg": ""}},
+		{"日志中的 NSAG 只是对照环境？", map[string]string{"nsag": ""}},
+		{"请分别看看 NSAG 登录超时和 AISG 转发 502。", map[string]string{"nsag": "", "aisg": ""}},
+		{"日志中的 AISG 7.0.6 返回 502，如何排查？", map[string]string{"aisg": "7.0.6"}},
+	} {
+		site := c.Observe(products, tc.text, "msg", 1)
+		require.Len(t, site, len(tc.want), tc.text)
+		for _, o := range site {
+			require.Contains(t, tc.want, o.ProductID, tc.text)
+			require.Equal(t, tc.want[o.ProductID], o.Version, tc.text)
+		}
+	}
+}
+
 func TestObserveRepeatedProductMentions(t *testing.T) {
 	products := []c.Product{{ID: "edge", Name: "边缘网关", Enabled: true}, {ID: "hub", Enabled: true}}
 	for _, text := range []string{

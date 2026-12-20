@@ -340,8 +340,10 @@ func (p *modelInput) onlyProduct(id, text string) bool {
 			active = true
 			continue
 		}
-		for _, name := range append([]string{other.ID, other.Name}, other.Aliases...) {
-			if name != "" && strings.Contains(text, strings.ToLower(name)) {
+		names := append([]string{other.ID, other.Name}, other.Aliases...)
+		scope := catalog.WithoutLogExamples(text, names)
+		for _, name := range names {
+			if name != "" && strings.Contains(scope, strings.ToLower(name)) {
 				return false
 			}
 		}
@@ -917,9 +919,9 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 		}
 	case "fault_time", "time", "occurred_at":
 		// The 403 check asks for method and path together with the time.
-		// Match only the time prefix here, keeping the full message as evidence.
+		// Accept the time before or after one request, keeping the original as evidence.
 		if prev.Question.Question == denialRequestCheck && len(p.Site) == 0 {
-			text = denialMethodPath.ReplaceAllString(text, "")
+			text = denialMethodPath.ReplaceAllString(text, "$1$2")
 		}
 		if faultTime.MatchString(text) {
 			return out
@@ -966,6 +968,24 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 		}
 	}
 	return nil
+}
+
+// Match only an affirmative product label in the first clause. Keep the
+// complete answer as this turn's observation, including any new symptom.
+var productAnswerPrefix = regexp.MustCompile(`^(?:产品(?:是|为|[:：])|我用的是|是)\s*`)
+
+func (p *modelInput) confirmsProduct(m ingress.Message, prev conversation) bool {
+	if !prev.pendingProduct(m) || m.Quoted || len(m.Images)+len(m.QuotedImages)+len(prev.Pictures) != 0 ||
+		len(prev.Question.Options)+len(prev.Site) != 0 || len(prev.Facts) >= 8 || len(p.Site) != 1 ||
+		newTopic.MatchString(m.Text) || requestsHandoff(m) || ticketMention.MatchString(prev.Original) || ticketMention.MatchString(m.Text) {
+		return false
+	}
+	label := strings.TrimSpace(m.Text)
+	if i := strings.IndexAny(label, "，,。；;"); i >= 0 {
+		label = strings.TrimSpace(label[:i])
+	}
+	id := p.exactProduct(productAnswerPrefix.ReplaceAllString(label, ""))
+	return id != "" && id == p.Site[0].ProductID && p.Site[0].Role == "current" && p.onlyProduct(id, m.Text)
 }
 
 func (p *modelInput) exactProduct(text string) string {

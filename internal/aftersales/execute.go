@@ -245,6 +245,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			return output{Body: referral, Next: &next, Snapshot: s.cfg.Snapshot}, nil
 		}
 		p.observeGatewayBase(m, s.cfg.Products)
+		if fault := p.correctedFault(m, recent); fault != "" {
+			// Start a fresh case. Only the symptom belongs to the corrected product.
+			prior = conversation{CaseID: t.ID, Original: fault}
+			p.Previous = &previousCase{Original: fault}
+		}
 	}
 	var request codex.Input
 	if prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot {
@@ -267,6 +272,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				}
 			} else {
 				p.Previous = p.match(m, prior)
+				if s.cfg.ComposeGuidance && p.Previous == nil && prior.AcceptedSeq == t.Seq-1 && p.confirmsProduct(m, prior) {
+					p.Previous = &previousCase{Original: prior.Original, Question: prior.Question, Facts: prior.Facts}
+				}
 			}
 			if version := p.confirmedImageVersion(m, prior); prior.AcceptedSeq == t.Seq-1 && version != "" {
 				pic := prior.Pictures[0]
@@ -993,6 +1001,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		next.Question, next.AcceptedSeq = &item, t.Seq
 		lines = append(lines, item.Question)
+		if request.ComposeGuidance && !request.Handbook && !m.Quoted && len(res.AnswerItems) == 1 &&
+			len(res.Escalations)+len(res.Images)+len(next.Pictures)+len(p.Missing) == 0 && !requestsHandoff(m) {
+			if hint := p.productListHint(item); hint != "" {
+				lines = append(lines, hint)
+			}
+		}
 	}
 	if matchedSource {
 		lines = append(lines, "以上仅为关键词命中的源码位置，无法据此确认功能或故障原因。")
@@ -1201,15 +1215,39 @@ func (s *Service) sharedPictureProduct(text string, o catalog.Observation) bool 
 	return len(opening) == 1 && opening[0].ProductID == o.ProductID
 }
 
+func productListLabel(product retrieval.ProductInfo) string {
+	code := strings.ToUpper(product.ID)
+	name := strings.Join(strings.Fields(product.Name), " ")
+	if name != "" && !strings.EqualFold(name, code) {
+		code += " · " + name
+	}
+	return code
+}
+
+// Keep directory suggestions separate from the stored clarification.
+// Only enabled group defaults are candidates for an ambiguous first turn.
+func (p *modelInput) productListHint(item codex.AnswerItem) string {
+	if (item.Field != "product" && item.Field != "product_id") || p.Previous != nil || len(p.Site)+len(item.Options) != 0 ||
+		len(p.Products) == 0 || len(p.Defaults) == 1 || strings.Contains(item.Question, "产品列表") {
+		return ""
+	}
+	const hint = "不确定时，可回复“产品列表”查看已接入的产品。"
+	if len(p.Defaults) == 0 || len(p.Defaults) > 5 {
+		return hint
+	}
+	var labels []string
+	for _, product := range p.Products {
+		if slices.Contains(p.Defaults, product.ID) {
+			labels = append(labels, productListLabel(product))
+		}
+	}
+	return "本群常用产品有 " + strings.Join(labels, "、") + "。" + hint
+}
+
 func (s *Service) productList(issue bool) string {
 	var rows []string
 	for _, product := range s.products() {
-		code := strings.ToUpper(product.ID)
-		name := strings.Join(strings.Fields(product.Name), " ")
-		if name != "" && !strings.EqualFold(name, code) {
-			code += " · " + name
-		}
-		rows = append(rows, code)
+		rows = append(rows, productListLabel(product))
 	}
 	if len(rows) == 0 {
 		return "当前没有已启用的售后产品，请联系管理员核对产品配置。"

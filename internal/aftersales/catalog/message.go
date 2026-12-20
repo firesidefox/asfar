@@ -32,6 +32,32 @@ var transition = regexp.MustCompile(`^\s*(?:网关)?\s*(计划|准备|拟|打算
 var hypothetical = regexp.MustCompile(`(?:如果|若|假如|假设|计划|准备|拟|打算|将)\s*$`)
 var upgradeQuestion = regexp.MustCompile(`^[\s，,]*(?:是否|能否|会不会|需要|能不能|可否|如何|怎么)`)
 
+var logClause = regexp.MustCompile(`[^，,。；;\n]+`)
+var logExample = regexp.MustCompile(`^(?:日志对照样例来自(.+)|日志中的(.+)只是对照环境)$`)
+var logExampleVersion = regexp.MustCompile(`[ \t]+` + releaseNumber + `$`)
+
+// WithoutLogExamples excludes a complete comparison clause from product
+// and version matching. Keep any later mention and the original user message.
+func WithoutLogExamples(text string, names []string) string {
+	if !strings.Contains(text, "对照") {
+		return text
+	}
+	return logClause.ReplaceAllStringFunc(text, func(clause string) string {
+		match := logExample.FindStringSubmatch(strings.TrimSpace(clause))
+		if match == nil {
+			return clause
+		}
+		label := strings.TrimSpace(match[1] + match[2])
+		base := logExampleVersion.ReplaceAllString(label, "")
+		for _, name := range names {
+			if name != "" && (strings.EqualFold(label, name) || strings.EqualFold(base, name)) {
+				return ""
+			}
+		}
+		return clause
+	})
+}
+
 func observedRole(phrase string) string {
 	switch phrase {
 	case "升级前", "原来", "之前":
@@ -68,6 +94,7 @@ func Observe(products []Product, text, src string, at int64) Observations {
 	if len(names) == 0 {
 		return nil
 	}
+	text = WithoutLogExamples(text, names)
 	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
 	for i, n := range names {
 		names[i] = regexp.QuoteMeta(n)

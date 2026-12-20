@@ -27,6 +27,13 @@ func TestMenuDenialDraftWithoutPublishedRoute(t *testing.T) {
 		{"403 说明当前账户没有权限。", "menu_inference"},
 		{"403 说明当前账号没有访问权限。", "menu_inference"},
 		{"当前账号缺少权限。", "menu_inference"},
+		{"403 说明当前 sys 账号缺少网络诊断权限。", "menu_inference"},
+		{"该角色没有网络诊断菜单的访问权限。", "menu_inference"},
+		{"当前 sys 用户的菜单权限不足。", "menu_inference"},
+		{"请确认当前角色是否缺少网络诊断权限。", ""},
+		{"如果该角色没有网络诊断菜单的访问权限，先核对角色。", ""},
+		{"仅凭 403 无法确定当前 sys 账号缺少网络诊断权限。", ""},
+		{"该角色没有网络诊断菜单的访问权限吗？", ""},
 		{"403 确认当前用户无权访问。", "menu_inference"},
 		{"后端接口拒绝了这次请求。", "menu_inference"},
 		{"请先核对当前用户是否缺少访问权限。", ""},
@@ -66,6 +73,7 @@ func TestMenuDenialDraftWithoutPublishedRoute(t *testing.T) {
 		assert.Equal(t, tc.reason, reason, tc.draft)
 	}
 	// Credential wording is checked separately from 403 attribution.
+	assert.False(t, unsupportedDenialCause(question, "请确认当前 sys 账号是否缺少网络诊断权限。"))
 	assert.False(t, unsupportedDenialCause(question, "请核对当前账号是否有权限。"))
 	assert.False(t, unsupportedDenialCause(question, "请先核对当前账号是否缺少访问权限。"))
 	for _, observation := range []string{

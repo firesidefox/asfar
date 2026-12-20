@@ -172,6 +172,9 @@ func TestMenuDenialClarificationCannotAttribute403ToCurrentAccount(t *testing.T)
 		{"leading", "当前账号权限不足"},
 		{"access", "403 说明当前账号没有访问权限"},
 		{"missing", "当前账号缺少权限"},
+		{"menu", "403 说明当前 sys 账号缺少网络诊断权限"},
+		{"role", "该角色没有网络诊断菜单的访问权限"},
+		{"sys", "当前 sys 用户的菜单权限不足"},
 		{"forbidden", "403 确认当前用户无权访问"},
 		{"backend", "后端接口拒绝了这次请求"},
 	} {
@@ -209,6 +212,11 @@ func TestMenuDenialRequestDetailsResumeTheSafeQuestion(t *testing.T) {
 		continued  bool
 	}{
 		{"full", "上午10点，GET /diagnosis/view", true},
+		{"time last", "GET /diagnosis/view，上午10点", true},
+		{"time last with punctuation", "GET /diagnosis/view，上午10点。", true},
+		{"two requests", "GET /diagnosis/view，上午10点，GET /other", false},
+		{"redacted path only", "GET /diagnosis/view，现场没有记时间。", false},
+		{"different host", "GET /diagnosis/view，另一台设备上午10点", false},
 		{"short", "10:30", true},
 		{"other", "另一台设备上午10点，GET /diagnosis/view", false},
 		{"topic", "10:30，GET /diagnosis/view。另一个问题，登录失败怎么查？", false},

@@ -53,6 +53,8 @@ func TestDirectHandoffFailureIsNotANotification(t *testing.T) {
 		{"NSAG 管理台打不开。不用转研发。", false},
 		{"NSAG 管理台打不开。请转研发了吗？", false},
 		{"NSAG 和 CA 都打不开。请转研发。", false},
+		{"NSAG 管理台打不开；日志对照样例来自 CA。请转研发。", true},
+		{"NSAG 管理台打不开；日志对照样例来自 CA。CA 也打不开。请转研发。", false},
 	} {
 		id := strconv.Itoa(i)
 		prompt = ""
