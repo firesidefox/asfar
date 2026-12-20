@@ -294,6 +294,19 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 
 首次组建热备时，`interface_lookup` 记录是否在同一已打开文档的相邻页找到唯一的接口说明。命中时只补充该段原文，原有分页和其他文档的访问范围不变。`in_read` 对普通原文摘要和部署模式匹配行取并集，同一段只计一次。初稿缺少部署准备项且有完整依据时，会出现 `guidance/incomplete_plan` 和 `deployment_check/accepted`。具体网卡或现场约束的单项问题不应被整套清单覆盖。
 
+## 双产品实答和单侧检索失败
+
+可用本地 Ollama 分别验证 demo 的 `two-products` 和 `one-of-two-workers-unavailable`。在 WeKnora 根目录执行，使用本机已有的 `qwen3:4b-instruct`、项目固定版本的 Codex SDK，以及相邻目录 `my-after-sales-ai-agent-demo/router-agent/evals/cases` 下的两道原题。也可用 `WEKNORA_DEMO_ROUTER_CASES` 指定题库的绝对路径。
+
+```sh
+WEKNORA_DEMO_PRODUCTS_PORT=11434 go test -tags sqlite_fts5 -count=1 -timeout 8m -v \
+  ./internal/aftersales -run '^TestLiveDemoProducts$'
+```
+
+端口必须属于本机回环服务，未设置时跳过。模型只接收实际问题和运行时资料。测试使用短篇模拟文档和临时数据库，不连接真实群。第一题要求模型分别搜索两种产品、读取各自原文、分别引用。第二题只让 AISG 的检索依赖失败，核对 NSAG 仍能查证并成文，AISG 侧出现一次不可用提示。两题均检查无意外转研和人员提及。搜索摘要、程序预读和兜底回复均不能代替模型的工具调用。
+
+这项测试观察 WeKnora 的单次执行和分产品取证。它不验证 demo 的独立进程隔离、正式 AISG 知识发布或实群投递，不改变原 253 题成绩。
+
 ## 图文专项回放
 
 ### 多轮图文
@@ -341,6 +354,10 @@ python3 -B "$DIR/visual_review.py" "$OUT/direct.jsonl"
 - `manual_review` 表示仍须逐轮核对原题标准，尤其要核对拒绝发生在哪一层的证据、日志字段归属、操作风险和主备差异。脚本不输出原话或通过率。
 
 `runtime` 单列本轮首次模型调用的状态，`execution_failed` 保留服务执行失败，`delivery` 表示模拟交付。程序补问或独立核查后送达仍可能伴随执行失败。程序核查反代截图时，`proxy_screen_check` 需能追溯到本轮打开的两段原文，有资源配置页时可为三段。核查后成文看 `accepted_by`，执行失败后的补救回复看 `failure_reply`。命令返回 1 表示存在明确缺项、证据不足或执行失败，0 只表示已进入人工复核，2 表示输入校验失败。
+
+逐轮查看 `reply_source` 可区分首次采纳模型答复（`model_first`）、采纳修订稿（`model_repair`）和程序核实原文后作答（`host_checked`）。执行失败后，程序发出补问时标记 `host_screen_request`，核实截图与原文后回复时标记 `host_checked_after_failure`。两种补救都保留 `output=failed` 和 `answer_origin=unknown`。来源不足或回执未确认时保留 `unknown`。
+
+在 `elapsed_ms` 下分别查看首次运行 `runtime`、修订调用 `repair_runtime` 和整轮 `execute`。整轮已包含前两项。仅当本轮所有新图均有有效识别耗时才汇总 `image_ocr`。只有一条服务端原文读取记录且计时有效时才列出 `host_read_document`。缺失计时不补零，程序核查的接受标记不提供计时。修订调用状态另见轮次的 `repair_runtime`，只在记录明确时展示 `ok` 或 `failed`。模型初稿缺项后若程序直接核查，保留原拒绝原因，不按总耗时反推修订或超时。
 
 ### 本机 OCR 实答
 

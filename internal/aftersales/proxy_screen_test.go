@@ -25,8 +25,14 @@ func TestPublishedNSAGProxyScreenVersionConflict(t *testing.T) {
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		calls++
 		if calls == 1 {
+			require.True(t, strings.Contains(in.Prompt, `"screen_intake":true`))
+			require.False(t, strings.Contains(in.Prompt, `"product_guide"`))
+			require.Nil(t, in.MCP)
 			return ask("product", "请确认产品及版本。"), nil
 		}
+		require.Empty(t, in.ThreadID)
+		require.NotNil(t, in.MCP)
+		require.False(t, strings.Contains(in.Prompt, "screen_intake"))
 		require.True(t, strings.Contains(in.Prompt, "7.0.28.1"), "screenshot was not carried over")
 		require.True(t, strings.Contains(in.Prompt, "7.0.29.2"))
 		require.False(t, strings.Contains(in.Prompt, "screen_focus"))
@@ -53,6 +59,10 @@ func TestPublishedNSAGProxyScreenReview(t *testing.T) {
 		direct, config        bool
 	}{
 		{"incomplete", requestList, "NSAG 7.0.29.2 反代样式和脚本缺失，F12 如图。", false, false},
+		{"missing_rows", requestList, "NSAG 7.0.29.2 反代静态资源缺失，F12 如图，如何排查？", false, false},
+		{"wrong_rows", requestList, "NSAG 7.0.29.2 反代静态资源缺失，F12 如图，如何排查？", false, false},
+		{"unformatted", requestList, "NSAG 7.0.29.2 反代页面样式缺失，F12 和资源配置截图发你，怎么查路径？", false, true},
+		{"incident", requestList, "NSAG 7.0.29.2 反代样式和脚本缺失，F12 如图，生产业务已中断。", false, false},
 		{"unissued", requestList, "NSAG 7.0.29.2 反代样式和脚本缺失，F12 如图。", false, false},
 		{"timeout", requestList, "NSAG 7.0.29.2 反代样式和脚本缺失，F12 如图。", false, false},
 		{"configuration", requestList, "NSAG 7.0.29.2 反向代理页面样式和脚本加载不出来，F12 和资源配置截图，怎么查路径模式？", false, true},
@@ -88,11 +98,22 @@ func TestPublishedNSAGProxyScreenReview(t *testing.T) {
 					} `json:"manual"`
 					Focus  string `json:"screen_focus"`
 					Repair string `json:"repair_hint"`
+					Brief  bool   `json:"screen_brief"`
+					Guide  string `json:"product_guide"`
 				}
 				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
 				require.Contains(t, p.Focus, "逐个请求")
 				require.Contains(t, p.Focus, "网关")
 				require.GreaterOrEqual(t, len(p.Manual), 2)
+				if tc.name == "incident" {
+					require.False(t, p.Brief)
+					if !in.Repair {
+						require.NotEmpty(t, p.Guide)
+					}
+				} else {
+					require.True(t, p.Brief)
+					require.Empty(t, p.Guide)
+				}
 				if tc.config {
 					require.Contains(t, in.Prompt, "base.css")
 					require.Len(t, p.Manual, 3)
@@ -109,6 +130,18 @@ func TestPublishedNSAGProxyScreenReview(t *testing.T) {
 				}
 				r := guide(p.Manual[0].ID)
 				if !in.Repair {
+					require.NotNil(t, in.MCP)
+					if tc.name == "unformatted" {
+						r.AnswerItems[0].Text = "不合规草稿，去旧页面改配置。"
+						return r, nil
+					}
+					if tc.name == "missing_rows" || tc.name == "wrong_rows" {
+						r.AnswerItems[0].Text = "**先核对失败请求。**\n\n对照网关用户访问日志和上游实际收到的 URI。"
+						if tc.name == "wrong_rows" {
+							r.AnswerItems[0].Text += "base.css 返回 403，app-7.js 返回 404。"
+						}
+						return r, nil
+					}
 					r.AnswerItems[0].Text = "**先核对失败路径。**\n\n查看 F12 的失败请求，对照用户访问日志。\n\n" + strings.Repeat("`", 3) + "text\nunknown-block\n" + strings.Repeat("`", 3)
 					return r, nil
 				}
@@ -126,6 +159,9 @@ func TestPublishedNSAGProxyScreenReview(t *testing.T) {
 			}
 			receive(t, s, m)
 			switch tc.name {
+			case "missing_rows", "wrong_rows", "unformatted":
+				process(t, s)
+				require.Equal(t, 1, calls, "a complete, verified table needs no second generation")
 			case "unissued", "timeout":
 				ok, err := s.Process(context.Background())
 				require.True(t, ok)
@@ -143,6 +179,7 @@ func TestPublishedNSAGProxyScreenReview(t *testing.T) {
 			require.Empty(t, d.AtUserIDs)
 			require.NotContains(t, d.Text, "重点比对")
 			require.NotContains(t, d.Text, "unknown-block")
+			require.NotContains(t, d.Text, "不合规草稿")
 			if tc.direct || tc.name == "ambiguous" {
 				require.NotContains(t, d.Text, "base.css")
 				require.NotContains(t, d.Text, "app-7.js")

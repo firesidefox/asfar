@@ -705,11 +705,21 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if menuReport && request.ThreadID == "" && (heartbeat || redirectedProbe != "") && tools.focusProbe(&p, m.Text) {
 			p.ProbeBrief = true
 			tools.probeBrief = true
+		} else if request.ThreadID == "" && tools.focusScreen(p) {
+			// Keep all MCP tools, including the product guide and skills
+			// on demand. The relevant original is already in the request.
+			p.ScreenBrief = true
+		} else if !request.Handbook && request.ThreadID == "" && len(p.Site) == 0 && len(p.Images) == 1 &&
+			len(p.Manual) == 0 && p.HandoffHint == "" && p.PreviousUsage == "" && proxyPanelQuestion(m.Text) &&
+			!extendedScreen.MatchString(m.Text) && !tools.skipRecovery(p) && next.screenQuestion(m, &p, t.Seq, s.now()) != nil {
+			// A fresh, unattributed panel cannot establish a product. Keep
+			// the upload, but wait for confirmation before granting tools.
+			p.ScreenIntake = true
 		} else {
 			tools.attachGuide(&p)
 		}
 	}
-	p.IssueLookup = (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil
+	p.IssueLookup = !p.ScreenIntake && (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil
 	tools.attachIssueIndex(&p, m, in.IssueIndexID)
 	prompt, err := json.Marshal(p)
 	if err != nil {
@@ -729,9 +739,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if err := s.current(ctx, t); err != nil {
 		return output{}, err
 	}
-	closeTools, err := tools.start(ctx, &request)
-	if err != nil {
-		return output{}, err
+	closeTools := func() {}
+	if !p.ScreenIntake {
+		closeTools, err = tools.start(ctx, &request)
+		if err != nil {
+			return output{}, err
+		}
 	}
 	start := time.Now()
 	traceRuntime := s.cfg.ProductDB != nil || request.ComposeGuidance && !request.Handbook
@@ -1286,7 +1299,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		next.Pictures = nil
 	}
-	if len(p.Missing) == 0 && !tools.called && !suppressed && next.Question != nil {
+	if len(p.Missing) == 0 && !tools.called && !suppressed && next.Question != nil && !p.ScreenIntake {
 		next.ThreadID = res.ThreadID
 	}
 	out := output{Body: strings.Join(lines, "\n\n"), Next: &next, Snapshot: s.cfg.Snapshot, Decisions: res.Escalations, proofs: maps.Clone(tools.facts), Joint: len(reported) > 0}
@@ -1305,6 +1318,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	var imageRefs []string
 	if !out.Composed && (gap == "" || withheld) && request.ComposeGuidance && len(res.AnswerItems) > 0 && len(res.Escalations) == 0 && (len(res.Images) == 0 || withheld) &&
 		len(p.Missing) == 0 && !compatibility && !suppressed && !located && len(used) > 0 {
+		p.allowScreenCheck = p.ScreenBrief && withheld && out.Body == "" && len(res.Images) == 0 && len(res.AnswerItems) == 1
 		if body, index, refs := tools.composePublished(ctx, p, request, res.AnswerItems); body != "" {
 			out.Body, out.Composed, out.LinkIndex, imageRefs = body, true, index, refs
 		}

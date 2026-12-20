@@ -60,11 +60,38 @@ def omissions(case, index, reply):
     return findings
 
 
-def inspect_row(row, state):
+def reply_source(row, state):
+    # Keep the general report's conservative model attribution. A failure
+    # receipt can only identify a service reply, never a successful draft.
+    if state["delivery"] != "sent" or not row["simulated_reply"].strip():
+        return "unknown"
+    if not row["execution_failed"]:
+        return state["answer_origin"]
+    if state.get("failure_reply") == "proxy_screen_check":
+        # The audit already matched the accepted citations to opened originals.
+        return "host_checked_after_failure"
+    if (state.get("failure_reply") == "screen_request" and not row["composed"]
+            and any(e["stage"] == "execute" and e["outcome"] in ("timeout", "unverified_output", "invalid_model_result")
+                    for e in row["trace"])):
+        return "host_screen_request"
+    return "unknown"
+
+
+def inspect_row(row, state, image_count):
     """Use the audited bytes once. Return only fixed labels, never reply text."""
     state["execution_failed"] = row["execution_failed"]
-    runtime = [e["outcome"] for e in row["trace"] if e["stage"] == "runtime"]
-    state["runtime"] = runtime[0] if runtime in (["ok"], ["failed"]) else "unknown"
+    state["reply_source"] = reply_source(row, state)
+    for phase in ("runtime", "repair_runtime"):
+        outcomes = [e["outcome"] for e in row["trace"] if e["stage"] == phase]
+        state[phase] = outcomes[0] if outcomes in (["ok"], ["failed"]) else "unknown"
+    # execute already includes OCR and both runtime calls. A repair event
+    # wraps repair_runtime, and host acceptance markers have no clock.
+    ocr = [e.get("elapsed_ms") for e in row["trace"] if e["stage"] == "image_ocr"]
+    reads = [e.get("elapsed_ms") for e in row["trace"]
+             if e["stage"] == "read_document" and e.get("origin") == "host"]
+    for key, samples, expected in (("image_ocr", ocr, image_count), ("host_read_document", reads, 1)):
+        if samples and len(samples) == expected and all(type(n) is int and 0 <= n < 2**63 for n in samples):
+            state.setdefault("elapsed_ms", {})[key] = sum(samples)
     if state["delivery"] != "sent":
         return
     case, index = row["case_id"], row["turn_index"]
@@ -97,7 +124,12 @@ def review(path, refs):
     if any(r["suite"] != registry.VISUAL_SUITE or r["case_id"] not in INPUTS
            or not 1 <= r["turn_index"] <= len(INPUTS[r["case_id"]]) for r in refs):
         raise ValueError("缺少对应的图文复核规则")
-    run, results, _ = audit.read_run(path, refs, 1, inspect_row=inspect_row)
+    counts = {(r["case_id"], r["turn_index"]): r["image_count"] for r in refs}
+
+    def inspect(row, state):
+        inspect_row(row, state, counts[row["case_id"], row["turn_index"]])
+
+    run, results, _ = audit.read_run(path, refs, 1, inspect_row=inspect)
     turns = []
     for i, ref in enumerate(refs):
         state = results.get(i, audit.MISSING)

@@ -89,9 +89,14 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 		}
 		switch calls {
 		case 1:
+			require.True(t, strings.Contains(in.Prompt, `"screen_intake":true`))
+			require.False(t, strings.Contains(in.Prompt, `"product_skills"`))
+			require.Nil(t, in.MCP)
 			selected = p.Images[0]
 			return ask("product", "请确认产品及版本。"), nil
 		case 2:
+			require.Empty(t, in.ThreadID)
+			require.NotNil(t, in.MCP)
 			require.NotNil(t, p.Previous)
 			require.Equal(t, turns[0].User, p.Previous.Original)
 			require.Equal(t, selected, p.Images[0])

@@ -70,6 +70,28 @@ func TestSDKPublishedGuidanceExamplePreservesCopyableBlocks(t *testing.T) {
 	require.NoError(t, err)
 	_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"product_questions":[{"product_id":"aisg","question":"private-symptom"},{"product_id":"nsag","question":"other-symptom"}]}`})
 	require.NoError(t, err)
+	_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"available_products":[],"product_questions":[{"product_id":"nsag","question":"private-symptom"},{"product_id":"untrusted-value\nmalformed","question":"other-symptom"}]}`})
+	require.NoError(t, err)
+}
+
+func TestSDKVerifiedScreenInstructions(t *testing.T) {
+	rt, err := codex.New(fixture(t))
+	require.NoError(t, err)
+	_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true,
+		Prompt: `{"screen_intake":true,"images":[{"image_no":1,"ocr_text":"untrusted-value"}]}`})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		first, second string
+		repair        bool
+	}{
+		{"ev_123456789012345", "ev_223456789012345", false},
+		{"ev_1", "ev_2", true},
+		{"ev_123456789012345", "untrusted-value", false},
+	} {
+		_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Repair: tc.repair,
+			Prompt: `{"screen_brief":true,"screen_focus":"private-instruction","images":[{"image_no":1,"ocr_text":"untrusted-value"}],"manual":[{"document_id":"doc","passage":"private-material","evidence_id":"` + tc.first + `"},{"document_id":"doc","passage":"private-material","evidence_id":"` + tc.second + `"}]}`})
+		require.NoError(t, err)
+	}
 }
 
 func TestSDKVerifiedProbeInstructions(t *testing.T) {

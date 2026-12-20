@@ -15,6 +15,7 @@ const proxyScreenFocus = "这是静态资源排障。依据网络面板逐个请
 const proxyConfigFocus = "区分配置页面和网络面板，按当前版本原文说明旧入口边界。只读核对各路径的实际匹配和转发结果。"
 
 var (
+	extendedScreen  = regexp.MustCompile(`(?i)中断|阻断|瘫痪|不可用|无法访问|崩溃|重启|切换|回滚|回退|补丁|工单|版本差异|命令|客户端|证书|授权|登录|缺陷|漏洞|附件|源[代]?码|其他产品|VPN|UKey`)
 	panelVersion    = regexp.MustCompile(`(?i)(?:NSAG|版本|version)\s*[:：]?\s*v?(\d+(?:\.\d+){3}[a-z0-9_-]*)`)
 	assetName       = regexp.MustCompile(`^/?(?:[a-zA-Z0-9_-]{1,48}/){0,8}([a-zA-Z0-9][a-zA-Z0-9._-]{0,47}\.(?:css|m?js))$`)
 	assetStatus     = regexp.MustCompile(`(?:^|[^/A-Za-z0-9_.-])([/A-Za-z0-9_.-]+\.(?:css|m?js))[ \t]*(?:(?:返回|状态码|状态|为|是|HTTP|[:：→()（）|，,])[ \t]*){0,6}([1-5]\d\d)\b`)
@@ -24,6 +25,26 @@ var (
 )
 
 type assetFailure struct{ request, code string }
+
+// The host has opened the applicable static-resource procedure. Other
+// tasks (including incidents and changes of target) need the full guide.
+func (tools *turnTools) focusScreen(p modelInput) bool {
+	if p.ScreenFocus == "" || p.HandoffHint != "" || len(p.ProductQuestions) != 0 || p.PreviousUsage != "" ||
+		p.DiagnosticFocus != "" || p.ProbeTarget != "" || len(p.Manual) != len(p.Images)+1 ||
+		extendedScreen.MatchString(tools.question+"\n"+p.Message) || tools.skipRecovery(p) {
+		return false
+	}
+	if p.Previous == nil {
+		return true
+	}
+	if q := p.Previous.Question; q != nil {
+		switch q.Field {
+		case "screenshot", "product", "product_id", "version", "product_version":
+			return !extendedScreen.MatchString(p.Previous.Original)
+		}
+	}
+	return false
+}
 
 // Require an actual row from the local OCR reader. The Name column and
 // Status column alone, or a list of URLs, do not establish correspondence.

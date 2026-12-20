@@ -379,6 +379,16 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	// the model's otherwise valid answer requests the full installation chain.
 	if body == "" {
 		tools.citations("guidance", reason, time.Time{}, item.EvidenceIDs)
+		// When the model ignored the table, checking the rows against the
+		// opened originals supplies the comparison without a second model
+		// request. Direct images and ambiguous OCR still need review.
+		if p.allowScreenCheck && !tools.called && !req.Repair && len(req.Images) == 0 &&
+			(reason == "proxy_screen_incomplete" || reason == "unverified_claim" || reason == "format") && ctx.Err() == nil &&
+			tools.service.current(ctx, tools.turn) == nil && tools.service.publicationCurrent(ctx) {
+			if checked := tools.checkedNetworkRows(p); checked != "" {
+				return checked, 0, nil
+			}
+		}
 		if !req.Repair && (reason == "deployment_stage" || reason == "unverified_claim") {
 			if checked := tools.resourceReview(item.EvidenceIDs); checked != "" {
 				return checked, 0, nil

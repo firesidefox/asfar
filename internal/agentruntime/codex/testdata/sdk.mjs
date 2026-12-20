@@ -102,6 +102,26 @@ export class Codex {
             if (prompt.startsWith('{"screen_focus":')) assert.match(policy, /逐行对应失败请求与状态码/)
           }
         }
+        if (prompt.startsWith('{"screen_intake":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          assert.ok(policy.length < 700)
+          assert.doesNotMatch(policy, /untrusted-value/)
+          assert.match(policy, /"field":"product".*产品名称.*完整安装版本.*无需重发/)
+        }
+        if (prompt.startsWith('{"screen_brief":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          assert.doesNotMatch(policy, /private-instruction|private-material|untrusted-value/)
+          const ids = JSON.parse(prompt).manual.map(p => p.evidence_id)
+          if (ids.includes("untrusted-value")) {
+            assert.match(policy, /版本分界.*端口用途/)
+          } else {
+            assert.ok(policy.length < 1400)
+            assert.match(policy, /screen_focus/)
+            assert.match(policy, /截图.*指令/)
+            assert.match(policy, /upstream_status/)
+            for (const id of ids) assert.ok(policy.includes(id))
+          }
+        }
         if (prompt.startsWith('{"probe_brief":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
           assert.doesNotMatch(policy, /private-instruction|private-material|untrusted-value/)
@@ -118,14 +138,25 @@ export class Codex {
         }
         if (prompt.startsWith('{"product_questions":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          assert.ok(policy.length < 1600)
+          assert.match(policy, /search_product_knowledge.*document_id.*read_document/)
+          assert.match(policy, /passages.*evidence_id/)
+          assert.match(policy, /失败.*另一/)
+          assert.match(policy, /只读/)
           const example = policy.split("\n").find(line => line.startsWith("格式示意 "))
           const items = JSON.parse(example.slice(example.indexOf("{"), example.lastIndexOf("}") + 1)).answer_items
           assert.equal(items.length, 2)
           assert.match(items[0].text, /^\*\*AISG /)
           assert.match(items[1].text, /^\*\*NSAG /)
+          assert.doesNotMatch(example, /现场现象|有依据的核对方法和判断条件/)
           assert.notDeepEqual(items[0].evidence_ids, items[1].evidence_ids)
           assert.match(policy, /product_questions.*read_document.*各自.*原文/)
           assert.doesNotMatch(policy, /private-symptom|other-symptom|除上述分客户端核对外/)
+        }
+        if (prompt.startsWith('{"available_products":[],"product_questions":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          assert.match(policy, /版本分界.*端口用途/)
+          assert.doesNotMatch(policy, /private-symptom|other-symptom|untrusted-value/)
         }
         if (prompt.startsWith('{"client_comparison":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")

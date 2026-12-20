@@ -204,6 +204,11 @@ func independentNetworkRow(excerpt, version string) bool {
 
 var proxyAsset = regexp.MustCompile(`(?i)样式|脚本|静态(?:文件|资源)|\.css\b|\.js\b`)
 
+func proxyPanelQuestion(text string) bool {
+	return capturePanel.MatchString(text) && proxyAsset.MatchString(text) &&
+		(strings.Contains(text, "反代") || strings.Contains(text, "反向代理"))
+}
+
 // After the operator identifies the device, the latest message can be
 // just a version or an image caption. Search from the original symptom,
 // never from untrusted OCR text or a version inferred from pixels.
@@ -211,8 +216,7 @@ func (tools *turnTools) preloadProxyScreen(ctx context.Context, p *modelInput) {
 	if tools.service.cfg.Knowledge == nil || len(p.Images) == 0 || len(p.Images) > 2 || len(p.Site) != 1 ||
 		len(p.Manual) != 0 || tools.skipRecovery(*p) || pairedProbe.MatchString(tools.question) ||
 		!p.onlyProduct("nsag", tools.question) || otherDiagnosticGateway.MatchString(tools.question) ||
-		!capturePanel.MatchString(tools.question) || !proxyAsset.MatchString(tools.question) ||
-		!strings.Contains(tools.question, "反代") && !strings.Contains(tools.question, "反向代理") ||
+		!proxyPanelQuestion(tools.question) ||
 		ticketMention.MatchString(tools.question) || strings.Contains(tools.question, "源码") {
 		return
 	}

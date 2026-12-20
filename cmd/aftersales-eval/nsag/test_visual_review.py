@@ -156,3 +156,93 @@ class VisualReviewTest(unittest.TestCase):
         self.assertIn("missing_app_js", turns[1]["findings"])
         self.assertEqual(turns[2]["quality"], "insufficient_evidence")
         self.assertNotIn("private", json.dumps(turns))
+
+    def test_phase_times_are_independent_of_the_delivered_reply(self):
+        first = self.row(F12, 1, "请确认产品和版本。", "current", [1], "timeout")
+        first["trace"][1]["elapsed_ms"] = 30471
+        first["trace"][3]["elapsed_ms"] = 89523
+        first["trace"][-2]["elapsed_ms"] = 120059
+        last = self.row(F12, 2, "app.js 返回 403，theme.css 返回 404。", "previous", [1], "composed")
+        ids = ["a" * 16, "b" * 16]
+        last["trace"][1:-2] = [
+            dict(stage="read_document", origin="host", outcome="ok", elapsed_ms=15, sources=ids),
+            dict(stage="proxy_screen_lookup", outcome="matched", elapsed_ms=0),
+            last["trace"][1],
+            dict(stage="runtime", outcome="ok", elapsed_ms=80471),
+            dict(stage="guidance", outcome="proxy_screen_incomplete"),
+            dict(stage="repair_runtime", outcome="failed", elapsed_ms=20006),
+            dict(stage="repair", outcome="timeout", elapsed_ms=20015),
+            dict(stage="proxy_screen_check", outcome="accepted", elapsed_ms=0, sources=ids),
+        ]
+        last["trace"][-2]["elapsed_ms"] = 100587
+        a, b = self.review(first, last)[:2]
+        self.assertEqual(a["elapsed_ms"], dict(image_ocr=30471, runtime=89523, execute=120059))
+        self.assertEqual(a["reply_source"], "host_screen_request")
+        self.assertEqual(a["answer_origin"], "unknown")
+        self.assertEqual(a["output"], "failed")
+        self.assertEqual(b["elapsed_ms"], dict(host_read_document=15, runtime=80471,
+                                               repair_runtime=20006, execute=100587))
+        self.assertEqual(b["repair_runtime"], "failed")
+        self.assertEqual(b["reply_source"], "host_checked")
+        self.assertEqual(b["quality"], "manual_review")
+        last["trace"][1]["origin"] = "mcp"
+        changed = self.review(first, last)[1]
+        self.assertNotIn("host_read_document", changed["elapsed_ms"])
+        self.assertEqual(changed["reply_source"], "unknown")
+
+    def test_reply_source_requires_real_acceptance_and_delivery(self):
+        row = self.row(F12, 1, "请核实产品名称。", "current", [1], "composed")
+        self.assertEqual(self.review(row)[0]["reply_source"], "model_first")
+        row["trace"][-3:-2] = [dict(stage="repair_runtime", outcome="ok"), dict(stage="repair", outcome="accepted")]
+        self.assertEqual(self.review(row)[0]["reply_source"], "model_repair")
+        row["trace"][-1]["outcome"] = "unknown"
+        self.assertEqual(self.review(row)[0]["reply_source"], "unknown")
+        failed = self.row(F12, 1, "请确认产品。", "current", [1], "timeout")
+        ids = ["a" * 16, "b" * 16]
+        failed["composed"] = True
+        failed["trace"][1:1] = [dict(stage="read_document", origin="host", outcome="ok", sources=ids),
+                                dict(stage="proxy_screen_lookup", outcome="matched")]
+        failed["trace"][-3:-2] = [dict(stage="proxy_screen_check", outcome="accepted", sources=ids),
+                                  dict(stage="failure_reply", outcome="proxy_screen_check")]
+        turn = self.review(failed)[0]
+        self.assertEqual(turn["reply_source"], "host_checked_after_failure")
+        self.assertEqual(turn["output"], "failed")
+        self.assertEqual(turn["answer_origin"], "unknown")
+        failed["trace"][1]["sources"] = ids[:1]
+        self.assertEqual(self.review(failed)[0]["reply_source"], "unknown")
+
+    def test_host_checked_after_incomplete_draft_has_no_inferred_retry_or_timeout(self):
+        first = self.row(F12, 1, "请确认产品版本。", "current", [1])
+        row = self.row(F12, 2, "app.js 返回 403，theme.css 返回 404。", "previous", [1], "composed")
+        ids = ["a" * 16, "b" * 16]
+        row["trace"][1:-2] = [
+            dict(stage="read_document", origin="host", outcome="ok", elapsed_ms=12, sources=ids),
+            dict(stage="proxy_screen_lookup", outcome="matched"), row["trace"][1],
+            dict(stage="runtime", outcome="ok", elapsed_ms=92000),
+            dict(stage="guidance", outcome="proxy_screen_incomplete"),
+            dict(stage="proxy_screen_check", outcome="accepted", elapsed_ms=0, sources=ids),
+        ]
+        row["trace"][-2]["elapsed_ms"] = 116000
+        turn = self.review(first, row)[1]
+        self.assertEqual(turn["reply_source"], "host_checked")
+        self.assertEqual(turn["repair_runtime"], "unknown")
+        self.assertEqual(turn["validation"], ["guidance/proxy_screen_incomplete"])
+        self.assertEqual(turn["elapsed_ms"], dict(host_read_document=12, runtime=92000, execute=116000))
+        self.assertFalse(turn["execution_failed"])
+
+    def test_timing_never_invents_zero_for_missing_or_malformed_samples(self):
+        row = self.row(HA, 2, "主机有移动接入 VPN，备机没有，查哪台？", "current", [1, 2])
+        row["trace"][1:3] = [dict(stage="image_ocr", outcome="read", elapsed_ms=n) for n in (621, 406)]
+        row["trace"][-2:-2] = [dict(stage="repair_runtime", outcome="private-value", elapsed_ms=False)]
+        turn = self.review(row)[3]
+        self.assertEqual(turn["elapsed_ms"], {"image_ocr": 1027})
+        self.assertEqual(turn["repair_runtime"], "unknown")
+        self.assertNotIn("private-value", json.dumps(turn))
+        for n in (None, True, -1, "1", 2**63):
+            row["trace"][2]["elapsed_ms"] = n
+            self.assertNotIn("elapsed_ms", self.review(row)[3])
+        row["trace"][2]["elapsed_ms"] = 0
+        self.assertEqual(self.review(row)[3]["elapsed_ms"], {"image_ocr": 621})
+        row["trace"].pop(2)
+        row["trace"][2] = dict(stage="replay_images", outcome="current", image_count=1, image_numbers=[1])
+        self.assertNotIn("elapsed_ms", self.review(row)[3])

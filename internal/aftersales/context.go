@@ -87,7 +87,9 @@ type previousCase struct {
 type modelInput struct {
 	// A verified link between two user observations. Never serialized,
 	// supplied by a model, or reused as a document or evidence grant.
-	diagnosticReport  *diagnosticTopic
+	diagnosticReport *diagnosticTopic
+	// Only set after the normal per-item and per-image checks have run.
+	allowScreenCheck  bool
 	Guide             string                  `json:"product_guide,omitempty"`
 	Skills            []retrieval.SkillInfo   `json:"product_skills,omitempty"`
 	LastReply         string                  `json:"last_delivered_reply,omitempty"`
@@ -108,6 +110,8 @@ type modelInput struct {
 	ProbeBrief        bool                    `json:"probe_brief,omitempty"`
 	DiagnosticFocus   string                  `json:"diagnostic_focus,omitempty"`
 	ScreenFocus       string                  `json:"screen_focus,omitempty"`
+	ScreenIntake      bool                    `json:"screen_intake,omitempty"`
+	ScreenBrief       bool                    `json:"screen_brief,omitempty"`
 	ProbeObservations *probeObservations      `json:"probe_observations,omitempty"`
 	Recent            []string                `json:"recent_messages,omitempty"`
 	IssueLookup       bool                    `json:"issue_lookup,omitempty"`
