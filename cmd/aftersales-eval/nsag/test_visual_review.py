@@ -72,6 +72,99 @@ class VisualReviewTest(unittest.TestCase):
             row["trace"][-3]["outcome"] = "provider"
             self.assertEqual(self.review(row)[0]["reply_source"], "unknown")
 
+    def capture(self, case, outcome, reply):
+        row = self.row(case, 1, reply)
+        row["trace"][1:-2] = [dict(stage="screen_capture", outcome=outcome)]
+        return row
+
+    def test_host_capture_without_model_needs_no_image_or_runtime_trace(self):
+        pair = self.capture(HA, "pair", "请提供主备截图。")
+        network = self.capture(UPLOAD, "network", "请保留请求路径和状态码。")
+        del network["trace"][0]  # An independent first turn need not have a context marker.
+        turns = self.review(pair, network)
+        for index, kind in [(2, "pair"), (5, "network")]:
+            turn = turns[index]
+            self.assertEqual(turn["reply_source"], "host_screen_request")
+            self.assertEqual(turn["checks"]["screen_capture"], {kind: 1})
+            self.assertFalse(turn["execution_failed"])
+            self.assertEqual(turn["output"], "clarify")
+            self.assertEqual(turn["quality"], "manual_review")
+            self.assertEqual(turn["unknown"], [])
+            self.assertNotIn("elapsed_ms", turn)
+            self.assertNotIn("prompt_images", turn)
+            self.assertEqual(turn["answer_origin"], "unknown")
+        network["simulated_reply"] = "请上传截图。"
+        self.assertEqual(self.review(network)[5]["quality"], "definite_failure")
+
+    def test_host_capture_cannot_claim_mixed_failed_or_unmatched_turns(self):
+        for extra in [
+            dict(stage="runtime", outcome="ok"),
+            dict(stage="repair_runtime", outcome="failed"),
+            dict(stage="mcp_dispatch", outcome="idle"),
+            dict(stage="retrieval", outcome="ok", origin="mcp"),
+            dict(stage="replay_images", outcome="none", image_count=0),
+            dict(stage="screen_capture", outcome="pair"),
+            dict(stage="failure_reply", outcome="screen_request"),
+        ]:
+            with self.subTest(extra=extra):
+                row = self.capture(HA, "pair", "请提供主备截图。")
+                row["trace"].insert(1, extra)
+                self.assertEqual(self.review(row)[2]["reply_source"], "unknown")
+        for kind in ("network", "private-label"):
+            row = self.capture(HA, kind, "请提供主备截图。")
+            turn = self.review(row)[2]
+            self.assertEqual(turn["reply_source"], "unknown")
+            self.assertNotIn("private-label", json.dumps(turn))
+        row = self.capture(HA, "pair", "请提供主备截图。")
+        row["trace"][1]["origin"] = "mcp"
+        self.assertEqual(self.review(row)[2]["reply_source"], "unknown")
+        row["trace"][1]["origin"] = "host"
+        row["trace"][-1]["outcome"] = "unknown"
+        self.assertEqual(self.review(row)[2]["reply_source"], "unknown")
+        row["trace"][-1]["outcome"] = "sent"
+        row["execution_failed"] = True
+        row["trace"][-2]["outcome"] = "timeout"
+        turn = self.review(row)[2]
+        self.assertEqual(turn["reply_source"], "unknown")
+        self.assertEqual(turn["output"], "failed")
+
+    def test_summary_separates_execution_failures_from_delivered_quality(self):
+        first = self.row(F12, 1, "请确认产品。", "current", [1], "timeout")
+        first["trace"][-2]["elapsed_ms"] = 120001
+        first["trace"][-4]["elapsed_ms"] = 119000
+        retry = self.row(F12, 2, "排查超时，请稍后重试。", "previous", [1], "timeout")
+        retry["trace"][-3]["outcome"] = "retry"
+        retry["trace"][-2]["elapsed_ms"] = 120002
+        missed = self.row(HA, 1, "请发截图。")
+        missed["trace"][-1]["outcome"] = "failed"
+        missed["trace"][-2]["elapsed_ms"] = 0
+        self.review(first, retry, missed)
+        data = visual_review.review(self.path, self.refs)
+        summary = data["summary"]
+        self.assertEqual(summary["execution_failed"], 2)
+        self.assertEqual(summary["failure_reasons"], {"timeout": 2})
+        self.assertEqual(summary["quality"], {"definite_failure": 1, "manual_review": 1,
+                                              "insufficient_evidence": 7})
+        self.assertEqual(summary["quality_after_failure"], {"manual_review": 1, "definite_failure": 1})
+        self.assertEqual(summary["sent_reply_sources"], {"host_screen_request": 1, "host_retry": 1})
+        self.assertEqual(summary["elapsed_ms"]["execute"], {"samples": 3, "total": 240003, "max": 120002})
+        self.assertEqual(summary["elapsed_ms"]["runtime"], {"samples": 1, "total": 119000, "max": 119000})
+        self.assertNotIn("repair_runtime", summary["elapsed_ms"])
+        self.assertEqual(data["turns"][1]["answer_origin"], "unknown")
+        self.assertEqual(data["turns"][1]["output"], "failed")
+
+    def test_failure_reasons_never_copy_unknown_diagnostics_or_guess_timeout_from_latency(self):
+        first = self.row(F12, 1, "请确认产品。", "current", [1], "timeout")
+        first["trace"][-2]["elapsed_ms"] = 120000
+        for action in ("invalid_model_result", "unverified_output", "private-error"):
+            first["trace"][-2]["outcome"] = action
+            self.review(first)
+            data = visual_review.review(self.path, self.refs)
+            expected = "unknown" if action == "private-error" else action
+            self.assertEqual(data["summary"]["failure_reasons"], {expected: 1})
+            self.assertEqual(data["turns"][0]["failure_reason"], expected)
+            self.assertNotIn("private-error", json.dumps(data))
+
     def test_a_second_question_cannot_silently_drop_the_previous_turn(self):
         first = self.row(F12, 1, "请确认产品。", "current", [1])
         last = self.row(F12, 2, "app.js→403，theme.css→404。", "previous", [1], "composed")

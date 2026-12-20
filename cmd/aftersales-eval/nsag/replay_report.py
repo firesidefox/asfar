@@ -27,7 +27,7 @@ REJECTIONS = frozenset("""
 MODEL_RESULTS = frozenset("""
     envelope answer_json answer_schema trailing_data thread_id missing_lists empty_answer answer_item
     answer_item_kind guidance_mixed_fields guidance_empty_text guidance_missing_evidence guidance_blank_evidence
-    clarify_mixed_fields clarify_empty_field clarify_empty_question clarify_invalid_option clarify_invalid_image_version
+    clarify_mixed_fields clarify_empty_field clarify_empty_question clarify_invalid_option clarify_invalid_image_version clarify_invalid_monitor
     fact_mixed_fields fact_missing_ref fact_invalid_outcome fact_invalid_result
     image_ref escalation unknown
 """.split())
@@ -357,6 +357,7 @@ CHECKS = {
     "image_ocr": {"read", "unreadable"},
     "image_input": {"direct"},
     "image_version": {"pending", "confirmed", "corrected", "ignored"},
+    "screen_capture": {"pair", "network"},
     "probe_source": {"opened_overlap"},
     "client_login_source": {"opened_overlap"},
     "handoff_proposal": {"offered"},

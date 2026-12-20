@@ -70,6 +70,9 @@ type turnTools struct {
 	manualRefs     map[string]manualSection
 	sources        map[string]sourceEvidence
 	sourceCalls    int
+	// Count the whole turn, including rejected and unfinished requests.
+	dispatches          int
+	emptyClientSearches int
 }
 type citation struct {
 	product      string
@@ -256,6 +259,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		return mcp.NewToolResultError("本次查询已失效"), nil
 	}
 	tools.called = true
+	tools.dispatches++
 	switch req.Params.Name {
 	case "search_issues", "get_issue", "get_product", "list_products":
 	default:

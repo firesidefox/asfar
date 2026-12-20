@@ -15,6 +15,18 @@ var (
 	oneOfPair    = regexp.MustCompile(`其中一台|其中一侧|哪一台|哪个节点`)
 )
 
+// screenQuestion has already checked ownership and expiry. A completed
+// client search with no hits cannot identify a captionless original.
+func (tools *turnTools) emptyClientScreen(m ingress.Message, check *conversation) bool {
+	if !check.SingleProductScreen || strings.TrimSpace(m.Text) != "" || tools.service.cfg.ImageOCR != nil ||
+		len(check.Pictures) != 1 || len(check.Pictures[0].Data) == 0 {
+		return false
+	}
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	return tools.closed && tools.dispatches > 0 && tools.dispatches == tools.emptyClientSearches
+}
+
 // Recover a question from the operator's own request and upload metadata.
 // Never promote a rejected model option, attribution or SDK thread.
 func (c conversation) screenQuestion(m ingress.Message, p *modelInput, seq, now int64) *conversation {
@@ -39,9 +51,9 @@ func (c conversation) screenQuestion(m ingress.Message, p *modelInput, seq, now 
 		switch {
 		case pairedProbe.MatchString(m.Text) && oneOfPair.MatchString(m.Text) &&
 			(askCapture.MatchString(m.Text) || askToShow.MatchString(m.Text)):
-			q.Question = "请提供两台设备同一页面的脱敏截图，分别标明主备和完整安装版本，并说明想先查哪台。"
+			q.Question = "请同时发送主备两台设备同一页面的脱敏截图，保留主备标识，配文「这是刚才的截图」。收到后再选图，核实所选设备的安装版本。"
 		case askCapture.MatchString(m.Text) && capturePanel.MatchString(m.Text) && !pairedProbe.MatchString(m.Text):
-			q.Question = "请提供 F12 网络面板中失败请求的脱敏截图，保留请求路径、状态码和响应类型。请遮住 Cookie、令牌和个人信息。"
+			q.Question = "请提供 F12 网络面板中失败请求的脱敏截图，保留请求路径、状态码和响应类型。请遮住 Cookie、令牌和个人信息。如果仍是这台设备，请配文「同一台设备，补发截图」。"
 		default:
 			return nil
 		}

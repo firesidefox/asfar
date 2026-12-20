@@ -11,7 +11,11 @@ export class Codex {
     assert.equal(config.skills.bundled.enabled, false)
     const instructions = readFileSync(config.model_instructions_file, "utf8")
     assert.match(instructions, /^你是企业售后助手/)
-    if (!instructions.startsWith("你是企业售后助手，本轮仅校订")) {
+    if (instructions.startsWith("你是企业售后助手。本轮只收集现场信息") ||
+        instructions.startsWith("你是企业售后助手。本轮仅核对补充的网络面板")) {
+      assert.match(instructions, /不调用工具/)
+      assert.doesNotMatch(instructions, /search_product_knowledge|escalate/)
+    } else if (!instructions.startsWith("你是企业售后助手，本轮仅校订")) {
       if (instructions.startsWith("你是企业售后助手。本轮仅登记")) {
         assert.doesNotMatch(instructions, /search_product_knowledge/)
       } else {
@@ -132,6 +136,20 @@ export class Codex {
             assert.match(policy, /未登记.*不得.*编号/)
           }
         }
+        if (prompt.startsWith('{"screen_task":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          assert.equal(this.options.config.mcp_servers, undefined)
+          assert.ok(policy.length < 1000)
+          assert.doesNotMatch(policy, /private-incident/)
+          assert.match(policy, /"kind":"clarify"/)
+          const task = JSON.parse(prompt).screen_task
+          if (task === "compare_monitor") {
+            assert.match(policy, /monitor_rows/)
+            assert.doesNotMatch(policy, /移动接入VPN/)
+          }
+          if (task === "verify_monitor") assert.match(policy, /Image #1 对应原图 2/)
+          if (task === "identify_image") assert.match(policy, /image_version_hint/)
+        }
         if (prompt.startsWith('{"screen_intake":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
           assert.ok(policy.length < 700)
@@ -140,6 +158,10 @@ export class Codex {
         }
         if (prompt.startsWith('{"screen_brief":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          if (JSON.parse(prompt).screen_review_only) {
+            assert.match(policy, /不调用工具/)
+            assert.doesNotMatch(policy, /search_product_knowledge|escalate/)
+          }
           assert.doesNotMatch(policy, /private-instruction|private-material|untrusted-value/)
           const ids = JSON.parse(prompt).manual.map(p => p.evidence_id)
           if (ids.includes("untrusted-value")) {

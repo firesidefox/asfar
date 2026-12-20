@@ -1,6 +1,7 @@
 """Offline triage for synthetic visual replays. Never award a semantic pass."""
 
 import argparse
+from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import re
@@ -20,6 +21,11 @@ INPUTS = {
     HA: [("none", []), ("current", [1, 2]), ("previous", [2])],
     UPLOAD: [("none", []), ("current", [1])],
 }
+# Only the host's fixed execute outcomes are safe to include in the report.
+FAILURE_REASONS = frozenset("""
+    agent_unavailable runtime_unavailable provider_auth provider_rate_limit provider_usage_limit
+    provider_unavailable sdk_turn_failed invalid_model_result unverified_output timeout execution_failed
+""".split())
 
 
 def omissions(case, index, reply):
@@ -67,22 +73,41 @@ def reply_source(row, state):
     # receipt can only identify a service reply, never a successful draft.
     if state["delivery"] != "sent" or not row["simulated_reply"].strip():
         return "unknown"
+    if any(e["stage"] == "screen_capture" for e in row["trace"]):
+        # The first turn asks what to capture and has no model input. Require
+        # the explicit host path, never infer it from an absent runtime event.
+        target = {HA: "pair", UPLOAD: "network"}.get(row["case_id"])
+        if not target or row["turn_index"] != 1 or state["output"] != "clarify" or row["execution_failed"]:
+            return "unknown"
+        if any(e.get("origin") not in (None, "host") for e in row["trace"]):
+            return "unknown"
+        stages = [(e["stage"], e["outcome"]) for e in row["trace"] if e["stage"] != "published_link"]
+        path = [("screen_capture", target), ("execute", "clarify"), ("delivery", "sent")]
+        if stages in (path, [("reply_context", "independent"), *path]):
+            return "host_screen_request"
+        return "unknown"
     if not row["execution_failed"]:
         return state["answer_origin"]
     if state.get("failure_reply") == "proxy_screen_check":
         # The audit already matched the accepted citations to opened originals.
         return "host_checked_after_failure"
     if (state.get("failure_reply") == "screen_request" and not row["composed"]
-            and any(e["stage"] == "execute" and e["outcome"] in (
-                "timeout", "unverified_output", "invalid_model_result", "provider_usage_limit", "provider_rate_limit")
-                    for e in row["trace"])):
+            and state["failure_reason"] in ("timeout", "unverified_output", "invalid_model_result",
+                                             "provider_usage_limit", "provider_rate_limit")):
         return "host_screen_request"
+    if (state.get("failure_reply") == "retry" and not row["composed"]
+            and state["failure_reason"] == "timeout"):
+        return "host_retry"
     return "unknown"
 
 
 def inspect_row(row, state, image_count):
     """Use the audited bytes once. Return only fixed labels, never reply text."""
     state["execution_failed"] = row["execution_failed"]
+    if row["execution_failed"]:
+        # audit.outcome already rejects duplicate execute events.
+        action = next((e["outcome"] for e in row["trace"] if e["stage"] == "execute"), None)
+        state["failure_reason"] = action if action in FAILURE_REASONS else "unknown"
     state["reply_source"] = reply_source(row, state)
     for phase in ("runtime", "repair_runtime"):
         outcomes = [e["outcome"] for e in row["trace"] if e["stage"] == phase]
@@ -123,6 +148,25 @@ def inspect_row(row, state, image_count):
     state["unknown"] = unknown
 
 
+def summarize(turns):
+    # The general audit also counts delivery errors. Here preserve the raw
+    # execution flag, even when a separate host response reached the sender.
+    failed = [t for t in turns if t.get("execution_failed")]
+    samples = defaultdict(list)
+    for turn in turns:
+        for phase, ms in turn.get("elapsed_ms", {}).items():
+            samples[phase].append(ms)
+    return {
+        "execution_failed": len(failed),
+        "failure_reasons": Counter(t["failure_reason"] for t in failed),
+        "quality": Counter(t["quality"] for t in turns),
+        "quality_after_failure": Counter(t["quality"] for t in failed),
+        "sent_reply_sources": Counter(t["reply_source"] for t in turns if t["delivery"] == "sent"),
+        "elapsed_ms": {phase: dict(samples=len(values), total=sum(values), max=max(values))
+                       for phase, values in samples.items()},
+    }
+
+
 def review(path, refs):
     if any(r["suite"] != registry.VISUAL_SUITE or r["case_id"] not in INPUTS
            or not 1 <= r["turn_index"] <= len(INPUTS[r["case_id"]]) for r in refs):
@@ -146,7 +190,7 @@ def review(path, refs):
         elif state["delivery"] != "sent" or state["unknown"]:
             quality = "insufficient_evidence"
         turns.append(dict(ref, quality=quality, **state))
-    return dict(mode="isolated_visual_review", semantic="unscored", run=run, turns=turns)
+    return dict(mode="isolated_visual_review", semantic="unscored", run=run, summary=summarize(turns), turns=turns)
 
 
 def main(argv=None):

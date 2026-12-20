@@ -710,7 +710,26 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			tools.preloadProxyScreen(ctx, &p)
 			tools.preloadPairScreen(ctx, &p, prior)
 		}
-		if textOnly && request.ThreadID == "" && p.HandoffHint != "" && tools.explicitIncident(m, p, &next) {
+		if !request.Handbook && prior.AcceptedSeq == previousSeq {
+			p.ScreenTask = tools.screenTask(m, &p, prior, next)
+			// The user asked what to capture. No model inference or knowledge
+			// lookup is needed to ask for the two comparable sets of fields.
+			if p.ScreenTask == "request_pair" || p.ScreenTask == "request_network" {
+				if check := next.screenQuestion(m, &p, t.Seq, s.now()); check != nil {
+					if p.ScreenTask == "request_pair" {
+						check.Question.Question = "请同时发送主备两台设备的「服务监控」页面脱敏截图，保留完整页签列表和主备标识，配文「这是刚才的截图」。收到后再选图，核实所选设备的安装版本。"
+					}
+					tools.activity("screen_capture", strings.TrimPrefix(p.ScreenTask, "request_"))
+					return output{Body: check.Question.Question, Next: check, Snapshot: check.Snapshot}, nil
+				}
+				p.ScreenTask = ""
+			}
+		}
+		if p.ScreenTask != "" {
+			// Keep any earlier model session (including unselected images)
+			// out of these self-contained requests.
+			request.ThreadID = ""
+		} else if textOnly && request.ThreadID == "" && p.HandoffHint != "" && tools.explicitIncident(m, p, &next) {
 			p.HandoffBrief = true
 			tools.handoffBrief = true
 		} else if menuReport && request.ThreadID == "" && tools.singleCurrentNSAG() && p.Previous == nil &&
@@ -723,9 +742,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			p.ProbeBrief = true
 			tools.probeBrief = true
 		} else if request.ThreadID == "" && tools.focusScreen(p) {
-			// Keep all MCP tools, including the product guide and skills
-			// on demand. The relevant original is already in the request.
 			p.ScreenBrief = true
+			p.ScreenReviewOnly = p.panelSupplement(m)
 		} else if !request.Handbook && request.ThreadID == "" && tools.unidentifiedPanel(m, p) &&
 			next.screenQuestion(m, &p, t.Seq, s.now()) != nil {
 			// A fresh, unattributed panel cannot establish a product. Keep
@@ -735,7 +753,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			tools.attachGuide(&p)
 		}
 	}
-	p.IssueLookup = !p.ScreenIntake && !p.HandoffBrief && (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil
+	// The generic router still has access to the configured group products
+	// for a bare upload. The Codex adapter limits its own image-only task.
+	noTools := p.ScreenIntake || p.ScreenReviewOnly || p.ScreenTask != "" && p.ScreenTask != "identify_image"
+	p.IssueLookup = !noTools && !p.HandoffBrief && (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil
 	tools.attachIssueIndex(&p, m, in.IssueIndexID)
 	// Only the initial request may select an illustration for an opened
 	// passage. Repairs reissue evidence IDs and must not inherit this map.
@@ -761,7 +782,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		return output{}, err
 	}
 	closeTools := func() {}
-	if !p.ScreenIntake {
+	if !noTools {
 		closeTools, err = tools.start(ctx, &request)
 		if err != nil {
 			return output{}, err
@@ -780,7 +801,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			defer func() {
 				if result.Next == nil && len(res.Escalations)+len(res.Images) == 0 &&
 					(errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runErr, codex.ErrResult) || errors.Is(runErr, ErrUnverified)) &&
-					tools.readOnlyProbe() {
+					(tools.readOnlyProbe() || errors.Is(runErr, context.DeadlineExceeded) && tools.emptyClientScreen(m, check)) {
 					result = output{Next: check, Snapshot: check.Snapshot, verifiedStage: "screen_request"}
 				}
 			}()
@@ -1274,7 +1295,17 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		if request.ComposeGuidance && !request.Handbook && len(res.AnswerItems) == 1 && len(res.Escalations)+len(res.Images) == 0 &&
 			prior.AcceptedSeq == previousSeq && !compatibility {
+			if p.ScreenTask == "compare_monitor" && s.cfg.ImageOCR == nil && item.Field == "affected_object" {
+				item.Options = nil
+				if !next.acceptMonitorRows(item.MonitorRows) && len(item.MonitorRows) > 0 {
+					item.Question = "截图中的设备和页签还需要核实。请按发图顺序只回复「第一张」或「第二张」。"
+				}
+			}
 			next.refinePairQuestion(m, &p, prior, &item, s.now())
+		}
+		item.MonitorRows = nil
+		if p.ScreenTask != "" {
+			res.ThreadID = ""
 		}
 		next.Question, next.AcceptedSeq = &item, t.Seq
 		next.SingleProductScreen = (item.Field == "product" || item.Field == "product_id") &&
@@ -1327,7 +1358,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		next.Pictures = nil
 	}
-	if len(p.Missing) == 0 && !tools.called && !suppressed && next.Question != nil && !p.ScreenIntake {
+	if len(p.Missing) == 0 && !tools.called && !suppressed && next.Question != nil && !noTools {
 		next.ThreadID = res.ThreadID
 	}
 	out := output{Body: strings.Join(lines, "\n\n"), Next: &next, Snapshot: s.cfg.Snapshot, Decisions: res.Escalations, proofs: maps.Clone(tools.facts), Joint: len(reported) > 0}

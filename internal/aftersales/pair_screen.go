@@ -53,9 +53,40 @@ func monitorRow(text string) (string, []string) {
 }
 
 type monitorDifference struct {
-	roles   [2]string
-	tab     string
-	visible int
+	roles     [2]string
+	tab       string
+	visible   int
+	candidate bool
+}
+
+// Keep only a complete, single-difference pair. Bind by the upload number,
+// never by model output order. No role may imply a selected device.
+func (c *conversation) acceptMonitorRows(rows []codex.MonitorRow) bool {
+	if len(c.Pictures) != 2 || len(rows) != 2 {
+		return false
+	}
+	checked := slices.Clone(c.Pictures)
+	for _, row := range rows {
+		if row.ImageNo < 1 || row.ImageNo > 2 || (row.Role != "主机" && row.Role != "备机") ||
+			len(row.Tabs) < 2 || len(row.Tabs) > 7 {
+			return false
+		}
+		pic := &checked[row.ImageNo-1]
+		if pic.Number != row.ImageNo || pic.Monitor != nil || len(pic.Data) == 0 || pic.OCR != "" || pic.Text != "" {
+			return false
+		}
+		for i, tab := range row.Tabs {
+			if !monitorTab.MatchString(tab) || slices.Contains(row.Tabs[:i], tab) {
+				return false
+			}
+		}
+		pic.Monitor = &row
+	}
+	if d := compareMonitorRows(checked); d.tab == "" {
+		return false
+	}
+	c.Pictures = checked
+	return true
 }
 
 func compareMonitorRows(pics []picture) monitorDifference {
@@ -65,7 +96,14 @@ func compareMonitorRows(pics []picture) monitorDifference {
 	var rows [2][]string
 	var d monitorDifference
 	for i, pic := range pics {
-		d.roles[i], rows[i] = monitorRow(pic.OCR)
+		if row := pic.Monitor; row != nil {
+			if row.ImageNo != pic.Number || pics[1-i].Monitor == nil || pic.OCR != "" {
+				return monitorDifference{}
+			}
+			d.roles[i], rows[i], d.candidate = row.Role, row.Tabs, true
+		} else {
+			d.roles[i], rows[i] = monitorRow(pic.OCR)
+		}
 		if len(rows[i]) == 0 {
 			return monitorDifference{}
 		}
@@ -138,7 +176,7 @@ func (p *modelInput) monitorPair(prior conversation, pics []picture, now int64) 
 	if selected >= 0 {
 		text := strings.TrimSpace(p.Message)
 		numbered := imageSelection.MatchString(text) && strings.ContainsAny(text, "图张")
-		if !numbered && (d.tab == "" || text != d.roles[selected]) {
+		if !numbered && (d.candidate || d.tab == "" || text != d.roles[selected]) {
 			return monitorDifference{}, 0, false
 		}
 	}
@@ -155,6 +193,62 @@ func (c conversation) monitorProduct() (catalog.Observation, bool) {
 	return o, o.Source == c.CaseID && o.ProductID == "nsag" && o.Role == "current" && o.Version == "" && o.Node == ""
 }
 
+var compoundCapture = regexp.MustCompile(`(?:如何|怎么|怎样|能否|是否|能不能|为什么|什么原因|请(?:帮忙)?(?:查|分析|提供|给出|配置))`)
+
+// Narrow the model's task only after the host has checked that the upload
+// or question can belong to this case. Keep compound incidents on the full
+// product workflow, including tool access for source and ticket requests.
+func (tools *turnTools) screenTask(m ingress.Message, p *modelInput, prior, next conversation) string {
+	if m.Quoted || len(m.QuotedImages)+len(p.ProductQuestions)+len(p.History) != 0 ||
+		requestsHandoff(m) || ticketMention.MatchString(m.Text) || p.HandoffHint != "" ||
+		p.PreviousUsage != "" || tools.skipRecovery(*p) {
+		return ""
+	}
+	now := tools.service.now()
+	if p.Previous != nil {
+		if next.CaseID != prior.CaseID || next.Revision != prior.Revision || next.Snapshot != prior.Snapshot ||
+			len(next.Facts) >= 8 || extendedScreen.MatchString(prior.Original) {
+			return ""
+		}
+		d, i, ok := p.monitorPair(prior, next.Pictures, now)
+		if !ok {
+			return ""
+		}
+		if i < 0 {
+			return "compare_monitor"
+		}
+		if d.tab != "" && p.Previous.Question != nil {
+			// The previous question describes both images. Carry forward only
+			// the selected candidate, and ask the model to re-read that image.
+			q := *p.Previous.Question
+			q.Question, q.Options = d.device(i)+"的服务监控页签列表中"+d.observation(i)+"，请核对。", nil
+			p.Previous.Question = &q
+			return "verify_monitor"
+		}
+		return ""
+	}
+	if len(p.Manual) != 0 || p.DiagnosticFocus != "" || extendedScreen.MatchString(m.Text) ||
+		next.screenQuestion(m, p, tools.turn.Seq, now) == nil {
+		return ""
+	}
+	// Only a group with a single NSAG default has this intake policy. The
+	// default selects the question, never the owner of an uploaded image.
+	if len(p.Images) == 1 && len(p.Site) == 0 && strings.TrimSpace(m.Text) == "" && tools.service.cfg.ImageOCR == nil &&
+		len(p.Defaults) == 1 && p.Defaults[0] == "nsag" {
+		return "identify_image"
+	}
+	if len(p.Images) != 0 || !tools.singleCurrentNSAG() || !p.onlyProduct("nsag", m.Text) || compoundCapture.MatchString(m.Text) {
+		return ""
+	}
+	if strings.Contains(m.Text, "服务监控") && strings.Contains(m.Text, "页签") && pairedProbe.MatchString(m.Text) {
+		return "request_pair"
+	}
+	if proxyPanelQuestion(m.Text) && askCapture.MatchString(m.Text) {
+		return "request_network"
+	}
+	return ""
+}
+
 func (c *conversation) refinePairQuestion(m ingress.Message, p *modelInput, prior conversation, item *codex.AnswerItem, now int64) {
 	if m.Quoted || len(m.QuotedImages) > 0 || requestsHandoff(m) || ticketMention.MatchString(m.Text) ||
 		c.CaseID != prior.CaseID || c.Revision != prior.Revision || c.Snapshot != prior.Snapshot || len(c.Facts) >= 8 ||
@@ -165,17 +259,30 @@ func (c *conversation) refinePairQuestion(m ingress.Message, p *modelInput, prio
 	if !ok {
 		return
 	}
-	// Both monitor headers must agree. Bind to one object only on
-	// selection. A bare display value is not confirmation.
+	// With raw uploads a failed comparison supplies no device facts. Keep
+	// only the product explicitly named for the pair, then bind it by the
+	// user's image number. Do not relax the checks on OCR or image labels.
 	named, haveProduct := prior.monitorProduct()
+	if d.tab == "" && slices.ContainsFunc(c.Pictures, func(pic picture) bool {
+		return len(pic.Data) == 0 || pic.OCR != "" || pic.Text != ""
+	}) {
+		haveProduct = false
+	}
 	if i < 0 {
-		if d.tab != "" && item.Field == "affected_object" {
-			if haveProduct && len(c.Site) == 0 {
-				c.Site = catalog.Observations{named}
-			}
+		if item.Field != "affected_object" {
+			return
+		}
+		if haveProduct && len(c.Site) == 0 {
+			c.Site = catalog.Observations{named}
+		}
+		if d.tab != "" {
 			// Rebuild the options together with the question. Valid image
 			// IDs alone cannot establish that a model label names that node.
 			item.Options = nil
+			if d.candidate {
+				item.Question = fmt.Sprintf("按截图初步识别，%s%s，%s%s。请核对图中角色和页签，顶部显示值不能确认安装版本和补丁。\n\n先查哪台？请按发图顺序回复「第一张」或「第二张」。", d.device(0), d.observation(0), d.device(1), d.observation(1))
+				return
+			}
 			for k, pic := range c.Pictures {
 				item.Options = append(item.Options, codex.Option{Label: d.roles[k], ImageNo: pic.Number, MessageRef: pic.MessageRef, ObjectRef: pic.ObjectRef})
 			}
@@ -186,23 +293,27 @@ func (c *conversation) refinePairQuestion(m ingress.Message, p *modelInput, prio
 	if item.Field != "version" && item.Field != "product_version" || len(item.Options) > 0 || len(c.Pictures) != 1 {
 		return
 	}
-	if d.tab == "" && item.Question != "" {
-		return
-	}
-	if haveProduct && d.tab != "" && len(c.Site) == 0 {
+	if haveProduct && len(c.Site) == 0 {
 		named.ObjectRef = p.Images[0].ObjectRef
 		c.Site = catalog.Observations{named}
 	}
+	if d.tab == "" && item.Question != "" {
+		return
+	}
 	item.Question = "本轮只查" + d.device(i) + "。"
+	if d.candidate {
+		item.Question = "按截图初步识别，本轮只查" + d.device(i) + "。请核对设备角色。"
+	}
 	if d.tab != "" {
 		item.Question += "截图的服务监控页签列表中" + d.observation(i) + "。"
 	}
-	item.Question += "\n\n请核对该机的完整升级历史和补丁记录，先按「产品名称 + 最近成功安装的版本」回复。"
+	item.Question += "\n\n请核对该机的完整升级历史和补丁记录。"
 	if d.tab != "" && strings.HasSuffix(d.tab, "VPN") && pairInstructions(p.Manual) {
 		item.Question += "再核对本机的 VPN 授权和 OEM 功能开关状态。请先保留当前配置。"
 	} else {
-		item.Question += "如有该功能的授权或显示开关，请一并说明本机状态。"
+		item.Question += "如有该功能的授权或显示开关，请核对本机状态。"
 	}
+	item.Question += "\n\n这次只回复「产品名称 + 最近成功安装的版本」。"
 }
 
 func (c conversation) pairScreenQuestion(m ingress.Message, p *modelInput, prior conversation, check *conversation, seq, now int64) *conversation {

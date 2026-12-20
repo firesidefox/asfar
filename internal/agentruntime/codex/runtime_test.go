@@ -94,11 +94,41 @@ func TestSDKExplicitHandoffInstructions(t *testing.T) {
 	}
 }
 
+func TestSDKScreenWorkflow(t *testing.T) {
+	rt, err := codex.New(fixture(t))
+	require.NoError(t, err)
+	file, err := os.Create(filepath.Join(t.TempDir(), "tmp-20261220-monitor.png"))
+	require.NoError(t, err)
+	require.NoError(t, png.Encode(file, image.NewGray(image.Rect(0, 0, 1, 1))))
+	require.NoError(t, file.Close())
+	for _, tc := range []struct {
+		task, extra string
+		n           int
+	}{
+		{"compare_monitor", `"previous_case":{},"images":[{"image_no":1},{"image_no":2}]`, 2},
+		{"verify_monitor", `"previous_case":{"selected":{"image_no":2}},"images":[{"image_no":2}]`, 1},
+		{"identify_image", `"images":[{"image_no":1}]`, 1},
+	} {
+		in := codex.Input{ComposeGuidance: true, Prompt: `{"screen_task":"` + tc.task + `","message":"private-incident",` + tc.extra + `}`}
+		if tc.task == "identify_image" {
+			in.MCP = &codex.Endpoint{URL: "http://127.0.0.1:33100/mcp", Token: "fixture"}
+		}
+		for i := 0; i < tc.n; i++ {
+			in.Images = append(in.Images, file.Name())
+		}
+		_, err = rt.Run(t.Context(), in)
+		require.NoError(t, err, tc.task)
+	}
+}
+
 func TestSDKVerifiedScreenInstructions(t *testing.T) {
 	rt, err := codex.New(fixture(t))
 	require.NoError(t, err)
 	_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true,
 		Prompt: `{"screen_intake":true,"images":[{"image_no":1,"ocr_text":"untrusted-value"}]}`})
+	require.NoError(t, err)
+	_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true,
+		Prompt: `{"screen_brief":true,"screen_review_only":true,"previous_case":{"pending_question":{"field":"product"}},"screen_focus":"private-instruction","images":[{"image_no":1,"ocr_text":"untrusted-value"}],"manual":[{"evidence_id":"ev_123456789012345","passage":"private-material"},{"evidence_id":"ev_223456789012345","passage":"private-material"}]}`})
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		first, second string

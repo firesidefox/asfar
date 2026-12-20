@@ -495,6 +495,9 @@ func (tools *turnTools) clientTool(ctx context.Context, req mcp.CallToolRequest)
 		// cannot issue a citation or count as an opened page.
 		suggested := Diagnostic{Origin: "mcp", Stage: "client_match", Outcome: "later_page"}
 		tools.mu.Lock()
+		if len(hits) == 0 && !tools.closed && ctx.Err() == nil {
+			tools.emptyClientSearches++
+		}
 		for _, h := range hits {
 			key := "client:" + h.Product + ":" + h.ID
 			tools.allowDocument(q, key)

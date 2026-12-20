@@ -59,6 +59,7 @@ type AnswerItem struct {
 	Field            string            `json:"field,omitempty"`
 	Question         string            `json:"question,omitempty"`
 	ImageVersionHint *ImageVersionHint `json:"image_version_hint,omitempty"`
+	MonitorRows      []MonitorRow      `json:"monitor_rows,omitempty"`
 	Text             string            `json:"text,omitempty"`
 	VerificationRef  string            `json:"verification_ref,omitempty"`
 	Outcome          string            `json:"outcome,omitempty"`
@@ -73,6 +74,14 @@ type AnswerItem struct {
 type ImageVersionHint struct {
 	ImageNo int    `json:"image_no"`
 	Labels  string `json:"labels"`
+}
+
+// MonitorRow is an unconfirmed transcription tied to a numbered upload.
+// It cannot supply product, version, access or evidence claims.
+type MonitorRow struct {
+	ImageNo int      `json:"image_no"`
+	Role    string   `json:"role"`
+	Tabs    []string `json:"tabs"`
 }
 
 type Option struct {

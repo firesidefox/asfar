@@ -111,8 +111,10 @@ type modelInput struct {
 	DiagnosticFocus   string                  `json:"diagnostic_focus,omitempty"`
 	ScreenFocus       string                  `json:"screen_focus,omitempty"`
 	ScreenIntake      bool                    `json:"screen_intake,omitempty"`
+	ScreenTask        string                  `json:"screen_task,omitempty"`
 	IncidentIntake    bool                    `json:"incident_intake,omitempty"`
 	ScreenBrief       bool                    `json:"screen_brief,omitempty"`
+	ScreenReviewOnly  bool                    `json:"screen_review_only,omitempty"`
 	ProbeObservations *probeObservations      `json:"probe_observations,omitempty"`
 	Recent            []string                `json:"recent_messages,omitempty"`
 	IssueLookup       bool                    `json:"issue_lookup,omitempty"`

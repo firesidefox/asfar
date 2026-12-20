@@ -34,6 +34,8 @@ type imageRef struct {
 }
 type picture struct {
 	imageRef
+	// Private to the delivered case, never OCR or a verified device fact.
+	Monitor *codex.MonitorRow `json:",omitempty"`
 	Expires int64
 	Data    []byte
 	Text    string

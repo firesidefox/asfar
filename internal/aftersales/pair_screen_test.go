@@ -63,10 +63,7 @@ func testPairScreen(t *testing.T, c a.Config, published bool, reply string) {
 			} `json:"manual"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
-		if calls == 1 {
-			return ask("screenshot", "请提供两台设备的服务监控截图，标明主备。"), nil
-		}
-		if calls == 4 {
+		if calls == 3 {
 			require.Equal(t, []codex.Option{selected}, p.Images)
 			require.Len(t, p.Site, 1)
 			require.Equal(t, "nsag", p.Site[0].ProductID)
@@ -78,7 +75,7 @@ func testPairScreen(t *testing.T, c a.Config, published bool, reply string) {
 			}
 			return ask("time", "请确认首次出现的时间。"), nil
 		}
-		if calls == 2 {
+		if calls == 1 {
 			require.Len(t, p.Images, 2)
 			require.Empty(t, p.Manual)
 			selected = p.Images[chosen]
@@ -123,6 +120,11 @@ func testPairScreen(t *testing.T, c a.Config, published bool, reply string) {
 		}
 		d := deliver(t, s, "sent")
 		require.Empty(t, d.AtUserIDs)
+		if i == 0 {
+			require.Zero(t, calls)
+			require.Contains(t, d.Text, "服务监控")
+			require.Contains(t, d.Text, "主备")
+		}
 		if i == 0 || i == 3 {
 			continue
 		}
@@ -145,8 +147,64 @@ func testPairScreen(t *testing.T, c a.Config, published bool, reply string) {
 			}
 		}
 	}
-	require.Equal(t, 4, calls)
+	require.Equal(t, 3, calls)
 	require.Equal(t, 2, reads)
+}
+
+func TestPairScreenVersionAfterDirectTimeout(t *testing.T) {
+	c := demoFixture(t, "", nil)
+	now := time.UnixMilli(1000)
+	c.Clock = func() time.Time { return now }
+	c.Image = func(_ context.Context, code string) ([]byte, error) { return pngData(t, code[0]), nil }
+	turns := append(fixtureQuestions(t, "SYN-20261220-VISUAL-HA-001"), "NSAG 7.0.29.2")
+	var selected codex.Option
+	calls := 0
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		var p struct {
+			Images []codex.Option       `json:"images"`
+			Site   catalog.Observations `json:"observations"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		require.Empty(t, in.ThreadID)
+		if calls == 1 {
+			require.Len(t, p.Images, 2)
+			selected = p.Images[1]
+			require.Equal(t, 2, selected.ImageNo)
+			return codex.Result{}, context.DeadlineExceeded
+		}
+		require.Len(t, in.Images, 1)
+		require.Equal(t, []codex.Option{selected}, p.Images)
+		if calls == 2 {
+			return codex.Result{}, context.DeadlineExceeded
+		}
+		require.Contains(t, in.Prompt, turns[0])
+		require.Len(t, p.Site, 1)
+		require.Equal(t, "nsag", p.Site[0].ProductID)
+		require.Equal(t, selected.ObjectRef, p.Site[0].ObjectRef)
+		require.Equal(t, "7.0.29.2", p.Site[0].Version)
+		require.Empty(t, p.Site[0].Node)
+		return ask("time", "请确认首次出现的时间。"), nil
+	})
+	s := open(t, c)
+	for i, text := range turns {
+		now = now.Add(time.Second)
+		m := message(string(rune('a'+i)), "alice", text, now.UnixMilli())
+		if i == 1 {
+			m.Images = []ingress.Image{{Number: 1, Code: "a"}, {Number: 2, Code: "b"}}
+		}
+		receive(t, s, m)
+		_, err := s.Process(t.Context())
+		require.ErrorIs(t, err, []error{nil, context.DeadlineExceeded, context.DeadlineExceeded, nil}[i])
+		d := deliver(t, s, "sent")
+		if i == 2 {
+			require.Contains(t, d.Text, "第二张")
+			require.Contains(t, d.Text, "产品名称")
+			require.Contains(t, d.Text, "这次只回复")
+			require.NotContains(t, d.Text, "备机")
+		}
+	}
+	require.Equal(t, 3, calls)
 }
 
 func TestPairScreenUncertain(t *testing.T) {

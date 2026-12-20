@@ -57,8 +57,10 @@ func TestOllamaSDKForwardsOnlyTheSelectedScreensInOrder(t *testing.T) {
 	var calls atomic.Int32
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Model string
-			Input []struct {
+			Model       string
+			Reasoning   struct{ Effort string }
+			Temperature *float64
+			Input       []struct {
 				Role    string
 				Content []struct {
 					Type string
@@ -71,6 +73,10 @@ func TestOllamaSDKForwardsOnlyTheSelectedScreensInOrder(t *testing.T) {
 		assert.Empty(t, r.Header.Get("Authorization"))
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		assert.Equal(t, "qwen3-vl:2b", req.Model)
+		assert.Equal(t, "none", req.Reasoning.Effort)
+		if assert.NotNil(t, req.Temperature) {
+			assert.Zero(t, *req.Temperature)
+		}
 		var pixels []uint8
 		n := calls.Add(1)
 		var markers int

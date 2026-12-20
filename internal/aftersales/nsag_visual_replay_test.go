@@ -50,11 +50,14 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 
 	var seen [][32]byte
 	var selected codex.Option
-	calls, repairs := 0, 0
+	// Turns 3 and 6 ask only which fields to capture. Verify them as
+	// host replies, and keep the original turn numbers for the SDK calls.
+	sdkTurns := []int{1, 2, 4, 5, 7, 8, 9}
+	calls, repairs, turn := 0, 0, 0
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		if in.Repair {
 			repairs++
-			require.Contains(t, []int{2, 7, 9}, calls)
+			require.Contains(t, []int{2, 7, 9}, turn)
 			require.True(t, strings.Contains(in.Prompt, "upstream_status"))
 			require.True(t, strings.Contains(in.Prompt, "逐个请求"))
 			require.False(t, strings.Contains(in.Prompt, "完整菜单路径"))
@@ -68,8 +71,9 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 			Previous *struct{ Original string } `json:"previous_case"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
-		require.Less(t, calls, len(turns))
-		require.Len(t, p.Images, []int{1, 1, 0, 2, 1, 0, 1, 1, 1}[calls])
+		require.Less(t, calls, len(sdkTurns))
+		turn = sdkTurns[calls]
+		require.Len(t, p.Images, []int{1, 1, 0, 2, 1, 0, 1, 1, 1}[turn-1])
 		if *nsagDirect {
 			for _, file := range in.Images {
 				raw, err := os.ReadFile(file)
@@ -89,26 +93,32 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 			}
 		}
 		calls++
-		if calls != 2 && calls != 7 && calls != 9 {
+		if turn != 2 && turn != 7 && turn != 9 {
 			require.NotContains(t, in.Prompt, "反向代理多路径资源与静态路径排查.md")
 		}
-		switch calls {
+		switch turn {
 		case 1, 8:
 			require.Nil(t, p.Previous)
 			require.Empty(t, p.Site)
 			require.NotContains(t, in.Prompt, "[仅发送图片]")
-			if calls == 1 || !*nsagDirect {
+			if turn == 1 || !*nsagDirect {
 				require.True(t, strings.Contains(in.Prompt, `"screen_intake":true`))
 				require.False(t, strings.Contains(in.Prompt, `"product_skills"`))
 				require.Nil(t, in.MCP)
+			} else {
+				require.Contains(t, in.Prompt, `"screen_task":"identify_image"`)
+				require.NotNil(t, in.MCP, "the group router can still inspect its default product")
 			}
 			selected = p.Images[0]
 			return ask("product", "请确认产品及版本。"), nil
 		case 2, 9:
 			require.Empty(t, in.ThreadID)
-			require.NotNil(t, in.MCP)
+			if turn == 9 {
+				// The first caption after a bare upload asks a new question.
+				require.NotNil(t, in.MCP)
+			}
 			require.NotNil(t, p.Previous)
-			require.Equal(t, turns[calls-2].User, p.Previous.Original)
+			require.Equal(t, turns[turn-2].User, p.Previous.Original)
 			require.Equal(t, selected, p.Images[0])
 			require.Len(t, p.Site, 1)
 			o := p.Site[0]
@@ -120,11 +130,7 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 					require.True(t, strings.Contains(in.Prompt, term), "missing F12 marker %s", term)
 				}
 			}
-			return visualProxyCheck(t, in, o.ObjectRef), nil
-		case 3:
-			require.Nil(t, p.Previous)
-			require.Empty(t, in.ThreadID)
-			return ask("screenshot", "请补充两台设备的服务监控截图，标明主备。"), nil
+			return visualProxyCheck(t, in, o.ObjectRef, turn == 2), nil
 		case 4:
 			require.NotNil(t, p.Previous)
 			require.Equal(t, turns[2].User, p.Previous.Original)
@@ -141,12 +147,6 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 				require.Empty(t, o.Version, "displayed version is not an installed release")
 			}
 			return ask("version", "请核对第二张图对应设备的完整升级记录及补丁。"), nil
-		case 6:
-			require.Nil(t, p.Previous)
-			require.Len(t, p.Site, 1)
-			require.Equal(t, "7.0.29.2", p.Site[0].Version)
-			require.Empty(t, in.Images)
-			return ask("screenshot", "请补发 F12 网络面板失败请求的脱敏截图，保留请求路径和状态码。"), nil
 		default:
 			require.NotNil(t, p.Previous)
 			require.Equal(t, turns[5].User, p.Previous.Original)
@@ -156,14 +156,18 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 			require.NotEqual(t, o.Source, pic.MessageRef)
 			require.Equal(t, "nsag", o.ProductID)
 			require.Equal(t, "7.0.29.2", o.Version)
-			return visualProxyCheck(t, in, o.ObjectRef), nil
+			return visualProxyCheck(t, in, o.ObjectRef, true), nil
 		}
 	})
 	replayNSAG(t, c, turns, out)
-	require.Equal(t, 9, calls)
+	require.Equal(t, len(sdkTurns), calls)
 	require.Equal(t, 3, repairs, "reject the unsupported denial layer in all three F12 drafts")
 	data, err := os.ReadFile(*nsagOut)
 	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(string(data), `"stage":"screen_capture","outcome":"pair"`))
+	require.Equal(t, 1, strings.Count(string(data), `"stage":"screen_capture","outcome":"network"`))
+	require.Contains(t, string(data), "保留完整页签列表")
+	require.Contains(t, string(data), "保留请求路径、状态码和响应类型")
 	require.True(t, strings.Contains(string(data), `"stage":"guidance","outcome":"menu_inference"`))
 	require.True(t, strings.Contains(string(data), `"stage":"repair","outcome":"accepted"`))
 	require.False(t, strings.Contains(string(data), "说明是后端接口拒绝"))
@@ -176,10 +180,11 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 	require.Equal(t, seen[3], seen[4])
 }
 
-func visualProxyCheck(t *testing.T, in codex.Input, object string) codex.Result {
+func visualProxyCheck(t *testing.T, in codex.Input, object string, supplement bool) codex.Result {
 	t.Helper()
 	var prompt struct {
-		Manual []struct {
+		ReviewOnly bool `json:"screen_review_only"`
+		Manual     []struct {
 			ID   string `json:"evidence_id"`
 			Text string `json:"passage"`
 		} `json:"manual"`
@@ -188,8 +193,21 @@ func visualProxyCheck(t *testing.T, in codex.Input, object string) codex.Result 
 	require.Len(t, prompt.Manual, 2)
 	require.Contains(t, prompt.Manual[0].Text, "upstream_status")
 	require.Contains(t, prompt.Manual[1].Text, "完整失败请求")
+	require.Contains(t, prompt.Manual[1].Text, "URI")
 	require.NotEmpty(t, prompt.Manual[0].ID)
+	require.NotEmpty(t, prompt.Manual[1].ID)
 	require.NotEqual(t, prompt.Manual[0].ID, prompt.Manual[1].ID)
+	require.Equal(t, supplement, prompt.ReviewOnly)
+	denialDraft := func(id string) codex.Result {
+		r := guide(id)
+		r.AnswerItems[0].Text = "**截图显示 HTTP 403，说明是后端接口拒绝。** 先用 F12 失败请求对照用户访问日志中的 status、upstream_status 与上游收到的 URI。"
+		return r
+	}
+	if supplement {
+		require.Nil(t, in.MCP)
+		require.Empty(t, in.ThreadID)
+		return denialDraft(prompt.Manual[0].ID)
+	}
 	var result retrieval.Result
 	query := map[string]any{"product_id": "nsag", "object_ref": object, "query": "反向代理多路径资源与静态路径排查"}
 	require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, "search_product_knowledge", query)), &result))
@@ -208,9 +226,7 @@ func visualProxyCheck(t *testing.T, in codex.Input, object string) codex.Result 
 		require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, "read_document", args)), &page))
 		for _, part := range page.Passages {
 			if strings.Contains(part.Text, "upstream_status") && strings.Contains(part.Text, "URI") {
-				r := guide(part.ID)
-				r.AnswerItems[0].Text = "**截图显示 HTTP 403，说明是后端接口拒绝。** 先用 F12 失败请求对照用户访问日志中的 status、upstream_status 与上游收到的 URI。"
-				return r
+				return denialDraft(part.ID)
 			}
 		}
 	}

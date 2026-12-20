@@ -163,6 +163,107 @@ func TestScreenFailureKeepsOnlyConfirmedUpload(t *testing.T) {
 	}
 }
 
+func TestScreenTimeoutAfterEmptyClientSearch(t *testing.T) {
+	for _, mode := range []string{
+		"confirmed", "undelivered", "expired", "caption", "ocr", "quoted", "identified",
+		"prior_hit", "other_tool", "rejected_search", "unavailable", "read_after",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			c := scopedClientWithScope(t, catalog.Scope{All: true})
+			now := time.UnixMilli(1000)
+			c.Clock = func() time.Time { return now }
+			c.Image = func(context.Context, string) ([]byte, error) { return pngData(t, 64), nil }
+			if mode == "ocr" {
+				c.ImageOCR = func(context.Context, []byte) (string, error) { return "加载失败", nil }
+			}
+			if mode == "identified" {
+				c.ImageText = func(context.Context, []byte) (string, error) { return "NSAG 7.0.29.2", nil }
+			}
+			var calls int
+			var upload, failure string
+			c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "failure_reply" {
+					failure = d.Outcome
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				calls++
+				require.Empty(t, in.ThreadID)
+				if calls == 2 {
+					if mode == "confirmed" {
+						require.Len(t, in.Images, 1)
+						require.Contains(t, in.Prompt, upload)
+						require.Contains(t, in.Prompt, `"observed_version":"7.0.29.2"`)
+					} else {
+						require.Empty(t, in.Images)
+						require.NotContains(t, in.Prompt, upload)
+					}
+					return ask("time", "请补充报错时间。"), nil
+				}
+				require.Equal(t, mode != "ocr", len(in.Images) == 1)
+				search := func(query string) string {
+					return toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": query})
+				}
+				switch mode {
+				case "prior_hit":
+					require.Contains(t, search("连接"), "manual")
+				case "other_tool":
+					toolResult(t, in, "list_products", map[string]any{})
+				case "rejected_search":
+					require.Equal(t, "error", search(" "))
+				case "unavailable":
+					require.Equal(t, "error", toolResult(t, in, "search_client_knowledge", map[string]any{
+						"product_id": "nsag", "client": "oneconnect", "query": "错库",
+					}))
+				}
+				var hits []any
+				require.NoError(t, json.Unmarshal([]byte(search("无匹配")), &hits))
+				require.Empty(t, hits)
+				if mode == "read_after" {
+					require.Equal(t, "error", toolResult(t, in, "read_client_document", map[string]any{"product_id": "nsag", "client": "sslclient", "id": "manual"}))
+				}
+				return codex.Result{}, context.DeadlineExceeded
+			})
+			s := open(t, c)
+			m := message("bare", "alice", "", now.UnixMilli())
+			m.Images = []ingress.Image{{Code: "one", Number: 1}}
+			m.Quoted = mode == "quoted"
+			if mode == "caption" {
+				m.Text = "报错见图"
+			}
+			upload = receive(t, s, m).TurnID
+			_, err := s.Process(t.Context())
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			status := "sent"
+			if mode == "undelivered" {
+				status = "unknown"
+			}
+			reply := deliver(t, s, status)
+			if mode != "confirmed" && mode != "undelivered" && mode != "expired" {
+				require.NotContains(t, reply.Text, "无需重发截图")
+				require.Equal(t, "retry", failure)
+				return
+			}
+			require.Equal(t, "screen_request", failure)
+			require.Contains(t, reply.Text, "产品名称和完整安装版本")
+			require.Contains(t, reply.Text, "无需重发截图")
+			require.Empty(t, reply.AtUserIDs)
+			now = now.Add(time.Second)
+			receive(t, s, message("answer", "alice", "NSAG 7.0.29.2", now.UnixMilli()))
+			if mode == "expired" {
+				now = now.Add(time.Hour)
+				process(t, s)
+				require.Contains(t, deliver(t, s, "sent").Text, "原图已失效")
+				require.Equal(t, 1, calls)
+				return
+			}
+			process(t, s)
+			require.Contains(t, deliver(t, s, "sent").Text, "报错时间")
+			require.Equal(t, 2, calls)
+		})
+	}
+}
+
 func TestScreenFailureBareUploadIsolation(t *testing.T) {
 	for _, mode := range []string{"confirmed", "not_confirmed", "late_reply", "expired", "not_delivered", "already_called", "normal"} {
 		t.Run(mode, func(t *testing.T) {

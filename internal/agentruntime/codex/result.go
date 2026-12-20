@@ -78,6 +78,11 @@ func (r Result) Validate() error {
 		return resultFailure("empty_answer")
 	}
 	for _, item := range r.AnswerItems {
+		if len(item.MonitorRows) != 0 && (len(item.MonitorRows) != 2 ||
+			len(r.AnswerItems) != 1 || len(r.Escalations)+len(r.Images)+len(item.Options) != 0 ||
+			item.Kind != "clarify" || item.Field != "affected_object") {
+			return resultFailure("clarify_invalid_monitor")
+		}
 		if hint := item.ImageVersionHint; hint != nil {
 			if len(r.AnswerItems) != 1 || len(r.Escalations)+len(r.Images)+len(item.Options) != 0 ||
 				item.Kind != "clarify" || item.Field != "version" || hint.ImageNo < 1 || hint.ImageNo > 4 ||

@@ -51,6 +51,12 @@ func TestResultFailureReasonForInvalidShape(t *testing.T) {
 		{"missing_lists", func(r *codex.Result) { r.AnswerItems = nil }},
 		{"missing_lists", func(r *codex.Result) { r.Escalations = nil }},
 		{"empty_answer", func(r *codex.Result) { r.AnswerItems = []codex.AnswerItem{} }},
+		{"clarify_invalid_monitor", func(r *codex.Result) {
+			r.AnswerItems = []codex.AnswerItem{{Kind: "clarify", Field: "version", Question: "请确认版本", MonitorRows: []codex.MonitorRow{{ImageNo: 1}, {ImageNo: 2}}}}
+		}},
+		{"clarify_invalid_monitor", func(r *codex.Result) {
+			r.AnswerItems = []codex.AnswerItem{{Kind: "clarify", Field: "affected_object", Question: "请选择", MonitorRows: []codex.MonitorRow{{ImageNo: 1}}}}
+		}},
 		{"answer_item_kind", func(r *codex.Result) { r.AnswerItems = []codex.AnswerItem{{Kind: "private-input"}} }},
 		{"image_ref", func(r *codex.Result) { r.Images = []string{"/private/input"} }},
 		{"escalation", func(r *codex.Result) { r.Escalations = []json.RawMessage{json.RawMessage(`"private-input"`)} }},

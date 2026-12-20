@@ -17,13 +17,14 @@ const proxyScreenFocus = "这是静态资源排障。依据网络面板逐个请
 const proxyConfigFocus = "区分配置页面和网络面板，按当前版本原文说明旧入口边界。只读核对各路径的实际匹配和转发结果。"
 
 var (
-	extendedScreen  = regexp.MustCompile(`(?i)中断|阻断|瘫痪|不可用|无法访问|崩溃|重启|切换|回滚|回退|补丁|工单|版本差异|命令|客户端|证书|授权|登录|缺陷|漏洞|附件|源[代]?码|其他产品|VPN|UKey`)
-	panelVersion    = regexp.MustCompile(`(?i)(?:NSAG|版本|version)\s*[:：]?\s*v?(\d+(?:\.\d+){3}[a-z0-9_-]*)`)
-	assetName       = regexp.MustCompile(`^/?(?:[a-zA-Z0-9_-]{1,48}/){0,8}([a-zA-Z0-9][a-zA-Z0-9._-]{0,47}\.(?:css|m?js))$`)
-	assetStatus     = regexp.MustCompile(`(?:^|[^/A-Za-z0-9_.-])([/A-Za-z0-9_.-]+\.(?:css|m?js))[ \t]*(?:(?:返回|状态码|状态|为|是|HTTP|[:：→()（）|，,])[ \t]*){0,6}([1-5]\d\d)\b`)
-	browserUpstream = regexp.MustCompile(`(?i)(?:F12|浏览器|网络面板)[^。；\n]{0,38}upstream_status`)
-	legacyAction    = regexp.MustCompile(`(?:点击|点开|进入|打开|选择|启用|新建|通过|从)[「“ ]*管理发布路径`)
-	toolbarButton   = regexp.MustCompile(`[【［\[]\s*(保存|取消|工具箱|返回|应用|删除|编辑|刷新|关闭)\s*[】］\]]`)
+	extendedScreen    = regexp.MustCompile(`(?i)中断|阻断|瘫痪|不可用|无法访问|崩溃|重启|切换|回滚|回退|补丁|工单|版本差异|命令|客户端|证书|授权|登录|缺陷|漏洞|附件|源[代]?码|其他产品|VPN|UKey`)
+	panelVersion      = regexp.MustCompile(`(?i)(?:NSAG|版本|version)\s*[:：]?\s*v?(\d+(?:\.\d+){3}[a-z0-9_-]*)`)
+	panelConfirmation = regexp.MustCompile(`(?i)^(?:是\s*)?(?:NSAG\s*)?(?:版本\s*[:：]?\s*)?v?(\d+(?:\.\d+){3})(?:[，, ]+刚才的(?:截图|图)(?:就)?是这台设备的?)?[。.!！]?$`)
+	assetName         = regexp.MustCompile(`^/?(?:[a-zA-Z0-9_-]{1,48}/){0,8}([a-zA-Z0-9][a-zA-Z0-9._-]{0,47}\.(?:css|m?js))$`)
+	assetStatus       = regexp.MustCompile(`(?:^|[^/A-Za-z0-9_.-])([/A-Za-z0-9_.-]+\.(?:css|m?js))[ \t]*(?:(?:返回|状态码|状态|为|是|HTTP|[:：→()（）|，,])[ \t]*){0,6}([1-5]\d\d)\b`)
+	browserUpstream   = regexp.MustCompile(`(?i)(?:F12|浏览器|网络面板)[^。；\n]{0,38}upstream_status`)
+	legacyAction      = regexp.MustCompile(`(?:点击|点开|进入|打开|选择|启用|新建|通过|从)[「“ ]*管理发布路径`)
+	toolbarButton     = regexp.MustCompile(`[【［\[]\s*(保存|取消|工具箱|返回|应用|删除|编辑|刷新|关闭)\s*[】］\]]`)
 )
 
 type assetFailure struct{ request, code string }
@@ -62,6 +63,21 @@ func (tools *turnTools) focusScreen(p modelInput) bool {
 		}
 	}
 	return false
+}
+
+// Called only after focusScreen has verified both passages. A new symptom
+// or a question accompanying a confirmation still needs the product tools.
+func (p modelInput) panelSupplement(m ingress.Message) bool {
+	if p.Previous == nil || p.Previous.Question == nil || !proxyPanelQuestion(p.Previous.Original) ||
+		len(p.Images) != 1 || len(p.Manual) != 2 || len(p.Site) != 1 || len(p.History) != 0 {
+		return false
+	}
+	text := strings.TrimSpace(m.Text)
+	if len(m.Images) == 1 {
+		return confirmsScreenCaption(text) || linkedImage.MatchString(text)
+	}
+	version := panelConfirmation.FindStringSubmatch(text)
+	return len(m.Images) == 0 && version != nil && version[1] == p.Site[0].Version
 }
 
 // Require an actual row from the local OCR reader. The Name column and

@@ -343,6 +343,8 @@ WEKNORA_DEMO_PRODUCTS_PORT=11434 go test -tags sqlite_fts5 -count=1 -timeout 8m 
 
 四题共引用图片 5 次，按内容去重后是 3 张。按完整轮次回放，不能混入纯文字套件。
 
+其中两轮只问需要截哪些内容。满足单产品、单一索图意图时，服务直接给出截图清单。双机题按提示同时补两张图，再按发图顺序选择。直传模式下模型读到的主备角色和页签只用于提出待核实的差异，不能据此用角色替用户选图。确认版本或补发单张 F12 图时，若已打开相应版本的两段原文，直接对照截图和原文作答。仅发图后才给出第一条实际问题时，仍可继续查资料。
+
 在 WeKnora 根目录设置上文的 `PYTHONPATH`、`DIR` 和 `DATA`。下面的命令需要本机正式发布和 OCR 程序。它们只在本机运行，用受控草稿和模拟回执检查原图传递、限定版本的原文读取、错误归因拦截和修订。需要为每次运行选用新的私有目录。
 
 ```sh
@@ -381,7 +383,9 @@ python3 -B "$DIR/visual_review.py" "$OUT/direct.jsonl"
 
 `runtime` 单列本轮首次模型调用的状态，`execution_failed` 保留服务执行失败，`delivery` 表示模拟交付。程序补问或独立核查后送达仍可能伴随执行失败。程序核查反代截图时，`proxy_screen_check` 需能追溯到本轮打开的两段原文，有资源配置页时可为三段。核查后成文看 `accepted_by`，执行失败后的补救回复看 `failure_reply`。命令返回 1 表示存在明确缺项、证据不足或执行失败，0 只表示已进入人工复核，2 表示输入校验失败。
 
-逐轮查看 `reply_source` 可区分首次采纳模型答复（`model_first`）、采纳修订稿（`model_repair`）和程序核实原文后作答（`host_checked`）。执行失败后，程序发出补问时标记 `host_screen_request`，核实截图与原文后回复时标记 `host_checked_after_failure`。两种补救都保留 `output=failed` 和 `answer_origin=unknown`。来源不足或回执未确认时保留 `unknown`。
+逐轮查看 `reply_source` 可区分首次采纳模型答复（`model_first`）、采纳修订稿（`model_repair`）和程序核实原文后作答（`host_checked`）。`host_screen_request` 包括服务直接索图和失败后补问。前者应有单独的 `screen_capture` 事件，后者保留 `execution_failed=true`。失败后核实截图与原文再答复记为 `host_checked_after_failure`，超时后只提示重试记为 `host_retry`。所有失败记录保留 `output=failed` 和 `answer_origin=unknown`。来源不足或回执未确认时保留 `unknown`。
+
+`summary` 分别统计执行失败数和原因、全部轮次的复核分类、失败后复核分类、确认送达的答复来源，以及各阶段有计时样本的数量、总耗时和最大耗时。执行失败与答复缺项可能发生在同一轮，不能将两者相加当作失败题数。
 
 在 `elapsed_ms` 下分别查看首次运行 `runtime`、修订调用 `repair_runtime` 和整轮 `execute`。整轮已包含前两项。仅当本轮所有新图均有有效识别耗时才汇总 `image_ocr`。只有一条服务端原文读取记录且计时有效时才列出 `host_read_document`。缺失计时不补零，程序核查的接受标记不提供计时。修订调用状态另见轮次的 `repair_runtime`，只在记录明确时展示 `ok` 或 `failed`。模型初稿缺项后若程序直接核查，保留原拒绝原因，不按总耗时反推修订或超时。
 
