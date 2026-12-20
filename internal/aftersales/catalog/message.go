@@ -137,6 +137,18 @@ func observedRole(phrase string) string {
 }
 
 func Observe(products []Product, text, src string, at int64) Observations {
+	return observe(products, text, src, at, false)
+}
+
+// A bare CA label is not a confirmed device, but can still make the
+// owner of a ticket ambiguous. Reuse the normal alias and word boundaries.
+func NamesOtherProduct(products []Product, text, id string) bool {
+	return slices.ContainsFunc(observe(products, text, "", 0, true), func(o Observation) bool {
+		return o.ProductID != id
+	})
+}
+
+func observe(products []Product, text, src string, at int64, includeBareCA bool) Observations {
 	aliases := map[string]string{}
 	var names []string
 	for _, p := range products {
@@ -242,7 +254,7 @@ func Observe(products []Product, text, src string, at int64) Observations {
 			out = append(out, Observation{ProductID: id, ObjectRef: ref, Node: parts[1], Version: strings.ToLower(parts[3]), Build: build, Role: role, Source: src, At: at})
 			found = true
 		}
-		if !found && id != "ca" {
+		if !found && (id != "ca" || includeBareCA) {
 			if strings.HasPrefix(strings.TrimLeft(tail, " \t\r\n,，、:："), "备机") {
 				ref = id + "-2"
 			}

@@ -135,6 +135,7 @@ export class Codex {
           assert.doesNotMatch(policy, /text":"核查操作步骤/)
           assert.doesNotMatch(policy, /不要用 read_document 重读/)
           assert.match(policy, /原问.*逐项.*请求路径/)
+          assert.match(policy, /核对工单所属产品.*产品冲突.*未查询.*补丁分别查目录.*现场已安装/)
           assert.match(policy, /matching_rows.*同页.*evidence_id/)
           assert.match(policy, /请求路径.*不含.*查询串/)
           assert.match(policy, /仅凭.*404.*不能.*路径错误/)

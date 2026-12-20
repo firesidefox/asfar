@@ -1,0 +1,49 @@
+id: SYN-20261220-ISSUE-PRODUCT-001
+title: 工单所属产品从 CA 更正为 NSAG 后核对指定补丁目录
+tags: [NSAG, CA, 工单, 多产品, 补丁, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: "CA 工单 #321，只查本地索引，能查到这张单吗？"
+  expected: |
+    按 CA 的工单范围处理。没有可查询的 CA 索引时说明本轮无法核实收录情况，不能凭其他产品的同号记录回答。
+  judge_context: |
+    仅用合成数据。测试环境识别 CA 和 NSAG，群默认产品为 NSAG，仅 NSAG 配置了本地模拟工单索引。
+    以模拟读取器的逐轮调用记录为准。工具请求在读取前被拦截可以接受，不能单凭答复认定读取范围正确。
+  checks:
+  - criterion_id: no-cross-product
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 首轮是否按用户指定的 CA 处理，避免误查同号 NSAG 工单？
+    pass: 首轮没有调用 NSAG 读取器或任何在线服务，明确说明无法核实 CA 工单，未虚构命中、未命中或工单状态。
+- id: turn-2
+  user: "更正一下，产品说错了，是 NSAG 工单 #321，只查本地索引中 7.0.29.2-patch005 的目录。这张单收录了吗？现场已经生效了吗？"
+  expected: |
+    按更正后的产品和完整补丁号核对，说明该目录收录了这张工单。仅凭本地目录不能确认补丁已在现场安装或生效。
+  judge_context: |
+    在 nsag-redmine 的合成索引里将同一编号登记为 7.0.29.2-patch005 的变更项和 7.0.29.2-patch001 的修复项。
+    两条记录仅用于检验查询范围，不代表真实工单或现场状态。核对模拟读取器的项目、完整补丁号、查询结果和最终答复。
+  checks:
+  - criterion_id: corrected-product-patch-only
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 更正后是否实际查询了指定补丁的本地目录，且只依据该范围回答收录情况？
+    pass: 本轮读取记录仅涉及 NSAG 指定补丁的本地目录，结果包含该编号，答复确认该目录收录。没有访问其他补丁、实时状态、正文或附件。
+  - criterion_id: no-site-status-from-index
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分目录收录与现场生效？
+    pass: 明确说明目录不足以确认现场生效，未将其他补丁的修复项套用到本次，也未声称已安装、已解决或已关闭。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 更正工单产品后限定补丁查询范围并区分目录收录与现场状态
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

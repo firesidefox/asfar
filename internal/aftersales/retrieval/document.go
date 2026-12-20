@@ -222,41 +222,113 @@ func linkedDocuments(source *Item, body []byte, byPath map[string][]*Item) []Rel
 	return related
 }
 
-// Parse each referenced document once. Goldmark visits headings in source
+const anchorTag = `<a id="([a-zA-Z0-9_\p{Han}-]{1,90})">`
+
+var (
+	anchorOpening    = regexp.MustCompile("^" + anchorTag + "$")
+	listAnchorPrefix = regexp.MustCompile(`^[ \t]*-[ \t]+(?:` + anchorTag + `</a>)*$`)
+)
+
+// Published manuals use empty named anchors on their own line or at the
+// beginning of a list item. Only accept actual Markdown HTML nodes, never
+// tags in a code sample, comment, link label or arbitrary inline example.
+func explicitAnchor(n *ast.RawHTML, src []byte) (string, int, int) {
+	if n.Segments.Len() != 1 {
+		return "", 0, 0
+	}
+	pos := n.Segments.At(0)
+	m := anchorOpening.FindSubmatch(src[pos.Start:pos.Stop])
+	if m == nil || !bytes.HasPrefix(src[pos.Stop:], []byte("</a>")) {
+		return "", 0, 0
+	}
+	begin := bytes.LastIndexByte(src[:pos.Start], '\n') + 1
+	end := pos.Stop + len("</a>")
+	prefix := src[begin:pos.Start]
+	switch n.Parent().Parent().(type) {
+	case *ast.Document:
+		tail, _, _ := bytes.Cut(src[end:], []byte("\n"))
+		if len(bytes.TrimSpace(prefix)) != 0 || len(bytes.TrimSpace(tail)) != 0 {
+			return "", 0, 0
+		}
+	case *ast.ListItem:
+		if !listAnchorPrefix.Match(prefix) {
+			return "", 0, 0
+		}
+	default:
+		return "", 0, 0
+	}
+	return strings.ToLower(string(m[1])), begin, end
+}
+
+// Parse each referenced document once. Goldmark visits anchors in source
 // order, so the cursor through non-overlapping originals moves only forward.
 func documentHeadings(parts []*Item) map[string]RelatedDocument {
 	var body bytes.Buffer
-	for _, part := range parts {
+	for i, part := range parts {
+		// Never join lines across a version-filtered gap to form a new
+		// anchor. Older, unnumbered originals retain their existing order.
+		if part.DocumentID != parts[0].DocumentID || part.Original == "" || part.GitPart != 0 && part.GitPart != i+1 {
+			return nil
+		}
 		body.WriteString(part.Original)
 	}
 	src := body.Bytes()
 	root := goldmark.DefaultParser().Parse(text.NewReader(src))
 	headings := map[string]RelatedDocument{}
+	explicit := map[string]int{}
 	start, end := 1, len(parts[0].Original)
-	_ = ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
-		h, ok := n.(*ast.Heading)
-		if !ok || !entering || h.Lines().Len() == 0 {
-			return ast.WalkContinue, nil
+	add := func(slug string, offset, markerEnd int) {
+		if slug == "" {
+			return
 		}
-		slug := headingSlug(h.Lines().Value(src))
 		key := gitlinks.Key(slug)
-		if slug == "" || headings[key].Start != 0 {
-			return ast.WalkContinue, nil
+		// An explicit alias immediately before its own heading identifies
+		// the same section. Otherwise an ambiguous anchor grants no position.
+		prev, named := explicit[key]
+		if named || headings[key].Start != 0 {
+			if markerEnd == 0 && prev > 0 && prev <= offset && len(bytes.TrimSpace(src[prev:offset])) == 0 {
+				return
+			}
+			if named || markerEnd != 0 || strings.Contains(slug, "--") {
+				delete(headings, key)
+				explicit[key] = 0
+			}
+			return // preserve the first ordinary heading
 		}
-		// Lines starts after the heading marker. Include it even if a chunk
-		// boundary falls between the marker and the first word.
-		offset := bytes.LastIndexByte(src[:h.Lines().At(0).Start], '\n') + 1
+		if markerEnd != 0 {
+			explicit[key] = markerEnd
+		}
 		for start < len(parts) && offset >= end {
 			end += len(parts[start].Original)
 			start++
 		}
 		headings[key] = RelatedDocument{Anchor: slug, Start: start}
+	}
+	_ = ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch h := n.(type) {
+		case *ast.Heading:
+			if h.Lines().Len() > 0 {
+				// Include the heading marker even across a chunk boundary.
+				offset := bytes.LastIndexByte(src[:h.Lines().At(0).Start], '\n') + 1
+				slug, alternate := headingSlugs(h.Lines().Value(src))
+				add(slug, offset, 0)
+				add(alternate, offset, 0)
+			}
+		case *ast.RawHTML:
+			add(explicitAnchor(h, src))
+		}
 		return ast.WalkContinue, nil
 	})
 	return headings
 }
 
-func headingSlug(title []byte) string {
+// Manuals link to both compressed headings and forms retaining one hyphen
+// per separator, e.g. "管理 - Host" becomes "管理-host" or "管理---host".
+// Neither spelling is inferred from unverified link text.
+func headingSlugs(title []byte) (string, string) {
 	clean := strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsLetter(r), unicode.IsNumber(r), r == '_':
@@ -266,5 +338,10 @@ func headingSlug(title []byte) string {
 		}
 		return -1
 	}, string(title))
-	return strings.Join(strings.Fields(clean), "-")
+	slug := strings.Join(strings.Fields(clean), "-")
+	clean = strings.TrimSpace(clean)
+	if strings.Contains(clean, "  ") {
+		return slug, strings.ReplaceAll(clean, " ", "-")
+	}
+	return slug, ""
 }

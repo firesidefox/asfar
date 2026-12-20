@@ -248,6 +248,29 @@ func gitReferenceBinding(kb string) r.Binding {
 	}
 }
 
+func TestGitReferenceOpensVerifiedAnchorAndHeadingAliases(t *testing.T) {
+	b := gitReferenceBinding("git")
+	const guide = ".agents/skills/nsag-check/SKILL.md"
+	b.GitReferences[guide] = "[显式](../../../guide.md#menu-1) [章节](../../../guide.md#管理---host) [简写](../../../guide.md#管理-host) [另一节](../../../guide.md#验证--回退) [未确认](../../../guide.md#管理--host)"
+	a := gitPart("a", "ops", "guide.md", "## 概述\n\n")
+	x := gitPart("x", "ops", "guide.md", "<a id=\"menu-1\"></a>\n\n## 管理 - HOST\n")
+	y := gitPart("y", "ops", "guide.md", "## 验证 & 回退\n")
+	a.GitPart, x.GitPart, y.GitPart = 1, 2, 3
+	b.Items = append(b.Items, a, x, y)
+	e, err := r.New([]r.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []r.Binding{b}}})
+	require.NoError(t, err)
+	q := r.Query{ProductID: "nsag", Purpose: "answer"}
+	page, err := e.ReadGitReference(q, guide, 1, 120)
+	require.NoError(t, err)
+	require.Equal(t, []r.RelatedDocument{
+		{DocumentID: "ops", Title: "ops.md", Anchor: "menu-1", Start: 2},
+		{DocumentID: "ops", Title: "ops.md", Anchor: "管理---host", Start: 2},
+		{DocumentID: "ops", Title: "ops.md", Anchor: "管理-host", Start: 2},
+		{DocumentID: "ops", Title: "ops.md", Anchor: "验证--回退", Start: 3},
+		{DocumentID: "ops", Title: "ops.md"},
+	}, page.Documents)
+}
+
 func TestGitReferenceLinksOpenOnlyVisibleOriginals(t *testing.T) {
 	const skill = ".agents/skills/nsag-check/SKILL.md"
 	const guide = ".agents/skills/nsag-check/references/guide.md"

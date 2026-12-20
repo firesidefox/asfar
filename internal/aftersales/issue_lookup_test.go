@@ -474,7 +474,7 @@ func TestNSAGIssueLookupNoMatch(t *testing.T) {
 		{"different-row", request, "没有适用的工单项目或工单"},
 		{"wrong-project", request, "没有适用的工单项目或工单"},
 		{"wrong-version", "NSAG 7.0.28 工单 #321", "没有适用的工单项目或工单"},
-		{"other-product", "CA 工单 #321", "没有适用的工单项目或工单"},
+		{"other-product", "CA 工单 #321", "请先确认这张工单所属的产品"},
 		{"multiple", "NSAG 工单 #321 和 #123", "没有适用的工单项目或工单"},
 		{"unrequested", "NSAG 工单 #123", "没有适用的工单项目或工单"},
 		{"cancelled", "NSAG #321 不要再查状态，先排查配置。", "用户已取消工单查询"},
@@ -501,7 +501,7 @@ func TestNSAGIssueLookupNoMatch(t *testing.T) {
 						return nil, context.DeadlineExceeded
 					case "different-row":
 						return []a.Issue{{ID: "123"}}, nil
-					case "wrong-project", "wrong-version":
+					case "wrong-project", "wrong-version", "other-product":
 						t.Error("unexpected reader call")
 					case "cancelled":
 						t.Error("withdrawn request reached the issue reader")
@@ -942,6 +942,7 @@ func TestNSAGIssueSearchOnlyNotice(t *testing.T) {
 			}
 			c.ReadIssues = func(_ context.Context, q a.IssueQuery) ([]a.Issue, error) {
 				require.NotEqual(t, "cancelled", tc.name, "withdrawn search reached the index")
+				require.NotEqual(t, "other_product", tc.name, "unrelated product reached the index")
 				if q.ID != "" {
 					require.Equal(t, "321", q.ID)
 					require.True(t, q.Explicit)
@@ -973,7 +974,7 @@ func TestNSAGIssueSearchOnlyNotice(t *testing.T) {
 					args["start"] = 2
 				}
 				raw := toolResult(t, in, "search_issues", args)
-				if tc.name == "timeout" || tc.name == "unexpected_id" || tc.name == "cancelled" {
+				if tc.name == "timeout" || tc.name == "unexpected_id" || tc.name == "cancelled" || tc.name == "other_product" {
 					require.Equal(t, "error", raw)
 				} else {
 					require.Equal(t, "[]", raw)

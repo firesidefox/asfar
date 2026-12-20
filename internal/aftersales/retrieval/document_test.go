@@ -273,6 +273,95 @@ func TestRelatedDocumentBoundsExtraSectionsWithoutHidingOtherDocuments(t *testin
 	require.LessOrEqual(t, len(body)-len(base), 8<<10)
 }
 
+func TestRelatedDocumentExplicitSectionStarts(t *testing.T) {
+	const dest = "ops/diagnosis.md"
+	const first = "# 概览\n\n~~~\n<a id=\"case-a\"></a>\n~~~\n\n"
+	const section = "<a id=\"Case-A\"></a>\n\n### 第一项检查\n核对请求状态。\n\n"
+	const list = "- <a id=\"代理-状态\"></a><a id=\"back_2\"></a>确认是否存在对应的响应。\n"
+	source := gitPart("s", "menu", "menu.md", "[步骤](ops/diagnosis.md#CASE-A) [清单](ops/diagnosis.md#代理-状态) [别名](ops/diagnosis.md#back_2)")
+	a := gitPart("a", "guide", dest, first+strings.Repeat("前", 4900)+"\n\n")
+	b := gitPart("b", "guide", dest, section[:10])
+	c := gitPart("c", "guide", dest, section[10:])
+	d := gitPart("d", "guide", dest, list)
+	a.GitPart, b.GitPart, c.GitPart, d.GitPart = 1, 2, 3, 4
+	for _, it := range []*r.Item{&a, &b, &c, &d} {
+		it.Scope = r.Scope{Include: []string{"7.0.29.2"}}
+	}
+	for _, metadata := range []bool{false, true} {
+		if metadata {
+			var meta gitlinks.Metadata
+			require.NoError(t, json.Unmarshal(gitlinks.Encode(source.GitPath, []byte(source.Original), func(path string) bool { return path == dest }), &meta))
+			source.GitLinks = meta.Links
+		}
+		e := catalog(t, []r.Item{source, a, b, c, d})
+		q := r.Query{ProductID: "nsag", Purpose: "answer", Version: "7.0.29.2"}
+		page, err := e.ReadGitDocument(t.Context(), q, "menu", 1)
+		require.NoError(t, err)
+		require.Equal(t, []r.RelatedDocument{
+			{DocumentID: "guide", Title: "guide.md", Anchor: "case-a", Start: 2},
+			{DocumentID: "guide", Title: "guide.md", Anchor: "代理-状态", Start: 4},
+			{DocumentID: "guide", Title: "guide.md", Anchor: "back_2", Start: 4},
+		}, page.Related)
+		for _, link := range page.Related {
+			part, err := e.ReadGitDocument(t.Context(), q, link.DocumentID, link.Start)
+			require.NoError(t, err)
+			require.Equal(t, link.Start, part.Passages[0].OriginalSpan.Part)
+			require.NotContains(t, part.Passages[0].Excerpt, "概览")
+		}
+		q.Version = "7.0.21.27"
+		page, err = e.ReadGitDocument(t.Context(), q, "menu", 1)
+		require.NoError(t, err)
+		require.Empty(t, page.Related)
+	}
+}
+
+func TestRelatedDocumentExplicitAnchorsMustBeUnambiguous(t *testing.T) {
+	const tag = "<a id=\"step\"></a>"
+	source := gitPart("s", "menu", "menu.md", "[步骤](guide.md#step)")
+	q := r.Query{ProductID: "nsag", Purpose: "answer"}
+	for _, original := range []string{
+		"~~~\n" + tag + "\n~~~",
+		"    " + tag,
+		"`" + tag + "`",
+		"<!--\n" + tag + "\n-->",
+		"> " + tag,
+		"示例 " + tag,
+		"[说明 " + tag + "](#其他)",
+		"<a id=\"step\" href=\"/\"></a>",
+		"<a id=\"step\">链接文字</a>",
+		tag + "\n\n## 步骤一\n\n<a id=\"STEP\"></a>\n\n## 步骤二",
+		"## Step\n\n中间内容\n\n" + tag + "\n\n## 第二步",
+		tag + "\n\n## 第二步\n\n## Step",
+	} {
+		doc := gitPart("d", "guide", "guide.md", original)
+		e := catalog(t, []r.Item{source, doc})
+		page, err := e.ReadGitDocument(t.Context(), q, "menu", 1)
+		require.NoError(t, err)
+		require.Equal(t, []r.RelatedDocument{{DocumentID: "guide", Title: "guide.md"}}, page.Related, original)
+	}
+}
+
+func TestRelatedDocumentRequiresContiguousSections(t *testing.T) {
+	source := gitPart("s", "menu", "menu.md", "[核对](guide.md#step) [另一项](guide.md#列表--核查)")
+	first := gitPart("f", "guide", "guide.md", "<a id=\"ste")
+	hidden := gitPart("h", "guide", "guide.md", "p\"></a>\n\n## Step\n\n<a id=\"other")
+	last := gitPart("l", "guide", "guide.md", "p\"></a>\n\n## 列表 / 核查\n")
+	first.GitPart, hidden.GitPart, last.GitPart = 1, 2, 3
+	hidden.Scope = r.Scope{Include: []string{"7.0.29.2"}}
+	e := catalog(t, []r.Item{source, first, hidden, last})
+	q := r.Query{ProductID: "nsag", Purpose: "answer"}
+	page, err := e.ReadGitDocument(t.Context(), q, "menu", 1)
+	require.NoError(t, err)
+	require.Equal(t, []r.RelatedDocument{{DocumentID: "guide", Title: "guide.md"}}, page.Related)
+	q.Version = "7.0.29.2"
+	page, err = e.ReadGitDocument(t.Context(), q, "menu", 1)
+	require.NoError(t, err)
+	require.Equal(t, []r.RelatedDocument{
+		{DocumentID: "guide", Title: "guide.md", Anchor: "step", Start: 1},
+		{DocumentID: "guide", Title: "guide.md", Anchor: "列表--核查", Start: 3},
+	}, page.Related)
+}
+
 func TestRelatedDocumentOmitsStartForMissingOrAbsentAnchor(t *testing.T) {
 	source := gitPart("s", "menu", "menu.md",
 		"[概览](overview.md) [查验](check.md#missing) [草稿](draft.md#missing) [外部](https://example.test/check.md#missing)")

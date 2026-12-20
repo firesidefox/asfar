@@ -241,6 +241,21 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 		}
 	}
+	defaultIssue := false
+	if s.canClarifyIssue(m) && len(p.Site) == 0 {
+		text := catalog.WithoutConfigExamples(m.Text)
+		if id := singleTicket(text); id != "" && standaloneIssueLookup(text) {
+			if len(p.Defaults) != 1 {
+				// Keep only the number for a subsequent index lookup. An
+				// earlier message cannot authorize a live lookup after a reply.
+				next.Original = "工单 #" + id
+				next.Question = &codex.AnswerItem{Kind: "clarify", Field: "product", Question: s.issueProductQuestion(defaults)}
+				next.AcceptedSeq = t.Seq
+				return output{Body: next.Question.Question, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+			}
+			defaultIssue = p.Defaults[0] == "nsag"
+		}
+	}
 	if s.cfg.ComposeGuidance {
 		var recent conversation
 		if prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == previousSeq && prior.recentReply(m) {
@@ -478,6 +493,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	p.Site = next.Site
 	tools := turnTools{caseID: next.CaseID, renewRef: renewRef, imageText: imageText, site: next.Site, answers: next.Facts, previousUsage: p.PreviousUsage, facts: make(map[string]fact), service: s, turn: t, question: next.Original, evidence: make(map[string]citation)}
 	tools.message = m.Text
+	tools.issueDefault = defaultIssue
 	if p.Previous != nil && p.LastReply != "" && prior.LastComposed &&
 		displayReply.MatchString(strings.TrimSpace(m.Text)) && len(m.Images)+len(m.QuotedImages) == 0 &&
 		!ambiguousMenu.MatchString(prior.Original) && !deviceLabel.MatchString(prior.Original) {

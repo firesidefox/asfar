@@ -126,6 +126,9 @@ func (idx *Index) Read(ctx context.Context, q a.IssueQuery) ([]a.Issue, error) {
 		q.Version = query
 	}
 	var out []a.Issue
+	// Project membership alone does not place a ticket in a named patch.
+	// For a patch-scoped ticket, require a matching release-note row.
+	exactPatch := patch.MatchString(q.Version)
 	status := ""
 	if q.ID != "" {
 		status = "index_only"
@@ -134,7 +137,9 @@ func (idx *Index) Read(ctx context.Context, q a.IssueQuery) ([]a.Issue, error) {
 		var notes []string
 		for _, r := range idx.rows[id] {
 			if r.Role != "" {
-				notes = append(notes, roleNames[r.Role]+"范围收录")
+				if !exactPatch {
+					notes = append(notes, roleNames[r.Role]+"范围收录")
+				}
 			} else if compatible(q.Version, r.Version) {
 				notes = append(notes, "补丁目录 "+r.Version+"（"+kindNames[r.Kind]+"）")
 			}
@@ -144,7 +149,7 @@ func (idx *Index) Read(ctx context.Context, q a.IssueQuery) ([]a.Issue, error) {
 				ID:          strconv.Itoa(id),
 				StatusState: status,
 				Summary:     "NSAG 索引快照（非实时）" + strings.Join(notes, "，"),
-				Details:     "仅有范围或补丁目录记录，未读取工单正文、附件或实时状态。不能据此确认标准版适用性、版本继承、交付或现场是否已解决。",
+				Details:     "仅有范围或补丁目录记录，未读取工单正文、附件或实时状态。不能据此确认标准版适用性、版本继承、交付、现场安装生效情况或现场是否已解决。",
 				Verified:    false,
 			})
 		}

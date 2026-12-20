@@ -276,6 +276,23 @@ func (tools *turnTools) unverifiedIssueQuestion(question string) bool {
 var issueStatusOnly = regexp.MustCompile(`(?i)^(?:[\s,，。；;：:？?!！]|NSAG|工单|请问?|麻烦|帮我|帮忙|的|能否?|能不能|是否|它|已经?|了|吗|怎么样|如何|是什么|现在|目前|只|仅|先|暂时|` +
 	issueLookup + `|` + issueStatus + `|` + issueIndex + `|确认|` + issueClosure.String() + `|` + issueDecline + `(?:联网|线上|在线|实时))+$`)
 
+var (
+	issueDetailWords = regexp.MustCompile(issueDetails)
+	issueCAOwner     = regexp.MustCompile(`(?i)\bCA\b\s*(?:[vV]?[0-9.]+\s*)?(?:的?\s*(?:工单|redmine|[#＃])|(?:与|和|、|及)\s*NSAG\b)`)
+)
+
+// Only let a dedicated group supply an omitted product for a standalone
+// lookup. Unknown product names and unrelated questions must not disappear.
+func standaloneIssueLookup(text string) bool {
+	if issueLookupWithdrawn(text) {
+		return false
+	}
+	scope := ticketMention.ReplaceAllString(text, "")
+	scope = issueDetailWords.ReplaceAllString(scope, "")
+	scope = issuePatch.ReplaceAllString(scope, "")
+	return issueStatusOnly.MatchString(scope)
+}
+
 func (tools *turnTools) statusAfterFailure(m ingress.Message, p modelInput) string {
 	text := catalog.WithoutConfigExamples(m.Text)
 	if !tools.service.canClarifyIssue(m) || p.Previous != nil || requestsHandoff(m) || p.HandoffHint != "" ||
@@ -327,6 +344,14 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 		tools.activity("issue_status", "withdrawn")
 		return mcp.NewToolResultError("用户已取消工单查询，本轮未读取工单。请按用户要求继续处理其他问题。"), nil
 	}
+	// Resolve accepts a product with no observations for ordinary manual
+	// searches. A model-selected product cannot establish ticket ownership.
+	text := catalog.WithoutConfigExamples(tools.message)
+	if slices.ContainsFunc(tools.site, func(site catalog.Observation) bool { return site.ProductID != product.ID }) ||
+		catalog.NamesOtherProduct(tools.service.cfg.Products, tools.message, product.ID) ||
+		product.ID == "nsag" && (otherDiagnosticGateway.MatchString(text) || issueCAOwner.MatchString(text)) {
+		return mcp.NewToolResultError("请先确认这张工单所属的产品，本轮未查询该产品的工单"), nil
+	}
 	q := IssueQuery{ProductID: product.ID, Version: o.Version}
 	sanitize := privacy.Text
 	if h := tools.service.cfg.Handbook; h != nil && h.ProductID == product.ID {
@@ -366,21 +391,29 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 		}
 		q.Project = r.Ref
 		nsag := q.ProductID == "nsag" && q.Project == "nsag-redmine"
+		if nsag && o.Source == "" && !tools.issueDefault {
+			return mcp.NewToolResultError("请先确认这张工单所属的产品，本轮未查询该产品的工单"), nil
+		}
 		var indexID string
-		if nsag && !q.Explicit && o.Source != "" && tools.service.cfg.ComposeGuidance {
+		if nsag && !q.Explicit && tools.service.cfg.ComposeGuidance {
 			indexID = tools.indexTicket()
 		}
 		named := nsag && q.ID != "" && (q.Explicit || q.ID == indexID)
 		searched := searchID != "" && searchID == indexID
 		local := named && !q.Explicit
-		items, err := read(ctx, q)
+		scoped := q
+		if nsag && !scoped.scopePatch(tools.message) {
+			return mcp.NewToolResultError("请按用户明确指定的完整补丁号核对工单目录"), nil
+		}
+		exactPatch := nsag && issuePatch.MatchString(scoped.Version)
+		items, err := read(ctx, scoped)
 		// A response to an exact lookup must not expose rows for a
 		// different ticket or be mistaken for an empty index.
 		if err != nil || searched && (len(items) > 1 || len(items) == 1 && items[0].ID != searchID) {
 			if searched || local {
 				tools.activity("issue_index", "unavailable")
 				tools.rememberIssue(indexID, "", "本次未能完整查询本地索引，未核实实时状态、正文或附件。", searched)
-			} else if named && o.Source != "" {
+			} else if named {
 				tools.activity("issue_lookup", "unavailable")
 				tools.rememberIssue(q.ID, "", "本次未能完整查询工单，无法核实状态、正文或附件。", false)
 			}
@@ -388,18 +421,20 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 		}
 		// A resolved product and a successful empty lookup say nothing
 		// about live access. A reader returning another ID is not a miss.
-		if len(items) == 0 && (searched || local) {
-			const miss = "本地索引未匹配该工单，无法据此判断工单是否存在、实时状态或访问权限。"
-			tools.activity("issue_index", "no_match")
-			tools.rememberIssue(indexID, "", miss, searched)
-			if local {
+		if len(items) == 0 && (searched || named) {
+			id, stage, scope := indexID, "issue_index", "本地索引"
+			if named && !local {
+				id, stage, scope = q.ID, "issue_lookup", "当前可查范围"
+			}
+			miss := scope + "未匹配该工单，无法据此判断工单是否存在、实时状态或访问权限。"
+			if exactPatch {
+				miss = "本地补丁目录 " + scoped.Version + " 未匹配该工单，无法据此判断其他目录的收录情况或现场是否生效。"
+			}
+			tools.activity(stage, "no_match")
+			tools.rememberIssue(id, "", miss, searched)
+			if named {
 				return mcp.NewToolResultError(miss), nil
 			}
-		} else if len(items) == 0 && named && o.Source != "" {
-			const miss = "当前可查范围未匹配该工单，无法据此判断工单是否存在、实时状态或访问权限。"
-			tools.rememberIssue(q.ID, "", miss, false)
-			tools.activity("issue_lookup", "no_match")
-			return mcp.NewToolResultError(miss), nil
 		} else if searched {
 			tools.activity("issue_index", "matched")
 		}
@@ -413,6 +448,9 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 			}
 			if item.ID == indexID {
 				note := "本地索引已匹配，未读取工单正文、附件或实时状态。"
+				if exactPatch {
+					note = "本地补丁目录 " + scoped.Version + " 已收录该工单，无法据此确认现场是否安装或生效。未读取工单正文、附件或实时状态。"
+				}
 				if issueClosure.MatchString(catalog.WithoutConfigExamples(tools.message)) {
 					note = indexClosure + note
 				}
