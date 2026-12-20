@@ -8,6 +8,8 @@ import (
 	"image/color"
 	"image/png"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -184,6 +186,9 @@ func TestPendingQuestionNeedsMatchingDelivery(t *testing.T) {
 		match                      bool
 	}{
 		{"ok", "sent", "今天上午十点", "", 1100, true},
+		{"punctuation", "sent", "今天上午十点左右。", "", 1100, true},
+		{"question", "sent", "今天上午十点左右？", "", 1100, false},
+		{"unrelated", "sent", "今天上午十点左右。另一个问题是证书。", "", 1100, false},
 		{"quote", "sent", "今天上午十点", "out-q-quote", 1100, true},
 		{"unknown", "unknown", "今天上午十点", "", 1100, false},
 		{"rejected", "failed", "今天上午十点", "", 1100, false},
@@ -213,6 +218,42 @@ func TestPendingQuestionNeedsMatchingDelivery(t *testing.T) {
 			require.NotContains(t, got.Prompt, "NSAG 登录失败", tc.user)
 			require.Empty(t, got.ThreadID)
 		}
+		deliver(t, s, "sent")
+	}
+}
+
+func TestReportedStatusTimeMatchesOnlyThePendingFault(t *testing.T) {
+	c := setup(t)
+	c.Clock = func() time.Time { return time.UnixMilli(1000) }
+	c.Products = pair(t)
+	c.ComposeGuidance = true
+	var got codex.Input
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		got = in
+		return ask("time", "请说明出现时间。"), nil
+	})
+	s := open(t, c)
+	for i, tc := range []struct {
+		report, answer string
+		want           bool
+	}{
+		{"访问应用时返回 502。", "刚才那个 502 只在下午出现。", true},
+		{"登录后返回 403。", "刚才的 403 只在上午出现。", true},
+		{"访问应用时返回 502。", "刚才那个 503 只在下午出现。", false},
+		{"接口返回 502，另一个接口返回 403。", "刚才那个 502 只在下午出现。", false},
+		{"端口 502 不通。", "刚才那个 502 只在下午出现。", false},
+		{"工单 #1502。", "刚才那个 502 只在下午出现。", false},
+		{"访问应用时返回 502。", "刚才那个 502 只在下午出现。另一个问题是 CA。", false},
+		{"访问应用时返回 502。", "下午。", false},
+	} {
+		user := strconv.Itoa(i)
+		receive(t, s, message("q-"+user, user, "NSAG 7.0.29.2，"+tc.report, 900))
+		process(t, s)
+		deliver(t, s, "sent")
+		receive(t, s, message("a-"+user, user, tc.answer, 1100))
+		process(t, s)
+		require.Equal(t, tc.want, strings.Contains(got.Prompt, `"previous_case"`), tc.answer)
+		require.Equal(t, tc.want, strings.Contains(got.Prompt, "7.0.29.2"), tc.answer)
 		deliver(t, s, "sent")
 	}
 }

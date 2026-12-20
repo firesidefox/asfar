@@ -49,7 +49,7 @@ func dependentQuote(m ingress.Message) bool {
 	if len(m.Images) > 0 || newTopic.MatchString(text) {
 		return false
 	}
-	return text == "" || faultTime.MatchString(text) || displayReply.MatchString(text) ||
+	return text == "" || faultTime.MatchString(text) || statusTime.MatchString(text) || displayReply.MatchString(text) ||
 		versionAnswer.MatchString(text) || imageSelection.MatchString(text) || siteNode.MatchString(text) ||
 		stepFeedback.MatchString(text) || stepQuestion.MatchString(text) || accessMethod.MatchString(text)
 }

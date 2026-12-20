@@ -108,6 +108,43 @@ func TestObserveDistinguishesLogExamplesFromAffectedProducts(t *testing.T) {
 	}
 }
 
+func TestObserveConfigurationExamplesAreNotDeviceReports(t *testing.T) {
+	products := []c.Product{
+		{ID: "nsag", Enabled: true},
+		{ID: "aisg", Enabled: true},
+		{ID: "ssl-client", Aliases: []string{"OneConnect"}, Enabled: true},
+	}
+	// The user suffix from router-agent product-groups/group-host-context-first
+	// is a pasted sample, even when its product is also enabled.
+	const sample = "附上一段配置样例：" + `<router_turn_context>{"defaultProducts":[{"id":"aisg","name":"AISG"}]}</router_turn_context>`
+	for _, tc := range []struct {
+		name, text string
+		want       map[string]string
+	}{
+		{"host-context", "管理页面登录失败。\n" + sample, nil},
+		{"sample-and-log", "NSAG 7.0.29.2 登录失败。日志对照样例来自 OneConnect。\n" + sample, map[string]string{"nsag": "7.0.29.2"}},
+		{"switch", sample + "。另一个现场是 AISG 7.0.6，访问报错。", map[string]string{"aisg": "7.0.6"}},
+		{"nested", "NSAG 7.0.29.2。配置示例：\n" + `{"nodes":[{"name":"AISG 7.0.6"},{"name":"OneConnect"}]}` + "。另一个问题是 AISG 7.0.8。", map[string]string{"nsag": "7.0.29.2", "aisg": "7.0.8"}},
+		{"list", "配置样例: [\"NSAG 7.0.29.1\",\"OneConnect\"]，现场是 NSAG 7.0.29.2。", map[string]string{"nsag": "7.0.29.2"}},
+		{"other-tag", "配置示例：<settings><name>OneConnect</name></settings>，排查 NSAG 7.0.29.2", map[string]string{"nsag": "7.0.29.2"}},
+		{"multiple", "配置示例：[{\"name\":\"OneConnect\"}]。配置样例：<p>AISG 7.0.6</p>。实际是 NSAG 7.0.29.2。", map[string]string{"nsag": "7.0.29.2"}},
+		{"comment-only", "配置示例：<!-- 已省略 -->。NSAG 7.0.29.2 现场返回 <error/>", map[string]string{"nsag": "7.0.29.2"}},
+		{"real-setting", "现场配置：<settings>AISG 7.0.6</settings>", map[string]string{"aisg": "7.0.6"}},
+		{"negated", "这不是配置示例：{\"product\":\"AISG 7.0.6\"}", map[string]string{"aisg": "7.0.6"}},
+		{"not-structured", "配置示例：AISG 7.0.6 怎么设置？", map[string]string{"aisg": "7.0.6"}},
+		{"incomplete", "配置示例：<settings>未复制完。现场是 AISG 7.0.6。", map[string]string{"aisg": "7.0.6"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site := c.Observe(products, tc.text, "msg", 1)
+			require.Len(t, site, len(tc.want))
+			for _, o := range site {
+				require.Contains(t, tc.want, o.ProductID)
+				require.Equal(t, tc.want[o.ProductID], o.Version)
+			}
+		})
+	}
+}
+
 func TestObserveRepeatedProductMentions(t *testing.T) {
 	products := []c.Product{{ID: "edge", Name: "边缘网关", Enabled: true}, {ID: "hub", Enabled: true}}
 	for _, text := range []string{

@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"encoding/json"
+	"encoding/xml"
 	"regexp"
 	"slices"
 	"strings"
@@ -37,10 +39,53 @@ var unconfirmedUpgrade = regexp.MustCompile(`^[\s，,]*(?:了?[吗么？?]|失�
 var logClause = regexp.MustCompile(`[^，,。；;\n]+`)
 var logExample = regexp.MustCompile(`^(?:日志对照样例来自(.+)|日志中的(.+)只是对照环境)$`)
 var logExampleVersion = regexp.MustCompile(`[ \t]+` + releaseNumber + `$`)
+var configExample = regexp.MustCompile(`(?m)(?:^|[，,。；;])[ \t]*(?:附上?|贴上?)?(?:一段|一个)?配置(?:样例|示例)[ \t]*[:：]\s*[{\[<]`)
 
-// WithoutLogExamples excludes a complete comparison clause from product
-// and version matching. Keep any later mention and the original user message.
+// A pasted example can name other products or versions. Skip just one
+// complete structured value per explicit label in the matching view.
+func withoutConfigExamples(text string) string {
+	if !strings.Contains(text, "配置") {
+		return text
+	}
+	var out strings.Builder
+	last := 0
+	labels := configExample.FindAllStringIndex(text, -1)
+	for i, label := range labels {
+		start, end := label[1]-1, len(text)
+		if i+1 < len(labels) {
+			end = labels[i+1][0]
+		}
+		r := strings.NewReader(text[start:end])
+		var size int64
+		if text[start] == '<' {
+			d := xml.NewDecoder(r)
+			// Decode alone would scan past a comment and consume a later report.
+			tok, err := d.Token()
+			if _, ok := tok.(xml.StartElement); err != nil || !ok || d.Skip() != nil {
+				continue
+			}
+			size = d.InputOffset()
+		} else {
+			d := json.NewDecoder(r)
+			if d.Decode(&json.RawMessage{}) != nil {
+				continue
+			}
+			size = d.InputOffset()
+		}
+		out.WriteString(text[last:start])
+		last = start + int(size)
+	}
+	if last == 0 {
+		return text
+	}
+	out.WriteString(text[last:])
+	return out.String()
+}
+
+// WithoutLogExamples excludes examples from product and version matching.
+// Keep any later mention and the original user message.
 func WithoutLogExamples(text string, names []string) string {
+	text = withoutConfigExamples(text)
 	if !strings.Contains(text, "对照") {
 		return text
 	}

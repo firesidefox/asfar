@@ -46,7 +46,7 @@ type Binding struct {
 
 // GuidanceRevision identifies the host's routing and conversation rules.
 // Replays and live service snapshots must invalidate old guidance together.
-const GuidanceRevision = "guidance-v149"
+const GuidanceRevision = "guidance-v150"
 
 type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)
@@ -136,13 +136,12 @@ type Config struct {
 }
 
 type Service struct {
-	cfg             Config
-	provenance      *ReplyProvenance // private execution view only, never shared between turns
-	instance        string
-	publicationID   string
-	publications    *publication.Cache
-	coldPublication chan struct{}
-	active          sync.Map
+	cfg           Config
+	provenance    *ReplyProvenance // private execution view only, never shared between turns
+	instance      string
+	publicationID string
+	publications  *publication.Cache
+	active        sync.Map
 }
 
 func New(c Config) (*Service, error) {
@@ -226,10 +225,6 @@ func New(c Config) (*Service, error) {
 		c.Timeout = 2 * time.Minute
 	}
 	s := &Service{cfg: c, instance: uuid.NewString(), publications: &publication.Cache{}}
-	if c.ProductDB != nil && c.ProductDB.Dialector.Name() == "sqlite" {
-		s.coldPublication = make(chan struct{}, 1)
-		s.coldPublication <- struct{}{}
-	}
 	return s, nil
 }
 
@@ -348,7 +343,7 @@ func (s *Service) now() int64 { return s.cfg.Clock().UnixMilli() }
 // WarmPublications primes only the SQLite engine. Never resolve a model or
 // retain a product snapshot on behalf of a future question.
 func (s *Service) WarmPublications(ctx context.Context) error {
-	if s.coldPublication == nil {
+	if s.cfg.ProductDB == nil || s.cfg.ProductDB.Dialector.Name() != "sqlite" {
 		return nil
 	}
 	bundle, err := s.loadPublications(ctx)
@@ -359,30 +354,7 @@ func (s *Service) WarmPublications(ctx context.Context) error {
 }
 
 func (s *Service) loadPublications(ctx context.Context) (publication.Snapshot, error) {
-	load := func() (publication.Snapshot, error) {
-		return s.publications.Load(ctx, s.cfg.ProductDB, s.cfg.Binding.TenantID, s.cfg.TrialGroup)
-	}
-	gate := s.coldPublication
-	if gate == nil {
-		return load()
-	}
-	// A queued delivery may also need the cold engine. Serialize only the
-	// first build. Every caller still checks the current publication inputs.
-	select {
-	case <-ctx.Done():
-		return publication.Snapshot{}, ctx.Err()
-	case _, cold := <-gate:
-		if !cold {
-			return load()
-		}
-	}
-	bundle, err := load()
-	if err != nil {
-		gate <- struct{}{}
-	} else {
-		close(gate)
-	}
-	return bundle, err
+	return s.publications.Load(ctx, s.cfg.ProductDB, s.cfg.Binding.TenantID, s.cfg.TrialGroup)
 }
 
 func (s *Service) executionView(ctx context.Context) (*Service, error) {

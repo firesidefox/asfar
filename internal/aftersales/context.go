@@ -120,7 +120,11 @@ func (p *modelInput) remember(m ingress.Message, prior conversation, next *conve
 	}
 }
 
-var faultTime = regexp.MustCompile(`^(今天|昨天|前天|昨晚|[0-9]{1,2}月[0-9]{1,2}[号日])?(早上|上午|中午|下午|傍晚|晚上|凌晨)?([0-9]{1,2}|[一二三四五六七八九十]{1,3})(点(半|[0-9]{1,2}分)?|[:：][0-9]{2})(左右)?$`)
+const timeOfDay = `(?:早上|上午|中午|下午|傍晚|晚上|凌晨)`
+
+var faultTime = regexp.MustCompile(`^(今天|昨天|前天|昨晚|[0-9]{1,2}月[0-9]{1,2}[号日])?` + timeOfDay + `?([0-9]{1,2}|[一二三四五六七八九十]{1,3})(点(半|[0-9]{1,2}分)?|[:：][0-9]{2})(左右)?[。.!！]?$`)
+var statusTime = regexp.MustCompile(`^(?:刚才|之前|上面)(?:说的|的|那个)?\s*(?:HTTP\s*)?([45][0-9]{2})\s*只?在` + timeOfDay + `(?:出现|发生|复现)[。.!！]?$`)
+var reportedStatus = regexp.MustCompile(`(?i)(?:返回|报错?|出现|状态码|HTTP)\s*[:：]?\s*([45][0-9]{2})\b`)
 var versionAnswer = regexp.MustCompile(`^[vV]?[0-9]+(\.[0-9]+){0,4}\.(?:[0-9]+|[xX])$`)
 var namedVersionAnswer = regexp.MustCompile(`(?i)^(.+?)\s*(?:主机|备机)?\s*(?:现场|当前|目标|升级前)?\s*(?:版本号?|版)?\s*(?:是|为|:|：)?\s*v?([0-9]+(?:\.[0-9]+){0,4}\.(?:[0-9]+|x))。?$`)
 
@@ -927,6 +931,14 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 		}
 		if faultTime.MatchString(text) {
 			return out
+		}
+		// A period alone is ambiguous. A reference to one reported HTTP
+		// status can answer the pending time question for that same device.
+		if match := statusTime.FindStringSubmatch(text); match != nil && len(prev.Site) == 1 && len(p.Site) == 0 {
+			codes := reportedStatus.FindAllStringSubmatch(prev.Original, 2)
+			if len(codes) == 1 && codes[0][1] == match[1] {
+				return out
+			}
 		}
 	case "version", "product_version":
 		if versionAnswer.MatchString(text) {
