@@ -2,6 +2,7 @@ package retrieval
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,7 +86,10 @@ func (l *Library) LookupReferences(scope, query string, limit int) (ReferenceSea
 	return out, nil
 }
 
-// A shorter version or a port embedded in a larger number is not a match.
+// A series such as 7.0 or 7.0.21 can include a more specific build.
+// A full version like 7.0.21.2 must never match 7.0.21.27.
+var referenceSeries = regexp.MustCompile(`(?:^|[^0-9.])[0-9]+(?:\.[0-9]+){1,2}$`)
+
 // Check boundaries in the full line, including the first hidden character.
 func visibleReferenceTerm(text, term string, limit int) bool {
 	digit := func(c byte) bool { return c >= '0' && c <= '9' }
@@ -96,13 +100,13 @@ func visibleReferenceTerm(text, term string, limit int) bool {
 		}
 		start := pos + i
 		end := start + len(term)
-		if utf8.RuneCountInString(text[:end]) > limit {
+		if end > limit && utf8.RuneCountInString(text[:end]) > limit {
 			break
 		}
 		left := digit(term[0]) && start > 0 && (digit(text[start-1]) ||
 			text[start-1] == '.' && start > 1 && digit(text[start-2]))
 		right := digit(term[len(term)-1]) && end < len(text) && (digit(text[end]) ||
-			text[end] == '.' && end+1 < len(text) && digit(text[end+1]))
+			text[end] == '.' && end+1 < len(text) && digit(text[end+1]) && !referenceSeries.MatchString(term))
 		if !left && !right {
 			return true
 		}

@@ -125,6 +125,7 @@ export class Codex {
           assert.match(policy, /coverage\.unavailable.*已配置.*不可读.*status_evidence_id/)
           assert.match(policy, /coverage\.no_source_files.*可检索.*no_match.*status_evidence_id/)
           assert.match(policy, /reference_only.*search_product_knowledge.*read_document.*evidence_id/)
+          assert.match(policy, /客户端检索为空.*线索.*客户端名.*search_product_knowledge.*read_document.*接入方式/)
           assert.match(policy, /分别.*每个客户端.*guidance.*加粗.*仅引用.*原文/)
           assert.match(policy, /同一.*矩阵.*完整原句/)
           assert.match(policy, /description.*read_product_reference.*path.*正式资料/)

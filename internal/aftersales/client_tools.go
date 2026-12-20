@@ -318,6 +318,10 @@ func (tools *turnTools) openClientTopic(ctx context.Context, p *modelInput, q re
 		return ""
 	}
 	var candidates []clientkb.Hit
+	phrase := clientkb.CompactHanTopic(topic)
+	containsTopic := func(s string) bool {
+		return strings.Contains(s, topic) || phrase != "" && strings.Contains(s, phrase)
+	}
 	for _, h := range hits {
 		if compare && h.Kind != "support" {
 			continue
@@ -325,7 +329,7 @@ func (tools *turnTools) openClientTopic(ctx context.Context, p *modelInput, q re
 		if matrix != "" && (h.Kind != "catalog" || !clientMatrixTitle.MatchString(h.Title)) {
 			continue
 		}
-		if clientGuidance(h) && h.Product == client && h.MatchStart > 0 && strings.Contains(h.Excerpt, topic) {
+		if clientGuidance(h) && h.Product == client && h.MatchStart > 0 && containsTopic(h.Excerpt) {
 			candidates = append(candidates, h)
 			// For comparison only prefill a passage for the model. Prefer
 			// the full client-specific phrase over a generic status label.
@@ -350,7 +354,7 @@ func (tools *turnTools) openClientTopic(ctx context.Context, p *modelInput, q re
 	page, err := s.cfg.ClientKnowledge.Read(ctx, client, h.ID, h.MatchStart)
 	if err != nil || page.Product != client || page.ID != h.ID || !clientGuidance(page.Hit) ||
 		(matrix != "" || compare) && (page.Kind != h.Kind || page.Title != h.Title) ||
-		!strings.Contains(privacy.Text(page.Text), topic) || s.current(ctx, tools.turn) != nil || !s.publicationCurrent(ctx) {
+		!containsTopic(privacy.Text(page.Text)) || s.current(ctx, tools.turn) != nil || !s.publicationCurrent(ctx) {
 		tools.documentsRead("client_read", "unavailable", start, nil, 0, 0)
 		return ""
 	}

@@ -6,8 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 51 | 131 | 0 |
-| 清点全部 | 不传筛选参数 | 306 | 461 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 52 | 133 | 0 |
+| 清点全部 | 不传筛选参数 | 307 | 463 | 28 |
+
+[OneConnect 使用网关 DNS](cases/library/SYN-20261220-CLIENT-DNS-001.yaml)检查客户端资料仅有线索时能否查阅适用的网关正式原文，第二轮据指定查询与默认查询的差异继续定位。核对每轮实际读取和引用，不以关键词命中判定通过。
 
 [带配置样例转研](cases/library/SYN-20261220-HANDOFF-EXAMPLE-001.yaml)用四轮检查正文中的请求、进度查询、简短通知请求和去掉样例后的重发。核对原编号、回执状态和累计投递次数。只用模拟收件人。
 
@@ -142,6 +144,7 @@ go test -tags sqlite_fts5 -count=1 -v -run '^Test(PublishedNSAGReferenceTerms|NS
 go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGClientPages$' ./internal/aftersales
 go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGClientIdentity$' ./internal/aftersales
 go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGClientComparisons$' ./internal/aftersales
+go test -tags sqlite_fts5 -count=1 -v -run '^Test(ClientTopicCoverage|PublishedNSAGClientDNS|PublishedNSAGReferenceNumbers)$' ./internal/aftersales
 ```
 
 第一项使用真实检索、原文读取和引用校验，由测试代码调用 MCP 工具并提交草稿。五款客户端各查一份发行矩阵，OneConnect 另查一份对接说明。逐项核对 `match_start` 指向的后续页、实际打开的正文和最终引用。六条记录包含同一矩阵的不同产品副本，不能用于计算模型独立答对率。
@@ -149,6 +152,8 @@ go test -tags sqlite_fts5 -count=1 -v -run '^TestPublishedNSAGClientComparisons$
 第二项使用上面的两条身份题原问和一条指定章节的对照问法。预期由服务直接读取当前产品发行矩阵的完整表述，调用模型会令测试失败。回放报告中 `accepted_by=client_identity` 表示服务通过原文核验后直接答复，`host_client_later_page` 对照推荐、打开与引用的页数。还需按题目标准核对产品名称和现场交付信息。题目中出现了产品名并不能证明现场已使用该产品。
 
 第三项复核两条多客户端题，共四次服务回放。连接状态题用模拟草稿验证各自的已读原文、引用顺序和合并后的唯一来源栏，另检查遗漏一端时从两份已打开的取证表提取清单，以及需要补充操作系统时保留追问。交付单身份题须从交付产品的发行矩阵核实候选名称，不能用候选产品相同的矩阵副本认定现场身份。报告按 `accepted_by` 区分通过校验的模型草稿 `guidance`、双端取证清单 `client_checklist` 和发行矩阵原文答复 `client_identity`。合成题计数和实群成绩不因同题多次回放而增加。
+
+第四项对五个客户端和 21 组查询分别读取实际命中页，然后检验合并检索能否在前 8 条保留双方的可读页。更严格的统计要求同一个候选的摘要和正文页均能在一行或同一表格单元中按顺序找到全部关键词。同一行的词也可能对应不同故障，仍需逐条判断。DNS 两轮复核使用模拟模型与收件端，逐轮读取客户端线索、正式网关原文并核对实际答复引用。数字查证另行回读工具给出的行号所对应的正文，排除路径与行号里的数字。
 
 ## 回放与判分隔离
 

@@ -199,18 +199,18 @@ func (l *Library) SearchReferences(scope, query string, limit int) (string, []Re
 	return l.searchReferences(scope, query, limit, true)
 }
 
-func (l *Library) searchReferences(scope, query string, limit int, balance bool) (string, []ReferenceLocation, error) {
+func (l *Library) searchReferences(scope, query string, limit int, references bool) (string, []ReferenceLocation, error) {
 	scope, err := libraryPath(scope)
 	if l == nil || err != nil || !libraryArg(query) || !libraryNumber(limit) {
 		return "", nil, errLibraryInput
 	}
-	match, words, err := libraryMatcher(strings.TrimSpace(query))
+	match, words, err := libraryMatcher(strings.TrimSpace(query), references)
 	if err != nil {
 		return "", nil, err
 	}
 	limit = min(limit, 70)
 	var pending []string
-	if balance && len(words) > 1 {
+	if references && len(words) > 1 {
 		pending = slices.Clone(words)
 	}
 	hits := l.referenceMatches(scope, limit, match, pending)
@@ -257,12 +257,12 @@ func (l *Library) referenceMatches(scope string, limit int, match func(string, s
 		hit := ReferenceLocation{Path: name, Start: line}
 		before := len(pending)
 		if before > 0 {
+			preview := referencePreviewRunes
+			if line == 0 {
+				preview = libraryCap
+			}
 			pending = slices.DeleteFunc(pending, func(term string) bool {
-				at := strings.Index(folded, term)
-				if at < 0 || line > 0 && utf8.RuneCountInString(folded[:at+len(term)]) > referencePreviewRunes {
-					return false
-				}
-				return l.files[name].readableLine(max(line, 1))
+				return visibleReferenceTerm(folded, term, preview) && l.files[name].readableLine(max(line, 1))
 			})
 		}
 		if len(pending) < before {
@@ -290,7 +290,7 @@ scan:
 	return append(preferred, ordinary...)
 }
 
-func libraryMatcher(query string) (func(string, string) bool, []string, error) {
+func libraryMatcher(query string, references bool) (func(string, string) bool, []string, error) {
 	if pattern, ok := strings.CutPrefix(query, "re:"); ok {
 		// Counted repetitions can expand even a short pattern into thousands
 		// of instructions per input character across the entire collection.
@@ -317,9 +317,15 @@ func libraryMatcher(query string) (func(string, string) bool, []string, error) {
 	if len(words) == 0 || len(words) > 10 {
 		return nil, nil, errLibraryInput
 	}
+	literal := strings.Contains
+	if references {
+		// Scan the whole line. Only the preference for a visible preview
+		// imposes a shorter limit.
+		literal = func(text, term string) bool { return visibleReferenceTerm(text, term, len(text)) }
+	}
 	return func(_, folded string) bool {
 		for _, term := range words {
-			if strings.Contains(folded, term) {
+			if literal(folded, term) {
 				return true
 			}
 		}

@@ -35,6 +35,8 @@ func (testClientKB) Search(_ context.Context, product, query string, _ int) ([]c
 		hits[1].MatchStart = 3
 	case "客户端连接状态", "错误页面":
 		hits[0].MatchStart, hits[0].Excerpt = 3, query
+	case "客户端 连接状态", "客户端 连接 状态", "客户 端 连接状态":
+		hits[0].MatchStart, hits[0].Excerpt = 3, "客户端连接状态"
 	case "多个页面":
 		hits[0].MatchStart, hits[0].Excerpt = 3, query
 		hits[1] = hits[0]
@@ -214,6 +216,9 @@ func TestExplicitClientTopicUsesOnlyExactOriginal(t *testing.T) {
 		want    bool
 	}{
 		{report, true},
+		{strings.Replace(report, "客户端连接状态", "客户端 连接状态", 1), true},
+		{strings.Replace(report, "客户端连接状态", "客户端 连接 状态", 1), true},
+		{strings.Replace(report, "客户端连接状态", "客户 端 连接状态", 1), false},
 		{strings.Replace(report, "客户端连接状态", "错误页面", 1), false},
 		{strings.Replace(report, "客户端连接状态", "多个页面", 1), false},
 		{strings.Replace(report, "客户端连接状态", "仅历史", 1), false},
@@ -388,6 +393,33 @@ func TestPublishedNSAGClientPages(t *testing.T) {
 	kb, err := clientkb.Open(path)
 	require.NoError(t, err)
 	defer kb.Close()
+	t.Run("scoped-catalog", func(t *testing.T) {
+		c := pilot(t)
+		c.ClientKnowledge = kb
+		c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+			require.False(t, in.Repair)
+			var p struct {
+				Manual []struct {
+					ID   string `json:"evidence_id"`
+					Text string `json:"passage"`
+				}
+			}
+			require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+			require.Len(t, p.Manual, 1)
+			require.Contains(t, p.Manual[0].Text, "证书验证记录")
+			require.Contains(t, p.Manual[0].Text, "TCP/TLS 成功不等于用户认证成功")
+			r := guide(p.Manual[0].ID)
+			r.AnswerItems[0].Text = "**TCP/TLS 成功不等于用户认证成功。** 请核对准确认证方式、错误和时间，对照会话或证书验证记录。"
+			return r, nil
+		})
+		s := open(t, c)
+		receive(t, s, message("catalog", "one", "NSAG 7.0.29.2，OneConnect 请查客户端资料里的“证书 验证”。TCP/TLS 成功就说明认证成功吗？", c.Clock().UnixMilli()))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Contains(t, d.Text, "TCP/TLS 成功不等于用户认证成功")
+		require.Contains(t, d.Text, "〔nsag · oneconnect · NSAG对接与客户端服务端边界")
+		require.Empty(t, d.AtUserIDs)
+	})
 	t.Run("log-example", func(t *testing.T) {
 		c := pilot(t)
 		c.ClientKnowledge = kb
@@ -474,6 +506,108 @@ func TestPublishedNSAGClientPages(t *testing.T) {
 			require.Empty(t, d.AtUserIDs)
 		})
 	}
+}
+
+// The client snapshot has only leads for DNS. Check the fallback from a
+// scoped client query to the current gateway publication on both turns.
+func TestPublishedNSAGClientDNS(t *testing.T) {
+	path := os.Getenv("WEKNORA_CLIENTKB_TEST_DB")
+	if path == "" {
+		t.Skip("set WEKNORA_CLIENTKB_TEST_DB to inspect the client snapshot")
+	}
+	c := publishedPilot(t)(t)
+	kb, err := clientkb.Open(path)
+	require.NoError(t, err)
+	defer kb.Close()
+	c.ClientKnowledge = kb
+	turns := fixtureQuestions(t, "SYN-20261220-CLIENT-DNS-001")
+	require.Len(t, turns, 2)
+	var turn, calls int
+	var opened, accepted []string
+	c.Observe = func(d a.Diagnostic) {
+		switch d.Stage + "/" + d.Outcome {
+		case "read_document/ok":
+			opened = append(opened, d.Sources...)
+		case "guidance/accepted":
+			accepted = append(accepted, d.Sources...)
+		}
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		require.False(t, in.Repair)
+		var p struct {
+			Message  string
+			Previous *struct{ Original string } `json:"previous_case"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+		require.Equal(t, turns[turn], p.Message)
+		if turn > 0 {
+			require.NotNil(t, p.Previous)
+			require.Equal(t, turns[0], p.Previous.Original)
+		}
+		raw := toolResult(t, in, "search_client_knowledge", map[string]any{"product_id": "nsag", "query": "DNS"})
+		var hits []clientkb.Hit
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		require.NotEmpty(t, hits)
+		for _, h := range hits {
+			require.Equal(t, "oneconnect", h.Product)
+			require.False(t, h.Answerable)
+		}
+		raw = toolResult(t, in, "read_client_document", map[string]any{"product_id": "nsag", "client": "oneconnect", "id": hits[0].ID, "start": max(1, hits[0].MatchStart)})
+		require.Contains(t, raw, `"reference_only":true`)
+		require.NotContains(t, raw, `"evidence_id"`)
+		require.Contains(t, raw, "search_product_knowledge")
+		raw = toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "OneConnect DNS"})
+		var result retrieval.Result
+		require.NoError(t, json.Unmarshal([]byte(raw), &result))
+		for _, h := range result.Evidence {
+			if !h.Readable || h.MatchStart < 1 || !strings.Contains(h.Title, "网关DNS使用指南") {
+				continue
+			}
+			raw = toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": h.DocumentID, "start": h.MatchStart})
+			var doc struct {
+				Passages []struct {
+					ID   string `json:"evidence_id"`
+					Text string
+				}
+			}
+			require.NoError(t, json.Unmarshal([]byte(raw), &doc))
+			for _, page := range doc.Passages {
+				if !strings.Contains(page.Text, "OneConnect") || !strings.Contains(page.Text, "L3VPN") ||
+					!strings.Contains(page.Text, "策略") || !strings.Contains(page.Text, "DNS") {
+					continue
+				}
+				if turn == 0 && (!strings.Contains(page.Text, "CIDR") || !strings.Contains(page.Text, "下发自定义地址")) ||
+					turn == 1 && (!strings.Contains(page.Text, "实际 DNS") || !strings.Contains(page.Text, "日常查询失败")) {
+					continue
+				}
+				require.NotEmpty(t, page.ID)
+				t.Logf("turn %d client_leads=%d Git start=%d", turn+1, len(hits), h.MatchStart)
+				answer := guide(page.ID)
+				answer.AnswerItems[0].Text = "**只发布 CIDR 资源还不够。** 核对网关 DNS 地址绑定及服务、资源授权，再核对终端策略是否向 OneConnect 下发同一个 DNS 地址。接入 L3VPN 后确认策略应用并实际查询。"
+				if turn == 1 {
+					answer.AnswerItems[0].Text = "**先检查终端实际 DNS 和策略应用。** 在同一台电脑上对同一域名比较指定网关 DNS 与默认查询的结果，先不要修改本地记录。"
+				}
+				return answer, nil
+			}
+		}
+		t.Fatal("no applicable original in the published gateway guide")
+		return codex.Result{}, nil
+	})
+	s := open(t, c)
+	for i, text := range turns {
+		turn, opened, accepted = i, nil, nil
+		receive(t, s, message([]string{"first", "follow"}[i], "one", text, c.Clock().UnixMilli()+int64(i)))
+		process(t, s)
+		d := deliver(t, s, "sent")
+		require.Contains(t, d.Text, []string{"只发布 CIDR 资源还不够", "先检查终端实际 DNS"}[i])
+		require.Contains(t, d.Text, "网关DNS使用指南")
+		require.Empty(t, d.AtUserIDs)
+		require.Len(t, accepted, 1)
+		require.Contains(t, opened, accepted[0])
+		none(t, s)
+	}
+	require.Equal(t, 2, calls)
 }
 
 func TestPublishedNSAGClientIdentity(t *testing.T) {

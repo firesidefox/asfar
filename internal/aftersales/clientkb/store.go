@@ -235,7 +235,7 @@ func (h *Hit) preview(body string, offset int) {
 }
 
 // Only an explicit multi-word topic can displace a lead. Keep each term
-// whole (including error codes) and in order on one visible line.
+// whole (including error codes) and in order in one visible table cell.
 func supportTopic(q string) *regexp.Regexp {
 	parts := strings.Fields(q)
 	if len(parts) < 2 || len(parts) > 24 || exclusion.MatchString(q) {
@@ -250,7 +250,66 @@ func supportTopic(q string) *regexp.Regexp {
 			parts[i] = `\b` + parts[i] + `\b`
 		}
 	}
-	return regexp.MustCompile(`(?i)` + strings.Join(parts, `.*?`))
+	return regexp.MustCompile(`(?i)` + strings.Join(parts, `[^\n|]*?`))
+}
+
+// CompactHanTopic joins Chinese search words for an exact phrase check.
+// Do not join identifiers, single characters or exclusions.
+func CompactHanTopic(q string) string {
+	parts := strings.Fields(q)
+	if len(parts) < 2 || len(parts) > 24 || exclusion.MatchString(q) {
+		return ""
+	}
+	for _, word := range parts {
+		if utf8.RuneCountInString(word) < 2 || strings.IndexFunc(word, func(r rune) bool { return !unicode.Is(unicode.Han, r) }) >= 0 {
+			return ""
+		}
+	}
+	return strings.Join(parts, "")
+}
+
+// Multiple clients share the same platform matrix. Only a catalog whose
+// title or main heading names just this client can displace a search hit.
+func clientCatalog(title, body, product string) bool {
+	for line := range strings.SplitSeq(body, "\n") {
+		if strings.HasPrefix(line, "# ") {
+			title += " " + line
+			break
+		}
+	}
+	found := false
+	for _, word := range tokenPattern.FindAllString(strings.ToLower(CompactNames(title)), -1) {
+		if validProduct(word) {
+			if word != product {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+// Keep the most relevant page first among readable body matches. A
+// subsequent multi-client merge may have room for just one such page.
+func keepTopicPage(hits []Hit, match Hit) {
+	if match.ID == "" {
+		return
+	}
+	slot := slices.IndexFunc(hits, func(h Hit) bool { return h.ID == match.ID })
+	if slot < 0 {
+		slot = len(hits) - 1
+		for i, h := range slices.Backward(hits) {
+			if !h.Answerable {
+				slot = i
+				break
+			}
+		}
+	}
+	hits[slot] = match
+	first := slices.IndexFunc(hits[:slot], func(h Hit) bool { return h.Answerable && h.MatchStart > 0 })
+	if first >= 0 {
+		hits[first], hits[slot] = hits[slot], hits[first]
+	}
 }
 
 // Search allows a blank product for disambiguation. Only Read grants the
@@ -335,30 +394,40 @@ func (s *Store) Search(ctx context.Context, product, query string, limit int) ([
 			break
 		}
 	}
-	// Implementation cards can fill every slot. Preserve the leading hits
-	// and use only the last slot for a support page covering the whole topic.
-	if product == "" || limit < 2 || len(hits) < limit || slices.ContainsFunc(hits, func(h Hit) bool { return h.Answerable }) {
+	// A title or a generic term in a readable document does not establish
+	// that the page covers the topic. Check the visible text before merging.
+	if product == "" || limit < 2 || len(hits) == 0 {
 		return hits, nil
 	}
 	topic := supportTopic(q)
 	if topic == nil {
 		return hits, nil
 	}
+	phrase := CompactHanTopic(q)
+	var match Hit
 	named, shortest := false, 0
 	for _, c := range best {
 		if ctx.Err() != nil {
 			return nil, unavailable
 		}
-		if c.Kind != "support" || !topic.MatchString(c.body) {
+		if !c.Answerable || !topic.MatchString(c.body) {
 			continue
 		}
 		body := privacy.RepositoryText(c.body)
 		c.Title = privacy.RepositoryText(c.Title)
+		if c.Kind == "catalog" && (phrase == "" || !clientCatalog(c.Title, body, product)) {
+			continue
+		}
 		base := 0
 		for line := range strings.SplitSeq(body, "\n") {
 			start := base
 			base += utf8.RuneCountInString(line) + 1
-			at := topic.FindStringIndex(line)
+			var at []int
+			if i := strings.Index(line, phrase); phrase != "" && i >= 0 {
+				at = []int{i, i + len(phrase)}
+			} else if c.Kind == "support" {
+				at = topic.FindStringIndex(line)
+			}
 			if at == nil {
 				continue
 			}
@@ -368,15 +437,16 @@ func (s *Store) Search(ctx context.Context, product, query string, limit int) ([
 				continue
 			}
 			// Prefer client-specific guidance to a shared triage checklist.
-			specific := strings.Contains(strings.ToLower(c.Title+" "+line), product)
+			specific := c.Kind == "catalog" || strings.Contains(strings.ToLower(c.Title+" "+line), product)
 			if named && !specific || named == specific && shortest != 0 && width >= shortest {
 				continue
 			}
 			named, shortest = specific, width
 			c.preview(body, offset)
-			hits[limit-1] = c.Hit
+			match = c.Hit
 		}
 	}
+	keepTopicPage(hits, match)
 	return hits, nil
 }
 

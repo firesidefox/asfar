@@ -58,6 +58,53 @@ func TestReferenceTermsNeedOneReadablePage(t *testing.T) {
 	}
 }
 
+func TestReferenceNumbersKeepTheirBoundaries(t *testing.T) {
+	lib, err := NewLibrary(map[string]string{
+		"a/60443.md": strings.Repeat("60443 60000\n", 25),
+		"b":          "60443\n60443 和 443端口",
+		"c":          "HTTP 4030\nHTTP 403\n耗时 1443ms\n耗时 443ms",
+		"d":          "17.0.21.2\n7.0.21.27\n7.0.21.2.4\n版本7.0.21.2-patch01",
+		"e":          "端口 4430\n端口 443",
+		"f":          strings.Repeat("行\n", 444),
+		"g":          "Kong\n版本 7.0.211.1\n版本 7.0.21.27",
+		"h":          strings.Repeat("文", 347) + "4430\n" + strings.Repeat("文", 347) + "443",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, term string
+		line       int
+	}{
+		{"a", "443", 0}, {"a", "6000", 0}, {"b", "443", 2}, {"b", "443端口", 2},
+		{"c", "HTTP 403", 2}, {"c", "443ms", 4}, {"d", "7.0.21.2", 4},
+		{"d", "版本7.0.21.2", 4}, {"d", "7.0.21", 2}, {"d", "7.0", 2},
+		{"e", "端口 443", 2}, {"f", "443", 0},
+		{"g", "7.0.21", 3}, {"g", "7.0.21 kong", 1}, {"h", "443", 2},
+	} {
+		got, err := lib.LookupReferences(tc.path, tc.term, 20)
+		var want []ReferenceLocation
+		if tc.line > 0 {
+			want = []ReferenceLocation{{tc.path, tc.line}}
+		}
+		if err != nil || !slices.Equal(got.Locations, want) || (tc.line == 0) != (got.Text == "") {
+			t.Errorf("%s %q: locations %v, want %v, error %v", tc.path, tc.term, got.Locations, want, err)
+		}
+	}
+	// A line matching 60000 cannot reserve the 443 alternative through 60443.
+	got, err := lib.LookupReferences("", "443|60000", 2)
+	if err != nil || !slices.Equal(got.Locations, []ReferenceLocation{{"a/60443.md", 1}, {"b", 2}}) {
+		t.Errorf("alternative locations %v, error %v", got.Locations, err)
+	}
+	for _, term := range []string{"443", "7.0.21.2"} {
+		plain, err := lib.SearchFiles("", term, 1)
+		explicit, _, reErr := lib.SearchReferences("", "re:"+term, 1)
+		if err != nil || reErr != nil || plain == "" || plain != explicit {
+			t.Errorf("changed raw search for %q: %q %q, %v %v", term, plain, explicit, err, reErr)
+		}
+	}
+}
+
 func TestReferenceAlternativesReserveReadableMatches(t *testing.T) {
 	lib, err := NewLibrary(map[string]string{
 		"manual/a.md":       strings.Repeat("证书\n", 25),

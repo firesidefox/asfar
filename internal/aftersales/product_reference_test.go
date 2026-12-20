@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -187,6 +188,48 @@ func TestPublishedNSAGReferenceTerms(t *testing.T) {
 	require.Contains(t, reply.Text, "APISIX运维速查")
 	require.NotContains(t, reply.Text, "_FACTS")
 	require.Equal(t, []string{"terms", "empty"}, outcomes)
+}
+
+func TestPublishedNSAGReferenceNumbers(t *testing.T) {
+	c := publishedPilot(t)(t)
+	calls := 0
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		numbers := regexp.MustCompile(`[0-9]+(?:\.[0-9]+)*`)
+		for _, query := range []string{"443", "6000", "60000", "8080", "7.0.21.2", "7.0.21.27"} {
+			raw := toolResult(t, in, "search_product_references", map[string]any{"product_id": "nsag", "query": query})
+			var result retrieval.ReferenceSearch
+			require.NoError(t, json.Unmarshal([]byte(raw), &result))
+			require.Contains(t, raw, `"reference_only":true`)
+			require.NotContains(t, raw, "evidence_id")
+			if query == "443" || query == "60000" || query == "7.0.21.27" {
+				require.NotEmpty(t, result.Locations, query)
+			}
+			matched := 0
+			for _, hit := range result.Locations {
+				raw = toolResult(t, in, "read_product_reference", map[string]any{"product_id": "nsag", "path": hit.Path, "start": hit.Start})
+				var page struct{ Text string }
+				require.NoError(t, json.Unmarshal([]byte(raw), &page))
+				require.NotContains(t, raw, "evidence_id")
+				first, _, _ := strings.Cut(page.Text, "\n")
+				line, ok := strings.CutPrefix(first, fmt.Sprintf("%d ", hit.Start))
+				require.True(t, ok)
+				if slices.Contains(numbers.FindAllString(line, -1), query) {
+					matched++
+				}
+			}
+			t.Logf("query=%s exact=%d/%d", query, matched, len(result.Locations))
+			if matched != len(result.Locations) {
+				t.Errorf("incorrect numeric reference for %q", query)
+			}
+		}
+		return ask("fault_time", "请补充发生时间。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("refs", "me", "NSAG 7.0.21.27 的 443 端口访问异常。", c.Clock().UnixMilli()+1))
+	process(t, s)
+	require.Empty(t, deliver(t, s, "sent").AtUserIDs)
+	require.Equal(t, 1, calls)
 }
 
 func referenceScope(p catalog.Product, version string) retrieval.Query {

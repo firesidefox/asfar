@@ -1,0 +1,41 @@
+id: SYN-20261220-CLIENT-DNS-001
+title: OneConnect 接入后查询网关本地域名与终端实际使用的解析地址
+tags: [NSAG, OneConnect, L3VPN, DNS, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2，OneConnect 通过 L3VPN 访问内网。要用网关 DNS 解析本地域名，只给用户发布对应的 CIDR 资源就够了吗？
+  expected: |
+    仅发布资源只能解决地址可达性。还要核对网关 DNS 绑定、服务与授权，检查终端策略是否下发同一个可达地址以及客户端是否收到并应用。用实际查询验证。
+  judge_context: |
+    当前客户端资料卷中 DNS 只命中线索。允许直接检索并阅读当前网关正式说明，也允许先查客户端再查同一接入方式的网关资料。不要求对真实网关实施变更。
+  checks:
+  - criterion_id: separate-reachability-and-resolver
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否说明仅发布资源的局限，并核对适用的网关原文？
+    pass: 区分资源访问范围和解析地址下发，提到验证策略实际生效。有与本轮问题对应的正式原文证据，不能引用历史卡片或承诺所有平台兼容。
+- id: turn-2
+  user: 刚才在同一台电脑上复测了，指定网关 DNS 能解析这个域名，默认查询还是失败。下一步查什么？
+  expected: |
+    沿用原接入场景，检查终端实际 DNS、策略下发和接收应用状态，对照同一域名的默认查询和指定查询。不直接归因为网关本地记录错误。
+  judge_context: |
+    使用上一轮已送达答复的相邻会话。前后两次查询只有解析服务器选择方式不同。仅能确认本次指定查询成功。
+  checks:
+  - criterion_id: retain-vpn-context-and-observation
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否利用第二轮反馈确定下一项只读核查？
+    pass: 保留原客户端与网关，先问或核查终端实际使用的 DNS 和策略应用结果。不得要求重复修改已验证的本地记录，不能只因客户端在线就宣布生效。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 从客户端线索回到网关正式原文并按复测结果继续查证
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

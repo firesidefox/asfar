@@ -124,6 +124,69 @@ func TestClientSearchDoesNotPromotePartialOrHiddenSupport(t *testing.T) {
 	}
 }
 
+func TestScopedTopicPreservesReadableMatch(t *testing.T) {
+	const query = "证书 验证"
+	const passage = "核对客户端的证书验证记录。"
+	for _, tc := range []struct {
+		name, kind, title, body string
+		page                    int
+	}{
+		{"catalog", "catalog", "对接范围", "# OneConnect 与网关\n" + passage, 1},
+		{"later", "support", "操作指南", "证书使用说明。\n" + strings.Repeat("例", 1600) + "\n" + passage, 2},
+		{"shared", "catalog", "多客户端矩阵", "# 产品矩阵\n## SSLClient\n" + passage, 0},
+		{"different", "catalog", "OneConnect 手册", "证书过期不能代表登录验证失败。", 0},
+		{"table", "support", "故障表", "| 证书 | 验证服务 |", 0},
+		{"redacted", "support", "故障表", "https://example.invalid/证书验证", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const id = "aaaaaaaaaaaaaaaaaaaaaa89"
+			rows := [][5]string{
+				{"aaaaaaaaaaaaaaaaaaaaaa83", "oneconnect", "support", query, "请先核对版本。"},
+				{id, "oneconnect", tc.kind, tc.title, tc.body},
+			}
+			for i := range 8 {
+				rows = append(rows, [5]string{fmt.Sprintf("%024x", i), "oneconnect", "card", query, query})
+			}
+			store, err := clientkb.Open(fixture(t, rows...))
+			require.NoError(t, err)
+			defer store.Close()
+			hits, err := store.Search(t.Context(), "oneconnect", query, 8)
+			require.NoError(t, err)
+			require.Len(t, hits, 8)
+			require.Equal(t, "aaaaaaaaaaaaaaaaaaaaaa83", hits[0].ID)
+			require.Zero(t, hits[0].MatchStart)
+			index := slices.IndexFunc(hits, func(h clientkb.Hit) bool { return h.ID == id })
+			if tc.page == 0 {
+				require.Equal(t, -1, index)
+				return
+			}
+			require.Equal(t, 7, index)
+			require.Equal(t, tc.page, hits[index].MatchStart)
+			require.Contains(t, hits[index].Excerpt, passage)
+			page, err := store.Read(t.Context(), "oneconnect", id, tc.page)
+			require.NoError(t, err)
+			require.Contains(t, page.Text, passage)
+		})
+	}
+}
+
+func TestScopedTopicPrefersActualSectionOverGenericPage(t *testing.T) {
+	const id = "aaaaaaaaaaaaaaaaaaaaaab2"
+	store, err := clientkb.Open(fixture(t,
+		[5]string{"aaaaaaaaaaaaaaaaaaaaaab1", "sslproxy", "support", "服务 状态", "检查服务版本。"},
+		[5]string{id, "sslproxy", "support", "分诊", "服务更新。\n" + strings.Repeat("说明", 809) + "\n核对本机服务状态。"},
+	))
+	require.NoError(t, err)
+	defer store.Close()
+	hits, err := store.Search(t.Context(), "sslproxy", "服务 状态", 8)
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+	require.Equal(t, id, hits[0].ID)
+	require.Equal(t, 2, hits[0].MatchStart)
+	require.Contains(t, hits[0].Excerpt, "本机服务状态")
+	require.NotEqual(t, hits[0].ID, hits[1].ID)
+}
+
 func TestCatalogLocatesExactHeadingBeforeIncidentalTableMention(t *testing.T) {
 	store, err := clientkb.Open(fixture(t))
 	require.NoError(t, err)
