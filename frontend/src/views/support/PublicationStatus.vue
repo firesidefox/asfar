@@ -145,7 +145,7 @@ const earlierLoad = computed(() => loads.value[compareIndex.value])
 const changes = computed(() => earlierLoad.value?.changes)
 const loadOptions = computed(() => loads.value.slice(1).map((load, index) => ({
   value: index + 1,
-  label: `${date(load.loaded_at)} · #${load.connection_epoch} · ${load.publication}`,
+  label: `${index + 1}. ${date(load.loaded_at)} · #${load.connection_epoch} · ${load.publication}`,
 })))
 const matchLabel = computed(() => {
   const current = data.value?.history?.current

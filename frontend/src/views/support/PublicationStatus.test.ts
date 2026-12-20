@@ -120,9 +120,11 @@ test('load history compares a chosen record with the latest and keeps review cha
     'vue-i18n': { useI18n: () => ({ locale, t: (key: string) => key }) },
     '@/api/support': {
       async getPublicationStatus(id: string) {
+        const loads = id === 'second' ? [latest, prior] : [latest, prior, older]
+        if (id === 'same-second') loads[2] = { ...prior, direct_images: false }
         return {
           publication: { version: latest.publication },
-          history: { state: 'ready', current: true, loads: id === 'first' ? [latest, prior, older] : [latest, prior] },
+          history: { state: 'ready', current: true, loads },
         }
       },
     },
@@ -150,6 +152,11 @@ test('load history compares a chosen record with the latest and keeps review cha
   await flush()
   assert.equal(vm.earlierLoad.connection_epoch, 130)
   assert.equal(vm.loadOptions.length, 1)
+  vm.$.props.channelId = 'same-second'
+  await flush()
+  assert.notEqual(vm.loadOptions[0].label, vm.loadOptions[1].label)
+  vm.compareIndex = vm.loadOptions[1].value
+  assert.equal(vm.earlierLoad.direct_images, false)
 })
 
 test('an empty, missing or unavailable load history cannot report a match or a stale comparison', async t => {
