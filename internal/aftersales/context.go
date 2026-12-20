@@ -111,6 +111,7 @@ type modelInput struct {
 	DiagnosticFocus   string                  `json:"diagnostic_focus,omitempty"`
 	ScreenFocus       string                  `json:"screen_focus,omitempty"`
 	ScreenIntake      bool                    `json:"screen_intake,omitempty"`
+	IncidentIntake    bool                    `json:"incident_intake,omitempty"`
 	ScreenBrief       bool                    `json:"screen_brief,omitempty"`
 	ProbeObservations *probeObservations      `json:"probe_observations,omitempty"`
 	Recent            []string                `json:"recent_messages,omitempty"`
@@ -686,9 +687,32 @@ func (p *modelInput) wiringRequest(original, message string) string {
 	return ""
 }
 
+// The blank-page check accepts one redacted failure row with or without
+// the login stage. Do not infer a stage or an HTTP cause from a bare path.
+const blankStage = `(?:是|在|从)?登录(?:之)?[前后](?:就|才|一直|开始)?(?:白屏|空白|一片空白)?(?:了)?`
+
+var (
+	incidentStageAsk = regexp.MustCompile(`登录(?:之)?前.{0,24}登录(?:之)?后|登录(?:之)?后.{0,24}登录(?:之)?前`)
+	incidentErrorAsk = regexp.MustCompile(`错误码|报错(?:原文|文字|内容)|错误(?:原文|提示)|触发.{0,16}操作`)
+	incidentCode     = regexp.MustCompile(`^(?:错误码[ \t]+[A-Za-z0-9_-]{2,24}|[Ee][0-9]{2,10})[。.]?$`)
+	blankStageReply  = regexp.MustCompile(`(?i)^(?:` + blankStage + `|(?:` + blankStage + `[，,。 \t]+)?(?:` +
+		requestMethodPath + `|/[a-z0-9._~%/-]*)[ \t]+(?:返回[ \t]*|HTTP[ \t]+)?[45][0-9]{2})[。.]?$`)
+	errorDetailReply = regexp.MustCompile(`^(?:(?:在)?[^，。？！,!?；;\n]{1,20}时(?:报错|提示)|(?:原始|完整)?(?:错误码|报错|错误提示)(?:是|为|[：:]))[^，。？！,!?；;\n]{1,80}[。.]?$`)
+)
+
 // A question in a citation title cannot invite a follow-up.
 func siteFeedback(original, reply, answer string) bool {
 	body, _, _ := strings.Cut(reply, "〔")
+	if briefIncident.MatchString(strings.TrimSpace(original)) {
+		if strings.Contains(original, "管理") {
+			return incidentStageAsk.MatchString(body) && blankStageReply.MatchString(answer)
+		}
+		if strings.Contains(body, "错误码") && incidentCode.MatchString(answer) {
+			return true
+		}
+		return incidentErrorAsk.MatchString(body) && !strings.Contains(answer, "另") &&
+			!deviceLabel.MatchString(answer) && errorDetailReply.MatchString(answer)
+	}
 	if commandFailure.MatchString(original) && commandImpact.MatchString(answer) {
 		return strings.Contains(answer, "命令报错") || impactQuestion.MatchString(inlineText(body))
 	}

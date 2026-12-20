@@ -74,6 +74,16 @@ func TestSDKPublishedGuidanceExamplePreservesCopyableBlocks(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestSDKIncidentIntakeInstructions(t *testing.T) {
+	rt, err := codex.New(fixture(t))
+	require.NoError(t, err)
+	for _, extra := range []string{"", `,"previous_case":{}`, `,"existing_matters":[{}]`, `,"images":[{}]`, `,"handoff_hint":"untrusted-value"`} {
+		_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true,
+			Prompt: `{"incident_intake":true,"observations":[{"product_id":"nsag"}],"message":"private-incident"` + extra + "}"})
+		require.NoError(t, err)
+	}
+}
+
 func TestSDKExplicitHandoffInstructions(t *testing.T) {
 	rt, err := codex.New(fixture(t))
 	require.NoError(t, err)
@@ -119,6 +129,28 @@ func TestSDKVerifiedProbeInstructions(t *testing.T) {
 		_, err := rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Repair: tc.repair,
 			Prompt: `{"probe_brief":true,"probe_target":"private-instruction","manual":[{"document_id":"doc","passage":"private-material","evidence_id":"` + tc.id + `"}]}`})
 		require.NoError(t, err)
+	}
+}
+
+func TestSDKPublishedReplyImages(t *testing.T) {
+	rt, err := codex.New(fixture(t))
+	require.NoError(t, err)
+	input := func(second string) codex.Input {
+		return codex.Input{ComposeGuidance: true, Prompt: fmt.Sprintf(
+			`{"test_reply_images":["diagram-c",%q],"manual":[{"evidence_id":"ev_1","passage":"核对节点接收。"}],"images_by_evidence":{"ev_1":["diagram-a","diagram-b","diagram-c"]}}`, second)}
+	}
+
+	got, err := rt.Run(t.Context(), input("diagram-a"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"diagram-c", "diagram-a"}, got.Images)
+	require.Equal(t, []codex.AnswerItem{{Kind: "guidance", Text: "核对节点接收。", EvidenceIDs: []string{"ev_1"}}}, got.AnswerItems)
+	require.Empty(t, got.Escalations)
+
+	for _, invalid := range []string{"/tmp/image.png", "../image.png", "https://example.invalid/image.png"} {
+		got, err := rt.Run(t.Context(), input(invalid))
+		require.ErrorIs(t, err, codex.ErrResult)
+		require.Equal(t, "image_ref", codex.ResultFailureReason(err))
+		require.Zero(t, got)
 	}
 }
 

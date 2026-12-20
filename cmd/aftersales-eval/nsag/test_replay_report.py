@@ -154,9 +154,11 @@ class ReplayReportTest(unittest.TestCase):
     def test_clarification_retains_only_known_reasons(self):
         row = self.row(0, "recorded")
         row["trace"][:0] = [dict(stage="clarification", outcome=reason)
-                           for reason in ("probe_progress", "unrelated_page", "source_claim", "menu_inference", "internal-details")]
+                           for reason in ("probe_progress", "unrelated_page", "source_claim", "menu_inference",
+                                          "missing_image", "incident_detail", "internal-details")]
         self.assertEqual(audit.outcome(row)["validation"], ["clarification/probe_progress", "clarification/unrelated_page",
-                                                              "clarification/source_claim", "clarification/menu_inference"])
+                                                              "clarification/source_claim", "clarification/menu_inference",
+                                                              "clarification/missing_image", "clarification/incident_detail"])
 
     def test_rejected_handoff_reports_only_known_failure_categories(self):
         row = self.row(0, "unverified_output")

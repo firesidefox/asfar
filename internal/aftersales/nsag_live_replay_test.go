@@ -637,6 +637,14 @@ func TestLiveNSAGReplay(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, out.Close()) }()
 
+	c := liveNSAGConfig(t, root, model)
+	c.ReplyLinks = links
+	require.NoError(t, images.configure(&c, filepath.Join(root, "bin", "aftersales-ocr"), *nsagDirect))
+	replayNSAG(t, c, turns, out)
+}
+
+func liveNSAGConfig(t *testing.T, root string, model codex.Config) a.Config {
+	t.Helper()
 	read := func(path string, target any) {
 		data, err := os.ReadFile(filepath.Join(root, path))
 		if err != nil || json.Unmarshal(data, target) != nil {
@@ -660,8 +668,9 @@ func TestLiveNSAGReplay(t *testing.T) {
 		read("private/keys.json", &keys)
 		require.True(t, channel.ID != "" && keys.System != "")
 		t.Setenv("SYSTEM_AES_KEY", keys.System)
-		model, err = replayModel(t.Context(), db, settings.Tenant, channel.ID, model.Provider)
+		selected, err := replayModel(t.Context(), db, settings.Tenant, channel.ID, model.Provider)
 		require.NoError(t, err)
+		model = selected
 	}
 	bundle, err := publication.Load(t.Context(), db, settings.Tenant, "D")
 	require.NoError(t, err)
@@ -670,7 +679,7 @@ func TestLiveNSAGReplay(t *testing.T) {
 	require.NoError(t, err)
 	kb, err := clientkb.Open(filepath.Join(current, "knowledge.sqlite"))
 	require.NoError(t, err)
-	defer kb.Close()
+	t.Cleanup(func() { kb.Close() })
 	idx, err := issueindex.Open(filepath.Join(current, "nsag-redmine.json"))
 	require.NoError(t, err)
 	model.NodePath, err = exec.LookPath("node")
@@ -681,11 +690,9 @@ func TestLiveNSAGReplay(t *testing.T) {
 	c := nsagPilotConfig(t)
 	c.Runtime, err = codex.New(model)
 	require.NoError(t, err)
-	c.ReplyLinks = links
 	c.Knowledge, c.Products = bundle.Engine, bundle.Products
 	c.ClientKnowledge, c.ReadIssues = kb, idx.Read
 	c.Snapshot = strings.Join([]string{model.Model, bundle.ID, kb.Revision(), idx.Revision(), codex.BridgeRevision()}, "/")
 	require.NoError(t, bindReplaySources(&c, root, settings.Tenant))
-	require.NoError(t, images.configure(&c, filepath.Join(root, "bin", "aftersales-ocr"), *nsagDirect))
-	replayNSAG(t, c, turns, out)
+	return c
 }

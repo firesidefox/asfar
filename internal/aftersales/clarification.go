@@ -216,6 +216,53 @@ func (tools *turnTools) sourceClaim(item codex.AnswerItem) bool {
 	return false
 }
 
+const (
+	errorDetailCheck = "报错前做了什么操作？请补充完整报错文字、错误码或脱敏截图。"
+	blankStageCheck  = "管理页面在登录前就空白，还是登录后才空白？如果有失败请求，请补充脱敏后的请求路径和状态码，不要附带查询参数或凭据。"
+)
+
+var (
+	// A generic device picker may contain example image labels even on a
+	// text-only turn. Do not install those choices as follow-up targets.
+	numberedScreen = regexp.MustCompile(`(?:图(?:片)?\s*[一二三四1-4](?:$|[^张个份次步下并起])|第\s*[一二三四1-4]\s*张)`)
+	incidentDetail = regexp.MustCompile(`错误码|状态码|报错|提示|操作|原文|登录(?:之)?[前后]|请求|哪个环节|哪一步|最后一步|时间|截图|截屏|图片|照片`)
+	// Only replace a generic question about a first, otherwise unspecified
+	// incident. Keep specific operations, affected pairs and quoted details.
+	briefIncident = regexp.MustCompile(`(?i)^NSAG\s*(?:网关\s*)?(?:v?[0-9]+(?:\.[0-9]+){2,3}\s*)?(?:的)?` +
+		`(?:(?:出现|提示|报|报了|报出)?(?:未知|不明)(?:错误|异常)|管理(?:台|页(?:面)?|界面)(?:显示|一片|是|出现)?(?:空白|白屏))了?` +
+		`(?:[，,。 ]*(?:请(?:帮忙|专家)?(?:看一下|分析|排查)|怎么(?:查|排查|处理)))?[。？?!！]?$`)
+)
+
+func (p *modelInput) textIncidentQuestion(item codex.AnswerItem, q string) (codex.AnswerItem, string) {
+	if len(p.Images)+len(p.Missing) != 0 {
+		return item, ""
+	}
+	phantom := numberedScreen.MatchString(q)
+	for _, opt := range item.Options {
+		phantom = phantom || numberedScreen.MatchString(opt.Label)
+	}
+	version := item.Field == "version" || item.Field == "product_version"
+	generic := (version || item.Field == "affected_object") && !incidentDetail.MatchString(q)
+	if (phantom || generic) && p.Previous == nil && len(p.Site) == 1 && p.Site[0].ProductID == "nsag" &&
+		briefIncident.MatchString(strings.TrimSpace(p.Message)) {
+		question := errorDetailCheck
+		if strings.Contains(p.Message, "管理") {
+			question = blankStageCheck
+		}
+		return codex.AnswerItem{Kind: "clarify", Field: "affected_object", Question: question}, "incident_detail"
+	}
+	if !phantom {
+		return item, ""
+	}
+	safe := codex.AnswerItem{Kind: "clarify", Field: "affected_object", Question: "请说明受影响的设备和具体操作。如有报错，请补充脱敏截图。"}
+	if version && !p.knownCurrentVersion("", p.Message) {
+		safe.Field, safe.Question = "version", "请补充设备当前安装的完整版本号。"
+	} else if item.Field == "product" || item.Field == "product_id" {
+		safe.Field, safe.Question = "product", productScopeQuestion
+	}
+	return safe, "missing_image"
+}
+
 func (p *modelInput) checkedClarification(item codex.AnswerItem, observations string) (codex.AnswerItem, string) {
 	q := inlineText(item.Question)
 	// A question can smuggle in the same unsupported diagnosis as a draft.
@@ -247,6 +294,9 @@ func (p *modelInput) checkedClarification(item codex.AnswerItem, observations st
 		}
 		return codex.AnswerItem{Kind: "clarify", Field: "affected_object",
 			Question: "仅凭 403 还不能确定原因。请补充发生时间和对应页面或请求的脱敏信息。"}, "menu_inference"
+	}
+	if safe, reason := p.textIncidentQuestion(item, q); reason != "" {
+		return safe, reason
 	}
 	actions := clarificationProgress.ReplaceAllString(q, " ")
 	// “配置为准” asks about the configuration source. Its “置为”

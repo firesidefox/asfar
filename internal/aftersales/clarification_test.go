@@ -7,6 +7,7 @@ import (
 	"time"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
@@ -127,7 +128,7 @@ func TestClarificationAsksOnlyForMissingObservations(t *testing.T) {
 		{"evidence", known, "affected_object", "请发当前页面的脱敏截图和原始报错。", ""},
 		{"version-evidence", known, "affected_object", "请提供包含版本号的原始截图。", ""},
 		{"login-result", known, "affected_object", "目前登录是否仍然报错？", ""},
-		{"choice", known, "affected_object", "请确认是图一还是图二？", ""},
+		{"choice-without-images", known, "affected_object", "请确认是图一还是图二？", "脱敏截图"},
 		{"progress", known, "affected_object", "目前是已保存还是已发布？", ""},
 		{"both", known, "affected_object", "目前是否已保存并发布？", ""},
 		{"click-result", known, "affected_object", "点击保存后提示什么错误？", ""},
@@ -150,6 +151,109 @@ func TestClarificationAsksOnlyForMissingObservations(t *testing.T) {
 				require.Contains(t, d.Text, tc.want)
 				require.NotContains(t, d.Text, "sys")
 			}
+		})
+	}
+}
+
+func TestClarificationForSparseIncident(t *testing.T) {
+	const picker = "请确认当前问题涉及的具体设备（如图一或图二）及该设备的完整安装版本号。"
+	const version = "请补充这台 NSAG 当前安装的完整版本号。"
+	for _, tc := range []struct {
+		name, message, field, draft, want, reply string
+		resume                                   bool
+	}{
+		{"error", "NSAG 报未知错误，请专家分析。", "version", version, "错误码", "提交策略时提示错误码 E123。", true},
+		{"bare", "NSAG 网关提示未知异常。", "affected_object", "是哪一台设备？", "操作", "原始报错是请求超时。", true},
+		{"blank", "NSAG 管理页面显示空白。", "affected_object", picker, "登录后", "登录后才白屏。", true},
+		{"white", "NSAG 管理台白屏了，怎么排查？", "version", version, "登录前", "登录前。", true},
+		{"row", "NSAG 管理台白屏。", "version", version, "状态码", "登录后，GET /assets/app.js 403。", true},
+		{"path", "NSAG 管理台白屏。", "version", version, "状态码", "/api/menu 返回 502", true},
+		{"keep-stage", "NSAG 管理页面显示空白。", "affected_object", "请说明管理页面空白是在登录前还是登录后出现的？", "", "登录后才白屏。", true},
+		{"keep-error", "NSAG 报未知错误，请专家分析。", "affected_object", "请提供触发该未知错误的具体操作步骤，以及错误发生时的完整报错原文或错误码", "", "提交策略时提示未知错误。", true},
+		{"code", "NSAG 报未知错误。", "version", version, "错误码", "错误码 E123。", true},
+		{"code-only", "NSAG 报未知错误。", "version", version, "错误码", "E123", true},
+		{"not-code", "NSAG 报未知错误。", "version", version, "错误码", "403", false},
+		{"unrequested-code", "NSAG 报未知错误。", "affected_object", "请提供报错原文。", "", "E123", false},
+		{"different-field", "NSAG 管理页面显示空白。", "affected_object", "请说明首次出现的时间。", "", "登录后才白屏。", false},
+		{"query", "NSAG 管理台白屏。", "version", version, "状态码", "登录后，GET /api/menu?x=1 403。", false},
+		{"different-device", "NSAG 报未知错误。", "version", version, "错误码", "另一台登录时提示超时。", false},
+		{"other", "NSAG 管理台白屏。", "affected_object", picker, "登录前", "新问题，登录后白屏。", false},
+		{"unrelated", "NSAG 管理台白屏。", "affected_object", picker, "登录后", "备机出现异常。", false},
+		{"no-image", "NSAG 访问门户超时。", "affected_object", "是图 1 还是图 2 的设备？", "脱敏截图", "第二张", false},
+		{"no-image-version", "NSAG 登录失败。", "version", "请提供第二张截图中设备的版本。", "版本", "7.0.29.2", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := setup(t)
+			c.Products, c.ComposeGuidance = pair(t), true
+			c.Clock = func() time.Time { return time.UnixMilli(1000) }
+			var inputs []codex.Input
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				inputs = append(inputs, in)
+				if len(inputs) == 1 {
+					return ask(tc.field, tc.draft), nil
+				}
+				return ask("fault_time", "这次故障发生在什么时间？"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("first", "operator", tc.message, 900))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			require.Empty(t, d.AtUserIDs)
+			if tc.want == "" {
+				require.Equal(t, tc.draft, d.Text)
+			} else {
+				require.NotContains(t, d.Text, tc.draft)
+				require.Contains(t, d.Text, tc.want)
+			}
+			require.Equal(t, !strings.HasPrefix(tc.name, "no-image"), strings.Contains(inputs[0].Prompt, `"incident_intake":true`))
+			receive(t, s, message("reply", "operator", tc.reply, 1100))
+			process(t, s)
+			deliver(t, s, "sent")
+			require.Len(t, inputs, 2)
+			require.Equal(t, tc.resume, strings.Contains(inputs[1].Prompt, `"previous_case"`))
+			if tc.want != "" {
+				require.Empty(t, inputs[1].ThreadID)
+				require.NotContains(t, inputs[1].Prompt, tc.draft)
+			}
+			if tc.resume {
+				require.NotContains(t, inputs[1].Prompt, `"incident_intake":true`)
+				require.Contains(t, inputs[1].Prompt, d.Text)
+				require.Contains(t, inputs[1].Prompt, tc.message)
+			}
+		})
+	}
+}
+
+func TestSparseIncidentScreenshotFollowUp(t *testing.T) {
+	for _, first := range []string{"NSAG 报未知错误，请专家分析。", "NSAG 访问门户超时。"} {
+		t.Run(first, func(t *testing.T) {
+			c := demoFixture(t, "", nil)
+			now := time.UnixMilli(1000)
+			c.Clock = func() time.Time { return now }
+			c.Image = func(context.Context, string) ([]byte, error) { return pngData(t, 64), nil }
+			var inputs []codex.Input
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				inputs = append(inputs, in)
+				if len(inputs) == 1 {
+					return ask("affected_object", "是图一还是图二？"), nil
+				}
+				return ask("fault_time", "报错时间是什么？"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("first", "operator", first, 900))
+			process(t, s)
+			d := deliver(t, s, "sent")
+			require.Contains(t, d.Text, "脱敏截图")
+			now = now.Add(time.Second)
+			m := message("second", "operator", "这是刚才的截图。", now.UnixMilli())
+			m.Images = []ingress.Image{{Number: 1, Code: "a"}}
+			receive(t, s, m)
+			process(t, s)
+			deliver(t, s, "sent")
+			require.Len(t, inputs, 2)
+			require.Contains(t, inputs[1].Prompt, `"previous_case"`)
+			require.Contains(t, inputs[1].Prompt, first)
+			require.NotContains(t, inputs[1].Prompt, "图一还是图二")
 		})
 	}
 }

@@ -47,7 +47,8 @@ VALIDATION = {
         duplicate_clarification clarification_options clarification_restricted clarification_citation
         unsupported_notice unapproved_image snapshot_not_current invalid_decision
     """.split()),
-    "clarification": {"already_given", "instruction", "probe_progress", "unrelated_page", "source_claim", "menu_inference"},
+    "clarification": {"already_given", "instruction", "probe_progress", "unrelated_page", "source_claim",
+                      "menu_inference", "incident_detail", "missing_image"},
     "guidance": REJECTIONS | {"repair_failed"},
     "repair": REJECTIONS | REPAIR_ERRORS,
     "access_verification": REJECTIONS,

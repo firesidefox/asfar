@@ -7,14 +7,16 @@ import { mkdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const digest = text => createHash('sha256').update(text).digest('hex');
+const expertHandoffs = new Map([['expert-no-escalation', false], ['expert-escalates', true]]);
 const ids = [
   'redmine-link-then-product-details', 'unclear-answer', 'group-host-context-first',
   'expert-error', 'expert-auth-error', 'expert-forbidden', 'expert-503', 'expert-timeout',
   'one-of-two-workers-unavailable',
+  ...expertHandoffs.keys(),
 ];
 const suite = process.env.WEKNORA_DEMO_ROUTER_CASES ||
   fileURLToPath(new URL('../../../../my-after-sales-ai-agent-demo/router-agent/evals/cases', import.meta.url));
@@ -38,7 +40,7 @@ async function cli({ cwd, env }, args, message) {
   }
 }
 
-// Only the host prompt and previous user messages drive these nine fixtures.
+// Only the host prompt and previous user messages drive these fixtures.
 // Keep the product confirmation. Never concatenate the directory command.
 function dispatcher(results) {
   let pending;
@@ -66,6 +68,22 @@ function dispatcher(results) {
   };
 }
 
+// Both replies produce one batch. Only the simulated expert can request an
+// escalation in that same batch. Neither the CLI nor this probe sends it.
+export function checkExpertHandoff(expected, requests, result, receipts) {
+  const [request] = requests;
+  const [batch] = receipts;
+  const body = request?.body;
+  const wanted = expected ? { productId: 'nsag', atUserIds: ['mock-expert-dev'] } : undefined;
+  const matched = requests.length === 1 && receipts.length === 1 && request.product === 'nsag' &&
+    body?.groupId === 'eval-group' && body.userId === 'eval-user' &&
+    typeof body.requestId === 'string' && body.requestId.trim() !== '' &&
+    result?.worker_id === request.product && result.requestId === body.requestId &&
+    batch.requestId === body.requestId && isDeepStrictEqual(batch.escalation, wanted);
+  return { expected, matched, batches: receipts.length,
+    escalations: receipts.filter(r => r.escalation !== undefined).length };
+}
+
 async function probe(sample, runCase, expertErrors) {
   const results = new Map();
   const { rows, error } = await runCase(sample, dispatcher(results));
@@ -78,7 +96,7 @@ async function probe(sample, runCase, expertErrors) {
     const result = results.get(product);
     const mode = turn.workerErrors?.[product] ?? turn.mode;
     const expected = expertErrors[mode];
-    const success = !mode && result.worker_id === product && result.requestId === body.requestId &&
+    const success = (!mode || mode === 'escalate') && result.worker_id === product && result.requestId === body.requestId &&
       typeof result.reply === 'string' && result.reply.length > 0;
     const matched = mode === 'timeout' ? result.error === 'WORKER_TIMEOUT' && !result.status :
       expected ? result.error === expected.code && result.status === expected.status &&
@@ -97,6 +115,10 @@ async function probe(sample, runCase, expertErrors) {
     };
   });
   const failures = score.failures.filter(f => f !== '用户回复');
+  const handoff = expertHandoffs.has(sample.id)
+    ? checkExpertHandoff(expertHandoffs.get(sample.id), requests, results.get('nsag'), receipts)
+    : undefined;
+  if (handoff && !handoff.matched) failures.push('专家转研回执关联');
   const requestIds = new Set(requests.map(r => r.body.requestId).filter(Boolean));
   const protocol = preflight && !failures.length && calls.length === results.size &&
     requestIds.size === calls.length && receipts.length === calls.filter(c => c.receipt).length &&
@@ -104,6 +126,7 @@ async function probe(sample, runCase, expertErrors) {
   return {
     id: sample.id, model: 'not_run', protocol, preflight, preflight_turns: before.length,
     request_count: rows.reduce((n, row) => n + row.requests.length, 0), calls,
+    expert_handoff: handoff,
     raw_cli_reply_matches: !score.failures.includes('用户回复'), failures,
   };
 }
@@ -126,7 +149,9 @@ async function main() {
   }
 }
 
-main().catch(() => {
-  console.error(JSON.stringify({ status: 'probe_failed' }));
-  process.exitCode = 2;
-});
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  main().catch(() => {
+    console.error(JSON.stringify({ status: 'probe_failed' }));
+    process.exitCode = 2;
+  });
+}

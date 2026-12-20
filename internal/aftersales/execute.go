@@ -713,6 +713,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if textOnly && request.ThreadID == "" && p.HandoffHint != "" && tools.explicitIncident(m, p, &next) {
 			p.HandoffBrief = true
 			tools.handoffBrief = true
+		} else if menuReport && request.ThreadID == "" && tools.singleCurrentNSAG() && p.Previous == nil &&
+			p.PreviousUsage == "" && p.HandoffHint == "" && len(p.Recent)+len(p.Matters)+len(p.Manual)+len(p.ProductQuestions) == 0 &&
+			briefIncident.MatchString(strings.TrimSpace(m.Text)) {
+			// There is no operation or specific error to look up yet.
+			// Keep tools available, without injecting unrelated manuals.
+			p.IncidentIntake = true
 		} else if menuReport && request.ThreadID == "" && (heartbeat || redirectedProbe != "") && tools.focusProbe(&p, m.Text) {
 			p.ProbeBrief = true
 			tools.probeBrief = true

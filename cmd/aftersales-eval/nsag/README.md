@@ -296,6 +296,26 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 
 首次组建热备时，`interface_lookup` 记录是否在同一已打开文档的相邻页找到唯一的接口说明。命中时只补充该段原文，原有分页和其他文档的访问范围不变。`in_read` 对普通原文摘要和部署模式匹配行取并集，同一段只计一次。初稿缺少部署准备项且有完整依据时，会出现 `guidance/incomplete_plan` 和 `deployment_check/accepted`。具体网卡或现场约束的单项问题不应被整套清单覆盖。
 
+## demo 专家应答和转研回执
+
+在 WeKnora 根目录运行以下两组对照。第一组调用相邻 demo 的评测入口和真实 Worker CLI，使用本机模拟 Worker。核对分发报文、异常映射、产品、批次和模拟提及对象。`expert-escalates` 的转研决定由模拟 Worker 预设，`expert-no-escalation` 要求普通回执。原始 CLI 用户文案是否满足检查另列在 `raw_cli_reply_matches`。
+
+```sh
+export WEKNORA_DEMO_ROUTER_CASES="$PWD/../my-after-sales-ai-agent-demo/router-agent/evals/cases"
+node --test cmd/aftersales-eval/nsag/demo_worker_probe.test.mjs
+node cmd/aftersales-eval/nsag/demo_worker_probe.mjs
+```
+
+第二组使用 WeKnora 本机发布、Codex SDK 和回环 Ollama 的 `qwen3:4b-instruct`。按上文设置 `DATA`，指定实际端口和未使用的输出文件名。仅读取两道 demo 题的原话，不向模型提供 Worker 的预设决定。另取一条明确要求研发介入的请求作为正例。三个请求各有独立提问人，使用临时数据库、模拟排班和模拟投递。
+
+```sh
+go test -tags sqlite_fts5 -count=1 -timeout 9m -v ./internal/aftersales \
+  -run '^TestLiveDemoExpertRequests$' -args -nsag-live-ollama "$DATA" -nsag-ollama-port 11434 \
+  -nsag-out "$DATA/evaluation/tmp-$(date +%Y%m%d)-demo-expert.jsonl"
+```
+
+只有模型实际完成、前两题无转研且有对应的排查追问、正例有一项登记和一次单人模拟通知时，测试才通过。输出逐题保留输入文字摘要、实际答复、执行和回执记录。需另行核对追问是否切合现场。两组均不发送真实群消息，不改变原题库成绩。
+
 ## 双产品实答和单侧检索失败
 
 可用本地 Ollama 分别验证 demo 的 `two-products` 和 `one-of-two-workers-unavailable`。在 WeKnora 根目录执行，使用本机已有的 `qwen3:4b-instruct`、项目固定版本的 Codex SDK，以及相邻目录 `my-after-sales-ai-agent-demo/router-agent/evals/cases` 下的两道原题。也可用 `WEKNORA_DEMO_ROUTER_CASES` 指定题库的绝对路径。

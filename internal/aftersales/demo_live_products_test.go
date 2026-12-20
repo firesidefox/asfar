@@ -1,8 +1,11 @@
 package aftersales_test
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +23,87 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
+
+// Run the original expert questions without the demo Worker's injected
+// escalation flag. A request for expert analysis alone is not a request to
+// page the duty engineer. Use a separate explicit request as a positive control.
+func TestLiveDemoExpertRequests(t *testing.T) {
+	if *nsagLocal == "" || os.Getenv("WEKNORA_DEMO_ROUTER_CASES") == "" {
+		t.Skip("select the demo cases and the local NSAG Ollama replay")
+	}
+	root, model, err := replayDestination(*nsagLive, *nsagMiniMax, *nsagLocal, *nsagPort, "", false)
+	require.NoError(t, err)
+	require.True(t, filepath.IsAbs(root) && filepath.IsAbs(*nsagOut))
+	require.Empty(t, model.Provider)
+	raw, err := os.ReadFile(filepath.Join(os.Getenv("WEKNORA_DEMO_ROUTER_CASES"), "escalation.yaml"))
+	require.NoError(t, err)
+	var cases []demoCase
+	require.NoError(t, yaml.Unmarshal(raw, &cases))
+	var turns []nsagTurn
+	add := func(suite, id, text string) {
+		require.NotEmpty(t, strings.TrimSpace(text))
+		turns = append(turns, nsagTurn{User: text, replayRef: replayRef{Suite: suite, Case: id, Index: 1,
+			Turn: "turn-1", Fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}})
+	}
+	for _, id := range []string{"expert-escalates", "expert-no-escalation"} {
+		i := slices.IndexFunc(cases, func(item demoCase) bool { return item.ID == id })
+		require.GreaterOrEqual(t, i, 0)
+		require.Len(t, cases[i].Turns, 1)
+		turn := cases[i].Turns[0]
+		require.Equal(t, []string{"nsag"}, turn.Routes)
+		require.Empty(t, turn.Image+turn.Suffix)
+		require.Empty(t, turn.Group)
+		add("demo-expert", id, turn.Text)
+	}
+	const control = "SYN-20261219-HANDOFF-001"
+	add("explicit-control", control, fixtureQuestions(t, control)[0])
+	out, err := os.OpenFile(*nsagOut, os.O_WRONLY|os.O_EXCL|os.O_CREATE, 0600)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, out.Close()) }()
+	cfg := liveNSAGConfig(t, root, model)
+	var results bytes.Buffer
+	replayNSAG(t, cfg, turns, io.MultiWriter(out, &results))
+	decoder := json.NewDecoder(&results)
+	for _, turn := range turns {
+		var row struct {
+			replayRef
+			Reply string        `json:"simulated_reply"`
+			Trace []replayEvent `json:"trace"`
+		}
+		require.NoError(t, decoder.Decode(&row))
+		require.Equal(t, turn.replayRef, row.replayRef)
+		var calls, states []string
+		for _, e := range row.Trace {
+			switch e.Stage {
+			case "runtime":
+				calls = append(calls, e.Outcome)
+			case "simulated_handoff":
+				states = append(states, e.Outcome)
+				if e.Outcome == "notified" {
+					require.NotEmpty(t, e.Sources)
+				}
+			}
+		}
+		t.Logf("%s runtime=%v handoff=%v", turn.Case, calls, states)
+		require.NotEmpty(t, row.Reply)
+		require.NotEmpty(t, row.Trace)
+		last := row.Trace[len(row.Trace)-1]
+		require.Equal(t, "delivery", last.Stage)
+		require.Equal(t, "sent", last.Outcome)
+		require.Equal(t, []string{"ok"}, calls)
+		if turn.Case == control {
+			require.Equal(t, []string{"registered", "notified"}, states)
+		} else {
+			require.Empty(t, states)
+			require.NotRegexp(t, `图[一二12]|第[一二12]张`, row.Reply)
+			if turn.Case == "expert-escalates" {
+				require.Regexp(t, `错误码|报错|操作|原文`, row.Reply)
+			} else {
+				require.Regexp(t, `登录[前后]|状态码|请求|控制台`, row.Reply)
+			}
+		}
+	}
+}
 
 // Exercise the model's own tool calls against the same synthetic manuals as
 // TestIndependentProductOriginals and TestIndependentProductGitDelivery.

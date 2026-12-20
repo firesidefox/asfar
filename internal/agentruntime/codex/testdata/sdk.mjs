@@ -105,6 +105,20 @@ export class Codex {
             if (prompt.startsWith('{"screen_focus":')) assert.match(policy, /逐行对应失败请求与状态码/)
           }
         }
+        if (prompt.startsWith('{"incident_intake":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          const q = JSON.parse(prompt)
+          assert.doesNotMatch(policy, /private-incident|untrusted-value/)
+          if (q.previous_case || q.existing_matters || q.images || q.handoff_hint) {
+            assert.doesNotMatch(policy, /本轮收集首报/)
+          } else {
+            assert.ok(policy.length < 650)
+            assert.match(policy, /本轮收集首报/)
+            assert.match(policy, /登录前.*登录后/)
+            assert.match(policy, /错误码/)
+            assert.match(policy, /affected_object/)
+          }
+        }
         if (prompt.startsWith('{"handoff_brief":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
           const q = JSON.parse(prompt)
@@ -323,6 +337,13 @@ export class Codex {
           assert.doesNotMatch(policy, /search_product_knowledge|read_document|escalate|confirm_refs/)
           const passage = JSON.parse(prompt).manual[0]
           text = JSON.stringify({answer_items: [{kind:"guidance", text:passage.passage, evidence_ids:[passage.evidence_id]}], escalations: []})
+        }
+        if (prompt.startsWith('{"test_reply_images":')) {
+          const { test_reply_images, manual: [passage] } = JSON.parse(prompt)
+          text = JSON.stringify({
+            answer_items: [{kind:"guidance", text:passage.passage, evidence_ids:[passage.evidence_id]}],
+            escalations: [], images: test_reply_images,
+          })
         }
         if (prompt.startsWith('{"test_image_version":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
