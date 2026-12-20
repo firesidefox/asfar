@@ -173,6 +173,88 @@ func TestGitOriginalBoundariesArePrivateAndUseUnrepeatedText(t *testing.T) {
 	require.Nil(t, page.Passages[0].OriginalSpan, "incomplete original cannot prove operation context")
 }
 
+func TestGitDocumentLocalSections(t *testing.T) {
+	const file = "TRP/反向代理.md"
+	intro := gitPart("intro", "doc", file, "## 目录\n[当前](#目录) [后端 Host](#后端连接与请求头) [重复](#后端连接与请求头) [带路径](./反向代理.md#SSO) [相关](other.md#发布)\n")
+	padding := gitPart("padding", "doc", file, strings.Repeat("填", 5000)+"\n")
+	headers := gitPart("headers", "doc", file, "## 后端连接与请求")
+	more := gitPart("more", "doc", file, "头\n[回到目录](#目录)\n")
+	sso := gitPart("sso", "doc", file, "<a id=\"sso\"></a>\n\n## SSO\n")
+	other := gitPart("ref", "other", "TRP/other.md", "## 发布\n")
+	for i, part := range []*r.Item{&intro, &padding, &headers, &more, &sso} {
+		part.GitPart = i + 1
+	}
+	other.GitPart = 1
+	q := r.Query{ProductID: "nsag", Purpose: "answer", Version: "7.0.29.2"}
+	for _, metadata := range []bool{false, true} {
+		if metadata {
+			var m gitlinks.Metadata
+			require.NoError(t, json.Unmarshal(gitlinks.Encode(file, []byte(intro.Original), func(string) bool { return true }), &m))
+			require.Len(t, m.Links, 1)
+			intro.GitLinks = m.Links
+		}
+		engine := catalog(t, []r.Item{intro, padding, headers, more, sso, other})
+		first, err := engine.ReadGitDocument(t.Context(), q, "doc", 1)
+		require.NoError(t, err)
+		require.Equal(t, 2, first.Next)
+		require.Len(t, first.Passages, 1)
+		require.Equal(t, []r.RelatedDocument{{DocumentID: "other", Title: "other.md", Anchor: "发布", Start: 1}}, first.Related)
+		require.Equal(t, []r.DocumentSection{{Anchor: "后端连接与请求头", Start: 3}, {Anchor: "sso", Start: 5}}, first.Sections)
+		opened, err := engine.ReadGitDocument(t.Context(), q, "doc", first.Sections[0].Start)
+		require.NoError(t, err)
+		require.Equal(t, headers.Original+more.Original, opened.Passages[0].Excerpt+opened.Passages[1].Excerpt)
+		require.Equal(t, []r.DocumentSection{{Anchor: "目录", Start: 1}}, opened.Sections)
+	}
+}
+
+func TestGitDocumentLocalSectionsRequireVisibleLinksAndUniqueTargets(t *testing.T) {
+	const file = "docs/guide.md"
+	q := r.Query{ProductID: "nsag", Purpose: "answer"}
+	for _, test := range []struct{ name, before, current, after string }{
+		{"split-label", "[未", "完](#step)", "## step"},
+		{"split-destination", "", "[查看](#ste", "p)\n## step"},
+		{"code-fence", "~~~\n", "[步骤](#step)\n~~~", "## step"},
+		{"examples", "", "`[代码](#step)` <!-- [注释](#step) --> ![图片](#step)", "## step"},
+		{"invalid", "", "[外部](//docs/guide.md#step) [绝对](/docs/guide.md#step) [查询](guide.md?x#step) [其他](else.md#step)", "## step"},
+		{"missing", "", "[查看](#step)", "## other"},
+		{"masked", "", "[查看](#已隐藏)", "## 【已隐藏】"},
+		{"ambiguous", "", "[查看](#step)", "## step\n## Step"},
+		{"duplicate-tags", "", "[查看](#step)", "<a id=\"step\"></a>\n\n<a id=\"step\"></a>"},
+		{"code-heading", "", "[查看](#step)", "~~~\n## step\n~~~"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a := gitPart("a", "doc", file, strings.Repeat("填", 5000)+"\n"+test.before)
+			current := test.current
+			if test.name != "split-destination" {
+				current += "\n"
+			}
+			b := gitPart("b", "doc", file, current)
+			c := gitPart("c", "doc", file, test.after+"\n"+strings.Repeat("尾", 5000))
+			a.GitPart, b.GitPart, c.GitPart = 1, 2, 3
+			page, err := catalog(t, []r.Item{a, b, c}).ReadGitDocument(t.Context(), q, "doc", 2)
+			require.NoError(t, err)
+			require.Empty(t, page.Sections)
+		})
+	}
+}
+
+func TestGitDocumentLocalSectionsRequireCompleteOriginal(t *testing.T) {
+	a := gitPart("a", "doc", "guide.md", "[查看](#step)\n")
+	b := gitPart("b", "doc", "guide.md", strings.Repeat("填", 5000)+"\n")
+	c := gitPart("c", "doc", "guide.md", "## step\n"+strings.Repeat("尾", 5000))
+	a.GitPart, b.GitPart, c.GitPart = 1, 2, 3
+	b.Scope = r.Scope{Include: []string{"7.0.29.2"}}
+	q := r.Query{ProductID: "nsag", Purpose: "answer", Version: "7.0.21.27"}
+	engine := catalog(t, []r.Item{a, b, c})
+	page, err := engine.ReadGitDocument(t.Context(), q, "doc", 1)
+	require.NoError(t, err)
+	require.Empty(t, page.Sections)
+	q.Version = "7.0.29.2"
+	page, err = engine.ReadGitDocument(t.Context(), q, "doc", 1)
+	require.NoError(t, err)
+	require.Equal(t, []r.DocumentSection{{Anchor: "step", Start: 3}}, page.Sections)
+}
+
 func TestRelatedDocumentStartsAtFirstHeadingAcrossChunks(t *testing.T) {
 	const heading = "### 自定义 Host 与 X-Forwarded-Proto 生效验证"
 	const anchor = "自定义-host-与-x-forwarded-proto-生效验证"

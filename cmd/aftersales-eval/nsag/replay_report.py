@@ -490,7 +490,7 @@ def outcome(row):
             result["reply_context"] = context[0]
         elif not context and [v for k, v in stages if k == "quote_context"] == ["verified"]:
             result["reply_context"] = "quoted"
-    for stage in ("deployment_lookup", "interface_lookup", "probe_network_lookup", "probe_capture_lookup", "diagnostic_lookup"):
+    for stage in ("deployment_lookup", "interface_lookup", "probe_network_lookup", "probe_capture_lookup", "diagnostic_lookup", "proxy_screen_lookup"):
         lookups = [v for k, v in stages if k == stage]
         if len(lookups) == 1 and lookups[0] in ("matched", "unavailable", "ambiguous", "no_exact_row"):
             result[stage] = lookups[0]
@@ -502,7 +502,7 @@ def outcome(row):
     if row["execution_failed"] or (action and action not in ("composed", "recorded", "clarify", "escalation")):
         result["output"] = "failed"
         replies = [v for k, v in stages if k == "failure_reply"]
-        if len(replies) == 1 and replies[0] in ("active_node", "menu_version", "access", "packet", "probe_check", "retry", "handoff", "provider"):
+        if len(replies) == 1 and replies[0] in ("active_node", "menu_version", "access", "packet", "screen_request", "probe_check", "retry", "handoff", "provider"):
             result["failure_reply"] = replies[0]
         elif (replies == ["diagnostic_check"] and action == "invalid_model_result" and row["composed"]
               and ("structure_repair", "timeout") in stages and accepted == ["diagnostic_check"]):

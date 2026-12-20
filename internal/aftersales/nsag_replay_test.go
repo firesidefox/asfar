@@ -682,19 +682,19 @@ func TestPublishedNSAGMenuAndHandoff(t *testing.T) {
 func TestNSAGReplayMiniMax(t *testing.T) {
 	for _, bad := range []struct {
 		deepseek, ollama, port string
-		visual                 bool
+		direct                 bool
 	}{
 		{deepseek: "/deepseek"}, {ollama: "/local"}, {port: "11435"},
-		{deepseek: "/deepseek", visual: true}, {ollama: "/local", visual: true}, {port: "11435", visual: true},
+		{deepseek: "/deepseek", direct: true}, {ollama: "/local", direct: true}, {port: "11435", direct: true},
 	} {
-		_, _, err := replayDestination(bad.deepseek, "/minimax", bad.ollama, bad.port, bad.visual)
+		_, _, err := replayDestination(bad.deepseek, "/minimax", bad.ollama, bad.port, "digest", bad.direct)
 		require.Error(t, err)
 	}
-	root, target, err := replayDestination("", "/minimax", "", "", false)
+	root, target, err := replayDestination("", "/minimax", "", "", "", false)
 	require.NoError(t, err)
 	require.Equal(t, "/minimax", root)
 	require.Equal(t, "minimax", target.Provider)
-	visualRoot, visualTarget, err := replayDestination("", "/minimax", "", "", true)
+	visualRoot, visualTarget, err := replayDestination("", "/minimax", "", "", "digest", true)
 	require.NoError(t, err)
 	require.Equal(t, root, visualRoot)
 	require.Equal(t, target, visualTarget)
@@ -739,7 +739,7 @@ func TestNSAGReplayLocalOllama(t *testing.T) {
 	t.Setenv("WEKNORA_CODEX_API_KEY", "must-not-be-used")
 	t.Setenv("WEKNORA_SUPPORT_OLLAMA_URL", "https://example.org/v1")
 	for _, p := range []string{"", "11435"} {
-		root, model, err := replayDestination("", "", "/local", p, false)
+		root, model, err := replayDestination("", "", "/local", p, "", false)
 		require.NoError(t, err)
 		require.Equal(t, "/local", root)
 		require.Empty(t, model.APIKey)
@@ -752,19 +752,33 @@ func TestNSAGReplayLocalOllama(t *testing.T) {
 		require.Equal(t, "http://127.0.0.1:"+p+"/v1", model.OllamaURL)
 	}
 	for _, p := range []string{"0", "-1", "65536", "11434@outside", "http://example.org"} {
-		_, _, err := replayDestination("", "", "/local", p, false)
+		_, _, err := replayDestination("", "", "/local", p, "", false)
 		require.Error(t, err, p)
 	}
-	_, _, err := replayDestination("/remote", "", "/local", "", false)
+	_, _, err := replayDestination("/remote", "", "/local", "", "", false)
 	require.Error(t, err)
-	_, _, err = replayDestination("/remote", "", "", "11434", false)
+	_, _, err = replayDestination("/remote", "", "", "11434", "", false)
 	require.Error(t, err)
-	_, _, err = replayDestination("", "", "/local", "", true)
+	_, _, err = replayDestination("", "", "/local", "", "", true)
 	require.Error(t, err)
-	root, model, err := replayDestination("/remote", "", "", "", true)
+	root, model, err := replayDestination("/remote", "", "", "", "digest", true)
 	require.NoError(t, err)
 	require.Equal(t, "/remote", root)
 	require.Equal(t, codex.Config{Provider: "deepseek"}, model)
+}
+
+func TestNSAGReplayLocalOllamaOCR(t *testing.T) {
+	_, digest, _ := visualReplayFixture(t)
+	root, model, err := replayDestination("", "", "/local", "11435", digest, false)
+	require.NoError(t, err)
+	require.Equal(t, "/local", root)
+	require.Equal(t, codex.Config{Model: "qwen3:4b-instruct", OllamaURL: "http://127.0.0.1:11435/v1"}, model)
+	_, _, err = replayDestination("", "", "/local", "", digest, true)
+	require.ErrorContains(t, err, "OCR")
+	_, _, err = replayDestination("", "", "/local", "11435@outside", digest, false)
+	require.Error(t, err)
+	_, _, err = replayDestination("/remote", "", "", "", "", true)
+	require.Error(t, err)
 }
 
 func TestNSAGReplayHandoffAndProgress(t *testing.T) {

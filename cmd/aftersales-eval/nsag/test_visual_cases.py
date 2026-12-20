@@ -156,6 +156,42 @@ class VisualCasesTest(unittest.TestCase):
             run.assert_not_called()
 
     @patch("visual_cases.subprocess.run")
+    def test_local_ollama_accepts_verified_visual_turns_only_as_ocr(self, run):
+        case = "SYN-20261220-VISUAL-HA-001"
+        selected = ["--suite", registry.VISUAL_SUITE, "--selector", case]
+        with tempfile.TemporaryDirectory(prefix="tmp-20261220-visual-ollama-") as tmp:
+            local = ["--live-ollama", tmp]
+            target = ["--out", Path(tmp) / "tmp-20261220-visual-ollama.jsonl"]
+            for args in (local, [*local, *target], [*selected, *local],
+                         [*selected, *local, *target, "--direct-images"],
+                         [*selected, *local, *target, "--live-deepseek", tmp],
+                         [*selected, *local, *target, "--live-minimax", tmp],
+                         [*selected, "--ollama-port", "11435"],
+                         [*selected, "--live-minimax", tmp, *target, "--ollama-port", "11435"],
+                         *([*selected, *local, *target, "--ollama-port", port]
+                           for port in ("0", "65536", "11435@outside"))):
+                with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self.command(*args)
+            run.assert_not_called()
+
+            def check(cmd, **kwargs):
+                self.assertEqual([s for s in cmd if s.startswith("-nsag-live-")], ["-nsag-live-ollama"])
+                self.assertEqual(cmd[cmd.index("-nsag-live-ollama") + 1], str(Path(tmp).resolve()))
+                self.assertNotIn("-nsag-direct-images", cmd)
+                source = Path(cmd[cmd.index("-nsag-input") + 1])
+                registry.bundle(visual_cases.selection([case], registry.VISUAL_SUITE), source, verify=True)
+                self.assertEqual(cmd[cmd.index("-nsag-visual-sha256") + 1],
+                                 hashlib.sha256(source.read_bytes()).hexdigest())
+
+            run.side_effect = check
+            for options, port in (([], "11434"), (["--ollama-port", "11435"], "11435")):
+                result = self.command(*selected, *local, *target, *options)
+                self.assertEqual(result["totals"], {"cases": 1, "turns": 3, "images": 2})
+                cmd = run.call_args.args[0]
+                self.assertEqual(cmd[cmd.index("-nsag-ollama-port") + 1], port)
+            self.assertEqual(run.call_count, 2)
+
+    @patch("visual_cases.subprocess.run")
     def test_minimax_requires_explicit_visual_selection_and_image_mode(self, run):
         chosen = ["--selector", "VISION-20261210-08"]
         with tempfile.TemporaryDirectory(prefix="tmp-20261219-visual-minimax-") as tmp:

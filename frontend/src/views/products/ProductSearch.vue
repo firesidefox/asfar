@@ -4,7 +4,9 @@
     <section v-if="reading" ref="reader" aria-live="polite" :aria-busy="pending" class="reader">
       <div class="tags">
         <t-button variant="outline" theme="default" @click="backToResults">{{ tr('返回检索结果', 'Back to results') }}</t-button>
-        <t-button v-if="relatedID || page && first !== reading.match_start" variant="text" :disabled="pending"
+        <t-button v-if="sectionOrigin" variant="text" :disabled="pending"
+          @click="readPage(sectionOrigin)">{{ tr('返回目录', 'Back to contents') }}</t-button>
+        <t-button v-if="relatedID || page && first !== reading.match_start && sectionOrigin !== reading.match_start" variant="text" :disabled="pending"
           @click="readPage(0, '')">{{ tr('返回命中段', 'Back to match') }}</t-button>
       </div>
       <p v-if="pending">{{ tr('正在读取已发布原文…', 'Loading published text…') }}</p>
@@ -12,6 +14,11 @@
         <small>{{ relatedID ? tr('关联文档', 'Linked document') : tr('已发布原文', 'Published text') }} · {{ form.version || tr('未知版本', 'Unknown version') }} · {{ label(form.version_role) }}</small>
         <h3>{{ page.title }}</h3>
         <p v-if="fromLead" class="lead">{{ tr('此条来自检索线索，未入选回答证据。', 'This lead was not selected as answer evidence.') }}</p>
+        <nav v-if="sectionLinks.length" class="sections" :aria-label="tr('本篇章节', 'Sections in this document')">
+          <h4>{{ tr('本篇章节', 'Sections in this document') }}</h4>
+          <button v-for="link in sectionLinks" :key="link.start + ':' + link.anchor" type="button" class="link"
+            :disabled="pending" @click="readSection(link.start)">{{ link.anchor }} · {{ tr('第 ' + link.start + ' 段', 'Passage ' + link.start) }}</button>
+        </nav>
         <div class="tags">
           <t-button v-if="first > 2" variant="outline" size="small" :disabled="pending" @click="readPage(1)">{{ tr('从头阅读', 'Read from start') }}</t-button>
           <t-button v-if="first > 1" variant="outline" size="small" :disabled="pending" @click="readPage(first - 1)">{{ tr('补读前一段', 'Previous passage') }}</t-button>
@@ -108,6 +115,7 @@ interface Page {
   title: string
   passages: Array<{ start: number; text: string }>
   next_start?: number
+  section_links?: Array<{ anchor: string; start: number }>
   related_documents?: Array<{ document_id: string; title: string; anchor?: string; start?: number }>
 }
 interface Result {
@@ -152,6 +160,10 @@ const page = ref<Page | null>(null)
 const fromLead = computed(() => result.value?.leads?.some(hit => hit.evidence_id === reading.value?.evidence_id))
 const first = computed(() => page.value?.passages[0]?.start ?? 1)
 const relatedID = ref('')
+const sectionOrigin = ref(0)
+const sectionLinks = computed(() => (page.value?.section_links ?? []).filter(link =>
+  typeof link.anchor === 'string' && link.anchor.trim() && Number.isSafeInteger(link.start) && link.start > 0 &&
+  !page.value?.passages.some(part => part.start === link.start)))
 const searchInput = computed(() => {
   const { version, version_role, group, purpose, object_ref, original, query } = form
   return { version, version_role, group, purpose, object_ref, original, query }
@@ -161,6 +173,7 @@ function resetReader() {
   sequence++
   reading.value = null
   relatedID.value = ''
+  sectionOrigin.value = 0
   page.value = null
   pending.value = false
   error.value = ''
@@ -175,6 +188,11 @@ function openDocument(hit: Hit) {
   reading.value = hit
   return readPage(0, '')
 }
+function readSection(start: number) {
+  if (pending.value || !sectionLinks.value.some(link => link.start === start)) return
+  sectionOrigin.value ||= first.value
+  return readPage(start)
+}
 async function readPage(start: number, related = relatedID.value) {
   if (!reading.value || !result.value?.snapshot_id || pending.value) return
   const token = ++sequence
@@ -187,6 +205,7 @@ async function readPage(start: number, related = relatedID.value) {
     })
     if (token !== sequence) return
     if (!res.success) throw new Error()
+    if (!start || related !== relatedID.value || start === sectionOrigin.value) sectionOrigin.value = 0
     page.value = res.data
     relatedID.value = related
     await nextTick()
@@ -244,6 +263,8 @@ summary{cursor:pointer}
 .reader{border:0;line-height:1.65}
 .reader small{margin-top:12px}
 .reader h3{margin:4px 0 12px}
+.sections{max-height:12rem;overflow:auto;margin:12px 0}
+.sections h4{margin:0}
 .passage{padding:1px 12px 6px;margin:12px 0;border-inline-start:3px solid var(--td-component-stroke)}
 .match{border-color:var(--td-brand-color);background:var(--td-brand-color-light)}
 .lead{color:var(--td-text-color-secondary)}

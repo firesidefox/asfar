@@ -84,6 +84,9 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 			}
 		}
 		calls++
+		if calls != 2 && calls != 7 {
+			require.NotContains(t, in.Prompt, "反向代理多路径资源与静态路径排查.md")
+		}
 		switch calls {
 		case 1:
 			selected = p.Images[0]
@@ -158,6 +161,18 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 
 func visualProxyCheck(t *testing.T, in codex.Input, object string) codex.Result {
 	t.Helper()
+	var prompt struct {
+		Manual []struct {
+			ID   string `json:"evidence_id"`
+			Text string `json:"passage"`
+		} `json:"manual"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+	require.Len(t, prompt.Manual, 2)
+	require.Contains(t, prompt.Manual[0].Text, "upstream_status")
+	require.Contains(t, prompt.Manual[1].Text, "完整失败请求")
+	require.NotEmpty(t, prompt.Manual[0].ID)
+	require.NotEqual(t, prompt.Manual[0].ID, prompt.Manual[1].ID)
 	var result retrieval.Result
 	query := map[string]any{"product_id": "nsag", "object_ref": object, "query": "反向代理多路径资源与静态路径排查"}
 	require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, "search_product_knowledge", query)), &result))

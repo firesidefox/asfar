@@ -30,7 +30,7 @@ def inventory(rows):
     return {"cases": cases, "totals": {"cases": len(cases), "turns": len(counts), "images": sum(counts)}}
 
 
-def replay_visual(rows, service, out, *, provider, direct_images=False):
+def replay_visual(rows, service, out, *, provider, direct_images=False, ollama_port=None):
     prefix = date.today().strftime("tmp-%Y%m%d-nsag-visual")
     with tempfile.TemporaryDirectory(prefix=prefix + "-") as tmp:
         source = Path(tmp) / (prefix + ".jsonl")
@@ -46,6 +46,8 @@ def replay_visual(rows, service, out, *, provider, direct_images=False):
             "-nsag-input", str(source.absolute()), "-nsag-visual-sha256", digest,
             "-nsag-out", str(out.absolute()),
         ]
+        if provider == "ollama":
+            cmd.extend(["-nsag-ollama-port", str(ollama_port or 11434)])
         if direct_images:
             cmd.append("-nsag-direct-images")
         subprocess.run(cmd, cwd=REPO, check=True, stdout=sys.stderr)
@@ -62,15 +64,20 @@ def main(argv=None):
                       help="通过售后频道绑定的 DeepSeek Flash 隔离实答，消耗模型额度，默认使用本机 OCR")
     mode.add_argument("--live-minimax", type=Path, metavar="SERVICE_DIR",
                       help="通过售后频道绑定的 MiniMax-M3.1-Flash 隔离实答，消耗模型额度，默认使用本机 OCR")
+    mode.add_argument("--live-ollama", type=Path, metavar="SERVICE_DIR",
+                      help="通过本机 Ollama 的 qwen3:4b-instruct 隔离实答，图片仅使用本机 OCR")
+    parser.add_argument("--ollama-port", type=int, help="仅配合 --live-ollama，固定连接 127.0.0.1，默认 11434")
     parser.add_argument("--direct-images", action="store_true",
                         help="实答时按原顺序将图片内容发给模型，跳过本机 OCR")
     parser.add_argument("--out", type=Path, help="实答结果 JSONL 新文件")
     args = parser.parse_args(argv)
-    service = args.live_deepseek or args.live_minimax
-    if args.direct_images and not service:
+    service = args.live_deepseek or args.live_minimax or args.live_ollama
+    if args.ollama_port is not None and (not args.live_ollama or not 1 <= args.ollama_port <= 65535):
+        parser.error("--ollama-port 仅用于 --live-ollama，范围为 1 至 65535")
+    if args.direct_images and not (args.live_deepseek or args.live_minimax):
         parser.error("--direct-images 仅在 --live-deepseek 或 --live-minimax 实答时可用")
     if bool(service) != bool(args.out):
-        parser.error("实答需指定 --live-deepseek 或 --live-minimax，并同时指定 --out")
+        parser.error("实答需指定 --live-deepseek、--live-minimax 或 --live-ollama，并同时指定 --out")
     if (args.export or service) and not args.selector:
         parser.error("导出或实答必须显式指定题号")
     try:
@@ -84,8 +91,9 @@ def main(argv=None):
         if service:
             if not service.is_dir() or args.out.exists() or args.out.is_symlink():
                 parser.error("请指定已有服务目录及未使用的输出路径")
-            provider = "minimax" if args.live_minimax else "deepseek"
-            replay_visual(rows, service, args.out, provider=provider, direct_images=args.direct_images)
+            provider = "ollama" if args.live_ollama else "minimax" if args.live_minimax else "deepseek"
+            replay_visual(rows, service, args.out, provider=provider, direct_images=args.direct_images,
+                          ollama_port=args.ollama_port)
     except ValueError:
         parser.error("请检查冻结题库、图片及指定的图文题号")
     except OSError:

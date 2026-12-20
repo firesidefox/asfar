@@ -25,7 +25,26 @@ const screenOwnerQuestion = "这张截图是刚才同一台设备、同一个问
 var sameScreen = regexp.MustCompile(`^(?:这(?:张(?:图|截图))?)?(?:是|就是)?(?:同一台设备|(?:刚才|上次|上面)的?(?:同一台设备|那台设备))(?:[，, ]?同一个问题)?(?:的(?:图|截图))?[。！!]?$`)
 var screenCaption = regexp.MustCompile(`[，,。 ]+补(?:发|充)?(?:脱敏)?(?:报错|现场)?(?:截图|截屏|图片|照片|图)[。！!]?$`)
 var newScreen = regexp.MustCompile(`^新问题[，,：:]\s*\S`)
-var noScreenRequest = regexp.MustCompile(`(?:无需|不用|不要|不需要|不必|别).{0,10}(?:发|提供|补|上传|贴).{0,16}(?:截图|截屏|图片|照片)`)
+var noScreenRequest = regexp.MustCompile(`(?:无需|不用|不要|不需要|不必|请勿|禁止|(?:^|[^分])别|不建议|不便|不能|无法)[^，,。！？；;\n]{0,30}(?:截图|截屏|图片|照片)`)
+var screenInstruction = regexp.MustCompile(`(?:^|[，,。；;：:\n]|请|麻烦|能否|需要)\s*(?:您|你)?(?:再|继续|帮忙|分别)?(?:发|回传|提供|补发|补充|补一|上传|贴出)[^，,。！？；;\n]{0,32}(?:截图|截屏|图片|照片)`)
+
+func confirmsScreenCaption(text string) bool {
+	return sameScreen.MatchString(screenCaption.ReplaceAllString(strings.TrimSpace(text), ""))
+}
+
+// Only the delivered request can justify the same-device shortcut. A
+// citation title or a statement about an existing screenshot cannot.
+func (prev conversation) requestedScreen() bool {
+	if q := prev.Question; q != nil {
+		return len(q.Options) == 0 && !noScreenRequest.MatchString(q.Question) &&
+			(q.Field == "screenshot" || screenInstruction.MatchString(q.Question))
+	}
+	if !prev.LastComposed {
+		return false
+	}
+	body := inlineText(previousGuidance(prev.LastGuidance))
+	return screenInstruction.MatchString(body) && !noScreenRequest.MatchString(body)
+}
 
 func screenLimit(err error) bool {
 	return errors.Is(err, codex.ErrProviderUsageLimit) || errors.Is(err, codex.ErrProviderQuota) ||
@@ -55,8 +74,7 @@ func (s *Service) screenCandidate(p *modelInput, m ingress.Message, prev, next c
 		len(next.Pictures) != 1 || len(p.Missing)+len(next.Site) != 0 || p.Previous != nil ||
 		prev.Revision != next.Revision || prev.Snapshot != next.Snapshot || prev.AcceptedSeq != previousSeq ||
 		!prev.recentReply(m) || now-prev.AskedAt > (10*time.Minute).Milliseconds() ||
-		prev.Question == nil || len(prev.Question.Options)+len(prev.Pictures) != 0 ||
-		!requestImage.MatchString(prev.Question.Question) || noScreenRequest.MatchString(prev.Question.Question) ||
+		len(prev.Pictures) != 0 || !prev.requestedScreen() ||
 		prev.CaseID == "" || prev.Original == "" || len(prev.Facts) >= 8 || len(prev.Site) != 1 ||
 		pairedProbe.MatchString(prev.Original) || standbyPair.MatchString(prev.Original) {
 		return nil

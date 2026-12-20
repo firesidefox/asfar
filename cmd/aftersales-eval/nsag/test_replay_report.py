@@ -1389,7 +1389,7 @@ class ReplayReportTest(unittest.TestCase):
         self.assertNotIn("private-invalid", str(caught.exception))
 
     def test_failed_turn_with_a_fixed_question_is_still_failed(self):
-        for reason in ("active_node", "menu_version", "access", "packet", "retry", "handoff", "provider"):
+        for reason in ("active_node", "menu_version", "access", "packet", "screen_request", "retry", "handoff", "provider"):
             row = self.row(0, "timeout")
             row["trace"].insert(0, dict(stage="failure_reply", outcome=reason))
             result = audit.outcome(row)
@@ -1555,7 +1555,7 @@ class ReplayReportTest(unittest.TestCase):
         self.assertNotIn("accepted_by", result)
 
     def test_preloaded_original_does_not_imply_final_citation(self):
-        for lookup in ("probe_network_lookup", "probe_capture_lookup", "diagnostic_lookup"):
+        for lookup in ("probe_network_lookup", "probe_capture_lookup", "diagnostic_lookup", "proxy_screen_lookup"):
             row = self.row(0, "fallback")
             row["trace"].insert(0, dict(stage=lookup, outcome="matched"))
             result = audit.outcome(row)

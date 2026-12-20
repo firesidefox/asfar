@@ -183,6 +183,8 @@ func TestImageOwnerCaption(t *testing.T) {
 		{"two-screens", caption, "", false},
 		{"two-devices", caption, "", false},
 		{"not-requested", caption, "", false},
+		{"already-supplied", caption, "", false},
+		{"negated-field", caption, "", false},
 		{"wrong-quote", caption, "", false},
 		{"other-user", caption, "", false},
 		{"unknown-delivery", caption, "", false},
@@ -212,6 +214,10 @@ func TestImageOwnerCaption(t *testing.T) {
 						return ask("time", "请提供发生时间。"), nil
 					case "not-requested":
 						return ask("purpose", "无需补发截图，请说明访问入口。"), nil
+					case "already-supplied":
+						return ask("time", "已提供的截图不清楚，报错发生在什么时间？"), nil
+					case "negated-field":
+						return ask("screenshot", "无需补发截图，请描述报错。"), nil
 					}
 					return ask("screenshot", "请补发刚才 502 的截图。"), nil
 				}
@@ -285,6 +291,110 @@ func TestImageOwnerCaption(t *testing.T) {
 			require.NoError(t, c.DB.Table("support_turns").Where("id=?", current).Pluck("ticket_id", &ticket).Error)
 			require.Equal(t, tc.linked, ticket == original)
 			none(t, s)
+		})
+	}
+}
+
+// A verified answer can end in a request for a screenshot. Only an
+// explicit device confirmation can bind that new image to the old version.
+func TestImageOwnerAfterGuidance(t *testing.T) {
+	const report = "NSAG 7.0.29.2 登录失败，诊断日志在哪？"
+	const request = "如果仍有报错，请补发当前页面的脱敏截图。"
+	for _, tc := range []struct {
+		name, suffix, caption, ocr string
+		confirm, linked            bool
+	}{
+		{"bare", request, "", "", true, true},
+		{"bare-ocr", request, "", "页面报错", true, true},
+		{"caption", request, "同一台设备，补发截图。", "", false, true},
+		{"caption-ocr", "请回传报错截图。", "同一台设备", "页面报错", false, true},
+		{"other-release", request, "", "NSAG 7.0.28.1", false, false},
+		{"no-request", "无需补发截图。", "补发截图", "", false, false},
+		{"negated-followup", "不用发图，无需补发截图。", "按刚才要求补充截图", "", false, false},
+		{"negative-other-clause", "无需改配置，请上传脱敏截图。", "同一台设备", "", false, true},
+		{"separate", "请分别提供登录页和报错页的截图。", "同一台设备", "", false, true},
+		{"negative-action", "先别发截图。", "同一台设备", "", false, false},
+		{"negated-bare", "请勿上传截图。", "", "", false, false},
+		{"statement", "已提供的截图还不能确认原因。", "", "", false, false},
+		{"new-topic", request, "新问题，报错了。", "", false, false},
+		{"unknown-delivery", request, "同一台设备", "", false, false},
+		{"other-user", request, "同一台设备", "", false, false},
+		{"wrong-quote", request, "同一台设备", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := setup(t)
+			c.Products, c.ComposeGuidance, c.Knowledge = pair(t), true, fixture(t)
+			c.Products[0].Resources = []catalog.Resource{{Kind: "document", Ref: "manual", Scope: catalog.Scope{All: true}}}
+			now := time.UnixMilli(1000)
+			c.Clock = func() time.Time { return now }
+			c.Image = func(context.Context, string) ([]byte, error) { return pngData(t, 8), nil }
+			if tc.ocr != "" {
+				c.ImageOCR = func(context.Context, []byte) (string, error) { return tc.ocr, nil }
+			}
+			var calls int
+			var first, upload string
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				calls++
+				require.Empty(t, in.ThreadID)
+				require.False(t, in.Repair)
+				if calls == 1 {
+					r := guide(lookup(t, in).ID)
+					r.AnswerItems[0].Text = "**请在系统诊断页导出诊断日志。**\n\n" + tc.suffix
+					return r, nil
+				}
+				var p struct {
+					Images []codex.Option       `json:"images"`
+					Site   catalog.Observations `json:"observations"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				require.Len(t, p.Images, 1)
+				require.Equal(t, upload, p.Images[0].MessageRef)
+				require.Equal(t, tc.ocr == "", len(in.Images) == 1)
+				if !tc.linked || (tc.confirm && calls == 2) {
+					require.NotContains(t, in.Prompt, report)
+					require.NotContains(t, in.Prompt, first)
+					require.NotContains(t, in.Prompt, "7.0.29.2")
+					return ask("affected_object", "请说明这张截图对应的设备。"), nil
+				}
+				require.Contains(t, in.Prompt, report)
+				require.Len(t, p.Site, 1)
+				require.Equal(t, "7.0.29.2", p.Site[0].Version)
+				require.Equal(t, first, p.Site[0].Source)
+				require.Equal(t, p.Images[0].ObjectRef, p.Site[0].ObjectRef)
+				return ask("time", "请提供发生时间。"), nil
+			})
+			s := open(t, c)
+			first = receive(t, s, message("report", "alice", report, now.UnixMilli())).TurnID
+			process(t, s)
+			status := "sent"
+			if tc.name == "unknown-delivery" {
+				status = "unknown"
+			}
+			d := deliver(t, s, status)
+			require.True(t, d.Composed)
+			require.Contains(t, d.Text, tc.suffix)
+			now = now.Add(time.Second)
+			m := message("upload", "alice", tc.caption, now.UnixMilli())
+			m.Images = []ingress.Image{{Number: 1, Code: "screen"}}
+			if tc.name == "other-user" {
+				m.UserID = "bob"
+			}
+			if tc.name == "wrong-quote" {
+				m.Quoted, m.ReplyToBot, m.QuotedID = true, true, "other"
+			}
+			upload = receive(t, s, m).TurnID
+			process(t, s)
+			d = deliver(t, s, "sent")
+			require.Empty(t, d.AtUserIDs)
+			require.Equal(t, tc.confirm, strings.Contains(d.Text, "同一台设备"), d.Text)
+			if tc.confirm {
+				now = now.Add(time.Second)
+				receive(t, s, message("confirm", "alice", "同一台设备", now.UnixMilli()))
+				process(t, s)
+				d = deliver(t, s, "sent")
+				require.Equal(t, 3, calls)
+			}
+			require.Equal(t, tc.linked, strings.Contains(d.Text, "发生时间"), d.Text)
 		})
 	}
 }

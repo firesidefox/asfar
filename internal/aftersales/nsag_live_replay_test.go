@@ -40,7 +40,7 @@ import (
 var (
 	nsagLive     = flag.String("nsag-live-deepseek", "", "explicitly replay via the selected channel's DeepSeek Flash model")
 	nsagMiniMax  = flag.String("nsag-live-minimax", "", "explicitly replay via the selected channel's MiniMax-M3.1-Flash model")
-	nsagLocal    = flag.String("nsag-live-ollama", "", "explicitly replay text with local qwen3:4b-instruct")
+	nsagLocal    = flag.String("nsag-live-ollama", "", "explicitly replay text or local OCR with qwen3:4b-instruct")
 	nsagPort     = flag.String("nsag-ollama-port", "", "loopback Ollama port, default 11434")
 	nsagInput    = flag.String("nsag-input", "", "selected turns, without evaluation fields")
 	nsagBaseline = flag.String("nsag-baseline-sha256", "", "digest of the selected baseline text turns from replay.py")
@@ -554,14 +554,18 @@ func replayModel(ctx context.Context, db *gorm.DB, tenant uint64, channel, provi
 
 // Resolve local runs without consulting the service's agent or credentials.
 // Remote runs still need replayModel to validate the exact channel binding.
-func replayDestination(deepseek, minimax, ollama, port string, visual bool) (string, codex.Config, error) {
+func replayDestination(deepseek, minimax, ollama, port, visualDigest string, direct bool) (string, codex.Config, error) {
 	switch {
+	case direct && visualDigest == "":
+		return "", codex.Config{}, errors.New("direct images require a verified visual selection")
 	case deepseek != "" && minimax == "" && ollama == "" && port == "":
 		return deepseek, codex.Config{Provider: "deepseek"}, nil
 	case minimax != "" && deepseek == "" && ollama == "" && port == "":
 		return minimax, codex.Config{Provider: "minimax"}, nil
-	case ollama == "" || deepseek != "" || minimax != "" || visual:
+	case ollama == "" || deepseek != "" || minimax != "":
 		return "", codex.Config{}, errors.New("invalid replay provider selection")
+	case direct:
+		return "", codex.Config{}, errors.New("local qwen3:4b-instruct requires OCR for visual replay")
 	}
 	if port == "" {
 		port = "11434"
@@ -605,7 +609,7 @@ func TestLiveNSAGReplay(t *testing.T) {
 	if *nsagLive == "" && *nsagMiniMax == "" && *nsagLocal == "" {
 		t.Skip("select a live provider with replay.py or visual_cases.py")
 	}
-	root, model, err := replayDestination(*nsagLive, *nsagMiniMax, *nsagLocal, *nsagPort, *nsagVisual != "" || *nsagDirect)
+	root, model, err := replayDestination(*nsagLive, *nsagMiniMax, *nsagLocal, *nsagPort, *nsagVisual, *nsagDirect)
 	require.NoError(t, err)
 	require.True(t, filepath.IsAbs(root) && filepath.IsAbs(*nsagInput) && filepath.IsAbs(*nsagOut))
 	turns, images, err := readNSAGSelection(*nsagInput, *nsagVisual, *nsagBaseline)

@@ -235,6 +235,12 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			case "provider_unavailable":
 				out.Body = "模型服务暂时不可用，本轮未登记转研，未通知研发。请稍后重发原问题和转研请求。"
 			}
+		} else if resultStage == "screen_request" && next != nil && next.Question != nil &&
+			ctx.Err() == nil && s.accepts(ctx, next.Snapshot) {
+			out = output{Body: next.Question.Question, Next: next, Snapshot: next.Snapshot, verifiedStage: resultStage}
+			if failure == "timeout" {
+				out.Body = "本轮排查超时，尚未收到完整结果。\n\n" + out.Body
+			}
 		} else if screenLimit(runErr) && next != nil && next.PendingScreen != nil && next.Question != nil &&
 			next.Question.Question == screenOwnerQuestion && next.Snapshot != "" && s.accepts(run, next.Snapshot) {
 			out.Body += "\n\n" + screenOwnerQuestion
@@ -424,6 +430,8 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		kind := "retry"
 		if handoffFailed {
 			kind = "handoff"
+		} else if out.verifiedStage == "screen_request" {
+			kind = out.verifiedStage
 		} else if out.verifiedStage == "issue_reply" {
 			kind = "issue_reply"
 			s.observe(t, time.Time{}, Diagnostic{Stage: "issue_reply", Outcome: "notice"})

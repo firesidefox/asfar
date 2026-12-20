@@ -858,6 +858,11 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 		}
 		return nil
 	}
+	// Let screenCandidate validate the new attachment and its version,
+	// including when the operator quotes the delivered answer.
+	if len(m.Images) == 1 && confirmsScreenCaption(m.Text) {
+		return nil
+	}
 	if m.Quoted {
 		return out
 	}
@@ -865,7 +870,8 @@ func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *pre
 	if len(m.Images) > 0 {
 		// A bare image can be a different incident. Only the current
 		// attachment will be staged, never the prior device's pictures.
-		if linkedImage.MatchString(text) && (strings.Contains(text, "刚才") || requestImage.MatchString(prev.LastGuidance)) {
+		if linkedImage.MatchString(text) && (prev.requestedScreen() ||
+			strings.Contains(text, "刚才") && !noScreenRequest.MatchString(inlineText(previousGuidance(prev.LastGuidance)))) {
 			return out
 		}
 		return nil
@@ -974,8 +980,7 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 		return nil
 	}
 	if len(m.Images) > 0 {
-		q := prev.Question
-		if len(q.Options) == 0 && (q.Field == "screenshot" || requestImage.MatchString(q.Question)) &&
+		if prev.requestedScreen() &&
 			(m.Quoted && text == "" || linkedImage.MatchString(text)) {
 			return out
 		}

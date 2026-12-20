@@ -12,6 +12,61 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPublishedNSAGDocumentSections(t *testing.T) {
+	c := publishedPilot(t)(t)
+	const question = "NSAG 7.0.29.2 反向代理资源的后端连接与请求头怎么核对？"
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.False(t, in.Repair)
+		var hits retrieval.Result
+		require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, "search_product_knowledge",
+			map[string]any{"product_id": "nsag", "query": "HTTP反向代理资源配置项"})), &hits))
+		var id string
+		for _, hit := range append(hits.Evidence, hits.Leads...) {
+			if hit.Title == "HTTP反向代理资源配置项.md" && hit.Readable {
+				id = hit.DocumentID
+				break
+			}
+		}
+		require.NotEmpty(t, id)
+		type page struct {
+			ID       string                      `json:"document_id"`
+			Sections []retrieval.DocumentSection `json:"section_links"`
+			Passages []struct {
+				ID   string `json:"evidence_id"`
+				Text string
+			}
+		}
+		read := func(start int) page {
+			var p page
+			require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, "read_document",
+				map[string]any{"product_id": "nsag", "document_id": id, "start": start})), &p))
+			require.Equal(t, id, p.ID)
+			require.NotEmpty(t, p.Passages)
+			return p
+		}
+		first := read(1)
+		for _, tc := range []struct{ anchor, heading string }{
+			{"后端连接与请求头", "后端连接与请求头"},
+			{"single-resource-portal-sso-modes", "三种模式选型与版本边界"},
+		} {
+			i := slices.IndexFunc(first.Sections, func(s retrieval.DocumentSection) bool { return s.Anchor == tc.anchor })
+			require.NotEqual(t, -1, i, "missing %s", tc.anchor)
+			start := first.Sections[i].Start
+			require.Greater(t, start, len(first.Passages))
+			target := read(start)
+			t.Logf("section %s -> %d (first page %d)", tc.anchor, start, len(first.Passages))
+			require.Regexp(t, "^ev_[0-9]{15}$", target.Passages[0].ID)
+			require.NotContains(t, first.Passages, target.Passages[0])
+			require.Contains(t, target.Passages[0].Text, tc.heading)
+		}
+		return ask("fault_time", "请说明发生时间。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("section", "operator", question, c.Clock().UnixMilli()+1))
+	process(t, s)
+	deliver(t, s, "sent")
+}
+
 // Compare the service's first read with the published B10 backend anchor.
 // A hit in the raw rank list, a search overlap or a later read is not a
 // substitute for an original in the first page opened from the MCP result.

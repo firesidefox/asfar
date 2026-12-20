@@ -6,7 +6,36 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 )
+
+func TestLocalFragmentNeedsAnInlineLinkInThePage(t *testing.T) {
+	const source = "docs/guide.md"
+	for _, tc := range []struct{ dest, want string }{
+		{"#Host-字段", "host-字段"},
+		{"#h%6fst", "host"},
+		{"guide.md#Step", "step"},
+		{"./guide.md#Step", "step"},
+		{"../docs/guide.md#Step", "step"},
+		{"guide.md", ""},
+		{"#", ""},
+		{"other.md#step", ""},
+		{"guide.md?#step", ""},
+		{"https://example.test/docs/guide.md#step", ""},
+		{"%2Fdocs/guide.md#step", ""},
+		{"//example.test/docs/guide.md#step", ""},
+	} {
+		src := []byte("前 [查看 `Host` 设置](" + tc.dest + ") 后")
+		doc := goldmark.DefaultParser().Parse(text.NewReader(src))
+		link := doc.FirstChild().FirstChild().NextSibling().(*ast.Link)
+		begin, end := len("前 "), len(src)-len(" 后")
+		require.Equal(t, tc.want, LocalFragment(source, src, begin, end, link), tc.dest)
+		require.Empty(t, LocalFragment(source, src, begin+1, end, link))
+		require.Empty(t, LocalFragment(source, src, begin, end-1, link))
+	}
+}
 
 func TestGitLinksKeepOnlyRelativeDocumentIdentity(t *testing.T) {
 	const source = "docs/guide/intro.md"

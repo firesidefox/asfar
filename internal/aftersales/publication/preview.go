@@ -63,6 +63,7 @@ type passage struct {
 type preview struct {
 	Title    string                      `json:"title"`
 	Passages []passage                   `json:"passages"`
+	Sections []retrieval.DocumentSection `json:"section_links,omitempty"`
 	Related  []retrieval.RelatedDocument `json:"related_documents,omitempty"`
 	Next     int                         `json:"next_start,omitempty"`
 }
@@ -100,7 +101,7 @@ func (in documentInput) read(ctx context.Context, engine *retrieval.Engine, resu
 	if err != nil {
 		return preview{}, errInvalid
 	}
-	out := preview{Title: page.Title, Next: page.Next}
+	out := preview{Title: page.Title, Next: page.Next, Sections: page.Sections}
 	if in.RelatedID == "" {
 		out.Related = page.Related
 	}

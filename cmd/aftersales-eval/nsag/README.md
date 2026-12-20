@@ -196,7 +196,7 @@ python3 -B -m unittest discover -s "$DIR" -p 'test_replay.py'
 go test -tags sqlite_fts5 -mod=readonly -count=1 -run '^TestNSAGReplay' ./internal/aftersales
 ```
 
-本机实答可单独使用已安装的 Codex SDK 和 Ollama 的 `qwen3:4b-instruct`。预先在本机启动已装有该模型的 Ollama，端口默认 11434。以下示例使用 11435。只接受纯文本输入，固定连接 `127.0.0.1`，无需频道模型密钥，不能与 `--live-deepseek` 混用。本机成绩单列。
+本机实答可单独使用已安装的 Codex SDK 和 Ollama 的 `qwen3:4b-instruct`。预先在本机启动已装有该模型的 Ollama，端口默认 11434。以下示例使用 11435。`replay.py` 只接受纯文本题，图文题见[本机 OCR 实答](#本机-ocr-实答)。两者固定连接 `127.0.0.1`，无需频道模型密钥，不能与云模型选项混用。本机成绩单列。
 
 ```sh
 DATA="$PWD/../.weknora-service"
@@ -323,7 +323,22 @@ done
 python3 -B "$DIR/replay_report.py" --suite synthetic-visual-regression "$OUT/ocr.jsonl" "$OUT/direct.jsonl"
 ```
 
-逐轮对照原题的 `image_count` 和首次运行模型时的 `prompt_images`。`current` 记录本轮图片数，`previous` 记录沿用的图片数，`none` 表示首次调用未附图。无此记录时无法判断。OCR 模式统计送入提示词的识别结果，旧图复用无需重新识别。修订不重复计数。即使有截图输入，也不能证明模型读对了图片。线上模型实答需按下节显式选题和选择模型，并加 `--suite synthetic-visual-regression`。
+逐轮对照原题的 `image_count` 和首次运行模型时的 `prompt_images`。`current` 记录本轮图片数，`previous` 记录沿用的图片数，`none` 表示首次调用未附图。无此记录时无法判断。OCR 模式统计送入提示词的识别结果，旧图复用无需重新识别。修订不重复计数。即使有截图输入，也不能证明模型读对了图片。线上模型实答需按[基线图文和模型实答](#基线图文和模型实答)显式选题和选择模型，并加 `--suite synthetic-visual-regression`。
+
+### 本机 OCR 实答
+
+可用已运行的 Ollama 和 `$DATA/bin/aftersales-ocr` 对这三题逐轮实答。命令按题号选择完整对话，校验题包和图片顺序。图片只交给本机 OCR 处理，`qwen3:4b-instruct` 收到识别文字，不能配合 `--direct-images`。结果用于复核文字识别、上下文与查证流程，不能据此判断模型的视觉理解能力。
+
+```sh
+RESULT="$DATA/evaluation/tmp-$(date +%Y%m%d)-visual-ollama.jsonl"
+python3 -B "$DIR/visual_cases.py" --suite synthetic-visual-regression \
+  --selector SYN-20261220-VISUAL-F12-001 --selector SYN-20261220-VISUAL-HA-001 \
+  --selector SYN-20261220-VISUAL-UPLOAD-001 \
+  --live-ollama "$DATA" --ollama-port 11435 --out "$RESULT"
+python3 -B "$DIR/replay_report.py" --suite synthetic-visual-regression "$RESULT"
+```
+
+省略端口时连接 `127.0.0.1:11434`。每次重跑须另选未使用的输出文件。选取冻结基线时省略 `--suite synthetic-visual-regression`，显式指定基线图文题号，并使用相同题号和 `--suite baseline` 单独生成报告。
 
 ### 基线图文和模型实答
 

@@ -202,6 +202,40 @@ func independentNetworkRow(excerpt, version string) bool {
 	return found
 }
 
+var proxyAsset = regexp.MustCompile(`(?i)样式|脚本|静态(?:文件|资源)|\.css\b|\.js\b`)
+
+// After the operator identifies the device, the latest message can be
+// just a version or an image caption. Search from the original symptom,
+// never from untrusted OCR text or a version inferred from pixels.
+func (tools *turnTools) preloadProxyScreen(ctx context.Context, p *modelInput) {
+	if tools.service.cfg.Knowledge == nil || len(p.Images) != 1 || len(p.Site) != 1 ||
+		len(p.Manual) != 0 || p.Previous == nil || tools.skipRecovery(*p) ||
+		!capturePanel.MatchString(tools.question) || !proxyAsset.MatchString(tools.question) ||
+		!strings.Contains(tools.question, "反代") && !strings.Contains(tools.question, "反向代理") ||
+		ticketMention.MatchString(tools.question) || strings.Contains(tools.question, "源码") {
+		return
+	}
+	o, ok := probeDevice(p.Site)
+	if !ok || o.Source == "" || o.Source == p.Images[0].MessageRef || o.ObjectRef != p.Images[0].ObjectRef {
+		return
+	}
+	const title = "反向代理多路径资源与静态路径排查"
+	q := tools.knowledgeQuery(o, "answer", title)
+	match := func(q retrieval.Query, h *retrieval.Evidence) bool {
+		return approvedNSAGDocument(q.ProductID, h) && h.ApplicableTo == q.Version &&
+			strings.TrimSuffix(h.Title, ".md") == title && h.MatchStart == 1
+	}
+	tools.preloadPage(ctx, p, q, "proxy_screen_lookup", match, func(doc retrieval.DocumentPage) []retrieval.Evidence {
+		logs := diagnosticBoundary(q.ProductID, doc.Passages, "upstream_status")
+		path := diagnosticBoundary(q.ProductID, doc.Passages, "完整失败请求")
+		if logs == nil || path == nil || logs.ID == path.ID || !strings.Contains(logs.Excerpt, "F12") ||
+			!strings.Contains(path.Excerpt, "URI") {
+			return nil
+		}
+		return []retrieval.Evidence{*logs, *path}
+	})
+}
+
 func networkSettings(q retrieval.Query, h *retrieval.Evidence) bool {
 	return approvedNSAGDocument(q.ProductID, h) && h.ApplicableTo == q.Version && independentNetworkRow(h.Excerpt, q.Version)
 }
@@ -647,8 +681,9 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 		Images           map[string][]string         `json:"images_by_evidence,omitempty"`
 		Previous         int                         `json:"previous_start,omitempty"`
 		Next             int                         `json:"next_start,omitempty"`
+		Sections         []retrieval.DocumentSection `json:"section_links,omitempty"`
 		Related          []retrieval.RelatedDocument `json:"related_documents,omitempty"`
-	}{Title: gitTitle(q, page.Title), ID: id, Next: page.Next, Related: page.Related, Images: map[string][]string{}}
+	}{Title: gitTitle(q, page.Title), ID: id, Next: page.Next, Sections: page.Sections, Related: page.Related, Images: map[string][]string{}}
 	if start > 1 {
 		res.Previous = start - 1
 	}

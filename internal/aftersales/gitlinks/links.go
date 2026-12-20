@@ -39,6 +39,37 @@ func Walk(source string, body []byte, visit func(dest, fragment string)) {
 	walk(source, body, 0, len(body), nil, visit)
 }
 
+// LocalFragment accepts a literal inline link wholly on this page. The
+// caller parses the entire document so code fences can cross page breaks.
+// Self links are deliberately separate from persisted document grants.
+func LocalFragment(source string, body []byte, begin, end int, link *ast.Link) string {
+	if link == nil || begin < 0 || begin >= end || end > len(body) {
+		return ""
+	}
+	first, ok := link.FirstChild().(*ast.Text)
+	if !ok || first.Segment.Start <= begin || first.Segment.Start >= end || body[first.Segment.Start-1] != '[' {
+		return ""
+	}
+	last, ok := link.LastChild().(*ast.Text)
+	if !ok || last.Segment.Stop < first.Segment.Start || last.Segment.Stop >= end ||
+		!bytes.HasPrefix(body[last.Segment.Stop:end], []byte("]("+string(link.Destination)+")")) {
+		return ""
+	}
+	u, err := url.Parse(string(link.Destination))
+	if err != nil || u.Fragment == "" || u.IsAbs() || u.Host != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery {
+		return ""
+	}
+	if u.Path == "" {
+		if link.Destination[0] != '#' {
+			return ""
+		}
+	} else if path.IsAbs(u.Path) || strings.Contains(u.Path, "\\") || strings.IndexFunc(u.Path, unicode.IsControl) >= 0 ||
+		path.Join(path.Dir(source), u.Path) != source {
+		return ""
+	}
+	return strings.ToLower(u.Fragment)
+}
+
 // PageLinks parses the complete Markdown so a page starting inside a code
 // fence cannot turn a sample into navigation. Only expose links whose label
 // and destination were visible on the requested page. A caller restricting

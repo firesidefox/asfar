@@ -24,10 +24,19 @@ type RelatedDocument struct {
 	Anchor     string `json:"anchor,omitempty"`
 	Start      int    `json:"start,omitempty"`
 }
+
+// DocumentSection is a navigation hint within the already opened document.
+// Only reading the indicated part can grant evidence.
+type DocumentSection struct {
+	Anchor string `json:"anchor"`
+	Start  int    `json:"start"`
+}
+
 type DocumentPage struct {
 	Title    string
 	Passages []Evidence
 	Related  []RelatedDocument
+	Sections []DocumentSection
 	Next     int
 }
 
@@ -155,6 +164,9 @@ func (e *Engine) ReadGitDocument(ctx context.Context, q Query, id string, start 
 			markdown = []byte(body.String())
 		}
 		page.Related = linkedDocuments(parts[0], markdown, byPath)
+		if complete && len(page.Passages) < len(parts) {
+			page.Sections = localSections(parts, page.Passages)
+		}
 		return page, nil
 	}
 	return DocumentPage{}, unavailable
@@ -260,8 +272,34 @@ func explicitAnchor(n *ast.RawHTML, src []byte) (string, int, int) {
 	return strings.ToLower(string(m[1])), begin, end
 }
 
-// Parse each referenced document once. Goldmark visits anchors in source
-// order, so the cursor through non-overlapping originals moves only forward.
+// The visible table of contents may point several pages ahead, or back to
+// a preceding section. Never offer the section as evidence on this page.
+func localSections(parts []*Item, page []Evidence) []DocumentSection {
+	first, last := page[0].OriginalSpan, page[len(page)-1].OriginalSpan
+	visible := first.Text[first.Start:last.End]
+	if !strings.Contains(visible, "](") || !strings.Contains(visible, "#") {
+		return nil
+	}
+	var keys []string
+	src := []byte(first.Text)
+	headings := parseHeadings(parts, src, func(link *ast.Link) {
+		slug := gitlinks.LocalFragment(parts[0].GitPath, src, first.Start, last.End, link)
+		if slug != "" && len(slug) <= 256 {
+			keys = append(keys, gitlinks.Key(slug))
+		}
+	})
+	var sections []DocumentSection
+	for _, key := range keys {
+		h, ok := headings[key]
+		if !ok || h.Start >= first.Part && h.Start <= last.Part {
+			continue
+		}
+		sections = append(sections, DocumentSection{Anchor: h.Anchor, Start: h.Start})
+		delete(headings, key)
+	}
+	return sections
+}
+
 func documentHeadings(parts []*Item) map[string]RelatedDocument {
 	var body bytes.Buffer
 	for i, part := range parts {
@@ -272,7 +310,12 @@ func documentHeadings(parts []*Item) map[string]RelatedDocument {
 		}
 		body.WriteString(part.Original)
 	}
-	src := body.Bytes()
+	return parseHeadings(parts, body.Bytes(), nil)
+}
+
+// Goldmark visits anchors in source order, so the cursor through
+// non-overlapping originals moves only forward.
+func parseHeadings(parts []*Item, src []byte, local func(*ast.Link)) map[string]RelatedDocument {
 	root := goldmark.DefaultParser().Parse(text.NewReader(src))
 	headings := map[string]RelatedDocument{}
 	explicit := map[string]int{}
@@ -289,7 +332,7 @@ func documentHeadings(parts []*Item) map[string]RelatedDocument {
 			if markerEnd == 0 && prev > 0 && prev <= offset && len(bytes.TrimSpace(src[prev:offset])) == 0 {
 				return
 			}
-			if named || markerEnd != 0 || strings.Contains(slug, "--") {
+			if local != nil || named || markerEnd != 0 || strings.Contains(slug, "--") {
 				delete(headings, key)
 				explicit[key] = 0
 			}
@@ -309,11 +352,19 @@ func documentHeadings(parts []*Item) map[string]RelatedDocument {
 			return ast.WalkContinue, nil
 		}
 		switch h := n.(type) {
+		case *ast.Link:
+			if local != nil {
+				local(h)
+			}
 		case *ast.Heading:
 			if h.Lines().Len() > 0 {
+				title := h.Lines().Value(src)
+				if local != nil && bytes.Contains(title, []byte(types.RedactedMemoryPlaceholder)) {
+					return ast.WalkContinue, nil
+				}
 				// Include the heading marker even across a chunk boundary.
 				offset := bytes.LastIndexByte(src[:h.Lines().At(0).Start], '\n') + 1
-				slug, alternate := headingSlugs(h.Lines().Value(src))
+				slug, alternate := headingSlugs(title)
 				add(slug, offset, 0)
 				add(alternate, offset, 0)
 			}

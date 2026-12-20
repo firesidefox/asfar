@@ -293,7 +293,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			if prior.AcceptedSeq == previousSeq && s.cfg.ComposeGuidance && s.cfg.Handbook == nil {
 				p.Previous = p.productFollowup(m, &prior, s.cfg.Products)
 			}
-		} else if prior.PendingScreen == nil && (prior.Question != nil || prior.AcceptedSeq == previousSeq) {
+		} else if prior.PendingScreen == nil && (prior.AcceptedSeq == previousSeq ||
+			prior.Question != nil && (m.Quoted || len(prior.Pictures) == 0 && !prior.requestedScreen())) {
+			// A failed new upload can leave an older question in storage.
+			// A bare image number cannot select from it across that gap.
 			if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && s.cfg.ReadIssues != nil &&
 				prior.Question != nil && (prior.Question.Field == "product" || prior.Question.Field == "product_id") &&
 				len(prior.Site) == 0 && ticketMention.MatchString(prior.Original) {
@@ -456,12 +459,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	// itself. Retain the user's device observation, never an old attachment
 	// or SDK thread. A bare upload still goes through isolated identification.
 	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && len(m.Images) == 1 &&
-		sameScreen.MatchString(screenCaption.ReplaceAllString(strings.TrimSpace(m.Text), "")) {
+		confirmsScreenCaption(m.Text) {
 		if owner := s.screenCandidate(&p, m, prior, next, previousSeq); owner != nil {
 			o := owner.Device
 			o.ObjectRef = next.Pictures[0].ObjectRef
 			next.Site = catalog.Observations{o}
 			p.Previous = &previousCase{Original: owner.Original, Question: prior.Question, Facts: owner.Facts}
+			if prior.LastComposed {
+				p.LastReply = privacy.ManualText(previousGuidance(prior.LastGuidance))
+			}
 		}
 	}
 	if redirectedProbe != "" {
@@ -692,6 +698,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				}
 			}
 		}
+		if !request.Handbook && !m.Quoted && !requestsHandoff(m) && prior.AcceptedSeq == previousSeq {
+			tools.preloadProxyScreen(ctx, &p)
+		}
 		if menuReport && request.ThreadID == "" && (heartbeat || redirectedProbe != "") && tools.focusProbe(&p, m.Text) {
 			p.ProbeBrief = true
 			tools.probeBrief = true
@@ -727,6 +736,17 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	traceRuntime := s.cfg.ProductDB != nil || request.ComposeGuidance && !request.Handbook
 	res, err := s.runModel(ctx, request)
 	closeTools() // A correction must not reopen retrieval or register another matter.
+	if request.ComposeGuidance && !request.Handbook && request.ThreadID == "" && len(res.Escalations)+len(res.Images) == 0 {
+		if check := next.screenQuestion(m, &p, t.Seq, s.now()); check != nil {
+			defer func() {
+				if result.Next == nil && len(res.Escalations)+len(res.Images) == 0 &&
+					(errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runErr, codex.ErrResult) || errors.Is(runErr, ErrUnverified)) &&
+					tools.readOnlyProbe() {
+					result = output{Next: check, Snapshot: check.Snapshot, verifiedStage: "screen_request"}
+				}
+			}()
+		}
+	}
 	// Even with the current original in hand the SDK can time out. Discard
 	// every model field. Keep only this user's observations for a read-only
 	// check, never a pending tool action or a model thread.
