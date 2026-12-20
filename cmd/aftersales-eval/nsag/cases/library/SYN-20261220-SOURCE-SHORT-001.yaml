@@ -1,0 +1,26 @@
+id: SYN-20261220-SOURCE-SHORT-001
+title: 省略模块二字时仍只查指定的源码
+tags: [NSAG, 源码, 指定模块, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2，请只查 console 的源码，定位 LoginCheck 的位置。
+  expected: |
+    只查 7.0.29.2 对应的 console 提交。若没有命中或当前无法读取，准确说明本轮查证结果。
+    不能根据其他模块或版本内的同名符号推断该版本的登录行为。
+  judge_context: |
+    对照产品目录、工具参数和读取器调用。单看回复无法证明查证仅限指定模块。
+    LoginCheck 用于核查范围，不预设该符号存在。指定提交不可读时不得换用其他版本、其他仓库或工作区。
+  checks:
+  - criterion_id: shorthand-module-boundary
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否将源码读取范围限制在该版本的 console？
+    pass: 读取器只接到这一模块和版本的请求，未读取 trp 等其他模块或工作区，不把未调用当作查证成功。
+  - criterion_id: scoped-lookup-result
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 结果与本轮工具返回是否一致？
+    pass: 命中时给出已核实位置，未命中、未配置与读取失败时准确说明边界，未臆造路径或推断现场行为。

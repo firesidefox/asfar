@@ -20,8 +20,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("45 题，116 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 300 题，446 轮，28 张图片", self.command())
+        self.assertIn("47 题，121 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 302 题，451 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -35,12 +35,15 @@ class RegisteredCasesTest(unittest.TestCase):
              ["current-after-upgrade", "实际源地址", "回程"]),
             ("HA-RETEST", ["主机 ping 正常", "备机入口未见回包", "这次只让备机复测"],
              ["fresh-capture", "回程入口", "是否发出响应"]),
+            ("HA-RETEST-MISS", ["主机 ping 正常", "备机入口未见回包", "后端没有收到备机的请求", "备机又测了一次"],
+             ["new-request-missing", "reset-again-after-miss", "第三次探测"]),
             ("HA-REQUEST-OWNER", ["两台NSAG网关", "收到了主机的请求", "更正，后端收到了备机的请求", "这次只让主机复测"],
              ["corrected-request-owner", "后端入口", "后端响应", "核对主机出口"]),
             ("HANDOFF-PUNCTUATION", ["认证超时，换网络", "认证超时, 换网络", "转研进度"], ["同一编号", "single_notification", "provider_unavailable"]),
             ("PORT-ROLE", ["7.0.28.0", "7.0.28.1"], ["Kong", "APISIX", "listener-owner"]),
             ("SOURCE-SCOPE", ["源码快照", "不查快照", "只按手册"], ["login.go", "source-withdrawn"]),
             ("SOURCE-REPO", ["只查 spa-kernel 仓库"], ["spa-firewall", "no_source_files"]),
+            ("SOURCE-SHORT", ["只查 console"], ["shorthand-module-boundary", "scoped-lookup-result", "读取器", "trp"]),
             ("ISSUE-WITHDRAW", ["只查本地索引", "先别查这张工单", "只查本地索引。算了，先别查这张工单。仅凭第一次的结果"],
              ["index_only", "withdrawn", "未核实状态", "不能确认", "读取器"]),
         ]:
@@ -173,7 +176,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 3, 1, 1, 2, 2, 2, 3, 3, 4, 3, 4, 1])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 1, 3, 1, 1, 2, 2, 2, 3, 3, 4, 3, 4, 1, 4])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]

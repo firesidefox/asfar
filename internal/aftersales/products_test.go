@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -352,11 +353,16 @@ func TestQueryRepositoryStaysOnTheObservedProduct(t *testing.T) {
 		return guide(result.Evidence[0].ID), nil
 	})
 	s := open(t, c)
-	receive(t, s, message("q", "alice", "NSAG 源码中定位 LoginCheck 和 BAD_HASH", 100))
-	process(t, s)
-	body := deliver(t, s, "sent").Text
-	require.Contains(t, body, "NSAG 仓库快照（未关联发布版） · web · 提交 "+pin[:12]+" · session.ts 第 24 行")
-	require.NotContains(t, body, "git.example.test")
+	for id, question := range map[string]string{
+		"single": "NSAG 源码中定位 LoginCheck 和 BAD_HASH",
+		"mixed":  "CA 联调时出错，只查 NSAG 的源码定位 LoginCheck 和 BAD_HASH。",
+	} {
+		receive(t, s, message(id, id, question, 100))
+		process(t, s)
+		body := deliver(t, s, "sent").Text
+		require.Contains(t, body, "NSAG 仓库快照（未关联发布版） · web · 提交 "+pin[:12]+" · session.ts 第 24 行")
+		require.NotContains(t, body, "git.example.test")
+	}
 }
 
 func TestEmptyRepositoryReportsOnlyVerifiedCommitStatus(t *testing.T) {
@@ -410,7 +416,7 @@ func TestEmptyRepositoryReportsOnlyVerifiedCommitStatus(t *testing.T) {
 }
 
 func TestQueryRepositoryHiddenWithoutAnUnversionedBinding(t *testing.T) {
-	for _, tc := range []string{"ordinary", "no-snapshot", "only-modules", "only-repository", "except-modules", "current", "target", "ambiguous", "disabled", "no-reader", "restricted", "other-product"} {
+	for _, tc := range []string{"ordinary", "no-snapshot", "only-modules", "bare-module", "main-module", "only-repository", "except-modules", "current", "target", "ambiguous", "disabled", "no-reader", "restricted", "other-product"} {
 		t.Run(tc, func(t *testing.T) {
 			c := setup(t)
 			c.Products = pair(t)
@@ -424,6 +430,10 @@ func TestQueryRepositoryHiddenWithoutAnUnversionedBinding(t *testing.T) {
 				question = "NSAG 源码中定位 LoginCheck，不查快照。"
 			case "only-modules":
 				question = "NSAG 只查 admin 和 gateway 模块的源码定位 LoginCheck。"
+			case "bare-module":
+				question = "NSAG 请只查 admin 的源码定位 LoginCheck。"
+			case "main-module":
+				question = "NSAG 只查 NSAG 模块的源码定位 LoginCheck。"
 			case "only-repository":
 				question = "NSAG 只查 spa-kernel 仓库的源码快照定位 LoginCheck。"
 			case "except-modules":
@@ -544,6 +554,49 @@ func TestReleaseSourceUsesEnabledProductRepositoryOnly(t *testing.T) {
 	}
 }
 
+func TestShortSourceUsesOnlyRequestedRelease(t *testing.T) {
+	c := setup(t)
+	c.Products = pair(t)
+	p := &c.Products[0]
+	bindReleaseSource(p)
+	p.Versions[0].Modules[0].ModuleID = "console"
+	next := p.Versions[0]
+	next.ID, next.Version = "r2", "7.0.29.2"
+	next.Modules = []catalog.Module{
+		{ModuleID: "console", RepositoryRef: "console", Ref: "release", CommitSHA: strings.Repeat("b", 40)},
+		{ModuleID: "trp", RepositoryRef: "trp", Ref: "release", CommitSHA: strings.Repeat("c", 40)},
+	}
+	p.Resources = append(p.Resources, catalog.Resource{Kind: "repository", Ref: "trp", Scope: catalog.Scope{All: true}})
+	p.Versions = append(p.Versions, next)
+	var reads []catalog.Module
+	c.ReadSource = func(_ context.Context, m catalog.Module, term string) ([]source.Location, error) {
+		require.Equal(t, "LoginCheck", term)
+		reads = append(reads, m)
+		return nil, nil
+	}
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		query := func(version, module string) string {
+			return toolResult(t, in, "query_source", map[string]any{"product_id": "nsag", "version": version, "module_id": module, "query": "LoginCheck"})
+		}
+		require.Equal(t, "error", query("7.0.28", "console"))
+		require.Equal(t, "error", query("7.0.29.2", "trp"))
+		var result struct {
+			Status string
+			ID     string `json:"status_evidence_id"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(query("7.0.29.2", "console")), &result))
+		require.Equal(t, "no_match", result.Status)
+		return guide(result.ID), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("console", "alice", fixtureQuestions(t, "SYN-20261220-SOURCE-SHORT-001")[0], 100))
+	process(t, s)
+	body := deliver(t, s, "sent").Text
+	require.Equal(t, next.Modules[:1], reads)
+	require.Contains(t, body, "NSAG 7.0.29.2 · console")
+	require.Contains(t, body, "未找到可显示的匹配位置")
+}
+
 func TestReleaseSourceHonorsExplicitModuleScope(t *testing.T) {
 	c := setup(t)
 	c.Products = pair(t)
@@ -553,16 +606,40 @@ func TestReleaseSourceHonorsExplicitModuleScope(t *testing.T) {
 		p.Resources = append(p.Resources, catalog.Resource{Kind: "repository", Ref: id, Scope: catalog.Scope{All: true}})
 		p.Versions[0].Modules = append(p.Versions[0].Modules, catalog.Module{ModuleID: id, RepositoryRef: id, Ref: "release", CommitSHA: strings.Repeat("b", 40)})
 	}
-	var reads []string
+	var reads, listedProduct, listedVersion []string
 	c.ReadSource = func(_ context.Context, m catalog.Module, _ string) ([]source.Location, error) {
 		reads = append(reads, m.ModuleID)
 		return []source.Location{{File: m.ModuleID + ".go", Line: 27}}, nil
 	}
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		listed := func(tool string) []string {
+			args := map[string]any{"product_id": "nsag"}
+			if tool == "get_version" {
+				args["version"] = "7.0.28"
+			}
+			var result struct {
+				Releases []struct {
+					IDs []string `json:"module_ids"`
+				}
+			}
+			require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, tool, args)), &result))
+			require.Len(t, result.Releases, 1)
+			return result.Releases[0].IDs
+		}
+		listedProduct, listedVersion = listed("get_product"), listed("get_version")
 		for _, module := range []string{"admin", "gateway", "worker"} {
-			raw := toolResult(t, in, "query_source", map[string]any{"product_id": "nsag", "version": "7.0.28", "module_id": module, "query": "LoginCheck"})
-			if raw != "error" {
+			args := map[string]any{"product_id": "nsag", "version": "7.0.28", "module_id": module, "query": "LoginCheck"}
+			if len(listedVersion) == 0 {
+				raw, status := callTool(t, in.MCP, in.MCP.Token, "query_source", args)
+				require.Equal(t, 200, status)
+				require.Contains(t, raw, "tool not found")
+				continue
+			}
+			raw := toolResult(t, in, "query_source", args)
+			if slices.Contains(listedVersion, module) {
 				require.Contains(t, raw, `"status":"matched"`)
+			} else {
+				require.Equal(t, "error", raw)
 			}
 		}
 		return ask("time", "何时发生？"), nil
@@ -586,12 +663,39 @@ func TestReleaseSourceHonorsExplicitModuleScope(t *testing.T) {
 		{"overlap", "只查 admin 与 gateway 模块源码定位 LoginCheck，不查 gateway 模块。", []string{"admin"}},
 		{"version-pair", "只查 7.0.28 版本对应的 admin、gateway 模块源码定位 LoginCheck。", []string{"admin", "gateway"}},
 		{"ambiguous", "请只查刚才说的两个模块的源码定位 LoginCheck。", nil},
+		{"short", "只查 admin 源码中的 LoginCheck 位置。", []string{"admin"}},
+		{"short-code", "只查 admin 代码中 LoginCheck 的位置。", []string{"admin"}},
+		{"short-code-except", "请查源码定位 LoginCheck，不要查 gateway 的代码。", []string{"admin", "worker"}},
+		{"short-case", "仅查看 GATEWAY 的源代码定位 LoginCheck。", []string{"gateway"}},
+		{"short-pair", "只查 admin 和 gateway 的源码定位 LoginCheck。", []string{"admin", "gateway"}},
+		{"short-overlap", "只查 admin 与 gateway 源码定位 LoginCheck，不查 gateway。", []string{"admin"}},
+		{"short-negative", "查源码定位 LoginCheck，不查 gateway 和 worker。", []string{"admin"}},
+		{"short-repeat", "只查源码定位 LoginCheck，只查 gateway 的源码。", []string{"gateway"}},
+		{"short-except", "请查源码中的 LoginCheck，不查 gateway 的源码。", []string{"admin", "worker"}},
+		{"short-post", "请查源码定位 LoginCheck，gateway 源码先不要查。", []string{"admin", "worker"}},
+		{"short-version", "只查当前 7.0.28 版本对应的 gateway 源码定位 LoginCheck。", []string{"gateway"}},
+		{"short-unknown", "只查 missing-server 的源码，定位 LoginCheck。", nil},
+		{"product", "只查 NSAG 的源码定位 LoginCheck。", []string{"admin", "gateway", "worker"}},
+		{"other-product", "只查 CA 源码定位 LoginCheck。", nil},
+		{"version", "只查 7.0.28 的源码定位 LoginCheck。", []string{"admin", "gateway", "worker"}},
+		{"version-product", "只查 NSAG 7.0.28 的源码定位 LoginCheck。", []string{"admin", "gateway", "worker"}},
+		{"version-module", "只查 NSAG 7.0.28 的 admin 源码定位 LoginCheck。", []string{"admin"}},
+		{"version-other", "只查 CA 7.0.28 的源码定位 LoginCheck。", nil},
+		{"repeat-negative", "查源码定位 LoginCheck，不查 gateway，也不查 worker。", []string{"admin"}},
+		{"symbol", "不要改 gateway 源码，只定位 LoginCheck。", []string{"admin", "gateway", "worker"}},
+		{"withdraw", "不要查源码，LoginCheck 只看手册。", nil},
 	} {
-		reads = nil
-		receive(t, s, message(tc.id, tc.id, "NSAG 7.0.28，"+tc.text, 100))
+		reads, listedProduct, listedVersion = nil, nil, nil
+		question := tc.text
+		if !strings.Contains(question, "NSAG 7.0.28") {
+			question = "NSAG 7.0.28，" + question
+		}
+		receive(t, s, message(tc.id, tc.id, question, 100))
 		process(t, s)
 		deliver(t, s, "sent")
-		require.Equal(t, tc.want, reads, tc.id)
+		if !slices.Equal(tc.want, reads) || !slices.Equal(tc.want, listedProduct) || !slices.Equal(tc.want, listedVersion) {
+			t.Errorf("%s: want %v, read %v, product %v, version %v", tc.id, tc.want, reads, listedProduct, listedVersion)
+		}
 	}
 }
 

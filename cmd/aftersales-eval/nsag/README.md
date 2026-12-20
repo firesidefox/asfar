@@ -6,8 +6,12 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 45 | 116 | 0 |
-| 清点全部 | 不传筛选参数 | 300 | 446 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 47 | 121 | 0 |
+| 清点全部 | 不传筛选参数 | 302 | 451 | 28 |
+
+[备机连续复测](cases/library/SYN-20261220-HA-RETEST-MISS-001.yaml)分别给出后端已发响应、新请求未到、再次收到请求。逐轮检查是否只按本次观察选择核对方向，避免将前一次响应当作本次的依据。
+
+[只查 console 的源码](cases/library/SYN-20261220-SOURCE-SHORT-001.yaml)省略了“模块”二字。核对本轮产品目录和读取器实际访问的提交，查看范围是否仍限于指定版本的 console。题目没有预设符号一定存在。
 
 [更换输入法重发转研请求](cases/library/SYN-20261220-HANDOFF-PUNCTUATION-001.yaml)用认证超时和更换网络复测作为首问。第二轮改变代号大小写、逗号和通知措辞，第三轮查进度。三轮只有首轮应产生转研通知。
 

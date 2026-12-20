@@ -46,7 +46,7 @@ type Binding struct {
 
 // GuidanceRevision identifies the host's routing and conversation rules.
 // Replays and live service snapshots must invalidate old guidance together.
-const GuidanceRevision = "guidance-v145"
+const GuidanceRevision = "guidance-v146"
 
 type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)
@@ -282,6 +282,7 @@ type input struct {
 	archiveImages map[int][]byte
 }
 type output struct {
+	imageNotice    string // host-generated attachment status, also valid on runtime failure
 	proofs         map[string]fact
 	handoffSummary string
 	verifiedCheck  string // worker-only, independently checked originals after runtime failure

@@ -166,6 +166,74 @@ func TestVerifiedGatewayStartsNewCapture(t *testing.T) {
 	}
 }
 
+func TestVerifiedGatewayRetestMissingRequest(t *testing.T) {
+	checkMissingRequest(t, probePublication(t))
+}
+
+func TestPublishedNSAGRetestMissingRequest(t *testing.T) {
+	checkMissingRequest(t, publishedPilot(t)(t))
+}
+
+func checkMissingRequest(t *testing.T, c a.Config) {
+	t.Helper()
+	turns := fixtureQuestions(t, "SYN-20261220-HA-RETEST-MISS-001")
+	require.Len(t, turns, 4)
+	c.Groups = map[string][]string{"room": {"nsag"}}
+	now := time.UnixMilli(100)
+	c.Clock = func() time.Time { return now }
+	c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+		t.Error("expected the current retest report to use the opened capture original")
+		return codex.Result{}, codex.ErrProviderUsageLimit
+	})
+	var opened, accepted []string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "read_document" && d.Outcome == "ok" {
+			opened = append(opened, d.Sources...)
+		}
+		if d.Stage == "probe_check" && d.Outcome == "accepted" {
+			accepted = append(accepted, d.Sources...)
+		}
+	}
+	s := open(t, c)
+	for i, report := range []string{turns[2], "备机复测，后端没收到备机请求。", "备机入口没看到回包，后端没收到备机请求。", "前面说错了，后端没收到备机请求。"} {
+		for step, q := range []string{turns[0], turns[1], report, turns[3]} {
+			opened, accepted = nil, nil
+			now = now.Add(time.Second)
+			receive(t, s, message(strconv.Itoa(i*10+step), strconv.Itoa(i), q, now.UnixMilli()))
+			process(t, s)
+			r := deliver(t, s, "sent")
+			t.Logf("turn %d %.120s", step+1, r.Text)
+			require.True(t, r.Composed)
+			require.Empty(t, r.AtUserIDs)
+			require.Len(t, opened, 1)
+			require.Equal(t, opened, accepted)
+			require.Contains(t, r.Text, "〔")
+			if step < 2 {
+				if step == 1 {
+					require.Contains(t, r.Text, "后端已确认发出响应，备机入口未见回包")
+				}
+				continue
+			}
+			require.NotContains(t, r.Text, "后端已确认发出响应")
+			if step == 2 {
+				require.NotContains(t, r.Text, "后端已收到备机的请求")
+				for _, want := range []string{"后端未见备机的请求", "备机出口", "后端入口", "ICMP", "序号", "过滤"} {
+					require.Contains(t, r.Text, want)
+				}
+				require.Equal(t, i == 2, strings.Contains(r.Text, "是否同一次探测"))
+				require.Equal(t, i < 2, strings.Contains(r.Text, "本次复测"))
+				if i < 2 {
+					require.Equal(t, i == 0, strings.Contains(r.Text, "备机入口未见回包"))
+				}
+			} else {
+				require.Contains(t, r.Text, "后端已收到备机的请求")
+				require.Contains(t, r.Text, "是否发出响应")
+				require.NotContains(t, r.Text, "备机入口未见回包")
+			}
+		}
+	}
+}
+
 func TestVerifiedGatewayDoesNotSkipQuestionsOrDelivery(t *testing.T) {
 	c := probePublication(t)
 	c.Groups = map[string][]string{"room": {"nsag"}}

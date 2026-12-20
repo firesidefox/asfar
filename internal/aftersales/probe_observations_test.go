@@ -142,6 +142,8 @@ func TestProbeRetestStartsIndependentPacketEvidence(t *testing.T) {
 		require.True(t, previous.ReplySent)
 		require.Equal(t, ingressMiss, previous.Ingress)
 		for _, report := range []string{retest + "。", "单独复测，" + receipt + "。", node + "重新测了一次，" + receipt + "。",
+			node + "又测了一次，" + receipt + "。", "这次" + node + "重新 ping 了一次，" + receipt + "。",
+			"我刚才重新在" + node + "上测了一次，" + receipt + "。",
 			"我刚才让" + node + "单独复测了，" + receipt + "。"} {
 			require.True(t, confirmedProbeRetest(node, report), report)
 			current := history + report
@@ -162,12 +164,53 @@ func TestProbeRetestStartsIndependentPacketEvidence(t *testing.T) {
 		corrected := history + "之前看到的响应是" + peer + "的。\n"
 		require.Equal(t, peer, observeProbe(corrected).OtherReply)
 		require.Empty(t, observeProbe(corrected+retest+"。").OtherReply)
+		for _, report := range []string{node + "重新测了一次，" + node + "入口未见回包。", "重新测了一次，" + node + "入口未见回包。"} {
+			require.True(t, confirmedProbeRetest(node, report), report)
+			got := observeProbe(history + report)
+			require.False(t, got.RequestSeen)
+			require.False(t, got.ReplySent)
+			require.Equal(t, ingressMiss, got.Ingress)
+			require.Equal(t, previous.Path, got.Path)
+			check, sent := nextPacketCheck(history + report)
+			require.False(t, sent)
+			require.Contains(t, check, "后端是否收到")
+			require.NotContains(t, check, "后端已确认发出响应")
+		}
+		miss := "这次只让" + node + "复测，后端没有收到" + node + "的请求。"
+		require.True(t, confirmedProbeRetest(node, miss))
+		require.Equal(t, "probe_capture", applicationEndpoint.rejection("后端已收到"+node+"的请求。", history+miss))
+		require.Equal(t, "probe_capture", applicationEndpoint.rejection("后端已向"+node+"发出响应。", history+miss))
+		check, sent := nextPacketCheck(history + miss)
+		require.False(t, sent)
+		require.Contains(t, check, node+"出口")
+		require.Contains(t, check, "后端入口")
+		require.NotContains(t, check, node+"入口未见回包")
+		negative := "后端没收到" + node + "请求。"
+		for _, prefix := range []string{"", node + "入口没看到回包，", "更正一下，", "我前面说错了，", "之前说错了，"} {
+			current := history + prefix + negative
+			got := observeProbe(current)
+			require.False(t, got.RequestSeen, current)
+			require.False(t, got.ReplySent, current)
+			require.Equal(t, previous.Path, got.Path)
+			check, sent := nextPacketCheck(current)
+			require.False(t, sent)
+			require.Contains(t, check, "后端入口")
+			require.NotContains(t, check, "本次复测")
+			require.Equal(t, prefix == "" || strings.Contains(prefix, "入口"), strings.Contains(check, "是否同一次探测"), check)
+			require.Equal(t, "probe_capture", applicationEndpoint.rejection("后端已向"+node+"发出响应。", current))
+		}
 		for _, text := range []string{
+			"假设" + negative, "请确认" + negative, "另一个后端，" + negative, peer + "入口未见回包，" + negative,
+			"更正一下，后端没有收到" + peer + "的请求。", "后端没收到" + node + "请求吗？",
 			"如果" + retest + "。", "还没复测，" + receipt + "。", "如需复测，" + receipt + "。",
 			"这次只让" + peer + "复测，" + receipt + "。", "另一个后端，" + retest + "。",
 			receipt + "，需要复测吗？", retest + "了吗？", "单独复测，后端已收到" + peer + "的请求。",
 			"单独复测，后端已收到请求。", "准备复测，" + receipt + "。", "单独复测，如果" + receipt + "。",
 			"单独复测，" + receipt + "，这是另一次探测。", "单独复测，" + receipt + "，这是 TCP 握手。",
+			"如果" + miss, "准备" + miss, "还没" + miss, "这次只让" + peer + "复测，后端没有收到" + node + "的请求。",
+			"这次只让" + node + "复测，后端没有收到" + peer + "的请求。", "这次只让" + node + "复测，后端没有收到请求。",
+			"这次只让" + node + "复测，后端没有收到" + node + "的请求吗？", "另一个后端，" + miss,
+			"单独复测，" + peer + "入口未见回包。", "这次" + node + "复测，后端没有收到" + node + "的请求，这是 TCP 握手。",
 		} {
 			require.False(t, confirmedProbeRetest(node, text), text)
 			require.Equal(t, previous, observeProbe(history+text), text)

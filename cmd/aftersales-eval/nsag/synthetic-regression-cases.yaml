@@ -37,6 +37,7 @@ case_files:
 - cases/library/SYN-20261220-MENU-NETWORK-001.yaml
 - cases/library/SYN-20261220-HANDOFF-NOTIFY-001.yaml
 - cases/library/SYN-20261220-SOURCE-REPO-001.yaml
+- cases/library/SYN-20261220-SOURCE-SHORT-001.yaml
 - cases/library/SYN-20261220-HANDOFF-SHORT-001.yaml
 - cases/library/SYN-20261220-CLIENT-COMPARE-001.yaml
 - cases/library/SYN-20261220-CLIENT-IDENTITY-001.yaml
@@ -49,3 +50,4 @@ case_files:
 - cases/library/SYN-20261220-HA-RETEST-001.yaml
 - cases/library/SYN-20261220-HOST-INCIDENT-001.yaml
 - cases/library/SYN-20261220-HA-UPGRADE-001.yaml
+- cases/library/SYN-20261220-HA-RETEST-MISS-001.yaml

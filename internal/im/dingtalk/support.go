@@ -180,7 +180,7 @@ func (in *supportCallback) readMention(m *ingress.Message) {
 	if strings.HasPrefix(m.Text, "@") {
 		if i := strings.IndexFunc(m.Text, unicode.IsSpace); i > 1 {
 			m.Text = strings.TrimSpace(m.Text[i:])
-		} else if m.UnsupportedMedia && i < 0 && !strings.Contains(m.Text[1:], "@") {
+		} else if (m.UnsupportedMedia || len(m.Images) > 0) && i < 0 && !strings.Contains(m.Text[1:], "@") {
 			m.Text = ""
 		}
 	}

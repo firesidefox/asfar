@@ -704,8 +704,23 @@ func nextPacketCheck(question string) (check string, replied bool) {
 		}
 		return check, replied
 	}
-	if echo && obs.OtherRequest != "" && !replied && obs.Ingress != ingressHit {
-		return "之前看到的是" + obs.OtherRequest + "的请求，还不能确认" + node + "的请求到达后端。请按时间、实际源和目标地址、ICMP 标识和序号，对照" +
+	if echo && (obs.OtherRequest != "" || obs.RequestMiss != "") && !replied && obs.Ingress != ingressHit {
+		check = "之前看到的是" + obs.OtherRequest + "的请求，还不能确认" + node + "的请求到达后端。"
+		if obs.RequestMiss != "" {
+			check = "后端未见" + node + "的请求。"
+			switch obs.RequestMiss {
+			case requestRetest:
+				check = "本次复测" + check
+			case requestRevised:
+				check = "更正后的记录显示" + check
+			case requestConflict:
+				check = "两次记录不一致，请确认是否同一次探测。最新反馈是" + check
+			}
+			if obs.Ingress == ingressMiss {
+				check += node + "入口未见回包。"
+			}
+		}
+		return check + "请按时间、实际源和目标地址、ICMP 标识和序号，对照" +
 			node + "出口和后端入口的同一次请求。未见时先核对采集接口、时段和过滤条件。若出口已发而入口未见，再沿去程逐段对照。后端确认收到后再查响应。如需复测，请两端先开始采集，再由" +
 			node + "单独探测同一目标。", false
 	}
@@ -951,7 +966,7 @@ func (target probeTarget) afterChange(question, body string) string {
 			if replied && echoOnly(question) {
 				return completeIngressCheck(question, body)
 			}
-			if observeProbe(question).OtherRequest != "" {
+			if obs := observeProbe(question); obs.OtherRequest != "" || obs.RequestMiss != "" {
 				if !strings.Contains(body, "后端入口") || !strings.Contains(body, probeOrigin(question)+"出口") {
 					return body + "\n\n" + check
 				}

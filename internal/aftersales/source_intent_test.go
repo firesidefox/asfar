@@ -237,6 +237,9 @@ func TestSourceSnapshotRespectsModuleAndQueryWithdrawal(t *testing.T) {
 		{"denyrepo", "", "NSAG 7.0.29.2，不要查 spa-kernel 仓库的源码快照中 dispatchLogin 的位置。", true, nil},
 		{"newrepo", "", "NSAG 7.0.29.2，请查 SPA 源码快照中 dispatchLogin 的位置。", false, []string{"spa"}},
 		{"stoprepo", "newrepo", "别查这个仓库了。", true, nil},
+		{"short", "", "NSAG 7.0.29.2，VPN 也报错，只查 SPA 和 PPS 源码快照中的 dispatchLogin。", false, []string{"spa", "pps"}},
+		{"short-omit", "short", "这次不查 PPS。", false, []string{"spa"}},
+		{"short-product", "short-omit", "只看 NSAG 7.0.29.2 对应的源码。", true, nil},
 	} {
 		now += 1000
 		reads, disabled, currentStep = nil, step.disabled, step.id

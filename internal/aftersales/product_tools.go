@@ -129,6 +129,7 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 	case "get_product", "get_version":
 		// Module pins, repositories and owner identities stay on the server.
 		var releases []map[string]any
+		requested := tools.sourceRequested()
 		v := q.Version
 		if req.Params.Name == "get_version" {
 			if v == "" || !catalog.ValidRole(q.Role) {
@@ -146,7 +147,7 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 			release := map[string]any{"id": r.ID, "release_version": r.Version, "series": r.Series, "model": r.Model, "build": r.Build, "status": r.Status, "released_at": r.ReleasedAt, "changes": r.Changes, "evidence_ref": r.EvidenceRef}
 			var modules []string
 			for _, m := range r.Modules {
-				if tools.releaseReader(product, m.RepositoryRef, r.Version) {
+				if requested && tools.releaseReader(product, m, r.Version) {
 					modules = append(modules, m.ModuleID)
 				}
 			}

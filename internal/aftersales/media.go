@@ -215,12 +215,23 @@ func stageImages(pics []picture, in *codex.Input) (func(), error) {
 	return cleanup, nil
 }
 
-func missingNotice(missing []int) string {
+// An absent image and a caption asking only to look at it provide no
+// evidence to a model. Keep any substantive text on the normal route.
+var imageOnlyRequest = regexp.MustCompile(`^(?:(?:请|麻烦)?(?:帮忙|帮我)?(?:看(?:看|一下|下)?)?(?:截图|图片|图)[。！？!?]?)?$`)
+
+func missingNotice(missing []int, enabled bool) string {
+	if !enabled {
+		return "当前未启用截图读取，请用文字补充截图中的报错和关键字段。"
+	}
 	var labels []string
 	for _, n := range missing {
 		labels = append(labels, strconv.Itoa(n))
 	}
-	return "未能处理原图 " + strings.Join(labels, "、") + "，请用文字补充报错和关键字段，或单独补发脱敏截图。"
+	notice := "未能处理原图 " + strings.Join(labels, "、") + "。"
+	if missing[len(missing)-1] > 4 {
+		notice += "每条消息只读取前 4 张图片。"
+	}
+	return notice + "请用文字补充报错和关键字段，或单独补发脱敏截图。"
 }
 
 var imageHint = regexp.MustCompile(`(?m)(^|[。！？])[ \t]*(?:请(?:逐项)?对照下图(?:示位置)?|见下图)。`)

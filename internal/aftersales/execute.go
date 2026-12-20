@@ -99,7 +99,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	m := in.Message
 	next := conversation{CaseID: t.ID, Original: m.Text, Snapshot: s.cfg.Snapshot, Revision: t.BindingRevision, Instance: s.instance}
+	var imageNotice string
 	defer func() {
+		result.imageNotice = imageNotice
 		if result.TicketCaseID == "" {
 			result.TicketCaseID = next.CaseID
 		}
@@ -109,6 +111,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		status := prior.quoteStatus(m, t.BindingRevision, s.cfg.Snapshot)
 		s.observe(t, time.Time{}, Diagnostic{Stage: "quote_context", Outcome: status})
 		if status != "verified" {
+			if needsQuotedScreen(m) {
+				return output{Body: quotedScreenNotice, Snapshot: s.cfg.Snapshot}, nil
+			}
 			if dependentQuote(m) {
 				return output{Body: "无法确认这条引用对应哪个问题。请直接 @ 我，在同一条消息里写上原问题和补充信息。", Snapshot: s.cfg.Snapshot}, nil
 			}
@@ -362,6 +367,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			return output{}, err
 		}
 		next.Pictures = pics
+		if len(p.Missing) > 0 {
+			imageNotice = missingNotice(p.Missing, s.cfg.Image != nil)
+			if len(pics) == 0 && imageOnlyRequest.MatchString(strings.TrimSpace(m.Text)) {
+				if p.Previous != nil {
+					next.CaseID = prior.CaseID
+				}
+				return output{Body: imageNotice, Snapshot: s.cfg.Snapshot}, nil
+			}
+		}
 	}
 	for _, pic := range next.Pictures {
 		p.Images = append(p.Images, pic.imageRef)
@@ -549,7 +563,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			report := observeProbe(observations)
 			p.ProbeObservations = &report
 			if !request.Handbook && len(next.Pictures)+len(m.Images)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
-				capture := report.RequestSeen || report.OtherRequest != "" || report.ReplySent || report.Ingress != ""
+				capture := report.RequestSeen || report.RequestMiss != "" || report.OtherRequest != "" || report.ReplySent || report.Ingress != ""
 				if capture && p.Previous != nil && prior.AcceptedSeq == previousSeq && prior.recentReply(m) {
 					tools.preloadProbe(ctx, &p, true)
 				} else if !capture && p.Previous == nil && gatewayEcho(observations) {
@@ -758,12 +772,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		return tools.rejectOutput("image_limit", ErrUnverified)
 	}
 	var lines []string
-	if len(p.Missing) > 0 {
-		if s.cfg.Image == nil {
-			lines = append(lines, "当前未启用截图读取，请用文字补充截图中的报错和关键字段。")
-		} else {
-			lines = append(lines, missingNotice(p.Missing))
-		}
+	if imageNotice != "" {
+		lines = append(lines, imageNotice)
 	}
 	tools.mu.Lock()
 	defer tools.mu.Unlock()

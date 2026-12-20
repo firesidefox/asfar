@@ -54,13 +54,19 @@ func explicitPacketReport(node, text string) bool {
 	if strings.ContainsAny(text, "?？\n") {
 		return false
 	}
-	if confirmedProbeRetest(node, text) {
+	retest := confirmedProbeRetest(node, text)
+	miss := missingRequestReport(node, text)
+	if retest {
 		text = text[len(retestStart.FindString(text)):]
+	} else if miss == requestRevised {
+		text = text[len(requestCorrection.FindString(text)):]
 	}
 	reported := false
 	for _, part := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("，,。；;", r) }) {
 		part = strings.TrimSpace(part)
-		if m := endpointReceived.FindStringSubmatch(part); m != nil && m[1] == node {
+		if (retest || miss != "") && captureFor(node, part, endpointMissed) {
+			reported = true
+		} else if m := endpointReceived.FindStringSubmatch(part); m != nil && m[1] == node {
 			reported = true
 		} else if m := endpointReplied.FindStringSubmatch(part); m != nil && m[1] == node {
 			reported = true

@@ -12,6 +12,7 @@ type probeObservations struct {
 	Node         string            `json:"probe_origin"`
 	Path         map[string]string `json:"path_checks,omitempty"`
 	RequestSeen  bool              `json:"backend_received_request,omitempty"`
+	RequestMiss  string            `json:"backend_request_not_seen,omitempty"`
 	OtherRequest string            `json:"corrected_request_owner,omitempty"`
 	ReplySent    bool              `json:"backend_sent_response,omitempty"`
 	OtherReply   string            `json:"corrected_response_owner,omitempty"`
@@ -22,7 +23,7 @@ type probeObservations struct {
 const checkedOnly = "已核对，未说明结果"
 
 func (o probeObservations) initial() bool {
-	return !o.RequestSeen && o.OtherRequest == "" && !o.ReplySent && o.Ingress == "" && o.MissedAt == "" && o.OtherReply == "" && len(o.Path) == 0
+	return !o.RequestSeen && o.RequestMiss == "" && o.OtherRequest == "" && !o.ReplySent && o.Ingress == "" && o.MissedAt == "" && o.OtherReply == "" && len(o.Path) == 0
 }
 
 // A healthy VPN access test is a comparison, not the sender of the ping.
@@ -109,7 +110,8 @@ func ingressFollowup(node, text string) bool {
 		return echoQuestion.MatchString(text) && strings.Contains(text, node) &&
 			strings.Contains(text, "入口") && echoReply.MatchString(text) && !pairedProbe.MatchString(text)
 	}
-	return gatewayObservation(node, text) != "" || captureFor(node, text, earlierCapture) || captureFor(node, text, pendingCapture)
+	return confirmedProbeRetest(node, text) || missingRequestReport(node, text) != "" || gatewayObservation(node, text) != "" ||
+		captureFor(node, text, earlierCapture) || captureFor(node, text, pendingCapture)
 }
 
 func captureFor(node, text string, pattern *regexp.Regexp) bool {
@@ -248,7 +250,7 @@ func (o probeObservations) unsupportedClaim(text string) string {
 			}
 		}
 	}
-	if o.OtherRequest != "" {
+	if o.OtherRequest != "" || o.RequestMiss != "" {
 		for _, claim := range endpointReceived.FindAllStringSubmatch(text, -1) {
 			if claim[1] == "" || claim[1] == o.Node {
 				return "probe_capture"
@@ -301,19 +303,51 @@ func (o probeObservations) unsupportedClaim(text string) string {
 	return ""
 }
 
-// A plan to retest does not invalidate a capture. Require an affirmative
-// retest followed by a receipt for the same failed gateway.
-var retestStart = regexp.MustCompile(`^\s*我?(?:这次|本次|刚才)?(?:(?:只让|让|由)?(主机|备机))?(?:已经?)?(?:单独)?(?:` +
-	renewProbe.String() + `)了?(?:一次)?后?[，,。；;]`)
+// Require a completed probe and an observation for the failed gateway.
+// Starting a new capture does not imply the backend received a request.
+var retestStart = regexp.MustCompile(`(?i)^\s*我?(?:这次|本次|刚才)?(?:(?:只让|让|由|(?:重新)?在)?(主机|备机)上?)?(?:已经?)?(?:单独)?(?:(?:` +
+	renewProbe.String() + `|又测|(?:又|重新)\s*ping\s*)了?|测了)(?:一次)?后?[，,。；;]`)
+var endpointMissed = regexp.MustCompile(endpointPrefix + `(?:没(?:有)?|未)(?:收到|看到|抓到|见)(?:来自)?(主机|备机)的?(?:ICMP\s*)?(?:请求包?|探测包)` + endpointEnd)
+var requestCorrection = regexp.MustCompile(`^\s*我?(?:(?:前面|刚才|之前)说错了?|更正(?:一下)?)[，,。；;：:]\s*`)
+
+const (
+	requestNotSeen  = "后端未见请求"
+	requestRetest   = "本次复测后端未见请求"
+	requestRevised  = "更正为后端未见请求"
+	requestConflict = "收发记录冲突，需核对是否同一次探测"
+)
+
+// Without a retest, a contradictory report could refer to a different
+// packet. Only an explicit correction supersedes the older observation.
+func missingRequestReport(node, text string) string {
+	if differentProbe.MatchString(text) || connectionProbe.MatchString(text) || otherTest.MatchString(text) {
+		return ""
+	}
+	status := requestNotSeen
+	if prefix := requestCorrection.FindString(text); prefix != "" {
+		text, status = text[len(prefix):], requestRevised
+	}
+	if m := gatewayCapture.FindStringSubmatch(text); m != nil && m[1] == node && strings.HasPrefix(text, m[0]) {
+		text = text[len(m[0]):]
+	}
+	if m := endpointMissed.FindStringSubmatch(text); m != nil && m[1] == node && strings.HasPrefix(text, m[0]) {
+		return status
+	}
+	return ""
+}
 
 func confirmedProbeRetest(node, text string) bool {
 	m := retestStart.FindStringSubmatch(text)
-	if m == nil || m[1] != "" && m[1] != node || differentProbe.MatchString(text) || connectionProbe.MatchString(text) {
+	if m == nil || m[1] != "" && m[1] != node || differentProbe.MatchString(text) || connectionProbe.MatchString(text) || otherTest.MatchString(text) {
 		return false
 	}
 	report := text[len(m[0]):]
-	received := endpointReceived.FindStringSubmatch(report)
-	return received != nil && strings.HasPrefix(report, received[0]) && received[1] != "" && received[1] == node
+	for _, pattern := range []*regexp.Regexp{endpointReceived, endpointMissed, endpointReplied, gatewayCapture} {
+		if r := pattern.FindStringSubmatch(report); r != nil && strings.HasPrefix(report, r[0]) && r[1] != "" && r[1] == node {
+			return true
+		}
+	}
+	return false
 }
 
 func observeProbe(question string) probeObservations {
@@ -334,7 +368,7 @@ func observeProbe(question string) probeObservations {
 		if owner := correctedRequestOwner(update); owner != "" && owner != node && node != "发起端" {
 			// Withdraw only the receipt and any response inferred from it.
 			// A separately addressed reply or gateway capture is independent.
-			requestOwner, obs.OtherRequest, obs.RequestSeen = owner, owner, false
+			requestOwner, obs.OtherRequest, obs.RequestSeen, obs.RequestMiss = owner, owner, false, ""
 			if !addressedReply {
 				obs.ReplySent = false
 			}
@@ -343,9 +377,16 @@ func observeProbe(question string) probeObservations {
 			}
 			continue
 		}
-		if confirmedProbeRetest(node, update) {
+		retest := confirmedProbeRetest(node, update)
+		if retest {
 			// Keep the path checks, then process only this attempt's packet evidence.
 			obs = probeObservations{Node: node, Path: obs.Path}
+			requestOwner, addressedReply = "", false
+		} else if miss := missingRequestReport(node, update); miss != "" {
+			if miss != requestRevised && (obs.RequestSeen || obs.ReplySent || obs.RequestMiss == requestConflict) {
+				miss = requestConflict
+			}
+			obs.RequestMiss, obs.RequestSeen, obs.ReplySent = miss, false, false
 			requestOwner, addressedReply = "", false
 		}
 		point := "未说明采集点"
@@ -384,14 +425,17 @@ func observeProbe(question string) probeObservations {
 					obs.MissedAt = ""
 				}
 			}
+			if retest && !obs.RequestSeen && !obs.ReplySent && captureFor(node, clause, endpointMissed) {
+				obs.RequestMiss = requestRetest
+			}
 			if source := endpointReceived.FindStringSubmatch(clause); source != nil {
 				requestOwner = source[1]
 				if requestOwner == node || requestOwner == "" && obs.OtherRequest == "" {
-					obs.RequestSeen, obs.OtherRequest = true, ""
+					obs.RequestSeen, obs.RequestMiss, obs.OtherRequest = true, "", ""
 				}
 			}
 			if response := endpointReplied.FindStringSubmatch(clause); response != nil {
-				if response[1] == node || response[1] == "" && obs.OtherRequest == "" && (requestOwner == "" || requestOwner == node) {
+				if response[1] == node || response[1] == "" && obs.RequestMiss == "" && obs.OtherRequest == "" && (requestOwner == "" || requestOwner == node) {
 					addressedReply = response[1] == node
 					obs.ReplySent, obs.MissedAt, obs.OtherReply = true, "", ""
 					// A confirmed transmission resolves the server-side question

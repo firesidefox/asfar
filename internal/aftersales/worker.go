@@ -195,6 +195,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		default:
 			failure = "execution_failed"
 		}
+		imageNotice := out.imageNotice
 		next, verifiedCheck, resultStage := out.Next, out.verifiedCheck, out.verifiedStage
 		caseID := out.TicketCaseID
 		if next != nil {
@@ -246,6 +247,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			if accessPrompt(next.ProbeRequest) || packet || invalid && (next.ProbeRequest == loadCheck || next.ProbeRequest == menuReleaseCheck) {
 				out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
 			}
+		}
+		if imageNotice != "" {
+			out.Body += "\n\n" + imageNotice
 		}
 	}
 	err = s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
