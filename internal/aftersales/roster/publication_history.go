@@ -47,9 +47,13 @@ type storedProfile struct {
 var modelLabel = regexp.MustCompile(`^[A-Za-z0-9][a-zA-Z0-9_:.+-]{0,127}$`)
 var guidanceLabel = regexp.MustCompile(`^guidance-v[0-9]{1,10}$`)
 
+// ValidModelLabel limits both load and ticket history to displayable model names.
+func ValidModelLabel(name string) bool {
+	return modelLabel.MatchString(name) && !strings.HasPrefix(strings.ToLower(name), "sk-")
+}
+
 func (p loadProfile) valid() bool {
-	return modelLabel.MatchString(p.Model) && !strings.HasPrefix(strings.ToLower(p.Model), "sk-") &&
-		guidanceLabel.MatchString(p.Guidance) && snapshotDigest.MatchString(p.Publication) &&
+	return ValidModelLabel(p.Model) && guidanceLabel.MatchString(p.Guidance) && snapshotDigest.MatchString(p.Publication) &&
 		snapshotDigest.MatchString(p.Bridge) && (p.Snapshot == "" || snapshotDigest.MatchString(p.Snapshot))
 }
 

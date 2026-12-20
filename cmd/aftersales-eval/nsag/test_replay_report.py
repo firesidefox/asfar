@@ -1367,6 +1367,25 @@ class ReplayReportTest(unittest.TestCase):
             self.assertNotIn("failure_reply", result)
             self.assertNotIn("direct_handoff", result)
 
+    def test_ticket_receipt_after_model_failure_requires_a_lookup_and_delivery(self):
+        row = self.row(0, "provider_usage_limit")
+        row.update(composed=False, execution_failed=True)
+        lookup = dict(stage="issue_status", outcome="read")
+        notice = dict(stage="issue_reply", outcome="notice")
+        reply = dict(stage="failure_reply", outcome="issue_reply")
+        tail = row["trace"]
+        row["trace"] = [lookup, notice, reply, *tail]
+        result = audit.outcome(row)
+        self.assertEqual(result["output"], "failed")
+        self.assertEqual(result["failure_reply"], "issue_reply")
+        self.assertNotIn("accepted_by", result)
+        failed_lookup = dict(stage="issue_lookup", outcome="unavailable")
+        self.assertEqual(audit.outcome(dict(row, trace=[failed_lookup, notice, reply, *tail]))["failure_reply"], "issue_reply")
+        for prefix in ([lookup, reply], [notice, reply], [notice, lookup, reply],
+                       [dict(lookup, outcome="withdrawn"), notice, reply], [lookup, notice, reply, reply]):
+            self.assertNotIn("failure_reply", audit.outcome(dict(row, trace=[*prefix, *tail])))
+        self.assertNotIn("failure_reply", audit.outcome(dict(row, trace=[*row["trace"][:-1], dict(tail[-1], outcome="failed")])))
+
     def test_probe_comparison_does_not_turn_an_outage_into_model_success(self):
         row = self.row(0, "provider_usage_limit")
         row.update(composed=True, execution_failed=True)

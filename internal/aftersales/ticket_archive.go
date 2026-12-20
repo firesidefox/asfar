@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -39,6 +40,68 @@ type archivedInput struct {
 	ImageCount        int                  `json:"image_count"`
 	RelatedMessages   []archivedGroupReply `json:"related_messages,omitempty"`
 	ProductIDs        []string             `json:"product_ids,omitempty"`
+}
+
+// ReplyProvenance identifies a single archived reply independently of the
+// bounded publication load history. Snapshot is a supplement digest only,
+// never the service configuration fingerprint.
+type ReplyProvenance struct {
+	Publication   string   `json:"publication"`
+	Snapshot      string   `json:"snapshot,omitempty"`
+	Guidance      string   `json:"guidance"`
+	Model         string   `json:"model,omitempty"`
+	RuntimeCalled bool     `json:"runtime_called"`
+	RuntimeFailed bool     `json:"runtime_failed,omitempty"`
+	Sources       []string `json:"sources,omitempty"`
+}
+
+var archivedGuidance = regexp.MustCompile(`^guidance-v[0-9]{1,10}$`)
+var archivedSource = regexp.MustCompile(`^[a-f0-9]{16}$`)
+
+func (p *ReplyProvenance) valid() bool {
+	return p != nil && supplementDigest.MatchString(p.Publication) && archivedGuidance.MatchString(p.Guidance) &&
+		(p.Snapshot == "" || supplementDigest.MatchString(p.Snapshot)) &&
+		(p.Model == "" || p.RuntimeCalled && roster.ValidModelLabel(p.Model)) &&
+		(!p.RuntimeFailed || p.RuntimeCalled) &&
+		!slices.ContainsFunc(p.Sources, func(v string) bool { return !archivedSource.MatchString(v) })
+}
+
+// The discriminator is authenticated inside the existing encrypted column.
+// Its first byte cannot occur in a UTF-8 reply, even one containing JSON.
+const archivedReplyV1 = "\xffticket-reply-v1\n"
+
+type archivedReply struct {
+	Text       string           `json:"text"`
+	Provenance *ReplyProvenance `json:"provenance,omitempty"`
+}
+
+// Notification tasks can share the original turn with an ordinary reply.
+// They must not inherit its citations or model.
+func (d *dispatch) archiveBody(text string) (string, error) {
+	if d.Kind != "reply" || !d.WithReply || d.FallbackFor != "" || d.out.Body == "" || text == "" || !d.out.Provenance.valid() {
+		return text, nil
+	}
+	raw, err := json.Marshal(archivedReply{Text: text, Provenance: d.out.Provenance})
+	if err != nil {
+		return "", err
+	}
+	return archivedReplyV1 + string(raw), nil
+}
+
+func readArchivedReply(cipher string, key []byte) (archivedReply, error) {
+	raw, err := decryptArchive(cipher, key)
+	if err != nil {
+		return archivedReply{}, err
+	}
+	body, ok := strings.CutPrefix(raw, archivedReplyV1)
+	if !ok {
+		return archivedReply{Text: raw}, nil // legacy rendered text
+	}
+	var reply archivedReply
+	if json.Unmarshal([]byte(body), &reply) != nil || !reply.Provenance.valid() {
+		return archivedReply{}, ErrUnverified
+	}
+	return reply, nil
 }
 
 // Historical replies by group members are associated through the original
@@ -216,6 +279,10 @@ func (s *Service) archiveDelivery(tx *gorm.DB, d *dispatch, msg Delivery) error 
 		body = s.cfg.ArchiveReply(msg)
 	} else if msg.Footer != "" {
 		body += "\n\n" + msg.Footer
+	}
+	body, err := d.archiveBody(body)
+	if err != nil {
+		return err
 	}
 	cipher, err := utils.EncryptAESGCMAlways(body, s.cfg.ArchiveKey)
 	if err != nil {

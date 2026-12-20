@@ -334,13 +334,13 @@ func listTicketHistory(db *gorm.DB, tenant uint64, channel string, page int, fil
 			if match == nil || len(filter.terms) == 0 && len(match.head.ProductIDs) > 0 {
 				continue
 			}
-			text, err := decryptArchive(cipher, key)
+			reply, err := readArchivedReply(cipher, key)
 			if err != nil {
 				return err
 			}
-			match.search(filter.terms, text, &ticketHit{TurnID: turnID, Kind: "reply", TaskID: taskID, AttemptNo: attemptNo, seq: seq, order: startedMS})
+			match.search(filter.terms, reply.Text, &ticketHit{TurnID: turnID, Kind: "reply", TaskID: taskID, AttemptNo: attemptNo, seq: seq, order: startedMS})
 			if len(match.head.ProductIDs) == 0 {
-				match.citations = addTicketProducts(match.citations, citationProducts(products, text)...)
+				match.citations = addTicketProducts(match.citations, citationProducts(products, reply.Text)...)
 			}
 		}
 		if err := replies.Err(); err != nil {

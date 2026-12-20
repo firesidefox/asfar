@@ -46,7 +46,7 @@ type Binding struct {
 
 // GuidanceRevision identifies the host's routing and conversation rules.
 // Replays and live service snapshots must invalidate old guidance together.
-const GuidanceRevision = "guidance-v148"
+const GuidanceRevision = "guidance-v149"
 
 type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)
@@ -137,6 +137,7 @@ type Config struct {
 
 type Service struct {
 	cfg             Config
+	provenance      *ReplyProvenance // private execution view only, never shared between turns
 	instance        string
 	publicationID   string
 	publications    *publication.Cache
@@ -282,11 +283,14 @@ type input struct {
 	archiveImages map[int][]byte
 }
 type output struct {
-	imageNotice    string // host-generated attachment status, also valid on runtime failure
+	Provenance     *ReplyProvenance `json:",omitempty"`
+	passages       []string         // verbatim excerpts or a repeat of a delivered answer
+	imageNotice    string           // host-generated attachment status, also valid on runtime failure
 	proofs         map[string]fact
 	handoffSummary string
 	verifiedCheck  string // worker-only, independently checked originals after runtime failure
 	verifiedStage  string // host validator which produced verifiedCheck
+	issueReceipt   string // scoped status from this turn, never replayable guidance
 	Events         []duty.Event
 	Decisions      []json.RawMessage `json:"-"`
 	Joint          bool

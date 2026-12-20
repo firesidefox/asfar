@@ -334,9 +334,9 @@ type ticketReply struct {
 	HandedMS   int64  `json:"handed_ms"`
 	FinishedMS int64  `json:"finished_ms"`
 	Cipher     string `json:"-"`
-	Text       string `json:"text"`
-	Available  bool   `json:"available"`
-	Images     []int  `json:"images" gorm:"-"`
+	archivedReply
+	Available bool  `json:"available"`
+	Images    []int `json:"images" gorm:"-"`
 }
 
 type ticketDetail struct {
@@ -401,7 +401,7 @@ func ticketDetails(db *gorm.DB, tenant uint64, channel, id string, key []byte) (
 			r := &t.Replies[j]
 			r.Available = r.Cipher != ""
 			r.Images = append([]int{}, byAttempt[attemptKey{r.TaskID, r.AttemptNo}]...)
-			r.Text, err = decryptArchive(r.Cipher, key)
+			r.archivedReply, err = readArchivedReply(r.Cipher, key)
 			if err != nil {
 				return detail, err
 			}

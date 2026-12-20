@@ -47,6 +47,7 @@ type turnTools struct {
 	called         bool
 	closed         bool // reject late SDK requests once the model has returned
 	otherCall      bool
+	nonIssueCall   bool
 	clientLookup   bool
 	libraryReady   bool
 	history        []Issue
@@ -191,6 +192,11 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		return mcp.NewToolResultError("本次查询已失效"), nil
 	}
 	tools.called = true
+	switch req.Params.Name {
+	case "search_issues", "get_issue", "get_product", "list_products":
+	default:
+		tools.nonIssueCall = true
+	}
 	published := tools.service.cfg.ComposeGuidance && tools.service.cfg.Handbook == nil
 	switch req.Params.Name {
 	case "search_product_knowledge", "read_document", "list_files", "read_file", "search_files":

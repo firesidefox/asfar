@@ -466,6 +466,8 @@ func TestNSAGIssueLookupNoMatch(t *testing.T) {
 				var want []string
 				if tc.name == "empty" {
 					want = append(want, "issue_index/no_match", "issue_lookup/no_match")
+				} else {
+					want = append(want, "issue_lookup/unavailable")
 				}
 				require.Equal(t, append(want, "issue_reply/notice"), events)
 				text := deliver(t, s, "sent").Text

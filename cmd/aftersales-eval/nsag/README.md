@@ -333,6 +333,7 @@ python3 -B -m unittest discover -s "$DIR" -p 'test_replay_report.py'
 - `checks.issue_status.withdrawn` 统计用户撤回后，在调用读取器前被拦截的工具请求次数。模型根本没请求工具时不会生成这一条记录。
 - `references.searches` 包含多词查证成功次数，`multi_term_searches` 只计其中短语未命中、同一可读页及其路径包含全部词的结果。跨行共现仅提供阅读位置。`reference_search_failures` 区分路径错误、检索词无效、没有命中和查证库不可用。
 - `checks.issue_lookup.no_match` 表示在适用项目中按明确单号查询成功，但当前可查范围没有匹配记录，不能据此判断实时状态或访问权限。
+- `checks.issue_lookup.unavailable` 表示工单读取未完成。模型调用失败时，只有本轮已有工单查询记录、生成了对应的查询回执并确认模拟送达，才标记 `failure_reply=issue_reply`。回执仅说明实际查到的状态或查询范围，该轮仍计为执行失败。
 - 逐轮的 `checks` 按事件次数统计。`source_tool` 标识可用的源码工具，`source` 区分命中、已查无可显示位置、已配置快照无可检索源码文本（`no_source_files`）、缺快照和读取失败。`issue_status`、`issue_body`、`issue_attachment` 分别记录工单查证、正文和附件状态。`source_reply`、`issue_reply` 只说明选用了位置或状态说明，仍需另看投递结果和回答是否解决问题。未记录的状态为未知。报告只输出约定的状态和计数。
 - `composed` 同时要求本轮执行结果为合成、回放合成标志为真且有一条接受记录。`accepted_by` 标出最终接受答复的校验环节。初稿和重建稿都可能经 `guidance` 接受，常规修订由 `repair` 接受。服务端核验原文形成答复的环节包括版本查法（`version_check`）、菜单核对（`menu_check`）、部署准备（`deployment_check`）、主备核对（`probe_check`）、诊断步骤（`diagnostic_check`）、管理台接入判断（`access_intake`）、接入验收（`access_verification`）和客户端认证说明（`client_login`）。仅继承旧答复的标志记为 `unconfirmed`。`fallback` 依据明确的退回事件，追问及普通记录单列。缺行记为 `missing`，诊断或回复不完整记为 `incomplete`。
 - `client_login_scope` 仅记录固定的来源、产品范围、选段或认证条件拒绝原因。若检索文本包含前文重叠，服务只接受本轮同对象、同版本、同片段、内容完全对得上的唯一已读原文。`client_login_source/opened_overlap` 和 `probe_source/opened_overlap` 分别记录客户端登录和主备网络核对时的原文匹配。来源摘要相同本身不能证明已经读过原文，能否交付还须看 `accepted_by` 和投递状态。

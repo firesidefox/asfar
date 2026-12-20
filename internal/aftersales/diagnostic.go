@@ -275,7 +275,8 @@ func (tools *turnTools) recordDocuments(origin, stage, status string, start time
 // Report only existing grants, including the inputs to an isolated repair.
 // Never hash or log an unknown ID supplied by the model.
 func (tools *turnTools) citations(stage, status string, start time.Time, ids []string) {
-	if tools.service.cfg.Observe == nil {
+	trace := tools.service.provenance
+	if tools.service.cfg.Observe == nil && trace == nil {
 		return
 	}
 	d := Diagnostic{Stage: stage, Outcome: status}
@@ -289,6 +290,11 @@ func (tools *turnTools) citations(stage, status string, start time.Time, ids []s
 				break
 			}
 		}
+	}
+	if trace != nil && status == "accepted" {
+		// A repair replaces the draft. Never union its grants with earlier
+		// searches, selected candidates or rejected attempts.
+		trace.Sources = slices.Clone(d.Sources)
 	}
 	tools.service.observe(tools.turn, start, d)
 }

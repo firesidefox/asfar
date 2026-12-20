@@ -157,6 +157,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		s.observePhase(t, "prepare", started, runErr)
 	}
 	if runErr == nil {
+		if view != s && len(view.cfg.ArchiveKey) != 0 {
+			view.provenance = &ReplyProvenance{Publication: view.publicationID, Snapshot: view.cfg.Supplements.Version(), Guidance: GuidanceRevision}
+		}
 		out, runErr = view.execute(run, t, in, prior)
 		if runErr == nil && !s.accepts(run, out.Snapshot) {
 			s.observe(t, time.Time{}, Diagnostic{Stage: "verification", Outcome: "snapshot_not_current"})
@@ -196,6 +199,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			failure = "execution_failed"
 		}
 		imageNotice := out.imageNotice
+		receipt, snapshot := out.issueReceipt, out.Snapshot
 		next, verifiedCheck, resultStage := out.Next, out.verifiedCheck, out.verifiedStage
 		caseID := out.TicketCaseID
 		if next != nil {
@@ -231,6 +235,8 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			case "provider_unavailable":
 				out.Body = "模型服务暂时不可用，本轮未登记转研，未通知研发。请稍后重发原问题和转研请求。"
 			}
+		} else if providerFailure(runErr) && receipt != "" && snapshot != "" && s.accepts(run, snapshot) {
+			out = output{Body: receipt, Snapshot: snapshot, TicketCaseID: caseID, verifiedStage: "issue_reply"}
 		} else if (providerFailure(runErr) || failure == "invalid_model_result") && verifiedCheck != "" && next != nil &&
 			next.LastGuidance == verifiedCheck && next.Snapshot != "" && s.accepts(run, next.Snapshot) {
 			out = output{Body: verifiedCheck, Composed: true, Next: next, Snapshot: next.Snapshot,
@@ -327,6 +333,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		if handoffFailed && head.TicketID == t.ID {
 			out.Next = &conversation{CaseID: t.ID, Original: in.Message.Text, Revision: t.BindingRevision}
 		}
+		if view != nil {
+			view.attachProvenance(&out)
+		}
 		cipher, err := s.seal(out)
 		if err != nil {
 			return err
@@ -351,6 +360,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			if next.ScopeNotice == "" && prior.Revision == next.Revision && prior.Snapshot == next.Snapshot {
 				saved.LastGuidance, saved.AcceptedSeq, saved.AskedAt = prior.LastGuidance, prior.AcceptedSeq, prior.AskedAt
 				saved.LastComposed = prior.LastComposed
+				saved.LastSources = prior.LastSources
 				saved.LastImageIDs = prior.LastImageIDs
 				saved.LastLinkIndex = prior.LastLinkIndex
 			}
@@ -395,6 +405,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		kind := "retry"
 		if handoffFailed {
 			kind = "handoff"
+		} else if out.verifiedStage == "issue_reply" {
+			kind = "issue_reply"
+			s.observe(t, time.Time{}, Diagnostic{Stage: "issue_reply", Outcome: "notice"})
 		} else if out.Composed && providerFailure(runErr) {
 			kind = out.verifiedStage
 		} else if out.Composed && failure == "invalid_model_result" {

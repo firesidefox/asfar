@@ -260,6 +260,27 @@ func (tools *turnTools) unverifiedIssueQuestion(question string) bool {
 	return tools.indexTicket() != "" && issueSubject.MatchString(question)
 }
 
+// Keep recovery limited to status and index questions. Remove the one
+// explicit ticket first, then require every remaining clause to be about
+// that lookup. A separate technical question still needs an answer.
+var issueStatusOnly = regexp.MustCompile(`(?i)^(?:[\s,，。；;：:？?!！]|NSAG|工单|请问?|麻烦|帮我|帮忙|的|能否?|能不能|是否|它|已经?|了|吗|怎么样|如何|是什么|现在|目前|只|仅|先|暂时|` +
+	issueLookup + `|` + issueStatus + `|` + issueIndex + `|确认|` + issueClosure.String() + `|` + issueDecline + `(?:联网|线上|在线|实时))+$`)
+
+func (tools *turnTools) statusAfterFailure(m ingress.Message, p modelInput) string {
+	if !tools.service.canClarifyIssue(m) || p.Previous != nil || requestsHandoff(m) || p.HandoffHint != "" ||
+		m.ReplyToBot || m.QuotedID != "" || m.QuotedText != "" || len(p.Missing) != 0 ||
+		!tools.singleCurrentNSAG() || tools.site[0].Source != tools.turn.ID || singleTicket(m.Text) == "" ||
+		issueLookupWithdrawn(m.Text) || !issueStatusOnly.MatchString(ticketMention.ReplaceAllString(m.Text, "")) {
+		return ""
+	}
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	if !tools.closed || tools.nonIssueCall || !tools.called {
+		return ""
+	}
+	return tools.issueReply
+}
+
 // A miss or a failed reader has a safe explanation, but cannot issue an
 // evidence handle. A search must never replace a get_issue receipt,
 // regardless of which request finished first.
@@ -269,7 +290,8 @@ func (tools *turnTools) rememberIssue(id, handle, note string, search bool) bool
 	}
 	tools.mu.Lock()
 	defer tools.mu.Unlock()
-	if search && tools.issueReply != "" {
+	// A late reader cannot change the receipt after the runtime has exited.
+	if tools.closed || search && tools.issueReply != "" {
 		return false
 	}
 	tools.issueReply = "工单 #" + id + " · " + note
@@ -347,6 +369,7 @@ func (tools *turnTools) issues(ctx context.Context, req mcp.CallToolRequest, pro
 				tools.activity("issue_index", "unavailable")
 				tools.rememberIssue(indexID, "", "本次未能完整查询本地索引，未核实实时状态、正文或附件。", searched)
 			} else if named && o.Source != "" {
+				tools.activity("issue_lookup", "unavailable")
 				tools.rememberIssue(q.ID, "", "本次未能完整查询工单，无法核实状态、正文或附件。", false)
 			}
 			return mcp.NewToolResultError("未能完整查询工单"), nil

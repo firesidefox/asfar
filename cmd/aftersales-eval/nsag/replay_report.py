@@ -361,7 +361,7 @@ CHECKS = {
     "source_tool": {"none", "release", "repository", "client", "module"},
     "source": {"matched", "no_match", "missing_snapshot", "no_source_files", "unavailable"},
     "source_reply": {"locations", "status"},
-    "issue_lookup": {"no_match"},
+    "issue_lookup": {"no_match", "unavailable"},
     "issue_index": {"matched", "no_match", "unavailable"},
     "issue_status": {"index_only", "read", "forbidden", "unavailable", "withdrawn"},
     "issue_body": READ_STATES,
@@ -510,6 +510,15 @@ def outcome(row):
         if action in ("provider_auth", "provider_rate_limit", "provider_unavailable", "provider_usage_limit"):
             result["provider_failure"] = action
         if action in ("provider_unavailable", "provider_usage_limit"):
+            if (replies == ["issue_reply"] and row["execution_failed"] and not row["composed"]
+                    and receipt == "sent" and row["simulated_reply"].strip() and not fallback and not accepted
+                    and stages.count(("issue_reply", "notice")) == 1):
+                marker = stages.index(("issue_reply", "notice"))
+                looked_up = any(k in ("issue_index", "issue_lookup", "issue_status")
+                                and v in CHECKS[k] and v != "withdrawn" for k, v in stages[:marker])
+                if (looked_up and ("issue_status", "withdrawn") not in stages
+                        and marker < stages.index(("failure_reply", "issue_reply"))):
+                    result["failure_reply"] = "issue_reply"
             # The host can deliver an independently checked reply after the
             # provider fails. Attribute only the reply, never a model success.
             if (row["execution_failed"] and row["composed"] and receipt == "sent" and row["simulated_reply"].strip()

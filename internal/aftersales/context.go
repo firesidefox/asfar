@@ -27,6 +27,7 @@ type conversation struct {
 	Facts                                                   []string
 	Recent                                                  []string `json:",omitempty"`
 	LastGuidance                                            string
+	LastSources                                             []string `json:",omitempty"`
 	LastImageIDs                                            []string `json:",omitempty"`
 	LastLinkIndex                                           int      `json:",omitempty"`
 	// A request for observations or site conditions can anchor a reply, but cannot be

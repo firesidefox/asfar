@@ -77,7 +77,7 @@ func (s *Service) repeatGuidance(ctx context.Context, t turn, m ingress.Message,
 			body = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。\n" + body
 		}
 	}
-	repeat := output{Body: body, Composed: prior.LastComposed, LinkIndex: prior.LastLinkIndex, Snapshot: s.cfg.Snapshot, TicketCaseID: ticketID}
+	repeat := output{Body: body, Composed: prior.LastComposed, LinkIndex: prior.LastLinkIndex, Snapshot: s.cfg.Snapshot, TicketCaseID: ticketID, passages: prior.LastSources}
 	for _, id := range prior.LastImageIDs {
 		i := slices.IndexFunc(s.cfg.ReplyImages, func(im PublishedImage) bool { return im.ID == id && im.Expires.After(s.cfg.Clock()) })
 		if i < 0 {
@@ -640,7 +640,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	start := time.Now()
 	traceRuntime := s.cfg.ProductDB != nil || request.ComposeGuidance && !request.Handbook
-	res, err := s.cfg.Runtime.Run(ctx, request)
+	res, err := s.runModel(ctx, request)
 	closeTools() // A correction must not reopen retrieval or register another matter.
 	// Even with the current original in hand the SDK can time out. Discard
 	// every model field. Keep only this user's observations for a read-only
@@ -667,6 +667,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if reason := codex.ResultFailureReason(err); reason != "" {
 		tools.activity("model_result", reason)
+	}
+	// Keep the provider error for diagnostics. A completed ticket lookup
+	// can supply its own receipt without a second read or any model text.
+	if providerFailure(err) && ctx.Err() == nil && len(res.AnswerItems)+len(res.Escalations)+len(res.Images) == 0 {
+		if receipt := tools.statusAfterFailure(m, p); receipt != "" {
+			return output{issueReceipt: receipt, Snapshot: s.cfg.Snapshot}, err
+		}
 	}
 	// The provider failed before making any tool call. Preserve the error
 	// and discard the SDK state. Independent checks still require current
@@ -765,7 +772,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		request.Prompt = string(retry)
 		request.ThreadID, request.MCP, request.Repair = "", nil, true
-		res, err = s.cfg.Runtime.Run(ctx, request)
+		res, err = s.runModel(ctx, request)
 		if err == nil {
 			err = res.Validate()
 		}
@@ -822,6 +829,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			item.Field == "product" || item.Field == "product_id")
 	})
 	var followUps []versionQuestion
+	var excerpts []string
 	for _, item := range res.AnswerItems {
 		if item.Kind == "fact" || item.Kind == "" {
 			line, err := tools.renderFact(item)
@@ -940,6 +948,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				}
 				if !used[id] {
 					lines = append(lines, c.item.Excerpt+"〔"+c.product+" · "+c.item.Title+"〕")
+					if c.sourceHash != "" && !slices.Contains(excerpts, c.sourceHash) {
+						excerpts = append(excerpts, c.sourceHash)
+					}
 					used[id] = true
 				}
 			}
@@ -1191,6 +1202,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	// the cause of the incident. Delivery gets its own event.
 	if ticketStatus {
 		tools.activity("issue_reply", "notice")
+	}
+	if !out.Composed {
+		out.passages = excerpts
 	}
 	if matchedSource {
 		tools.activity("source_reply", "locations")
