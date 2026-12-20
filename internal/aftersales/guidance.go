@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
@@ -366,6 +367,8 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		}
 	}
 	switch reason {
+	case "product_mismatch":
+		p.RepairHint = "只回答引用原文所属的产品，不将其操作用于查询失败的产品。服务会另行提示查询失败。"
 	case "menu_route":
 		p.RepairHint = "菜单入口和开关设置页是两个页面。若要打开页面，写明具体页面名，保留协议、主机和端口，替换路径和查询参数。不要用“该路由”指代多个页面，也不要把通用的路由检查说成某一页必然执行的步骤。"
 	case "menu_inference", "menu_change":
@@ -918,6 +921,15 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	}
 
 	first := tools.evidence[item.EvidenceIDs[0]]
+	// A matching excerpt from the healthy product does not support
+	// assigning those instructions to a failed product, even by alias.
+	if failed := tools.failedProducts(); len(failed) > 0 {
+		for _, mention := range catalog.Observe(tools.service.cfg.Products, plain, tools.turn.ID, 0) {
+			if mention.ProductID != first.product && slices.Contains(failed, mention.ProductID) {
+				return "", "product_mismatch"
+			}
+		}
+	}
 	if !tools.loginScope(plain, item.EvidenceIDs) {
 		return "", "login_scope"
 	}

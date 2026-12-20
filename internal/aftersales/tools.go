@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,7 @@ type turnTools struct {
 	issueIndexID   string          // a scoped, turn-local link beside the user's symptom
 	issueReply     string          // latest scoped lookup, including a miss without a citation handle
 	evidence       map[string]citation
+	searchOK       map[searchTarget]bool // explicit current products only; absence means no completed search
 	evidenceRefs   map[string]string
 	accessSteps    [2]string         // route and verification from a single scoped chapter
 	accessPair     [2]string         // opened management direction and certificate boundary
@@ -185,6 +187,61 @@ func (tools *turnTools) call(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	return result, err
 }
 
+type searchTarget struct{ product, object string }
+
+// Called under tools.mu. A successful search, even with no hits, rules out
+// reporting that the product's knowledge service was unavailable this turn.
+func (tools *turnTools) recordProductSearch(q retrieval.Query, ok bool) {
+	if tools.closed || len(tools.site) < 2 || q.Purpose != "answer" || q.VersionRole != "current" {
+		return
+	}
+	for _, o := range tools.site {
+		if o.ProductID == q.ProductID && o.ObjectRef == q.ObjectRef && o.Source == tools.turn.ID && o.Role == "current" {
+			if tools.searchOK == nil {
+				tools.searchOK = make(map[searchTarget]bool)
+			}
+			target := searchTarget{o.ProductID, o.ObjectRef}
+			tools.searchOK[target] = ok || tools.searchOK[target]
+			return
+		}
+	}
+}
+
+func (tools *turnTools) failedProducts() []string {
+	if len(tools.searchOK) < 2 {
+		return nil
+	}
+	// Do not call the entire product unavailable if another object
+	// belonging to that product returned a result.
+	available := make(map[string]bool)
+	for target, ok := range tools.searchOK {
+		available[target.product] = ok || available[target.product]
+	}
+	var failed []string
+	for id, ok := range available {
+		if !ok {
+			failed = append(failed, id)
+		}
+	}
+	slices.Sort(failed)
+	return failed
+}
+
+// Only an actual error on one side and a cited result on the other side
+// can produce this notice. Never copy a model's diagnosis or failure text.
+func (tools *turnTools) incompleteSearch(used map[string]bool) string {
+	failed := tools.failedProducts()
+	if len(failed) == 0 {
+		return ""
+	}
+	for id := range used {
+		if c, ok := tools.evidence[id]; ok && c.role == "current" && tools.searchOK[searchTarget{c.product, c.object}] {
+			return strings.ToUpper(strings.Join(failed, "、")) + " 资料暂不可用，尚未核实对应问题。请稍后单独重试。"
+		}
+	}
+	return ""
+}
+
 func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	tools.mu.Lock()
 	if tools.closed {
@@ -290,6 +347,11 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		start := time.Now()
 		result, err := engine.Search(ctx, q)
 		if err != nil || s.current(ctx, tools.turn) != nil {
+			if err != nil && ctx.Err() == nil {
+				tools.mu.Lock()
+				tools.recordProductSearch(q, false)
+				tools.mu.Unlock()
+			}
 			tools.mcpActivity("retrieval", "unavailable")
 			return mcp.NewToolResultError("产品或资料不可用"), nil
 		}
@@ -312,6 +374,9 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		tools.mcpDocumentsRead("retrieval", retrievalOutcome(result, omitted), start, result.Evidence, len(result.Leads), omitted)
 		tools.mu.Lock()
 		defer tools.mu.Unlock()
+		// All eligible retrieval routes can fail without a Go error.
+		// Empty, out-of-scope and partial results aren't an outage.
+		tools.recordProductSearch(q, result.Status != "error")
 		images := map[string][]string{}
 		if len(steps) > 0 {
 			tools.accessText = make(map[string]string, len(steps))

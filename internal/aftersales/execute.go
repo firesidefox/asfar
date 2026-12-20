@@ -818,7 +818,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	used := make(map[string]bool)
 	reported := make(map[string]bool)
 	usages := make(map[string]bool)
-	var suppressed, located, matchedSource, withheld, ticketStatus bool
+	var suppressed, rejectedQuestion, located, matchedSource, withheld, ticketStatus bool
 	checkClaims := len(s.cfg.Products) > 0
 	compatibility := len(tools.facts) > 0 || strings.Contains(diagnosticContent(next.Original), "兼容")
 	// A general search hit is not a safe instruction while the model is
@@ -1030,7 +1030,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		if checkClaims && claimText.MatchString(requestPrefix.ReplaceAllString(item.Question, "")) {
 			// An asserted result embedded in a follow-up is still a claim.
-			suppressed = true
+			rejectedQuestion = true
 			continue
 		}
 		if request.ComposeGuidance {
@@ -1075,6 +1075,21 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			next.VerifiedUsage = usage
 		}
 	}
+	var gap string
+	if request.ComposeGuidance && !request.Handbook && !compatibility && !awaitingScope &&
+		!ticketStatus && !located && !suppressed && !requestsHandoff(m) &&
+		len(res.Escalations)+len(res.Images)+len(p.Missing)+len(p.Images)+len(m.QuotedImages)+len(next.Pictures) == 0 {
+		gap = tools.incompleteSearch(used)
+	}
+	if gap != "" {
+		// Validate the independent answer on its own. Only next.Question
+		// can contain a checked, resumable follow-up, never the raw draft.
+		res.AnswerItems = slices.DeleteFunc(res.AnswerItems, func(item codex.AnswerItem) bool {
+			return item.Kind == "clarify"
+		})
+	} else if rejectedQuestion {
+		suppressed = true
+	}
 	if len(reported) < len(tools.facts) || suppressed && len(reported) == 0 {
 		lines = append(lines, "版本或兼容性结论尚待核验，普通资料不能作为确认依据。")
 	}
@@ -1097,7 +1112,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	out := output{Body: strings.Join(lines, "\n\n"), Next: &next, Snapshot: s.cfg.Snapshot, Decisions: res.Escalations, proofs: maps.Clone(tools.facts), Joint: len(reported) > 0}
 	out.handoffSummary = tools.handoffSummary
-	if next.Question != nil && request.ComposeGuidance && !request.Handbook && !request.Repair &&
+	if next.Question != nil && gap == "" && request.ComposeGuidance && !request.Handbook && !request.Repair &&
 		!compatibility && !suppressed && !located && !ticketStatus && !requestsHandoff(m) &&
 		len(res.Escalations)+len(res.Images)+len(next.Pictures)+len(m.Images)+len(m.QuotedImages)+len(p.Images) == 0 {
 		if body, index := tools.answerBeforePagePrompt(p, *next.Question, res.AnswerItems); body != "" {
@@ -1109,7 +1124,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	// Consider a draft only after every ID has passed the normal publication
 	// checks. Keep only individually reviewed excerpts as a fallback.
 	var imageRefs []string
-	if !out.Composed && request.ComposeGuidance && len(res.AnswerItems) > 0 && len(res.Escalations) == 0 && (len(res.Images) == 0 || withheld) &&
+	if !out.Composed && (gap == "" || withheld) && request.ComposeGuidance && len(res.AnswerItems) > 0 && len(res.Escalations) == 0 && (len(res.Images) == 0 || withheld) &&
 		len(p.Missing) == 0 && !compatibility && !suppressed && !located && len(used) > 0 {
 		if body, index, refs := tools.composePublished(ctx, p, request, res.AnswerItems); body != "" {
 			out.Body, out.Composed, out.LinkIndex, imageRefs = body, true, index, refs
@@ -1156,6 +1171,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 		}
 	}
+	if gap != "" && out.Body != "" && (!withheld || out.Composed) {
+		out.Body += "\n\n" + gap
+		if out.Composed && next.Question != nil {
+			out.Body += "\n\n" + next.Question.Question
+		}
+	}
 	if s.cfg.CorpID != "" && unsupportedNotice.MatchString(out.Body) {
 		return tools.rejectOutput("unsupported_notice", ErrUnverified)
 	}
@@ -1181,7 +1202,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if out.Composed && len(out.Images)+len(p.Images)+len(m.QuotedImages) == 0 {
 		out.Body = withoutImageHint(out.Body)
 	}
-	if next.Question == nil && len(p.Missing) == 0 && (len(used) > 0 || out.Composed) && !located && !ticketStatus && !suppressed && len(tools.facts) == 0 && (!withheld || out.Composed) {
+	if next.Question == nil && gap == "" && len(p.Missing) == 0 && (len(used) > 0 || out.Composed) && !located && !ticketStatus && !suppressed && len(tools.facts) == 0 && (!withheld || out.Composed) {
 		next.LastGuidance = out.Body
 		next.LastLinkIndex = out.LinkIndex
 		next.LastComposed = out.Composed

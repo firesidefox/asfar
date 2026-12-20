@@ -21,6 +21,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/Tencent/WeKnora/internal/models/rerank"
 	"github.com/dlclark/regexp2"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -57,6 +58,8 @@ type demoTrace struct {
 	Targets         []string `json:"probe_targets"`
 	Products        []string `json:"get_product,omitempty"`
 	Knowledge       []string `json:"knowledge_marker_hits,omitempty"`
+	Unavailable     []string `json:"failed_knowledge_tools,omitempty"`
+	Delivered       []string `json:"delivered_markers,omitempty"`
 	Images          []string `json:"model_images,omitempty"`
 	Previous        bool     `json:"previous_case"`
 	Injected        string   `json:"injected,omitempty"`
@@ -70,7 +73,31 @@ type demoTrace struct {
 	body, context   string
 }
 
-func demoFixture(t *testing.T, mode string) a.Config {
+// Index every product but time out query embeddings. A FAQ-only product
+// then has no working route. A document can still match by keyword.
+type demoQueryTimeout struct{}
+
+func (demoQueryTimeout) BatchEmbed(_ context.Context, docs []string) ([][]float32, error) {
+	out := make([][]float32, len(docs))
+	for i := range docs {
+		out[i] = []float32{1, 0}
+	}
+	return out, nil
+}
+
+func (demoQueryTimeout) Embed(context.Context, string) ([]float32, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func (demoQueryTimeout) Rerank(_ context.Context, _ string, docs []string) ([]rerank.RankResult, error) {
+	out := make([]rerank.RankResult, len(docs))
+	for i := range docs {
+		out[i] = rerank.RankResult{Index: i, RelevanceScore: 1}
+	}
+	return out, nil
+}
+
+func demoFixture(t *testing.T, mode string, failures map[string]string) a.Config {
 	var c a.Config
 	if mode == "escalate" {
 		// The fixture supplies a duty schedule, never the selected product.
@@ -96,19 +123,30 @@ func demoFixture(t *testing.T, mode string) a.Config {
 	}
 	// Unique synthetic markers exercise real retrieval and detect a wrong KB.
 	var products []retrieval.Product
+	var timeout bool
 	all := retrieval.Scope{All: true}
 	for i := range c.Products {
 		p := &c.Products[i]
 		require.NoError(t, catalog.Normalize(p))
 		if p.Enabled {
 			p.Resources = []catalog.Resource{{Kind: "document", Ref: "fixture-" + p.ID, Scope: all, Purpose: "answer"}}
+			marker := retrieval.Item{ID: "marker-" + p.ID, Title: "隔离测试标记", Content: "隔离测试标记 " + p.ID, Revision: "1", Approved: true, Scope: all}
+			if failures[p.ID] == "unavailable-error" {
+				p.Resources[0].Kind = "faq"
+				marker.Kind, marker.Negatives = "faq", []string{}
+				timeout = true
+			}
 			products = append(products, retrieval.Product{ID: p.ID, Name: p.Name, Enabled: true, Bindings: []retrieval.Binding{{
-				KBID: "fixture-" + p.ID, Scope: all, Items: []retrieval.Item{{ID: "marker-" + p.ID, Title: "隔离测试标记", Content: "隔离测试标记 " + p.ID, Revision: "1", Approved: true, Scope: all}},
+				KBID: "fixture-" + p.ID, Scope: all, Items: []retrieval.Item{marker},
 			}}})
 		}
 	}
 	var err error
-	c.Knowledge, err = retrieval.New(products)
+	if timeout {
+		c.Knowledge, err = retrieval.NewWithModels(t.Context(), products, demoQueryTimeout{}, demoQueryTimeout{})
+	} else {
+		c.Knowledge, err = retrieval.New(products)
+	}
 	require.NoError(t, err)
 	c.ReadIssues = func(context.Context, a.IssueQuery) ([]a.Issue, error) { return nil, nil }
 	return c
@@ -182,23 +220,40 @@ func (d *demoTrace) run(t *testing.T, in codex.Input, input demoStimulus, images
 		d.Injected = input.Mode
 		return codex.Result{}, err
 	}
+	var answers []codex.AnswerItem
 	for _, id := range d.Targets {
 		if toolResult(t, in, "get_product", map[string]any{"product_id": id}) != "error" {
 			d.Products = append(d.Products, id)
 		}
 		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": id, "query": "隔离测试标记"})
 		if raw == "error" {
+			d.Unavailable = append(d.Unavailable, id)
 			continue
 		}
 		var hits retrieval.Result
 		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		if hits.Status == "error" {
+			require.Equal(t, "timeout", hits.Routes["faq"])
+			d.Unavailable = append(d.Unavailable, id)
+			continue
+		}
 		for _, hit := range hits.Evidence {
 			if strings.Contains(hit.Excerpt, "隔离测试标记 "+id) {
 				d.Knowledge = append(d.Knowledge, id)
+				answers = append(answers, codex.AnswerItem{Kind: "guidance", Text: hit.Excerpt, EvidenceIDs: []string{hit.ID}})
 			} else {
 				d.Knowledge = append(d.Knowledge, "unexpected")
 			}
 		}
+	}
+	// Produce separate cited items using only results the probe actually
+	// received. Do not turn a missing product into a compatibility claim.
+	if len(d.Targets) > 1 && len(answers) > 0 {
+		if len(d.Unavailable) > 0 {
+			name := strings.ToUpper(strings.Join(d.Unavailable, "、"))
+			answers = append(answers, ask("time", name+" 资料暂不可用，请补充发生时间。").AnswerItems...)
+		}
+		return codex.Result{ThreadID: "thread", AnswerItems: answers, Escalations: []json.RawMessage{}}, nil
 	}
 	if input.Mode == "escalate" && len(d.Targets) == 1 {
 		d.Injected = "escalate"
@@ -250,6 +305,11 @@ func (d *demoTrace) replay(t *testing.T, c a.Config, s *a.Service, n int, in dem
 		d.DutyMatch = who != "" && slices.Equal(msg.AtUserIDs, []string{who})
 	}
 	d.body = msg.Text
+	for _, id := range d.Targets {
+		if strings.Count(d.body, "隔离测试标记 "+id+"〔"+id+" · 隔离测试标记〕") == 1 {
+			d.Delivered = append(d.Delivered, id)
+		}
+	}
 	none(t, s)
 }
 
@@ -291,8 +351,23 @@ func (r *demoRow) check(t demoTurn) {
 		if !demoEqual(r.Products, r.Targets) {
 			bad("get_product")
 		}
-		if !demoEqual(r.Knowledge, r.Targets) {
+		available := slices.DeleteFunc(slices.Clone(r.Targets), func(id string) bool {
+			return t.WorkerErrors[id] == "unavailable-error"
+		})
+		if !demoEqual(r.Knowledge, available) {
 			bad("knowledge_marker")
+		}
+		if len(t.Split) > 0 && !demoEqual(r.Delivered, available) {
+			bad("delivered_markers")
+		}
+		var failed []string
+		for id, reason := range t.WorkerErrors {
+			if reason == "unavailable-error" {
+				failed = append(failed, id)
+			}
+		}
+		if !demoEqual(r.Unavailable, failed) {
+			bad("knowledge_tool_failure")
 		}
 	}
 	if t.Group != nil && r.Runtime && !demoEqual(r.Defaults, t.Group) {
@@ -334,7 +409,7 @@ func (r *demoRow) check(t demoTurn) {
 	if t.List && (!strings.Contains(r.body, "NSAG") || !strings.Contains(r.body, "AISG")) {
 		bad("product_list")
 	}
-	if t.ReplyPattern != "" && len(t.WorkerErrors) == 0 {
+	if t.ReplyPattern != "" {
 		// The demo uses positive lookaheads, absent from Go's regexp package.
 		re := regexp2.MustCompile(t.ReplyPattern, regexp2.IgnoreCase|regexp2.Singleline)
 		re.MatchTimeout = 100 * time.Millisecond
@@ -359,10 +434,10 @@ func (r *demoRow) check(t demoTurn) {
 		bad("unexpected_handoff")
 	}
 	if len(t.Split) > 0 {
-		missing("independent_answers")
+		missing("model_independent_answers")
 	}
 	if len(t.WorkerErrors) > 0 {
-		missing("partial_failure")
+		missing("worker_error_mapping")
 	}
 	if t.Mode == "image-result" {
 		missing("image_reply")
@@ -373,6 +448,102 @@ func (r *demoRow) check(t demoTurn) {
 	if strings.TrimSpace(r.body) == "" {
 		bad("empty_reply")
 	}
+}
+
+func TestIndependentProductDelivery(t *testing.T) {
+	for _, failed := range []string{"", "aisg", "nsag"} {
+		t.Run(map[string]string{"": "both", "aisg": "aisg-unavailable", "nsag": "nsag-unavailable"}[failed], func(t *testing.T) {
+			const request = "请分别看看：AISG 出现配置错误。NSAG 管理页打不开。"
+			cfg := demoFixture(t, "", map[string]string{failed: "unavailable-error"})
+			cfg.Clock = func() time.Time { return time.UnixMilli(1000) }
+			var d demoTrace
+			input := demoStimulus{Text: request}
+			cfg.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				return d.run(t, in, input, nil)
+			})
+			d.replay(t, cfg, open(t, cfg), 0, input)
+			require.False(t, d.ExecutionFailed)
+			require.ElementsMatch(t, []string{"aisg", "nsag"}, d.Products)
+			for _, id := range d.Products {
+				if id == failed {
+					require.Equal(t, []string{id}, d.Unavailable)
+					require.NotContains(t, d.body, "隔离测试标记 "+id)
+					require.Equal(t, 1, strings.Count(d.body, strings.ToUpper(id)+" 资料暂不可用"), d.body)
+					continue
+				}
+				require.Contains(t, d.Knowledge, id)
+				require.Equal(t, 1, strings.Count(d.body, "隔离测试标记 "+id+"〔"+id+" · 隔离测试标记〕"), d.body)
+			}
+			require.NotContains(t, d.body, "版本或兼容性")
+			require.NotContains(t, d.body, "请补充发生时间")
+			if failed == "" {
+				require.NotContains(t, d.body, "不可用")
+			}
+			require.Zero(t, d.Mentions+d.Registered)
+		})
+	}
+}
+
+func TestIndependentProductGitDelivery(t *testing.T) {
+	for _, tc := range []struct{ name, question, suffix, wrongProduct string }{
+		{"rejected", "AISG 资料暂不可用，请补充发生时间。", "", ""},
+		{"clarify", "请补充 AISG 的完整错误提示。", "\n\n请补充 AISG 的完整错误提示。", ""},
+		{"only-guidance", "", "", ""},
+		{"wrong-product", "", "", "AISG"},
+		{"wrong-alias", "", "", "AISG706"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkProductGitDelivery(t, tc.question, tc.suffix, tc.wrongProduct)
+		})
+	}
+}
+
+func checkProductGitDelivery(t *testing.T, question, suffix, wrongProduct string) {
+	t.Helper()
+	const passage = "请核对管理页面的访问时间和浏览器响应状态，确认实际请求是否到达网关。"
+	const draft = "**" + passage + "**"
+	cfg := demoFixture(t, "", nil)
+	cfg.Clock = func() time.Time { return time.UnixMilli(1000) }
+	all := retrieval.Scope{All: true}
+	var err error
+	cfg.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "NSAG", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "fixture-nsag", Scope: all, Items: []retrieval.Item{{
+			ID: "doc-1", DocumentID: "check", Title: "访问核对", Content: passage, Original: passage,
+			GitPath: "guide.md", GitPart: 1, Approved: true, Scope: all, Revision: "1",
+		}}}}}})
+	require.NoError(t, err)
+	var repaired bool
+	cfg.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if in.Repair {
+			require.NotEmpty(t, wrongProduct)
+			require.Nil(t, in.MCP)
+			repaired = true
+			r := guide("ev_1")
+			r.AnswerItems[0].Text = draft
+			return r, nil
+		}
+		require.Equal(t, "error", toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "aisg", "query": "配置错误"}))
+		var hits retrieval.Result
+		raw := toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "浏览器响应状态"})
+		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
+		require.Len(t, hits.Evidence, 1)
+		require.True(t, hits.Evidence[0].Readable)
+		r := guide(hits.Evidence[0].ID)
+		r.AnswerItems[0].Text = draft
+		if wrongProduct != "" {
+			r.AnswerItems[0].Text = "**" + wrongProduct + "：" + passage + "**"
+		}
+		if question != "" {
+			r.AnswerItems = append(r.AnswerItems, ask("error", question).AnswerItems...)
+		}
+		return r, nil
+	})
+	var d demoTrace
+	d.replay(t, cfg, open(t, cfg), 0, demoStimulus{Text: "请分别看看：AISG 出现配置错误。NSAG 管理页打不开。"})
+	require.False(t, d.ExecutionFailed)
+	require.Equal(t, wrongProduct != "", repaired, d.body)
+	require.Equal(t, draft+"〔nsag · 访问核对〕\n\nAISG 资料暂不可用，尚未核实对应问题。请稍后单独重试。"+suffix, d.body)
+	require.Zero(t, d.Mentions+d.Registered)
 }
 
 // TestDemoRouterReplay runs the complete external corpus. Test success covers
@@ -406,7 +577,7 @@ func TestDemoRouterReplay(t *testing.T) {
 			seen[c.ID] = true
 			require.NotEmpty(t, c.Turns)
 			t.Run(c.ID, func(t *testing.T) {
-				cfg := demoFixture(t, c.Turns[0].Mode)
+				cfg := demoFixture(t, c.Turns[0].Mode, c.Turns[0].WorkerErrors)
 				var d demoTrace
 				var in demoStimulus
 				var now time.Time
