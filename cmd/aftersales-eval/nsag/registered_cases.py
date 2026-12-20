@@ -31,6 +31,14 @@ def validate_local_case(name, case, baseline_images):
         raise ValueError(f"图文回归需多轮且至少一轮含图，文字套件不能含图 {case_id}")
     if any(len(group) > 4 or not baseline_images.issuperset(group) for group in images):
         raise ValueError(f"每轮最多复用四张在用基线图片 {case_id}")
+    # The upstream YAML validator requires non-empty text. Decode this
+    # local fixture marker before fingerprinting, export or judging.
+    if visual:
+        for turn in turns:
+            if turn["user"] == "[仅发送图片]":
+                if not turn.get("images"):
+                    raise ValueError(f"纯图片轮次缺少图片 {case_id}")
+                turn["user"] = ""
 
 
 def registered_suites():

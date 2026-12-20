@@ -1,9 +1,13 @@
 package codex_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,6 +47,94 @@ func sendOllamaItem(w http.ResponseWriter, n int32, item map[string]any) {
 	event("response.created", map[string]any{"response": map[string]string{"id": id}})
 	event("response.output_item.done", map[string]any{"item": item, "output_index": 0})
 	event("response.completed", map[string]any{"response": map[string]any{"id": id, "status": "completed", "output": []any{item}, "usage": map[string]int{"input_tokens": 4, "output_tokens": 6, "total_tokens": 10}}})
+}
+
+// Inspect the actual model request. Counting staged files alone cannot
+// detect a dropped, duplicated or reordered image in the SDK or bridge.
+func TestOllamaSDKForwardsOnlyTheSelectedScreensInOrder(t *testing.T) {
+	cfg := ollamaFixture(t)
+	cfg.Model = "qwen3-vl:2b"
+	var calls atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model string
+			Input []struct {
+				Role    string
+				Content []struct {
+					Type string
+					URL  string `json:"image_url"`
+					Text string
+				}
+			}
+		}
+		assert.Equal(t, "/v1/responses", r.URL.Path)
+		assert.Empty(t, r.Header.Get("Authorization"))
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		assert.Equal(t, "qwen3-vl:2b", req.Model)
+		var pixels []uint8
+		n := calls.Add(1)
+		var markers int
+		var remapped bool
+		for _, msg := range req.Input {
+			for _, part := range msg.Content {
+				if msg.Role == "system" && strings.Contains(part.Text, "Image #1 对应原图 2") {
+					remapped = true
+				}
+				assert.NotContains(t, part.Text, "tmp-20261220-panel")
+				if strings.HasPrefix(part.Text, "<image name=") {
+					markers++
+					assert.Regexp(t, fmt.Sprintf(`path="tmp-[0-9]{8}-screen-%d\.png"`, int(n)+markers-1), part.Text)
+				}
+				if part.Type != "input_image" {
+					continue
+				}
+				assert.Equal(t, "user", msg.Role)
+				url, data, ok := strings.Cut(part.URL, ",")
+				assert.True(t, ok)
+				assert.Equal(t, "data:image/png;base64", url)
+				raw, err := base64.StdEncoding.DecodeString(data)
+				if !assert.NoError(t, err) {
+					continue
+				}
+				im, err := png.Decode(bytes.NewReader(raw))
+				if !assert.NoError(t, err) {
+					continue
+				}
+				red, _, _, _ := im.At(0, 0).RGBA()
+				pixels = append(pixels, uint8(red>>8))
+			}
+		}
+		assert.Equal(t, len(pixels), markers)
+		assert.Equal(t, n == 2, remapped)
+		if n == 1 {
+			assert.Equal(t, []uint8{32, 192}, pixels)
+		} else {
+			assert.Equal(t, []uint8{192}, pixels)
+		}
+		sendOllamaItem(w, n, map[string]any{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+			"content": []any{map[string]string{"type": "output_text", "text": `{"answer_items":[{"kind":"clarify","field":"version","question":"请确认安装版本。"}],"escalations":[]}`}}})
+	}))
+	defer backend.Close()
+	cfg.OllamaURL = backend.URL + "/v1"
+	rt, err := codex.New(cfg)
+	require.NoError(t, err)
+	var paths []string
+	for i, value := range []uint8{32, 192} {
+		f, err := os.Create(filepath.Join(t.TempDir(), fmt.Sprintf("tmp-20261220-panel-%d.png", i+1)))
+		require.NoError(t, err)
+		pic := image.NewGray(image.Rect(0, 0, 16, 16))
+		pic.Pix[0] = value
+		require.NoError(t, png.Encode(f, pic))
+		require.NoError(t, f.Close())
+		paths = append(paths, f.Name())
+	}
+	for i, prompt := range []string{`{"images":[{"image_no":1},{"image_no":2}]}`, `{"images":[{"image_no":2}]}`} {
+		res, err := rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: prompt, Images: paths[i:]})
+		require.NoError(t, err)
+		require.Len(t, res.AnswerItems, 1)
+		require.Equal(t, "version", res.AnswerItems[0].Field)
+	}
+	require.EqualValues(t, 2, calls.Load())
 }
 
 // Exercise the pinned SDK's real namespace and tool output encoding against

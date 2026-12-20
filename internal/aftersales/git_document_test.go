@@ -165,6 +165,16 @@ func TestProbeTimeoutRetainsOnlyCurrentObservations(t *testing.T) {
 func TestGatewayProbeOpensVerifiedNetworkRowBeforeFirstDraft(t *testing.T) {
 	for _, damaged := range []bool{false, true} {
 		c := probePublication(t)
+		now := time.UnixMilli(1000)
+		c.Clock = func() time.Time { return now }
+		image := a.PublishedImage{ID: "network-picture", ProductID: "nsag", SourceRef: "kb/network", Revision: "1",
+			Data: pngData(t, 3), Expires: now.Add(time.Minute)}
+		expired, different, outdated, other := image, image, image, image
+		expired.ID, expired.Expires = "expired", now
+		different.ID, different.SourceRef = "other-passage", "kb/capture"
+		outdated.ID, outdated.Revision = "old", "0"
+		other.ID, other.ProductID = "unrelated", "aisg"
+		c.ReplyImages = []a.PublishedImage{expired, different, image, outdated, other}
 		var searches, reads, calls int
 		c.Observe = func(d a.Diagnostic) {
 			if d.Stage == "retrieval" {
@@ -177,7 +187,8 @@ func TestGatewayProbeOpensVerifiedNetworkRowBeforeFirstDraft(t *testing.T) {
 		c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 			calls++
 			var p struct {
-				Target string `json:"probe_target"`
+				Target string              `json:"probe_target"`
+				Images map[string][]string `json:"images_by_evidence"`
 				Manual []struct {
 					ID   string `json:"evidence_id"`
 					Text string `json:"passage"`
@@ -187,6 +198,8 @@ func TestGatewayProbeOpensVerifiedNetworkRowBeforeFirstDraft(t *testing.T) {
 			require.Len(t, p.Manual, 1)
 			require.Contains(t, p.Manual[0].Text, "独立配置")
 			if !in.Repair {
+				require.Equal(t, map[string][]string{p.Manual[0].ID: {"network-picture"}}, p.Images)
+				require.Empty(t, in.Images, "published illustrations are not customer attachments")
 				require.Contains(t, p.Target, "原文未给出完整命令时")
 				require.Contains(t, p.Target, "各自的网络规划")
 				require.Contains(t, p.Target, "本轮先做")
@@ -198,9 +211,11 @@ func TestGatewayProbeOpensVerifiedNetworkRowBeforeFirstDraft(t *testing.T) {
 			}
 			if in.Repair {
 				require.Nil(t, in.MCP)
+				require.Empty(t, p.Images)
 				require.Equal(t, "ev_1", p.Manual[0].ID)
 			}
 			answer := guide(p.Manual[0].ID)
+			answer.Images = p.Images[p.Manual[0].ID]
 			answer.AnswerItems[0].Text = "**主备机网卡和路由需各自独立配置。** 请逐台核对。"
 			return answer, nil
 		})
@@ -213,8 +228,10 @@ func TestGatewayProbeOpensVerifiedNetworkRowBeforeFirstDraft(t *testing.T) {
 		require.Equal(t, 1, searches)
 		require.Equal(t, 1, reads)
 		if damaged {
+			require.Empty(t, d.Images)
 			require.Equal(t, 2, calls)
 		} else {
+			require.Equal(t, [][]byte{image.Data}, d.Images)
 			require.Equal(t, 1, calls)
 		}
 	}

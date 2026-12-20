@@ -74,15 +74,22 @@ func TestScreenFailureDoesNotRequestUnrelatedImages(t *testing.T) {
 }
 
 func TestScreenFailureKeepsOnlyConfirmedUpload(t *testing.T) {
+	const caption = "反代页面加载资源失败，见截图，怎么查？"
 	for _, tc := range []struct {
-		name string
-		ocr  bool
-		fail error
-		want string
+		name, original string
+		ocr            bool
+		fail           error
+		want           string
 	}{
-		{"ocr_timeout", true, context.DeadlineExceeded, "超时"},
-		{"direct_invalid", false, codex.ErrResult, "产品名称"},
-		{"ocr_bad_citation", true, a.ErrUnverified, "产品名称"},
+		{"ocr_timeout", caption, true, context.DeadlineExceeded, "超时"},
+		{"direct_invalid", caption, false, codex.ErrResult, "产品名称"},
+		{"ocr_bad_citation", caption, true, a.ErrUnverified, "产品名称"},
+		{"bare_direct_invalid", "", false, codex.ErrResult, "产品名称"},
+		{"bare_ocr_timeout", "", true, context.DeadlineExceeded, "超时"},
+		{"bare_direct_bad_citation", "", false, a.ErrUnverified, "产品名称"},
+		{"bare_direct_limit", "", false, codex.ErrProviderUsageLimit, "用量已达上限"},
+		{"bare_ocr_quota", "", true, codex.ErrProviderQuota, "用量已达上限"},
+		{"bare_direct_rate_limit", "", false, codex.ErrProviderRateLimit, "限流"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := demoFixture(t, "", nil)
@@ -95,7 +102,6 @@ func TestScreenFailureKeepsOnlyConfirmedUpload(t *testing.T) {
 				c.ImageOCR = func(context.Context, []byte) (string, error) { return "main.js 403", nil }
 			}
 			var screen codex.Option
-			const original = "反代页面加载资源失败，见截图，怎么查？"
 			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 				calls++
 				var p struct {
@@ -113,28 +119,38 @@ func TestScreenFailureKeepsOnlyConfirmedUpload(t *testing.T) {
 				}
 				if calls == 1 {
 					screen = p.Images[0]
+					require.Empty(t, p.Site)
+					require.Nil(t, p.Previous)
+					require.NotEmpty(t, screen.ObjectRef)
+					require.Equal(t, 1, screen.ImageNo)
 					if tc.fail == a.ErrUnverified {
 						return guide("ev_999"), nil
+					}
+					if tc.fail == codex.ErrProviderUsageLimit || tc.fail == codex.ErrProviderQuota || tc.fail == codex.ErrProviderRateLimit {
+						return codex.Result{}, tc.fail
 					}
 					return codex.Result{ThreadID: "rejected-thread"}, tc.fail
 				}
 				require.Equal(t, screen, p.Images[0])
 				require.NotNil(t, p.Previous)
-				require.Equal(t, original, p.Previous.Original)
+				require.Equal(t, tc.original, p.Previous.Original)
 				require.Len(t, p.Site, 1)
 				require.Equal(t, screen.ObjectRef, p.Site[0].ObjectRef)
 				require.Equal(t, "7.0.29.2", p.Site[0].Version)
 				return ask("time", "发生在什么时间？"), nil
 			})
 			s := open(t, c)
-			m := message("screen", "alice", original, now.UnixMilli())
+			m := message("screen", "alice", tc.original, now.UnixMilli())
 			m.Images = []ingress.Image{{Code: "one", Number: 1}}
-			receive(t, s, m)
+			upload := receive(t, s, m)
 			ok, err := s.Process(t.Context())
 			require.True(t, ok)
 			require.ErrorIs(t, err, tc.fail)
 			d := deliver(t, s, "sent")
+			require.Equal(t, upload.TurnID, screen.MessageRef)
 			require.Contains(t, d.Text, tc.want)
+			require.Contains(t, d.Text, "产品名称")
+			require.NotContains(t, d.Text, "同一台设备")
 			require.Contains(t, d.Text, "无需重发截图")
 			require.Empty(t, d.AtUserIDs)
 			now = now.Add(time.Second)
@@ -143,6 +159,96 @@ func TestScreenFailureKeepsOnlyConfirmedUpload(t *testing.T) {
 			require.Contains(t, deliver(t, s, "sent").Text, "时间")
 			require.Equal(t, 1, downloads)
 			require.Equal(t, 2, calls)
+		})
+	}
+}
+
+func TestScreenFailureBareUploadIsolation(t *testing.T) {
+	for _, mode := range []string{"confirmed", "not_confirmed", "late_reply", "expired", "not_delivered", "already_called", "normal"} {
+		t.Run(mode, func(t *testing.T) {
+			c := demoFixture(t, "", nil)
+			now := time.UnixMilli(1000)
+			c.Clock = func() time.Time { return now }
+			c.Image = func(context.Context, string) ([]byte, error) { return pngData(t, 64), nil }
+			const previous = "AISG 7.0.6，访问应用时返回 502。"
+			var calls int
+			var upload string
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				calls++
+				if calls == 1 {
+					return ask("time", "请提供报错时间。"), nil
+				}
+				require.Empty(t, in.ThreadID)
+				require.NotContains(t, in.Prompt, previous)
+				require.NotContains(t, in.Prompt, "7.0.6")
+				if calls == 2 {
+					require.Len(t, in.Images, 1)
+					require.NotContains(t, in.Prompt, "previous_case")
+					if mode == "normal" {
+						return ask("time", "请提供截图中报错的发生时间。"), nil
+					}
+					if mode == "already_called" {
+						toolResult(t, in, "list_products", map[string]any{})
+					}
+					return codex.Result{}, codex.ErrProviderUsageLimit
+				}
+				if mode == "confirmed" {
+					require.Len(t, in.Images, 1)
+					require.Contains(t, in.Prompt, upload)
+					require.Contains(t, in.Prompt, `"observed_version":"7.0.29.2"`)
+				} else {
+					require.Empty(t, in.Images)
+					require.NotContains(t, in.Prompt, upload)
+					require.NotContains(t, in.Prompt, "previous_case")
+				}
+				return ask("time", "请说明发生时间。"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("prior", "alice", previous, now.UnixMilli()))
+			process(t, s)
+			deliver(t, s, "sent")
+			now = now.Add(time.Second)
+			m := message("bare", "alice", "", now.UnixMilli())
+			m.Images = []ingress.Image{{Code: "one", Number: 1}}
+			upload = receive(t, s, m).TurnID
+			if mode == "normal" {
+				process(t, s)
+				require.Equal(t, "请提供截图中报错的发生时间。", deliver(t, s, "sent").Text)
+				return
+			}
+			_, err := s.Process(t.Context())
+			require.ErrorIs(t, err, codex.ErrProviderUsageLimit)
+			status := "sent"
+			if mode == "not_delivered" {
+				status = "unknown"
+			}
+			reply := deliver(t, s, status)
+			require.Contains(t, reply.Text, "用量已达上限")
+			require.NotContains(t, reply.Text, "同一台设备")
+			if mode == "already_called" {
+				require.NotContains(t, reply.Text, "无需重发")
+			} else {
+				require.Contains(t, reply.Text, "无需重发")
+			}
+			now = now.Add(time.Second)
+			answer := "NSAG 7.0.29.2"
+			if mode == "not_confirmed" {
+				answer = "确认"
+			} else if mode == "late_reply" {
+				now = now.Add(10 * time.Minute)
+			}
+			receive(t, s, message("answer", "alice", answer, now.UnixMilli()))
+			if mode == "expired" {
+				now = now.Add(time.Hour)
+			}
+			process(t, s)
+			d := deliver(t, s, "sent")
+			if mode == "expired" {
+				require.Equal(t, 2, calls)
+				require.Contains(t, d.Text, "原图已失效")
+			} else {
+				require.Equal(t, 3, calls)
+			}
 		})
 	}
 }

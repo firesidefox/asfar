@@ -61,6 +61,17 @@ class VisualReviewTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(visual_review.main(["--selector", F12, str(self.path)]), 1)
 
+    def test_provider_limit_and_photo_clarification_keep_separate_attribution(self):
+        for action in ("provider_usage_limit", "provider_rate_limit"):
+            row = self.row(F12, 1, "模型暂时受限。请确认产品和版本。", "current", [1], "timeout")
+            row["trace"][-2]["outcome"] = action
+            first = self.review(row)[0]
+            self.assertTrue(first["execution_failed"])
+            self.assertEqual(first["provider_failure"], action)
+            self.assertEqual(first["reply_source"], "host_screen_request")
+            row["trace"][-3]["outcome"] = "provider"
+            self.assertEqual(self.review(row)[0]["reply_source"], "unknown")
+
     def test_a_second_question_cannot_silently_drop_the_previous_turn(self):
         first = self.row(F12, 1, "请确认产品。", "current", [1])
         last = self.row(F12, 2, "app.js→403，theme.css→404。", "previous", [1], "composed")
@@ -109,7 +120,7 @@ class VisualReviewTest(unittest.TestCase):
         ]:
             with self.subTest(reply=reply):
                 last = self.row(UPLOAD, 2, reply, "current", [1], "composed")
-                turn = self.review(first, last)[-1]
+                turn = next(t for t in self.review(first, last) if t["case_id"] == UPLOAD and t["turn_index"] == 2)
                 self.assertEqual(turn["quality"], status)
                 if marker:
                     self.assertIn(marker, turn["findings"])
@@ -142,7 +153,7 @@ class VisualReviewTest(unittest.TestCase):
         first = self.row(F12, 1, "请确认产品和版本，无需重发截图。", "current", [1], "timeout")
         second = self.row(F12, 2, "只看到了 403。private-answer", "previous", [1], "composed")
         turns = self.review(first, second)
-        self.assertEqual(len(turns), 7)
+        self.assertEqual(len(turns), 9)
         self.assertEqual(turns[0]["delivery"], "sent")
         self.assertEqual(turns[0]["runtime"], "failed")
         self.assertTrue(turns[0]["execution_failed"])

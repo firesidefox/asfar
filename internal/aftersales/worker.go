@@ -237,10 +237,13 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			}
 		} else if resultStage == "screen_request" && next != nil && next.Question != nil &&
 			ctx.Err() == nil && s.accepts(ctx, next.Snapshot) {
-			out = output{Body: next.Question.Question, Next: next, Snapshot: next.Snapshot, verifiedStage: resultStage}
+			body := next.Question.Question
 			if failure == "timeout" {
-				out.Body = "本轮排查超时，尚未收到完整结果。\n\n" + out.Body
+				body = "本轮排查超时，尚未收到完整结果。\n\n" + body
+			} else if screenLimit(runErr) {
+				body = out.Body + "\n\n" + body
 			}
+			out = output{Body: body, Next: next, Snapshot: next.Snapshot, verifiedStage: resultStage}
 		} else if resultStage == "proxy_screen_check" && verifiedCheck != "" && next != nil &&
 			next.LastGuidance == verifiedCheck && next.Snapshot != "" && ctx.Err() == nil && s.accepts(ctx, next.Snapshot) {
 			out = output{Body: verifiedCheck, Composed: true, Next: next, Snapshot: next.Snapshot, verifiedStage: resultStage}

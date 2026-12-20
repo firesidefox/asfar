@@ -1,6 +1,5 @@
 // Offline stand-in for the demo's @openai/codex-sdk. No network or real credentials.
 import assert from "node:assert/strict"
-import { basename } from "node:path"
 import { spawn } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 
@@ -125,6 +124,10 @@ export class Codex {
         if (prompt.startsWith('{"probe_brief":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
           assert.doesNotMatch(policy, /private-instruction|private-material|untrusted-value/)
+          if (JSON.parse(prompt).images_by_evidence) {
+            assert.match(policy, /引用.*images_by_evidence.*顶层 images/)
+            assert.doesNotMatch(policy, /private-image/)
+          }
           const id = JSON.parse(prompt).manual[0].evidence_id
           if (id === "untrusted-value") {
             assert.match(policy, /版本分界.*端口用途/)
@@ -276,9 +279,11 @@ export class Codex {
           assert.equal(config.mcp_servers.support.url, "http://127.0.0.1:33100/mcp")
           assert.equal(process.env[config.mcp_servers.support.bearer_token_env_var], "turn-secret")
           assert.equal(JSON.stringify(input).includes("turn-secret"), false)
-          assert.deepEqual(input.slice(1).map(img => [img.type, basename(img.path)]), [
-            ["local_image", "tmp-20261217-first.png"], ["local_image", "tmp-20261217-second.png"]
-          ])
+          assert.equal(input.length, 3)
+          for (const [i, img] of input.slice(1).entries()) {
+            assert.equal(img.type, "local_image")
+            assert.match(img.path, new RegExp("^tmp-[0-9]{8}-screen-" + (i + 1) + "\\.png$"))
+          }
         }
         const canned = {
           "guidance-only": {answer_items: [{kind:"guidance", text:"核对节点接收。", evidence_ids:["p"]}]},

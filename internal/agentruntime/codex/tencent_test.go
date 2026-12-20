@@ -3,6 +3,8 @@ package codex_test
 import (
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -51,6 +53,14 @@ func TestResponsesProviderSDKUsesResponsesWithoutStorage(t *testing.T) {
 				assert.False(t, body.Store)
 				assert.NotContains(t, string(body.Input), cfg.APIKey)
 				assert.Contains(t, string(body.Input), "你是企业售后助手")
+				if tc.provider == "minimax" && n == 1 {
+					assert.Equal(t, 1, strings.Count(string(body.Input), `"input_image"`))
+					assert.Contains(t, string(body.Input), "Image #1 对应原图 2")
+					assert.NotContains(t, string(body.Input), "private-upload")
+					assert.NotContains(t, string(body.Input), cfg.HomeDir)
+				} else {
+					assert.NotContains(t, string(body.Input), `"input_image"`)
+				}
 				if n > 1 {
 					assert.Contains(t, string(body.Input), "章节序号")
 					assert.NotContains(t, string(body.Input), "15 位数字")
@@ -111,7 +121,16 @@ export class Codex extends SDK {
 			require.NoError(t, os.WriteFile(cfg.SDKPath, []byte(wrapper), 0600))
 			rt, err := codex.New(cfg)
 			require.NoError(t, err)
-			result, err := rt.Run(t.Context(), codex.Input{Prompt: "连接失败"})
+			input := codex.Input{Prompt: "连接失败"}
+			if tc.provider == "minimax" {
+				file, err := os.Create(filepath.Join(t.TempDir(), "tmp-20261220-private-upload.png"))
+				require.NoError(t, err)
+				require.NoError(t, png.Encode(file, image.NewGray(image.Rect(0, 0, 8, 8))))
+				require.NoError(t, file.Close())
+				input = codex.Input{ComposeGuidance: true, Images: []string{file.Name()},
+					Prompt: `{"message":"第二张","images":[{"image_no":2}]}`}
+			}
+			result, err := rt.Run(t.Context(), input)
 			require.NoError(t, err)
 			require.EqualValues(t, 1, calls.Load())
 			require.Len(t, result.AnswerItems, 1)

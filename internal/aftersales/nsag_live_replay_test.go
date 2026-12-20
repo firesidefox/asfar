@@ -40,7 +40,7 @@ import (
 var (
 	nsagLive     = flag.String("nsag-live-deepseek", "", "explicitly replay via the selected channel's DeepSeek Flash model")
 	nsagMiniMax  = flag.String("nsag-live-minimax", "", "explicitly replay via the selected channel's MiniMax-M3.1-Flash model")
-	nsagLocal    = flag.String("nsag-live-ollama", "", "explicitly replay text or local OCR with qwen3:4b-instruct")
+	nsagLocal    = flag.String("nsag-live-ollama", "", "local replay with qwen3:4b-instruct (text or OCR) or qwen3-vl:2b (direct images)")
 	nsagPort     = flag.String("nsag-ollama-port", "", "loopback Ollama port, default 11434")
 	nsagInput    = flag.String("nsag-input", "", "selected turns, without evaluation fields")
 	nsagBaseline = flag.String("nsag-baseline-sha256", "", "digest of the selected baseline text turns from replay.py")
@@ -129,7 +129,8 @@ func decodeNSAGTurns(r io.Reader, mode string) ([]nsagTurn, error) {
 		}
 		field := row.Suite == "field-regression" && strings.HasPrefix(row.Case, "FIELD-")
 		synthetic := row.Suite == "synthetic-regression" && strings.HasPrefix(row.Case, "SYN-")
-		if row.Turn == "" || row.Fingerprint == "" || strings.TrimSpace(row.User) == "" {
+		photoOnly := mode == "visual" && row.Suite == visualFollowups && row.User == "" && len(row.Images) > 0
+		if row.Turn == "" || row.Fingerprint == "" || !photoOnly && strings.TrimSpace(row.User) == "" {
 			return nil, errors.New("incomplete replay turn")
 		}
 		switch mode {
@@ -574,8 +575,6 @@ func replayDestination(deepseek, minimax, ollama, port, visualDigest string, dir
 		return minimax, codex.Config{Provider: "minimax"}, nil
 	case ollama == "" || deepseek != "" || minimax != "":
 		return "", codex.Config{}, errors.New("invalid replay provider selection")
-	case direct:
-		return "", codex.Config{}, errors.New("local qwen3:4b-instruct requires OCR for visual replay")
 	}
 	if port == "" {
 		port = "11434"
@@ -584,7 +583,11 @@ func replayDestination(deepseek, minimax, ollama, port, visualDigest string, dir
 	if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
 		return "", codex.Config{}, errors.New("invalid Ollama port")
 	}
-	return ollama, codex.Config{Model: "qwen3:4b-instruct", OllamaURL: "http://127.0.0.1:" + port + "/v1"}, nil
+	name := "qwen3:4b-instruct"
+	if direct {
+		name = "qwen3-vl:2b"
+	}
+	return ollama, codex.Config{Model: name, OllamaURL: "http://127.0.0.1:" + port + "/v1"}, nil
 }
 
 func bindReplaySources(c *a.Config, root string, tenant uint64) error {

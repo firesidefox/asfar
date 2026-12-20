@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
 
@@ -25,6 +27,22 @@ var (
 )
 
 type assetFailure struct{ request, code string }
+
+func (tools *turnTools) unidentifiedPanel(m ingress.Message, p modelInput) bool {
+	if len(p.Site) != 0 || len(p.Images) != 1 || len(p.Manual) != 0 || p.HandoffHint != "" ||
+		p.PreviousUsage != "" || extendedScreen.MatchString(m.Text) || tools.skipRecovery(p) {
+		return false
+	}
+	if strings.TrimSpace(m.Text) != "" {
+		return proxyPanelQuestion(m.Text)
+	}
+	// Only narrow a captionless upload if it is a readable static request
+	// table. A raw image may still carry device labels the model should read.
+	pic := p.Images[0]
+	return len(networkRows(pic.OCR)) > 0 && !pairedProbe.MatchString(pic.OCR) &&
+		!panelVersion.MatchString(pic.OCR) && !extendedScreen.MatchString(pic.OCR) &&
+		len(catalog.Observe(tools.service.cfg.Products, pic.OCR, pic.ObjectRef, m.CreatedAt)) == 0
+}
 
 // The host has opened the applicable static-resource procedure. Other
 // tasks (including incidents and changes of target) need the full guide.

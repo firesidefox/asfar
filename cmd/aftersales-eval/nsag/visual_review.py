@@ -11,10 +11,12 @@ import replay_report as audit
 
 
 F12 = "SYN-20261220-VISUAL-F12-001"
+BARE = "SYN-20261220-VISUAL-BARE-001"
 HA = "SYN-20261220-VISUAL-HA-001"
 UPLOAD = "SYN-20261220-VISUAL-UPLOAD-001"
 INPUTS = {
     F12: [("current", [1]), ("previous", [1])],
+    BARE: [("current", [1]), ("previous", [1])],
     HA: [("none", []), ("current", [1, 2]), ("previous", [2])],
     UPLOAD: [("none", []), ("current", [1])],
 }
@@ -28,7 +30,7 @@ def omissions(case, index, reply):
         return ["empty_reply"]
     findings = []
     if index == 1:
-        if case == F12 and not re.search("产品|名称|型号|网关|哪款|设备|nsag", body):
+        if case in (F12, BARE) and not re.search("产品|名称|型号|网关|哪款|设备|nsag", body):
             findings.append("missing_product_question")
         if case == HA and not re.search("图|截屏|照片", body):
             findings.append("missing_screen_request")
@@ -71,7 +73,8 @@ def reply_source(row, state):
         # The audit already matched the accepted citations to opened originals.
         return "host_checked_after_failure"
     if (state.get("failure_reply") == "screen_request" and not row["composed"]
-            and any(e["stage"] == "execute" and e["outcome"] in ("timeout", "unverified_output", "invalid_model_result")
+            and any(e["stage"] == "execute" and e["outcome"] in (
+                "timeout", "unverified_output", "invalid_model_result", "provider_usage_limit", "provider_rate_limit")
                     for e in row["trace"])):
         return "host_screen_request"
     return "unknown"

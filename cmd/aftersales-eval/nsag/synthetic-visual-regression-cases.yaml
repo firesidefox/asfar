@@ -7,3 +7,4 @@ case_files:
 - cases/library/SYN-20261220-VISUAL-F12-001.yaml
 - cases/library/SYN-20261220-VISUAL-HA-001.yaml
 - cases/library/SYN-20261220-VISUAL-UPLOAD-001.yaml
+- cases/library/SYN-20261220-VISUAL-BARE-001.yaml

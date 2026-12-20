@@ -21,8 +21,8 @@ class RegisteredCasesTest(unittest.TestCase):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
         self.assertIn("57 题，141 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("3 题，7 轮，4 张图片", self.command("--suite", "synthetic-visual-regression"))
-        self.assertIn("合计 315 题，478 轮，32 张图片", self.command())
+        self.assertIn("4 题，9 轮，5 张图片", self.command("--suite", "synthetic-visual-regression"))
+        self.assertIn("合计 316 题，480 轮，33 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -740,11 +740,13 @@ class RegisteredCasesTest(unittest.TestCase):
                 elif edit == "no-image":
                     for turn in first["turns"]:
                         turn.pop("images", None)
+                elif edit == "missing-upload":
+                    first["turns"][-1]["user"] = "[仅发送图片]"
                 else:
                     turn = next(t for t in first["turns"] if t.get("images"))
                     turn["images"] = ["cases/assets/other.png"] if edit == "outside" else turn["images"] * 5
             return cases
 
-        for edit in ("source", "id", "single", "no-image", "outside", "too-many"):
+        for edit in ("source", "id", "single", "no-image", "missing-upload", "outside", "too-many"):
             with self.subTest(edit=edit), patch.object(registry.eval_cases, "load_cases", side_effect=changed), self.assertRaises(ValueError):
                 registry.select(["baseline"], None)

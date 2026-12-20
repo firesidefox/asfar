@@ -307,6 +307,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				len(prior.Question.Options)+len(m.Images) == 0 && len(p.Site) > 0 {
 				if prior.AcceptedSeq == previousSeq && p.bindScreenProduct(m, prior, s.cfg.Products) {
 					p.Previous = &previousCase{Original: prior.Original, Question: prior.Question, Facts: prior.Facts}
+					// Reattach this screen once in the now confirmed product
+					// scope. The identification thread already has its pixels.
+					prior.ThreadID = ""
 				}
 			} else {
 				p.Previous = p.match(m, prior)
@@ -476,6 +479,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		next.Original = redirectedProbe
 	} else if p.Previous != nil {
 		next.CaseID, next.Original = prior.CaseID, prior.Original
+		if prior.SingleProductScreen && len(next.Pictures) == 1 && strings.TrimSpace(next.Original) == "" {
+			// The first upload had no caption. Use the operator's first
+			// description for retrieval, never the OCR or the model prompt.
+			next.Original = m.Text
+		}
 		answer := m.Text
 		if field := p.standbyField(answer); field != "" && siteNode.MatchString(strings.TrimSpace(answer)) {
 			answer = field + "：" + answer
@@ -709,9 +717,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			// Keep all MCP tools, including the product guide and skills
 			// on demand. The relevant original is already in the request.
 			p.ScreenBrief = true
-		} else if !request.Handbook && request.ThreadID == "" && len(p.Site) == 0 && len(p.Images) == 1 &&
-			len(p.Manual) == 0 && p.HandoffHint == "" && p.PreviousUsage == "" && proxyPanelQuestion(m.Text) &&
-			!extendedScreen.MatchString(m.Text) && !tools.skipRecovery(p) && next.screenQuestion(m, &p, t.Seq, s.now()) != nil {
+		} else if !request.Handbook && request.ThreadID == "" && tools.unidentifiedPanel(m, p) &&
+			next.screenQuestion(m, &p, t.Seq, s.now()) != nil {
 			// A fresh, unattributed panel cannot establish a product. Keep
 			// the upload, but wait for confirmation before granting tools.
 			p.ScreenIntake = true
@@ -721,7 +728,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	p.IssueLookup = !p.ScreenIntake && (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil
 	tools.attachIssueIndex(&p, m, in.IssueIndexID)
-	prompt, err := json.Marshal(p)
+	// Only the initial request may select an illustration for an opened
+	// passage. Repairs reissue evidence IDs and must not inherit this map.
+	prompt, err := json.Marshal(struct {
+		modelInput
+		ImagesByEvidence map[string][]string `json:"images_by_evidence,omitempty"`
+	}{p, tools.manualImages(p.Manual)})
 	if err != nil {
 		return output{}, err
 	}
@@ -817,6 +829,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if needsOwner && !m.Quoted && strings.TrimSpace(m.Text) == "" {
 			if owner := s.screenCandidate(&p, m, prior, next, previousSeq); owner != nil {
 				return next.askScreenOwner(owner, t.Seq), err
+			}
+			// A limit before any tool call must not discard a fresh upload.
+			// With no confirmed owner, keep only this turn's image.
+			if screenLimit(err) && request.ThreadID == "" {
+				if check := next.screenQuestion(m, &p, t.Seq, s.now()); check != nil {
+					return output{Next: check, Snapshot: check.Snapshot, verifiedStage: "screen_request"}, err
+				}
 			}
 		}
 	}

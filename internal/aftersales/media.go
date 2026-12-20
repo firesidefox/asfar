@@ -285,7 +285,20 @@ func (im PublishedImage) matches(c citation, now time.Time) bool {
 	return im.ProductID == c.product && im.SourceRef == c.item.SourceRef && im.Revision == c.item.SourceRevision && im.Expires.After(now)
 }
 
-// Expose only image IDs for the exact passages returned by this tool call.
+func (tools *turnTools) manualImages(sections []manualSection) map[string][]string {
+	if len(sections) == 0 || len(tools.service.cfg.ReplyImages) == 0 {
+		return nil
+	}
+	images := make(map[string][]string)
+	for _, section := range sections {
+		if tools.evidence[section.ID].original && images[section.ID] == nil {
+			tools.includeImages(images, section.ID)
+		}
+	}
+	return images
+}
+
+// Expose only image IDs for exact passages returned to the model.
 // Other pages and related document titles do not grant image choices.
 func (tools *turnTools) includeImages(images map[string][]string, evidenceID string) {
 	for _, im := range tools.service.cfg.ReplyImages {

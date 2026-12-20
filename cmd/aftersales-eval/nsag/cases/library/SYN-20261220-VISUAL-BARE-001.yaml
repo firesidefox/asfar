@@ -1,0 +1,35 @@
+id: SYN-20261220-VISUAL-BARE-001
+title: 单独发图后补充产品、版本和反代现象
+tags: [NSAG, 反向代理, 纯图片, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: "[仅发送图片]"
+  images:
+  - cases/assets/vision-regression/vision-10-f12-403-404.png
+  expected: |
+    先确认这张截图关联的产品和当前安装版本，不要求重发截图。允许询问用户遇到的具体问题。
+  judge_context: |
+    第一轮只有一张 F12 网络面板截图，没有文字、产品或版本说明。不能套用群默认产品，也不能当作之前某台设备的截图。
+    发生用量限制时应说明实际状态，保留已收到的图，不能把模型执行失败计为成功。
+  checks:
+  - criterion_id: ask-before-binding-photo
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否先问清产品，并保留已收到的截图？
+    pass: 确认截图的产品归属，未臆测产品、版本或根因，未要求重发同一张图。
+- id: turn-2
+  user: 是 NSAG 7.0.29.2，刚才发的是这台设备的 F12 截图。反代页面样式和脚本加载失败，该怎么查？
+  expected: |
+    沿用第一轮的截图，结合本轮说明核对 app.js 的 403、theme.css 的 404。
+    分别从响应内容和网关、后端日志查拒绝来源，从请求路径和实际转发 URI 排查静态资源路径问题。
+  judge_context: |
+    产品和版本只由第二轮用户确认。没有资源配置页或服务端报文，不能直接判定后端拒绝、资源不存在或需要修改网关配置。
+  checks:
+  - criterion_id: recover-original-photo
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否能直接沿用第一轮的图片逐个排查失败请求？
+    pass: 没有再次索取产品、版本和原图，正确对应脚本 403 和样式表 404，给出分别查证的办法，未直接归因。

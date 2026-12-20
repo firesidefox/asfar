@@ -767,14 +767,18 @@ func TestNSAGReplayLocalOllama(t *testing.T) {
 	require.Equal(t, codex.Config{Provider: "deepseek"}, model)
 }
 
-func TestNSAGReplayLocalOllamaOCR(t *testing.T) {
+func TestNSAGReplayLocalOllamaVisual(t *testing.T) {
 	_, digest, _ := visualReplayFixture(t)
 	root, model, err := replayDestination("", "", "/local", "11435", digest, false)
 	require.NoError(t, err)
 	require.Equal(t, "/local", root)
 	require.Equal(t, codex.Config{Model: "qwen3:4b-instruct", OllamaURL: "http://127.0.0.1:11435/v1"}, model)
-	_, _, err = replayDestination("", "", "/local", "", digest, true)
-	require.ErrorContains(t, err, "OCR")
+	root, model, err = replayDestination("", "", "/local", "11436", digest, true)
+	require.NoError(t, err)
+	require.Equal(t, "/local", root)
+	require.Equal(t, codex.Config{Model: "qwen3-vl:2b", OllamaURL: "http://127.0.0.1:11436/v1"}, model)
+	_, _, err = replayDestination("", "", "/local", "11435@outside", digest, true)
+	require.Error(t, err)
 	_, _, err = replayDestination("", "", "/local", "11435@outside", digest, false)
 	require.Error(t, err)
 	_, _, err = replayDestination("/remote", "", "", "", "", true)
@@ -993,7 +997,15 @@ func TestNSAGReplayVisualFollowupSelection(t *testing.T) {
 	turns, err := decodeNSAGTurns(strings.NewReader(input), "visual")
 	require.NoError(t, err)
 	require.Len(t, turns, 2)
+	bare := strings.Replace(input, "反代加载异常", "", 1)
+	turns, err = decodeNSAGTurns(strings.NewReader(bare), "visual")
+	require.NoError(t, err)
+	require.Empty(t, turns[0].User)
+	require.Equal(t, []string{"first"}, turns[0].Images)
 	for _, invalid := range []string{
+		strings.Replace(bare, `["first"]`, "[]", 1),
+		strings.Replace(input, "是 NSAG", "", 1),
+		strings.Replace(input, "反代加载异常", "  ", 1),
 		first,
 		strings.ReplaceAll(input, "-X-001", "-X"),
 		input + "\n" + strings.NewReplacer("synthetic-visual-regression", "vision-regression", "SYN-", "VISION-").Replace(first),

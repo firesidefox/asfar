@@ -97,6 +97,9 @@ func TestSDKVerifiedScreenInstructions(t *testing.T) {
 func TestSDKVerifiedProbeInstructions(t *testing.T) {
 	rt, err := codex.New(fixture(t))
 	require.NoError(t, err)
+	_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true,
+		Prompt: `{"probe_brief":true,"probe_target":"private-instruction","manual":[{"document_id":"doc","passage":"private-material","evidence_id":"ev_123456789012345"}],"images_by_evidence":{"ev_123456789012345":["private-image"]}}`})
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		id     string
 		repair bool

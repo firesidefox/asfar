@@ -46,7 +46,7 @@ func (c conversation) screenQuestion(m ingress.Message, p *modelInput, seq, now 
 			return nil
 		}
 	case 1:
-		if p.Previous != nil || len(c.Site) != 0 || c.CaseID != p.MessageRef || strings.TrimSpace(m.Text) == "" ||
+		if p.Previous != nil || len(c.Site) != 0 || c.CaseID != p.MessageRef ||
 			pairedProbe.MatchString(m.Text) || linkedImage.MatchString(strings.TrimSpace(m.Text)) {
 			return nil
 		}

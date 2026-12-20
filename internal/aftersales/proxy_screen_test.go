@@ -15,6 +15,39 @@ import (
 
 const requestList = "Network\nName\tStatus\tType\nindex.html\t200\tdocument\n/icons/base.css\t404\tstylesheet\n/v2/app-7.js\t403\tscript"
 
+func TestProxyScreenBarePanelNeedsAnOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name, ocr, caption string
+		intake             bool
+	}{
+		{"bare", requestList, "", true},
+		{"incident", requestList, "生产业务已中断", false},
+		{"product", "NSAG 7.0.29.2\n" + requestList, "", false},
+		{"unstructured", "样式加载失败 403", "", false},
+		{"pair", "主机和备机\n" + requestList, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := demoFixture(t, "", nil)
+			c.Image = func(context.Context, string) ([]byte, error) { return pngData(t, 64), nil }
+			c.ImageOCR = func(context.Context, []byte) (string, error) { return tc.ocr, nil }
+			calls := 0
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				calls++
+				require.Equal(t, tc.intake, strings.Contains(in.Prompt, `"screen_intake":true`))
+				require.Equal(t, tc.intake, in.MCP == nil)
+				return ask("product", "请确认产品及版本。"), nil
+			})
+			s := open(t, c)
+			m := message("panel", "me", tc.caption, 1000)
+			m.Images = []ingress.Image{{Code: "panel", Number: 1}}
+			receive(t, s, m)
+			process(t, s)
+			require.Empty(t, deliver(t, s, "sent").AtUserIDs)
+			require.Equal(t, 1, calls)
+		})
+	}
+}
+
 func TestPublishedNSAGProxyScreenVersionConflict(t *testing.T) {
 	c := publishedPilot(t)(t)
 	now := time.UnixMilli(2000)

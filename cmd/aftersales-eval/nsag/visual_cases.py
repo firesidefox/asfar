@@ -65,7 +65,7 @@ def main(argv=None):
     mode.add_argument("--live-minimax", type=Path, metavar="SERVICE_DIR",
                       help="通过售后频道绑定的 MiniMax-M3.1-Flash 隔离实答，消耗模型额度，默认使用本机 OCR")
     mode.add_argument("--live-ollama", type=Path, metavar="SERVICE_DIR",
-                      help="通过本机 Ollama 的 qwen3:4b-instruct 隔离实答，图片仅使用本机 OCR")
+                      help="通过本机 Ollama 隔离实答，默认用本机 OCR 和 qwen3:4b-instruct，直传用 qwen3-vl:2b")
     parser.add_argument("--ollama-port", type=int, help="仅配合 --live-ollama，固定连接 127.0.0.1，默认 11434")
     parser.add_argument("--direct-images", action="store_true",
                         help="实答时按原顺序将图片内容发给模型，跳过本机 OCR")
@@ -74,8 +74,8 @@ def main(argv=None):
     service = args.live_deepseek or args.live_minimax or args.live_ollama
     if args.ollama_port is not None and (not args.live_ollama or not 1 <= args.ollama_port <= 65535):
         parser.error("--ollama-port 仅用于 --live-ollama，范围为 1 至 65535")
-    if args.direct_images and not (args.live_deepseek or args.live_minimax):
-        parser.error("--direct-images 仅在 --live-deepseek 或 --live-minimax 实答时可用")
+    if args.direct_images and not service:
+        parser.error("--direct-images 仅用于指定模型的图文实答")
     if bool(service) != bool(args.out):
         parser.error("实答需指定 --live-deepseek、--live-minimax 或 --live-ollama，并同时指定 --out")
     if (args.export or service) and not args.selector:

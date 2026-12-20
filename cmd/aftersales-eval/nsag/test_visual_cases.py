@@ -34,22 +34,28 @@ class VisualCasesTest(unittest.TestCase):
         suite = "synthetic-visual-regression"
         f12, ha = "SYN-20261220-VISUAL-F12-001", "SYN-20261220-VISUAL-HA-001"
         upload = "SYN-20261220-VISUAL-UPLOAD-001"
+        bare = "SYN-20261220-VISUAL-BARE-001"
         report = self.command("--suite", suite)
-        self.assertEqual(report["totals"], {"cases": 3, "turns": 7, "images": 4})
+        self.assertEqual(report["totals"], {"cases": 4, "turns": 9, "images": 5})
         self.assertEqual({c["case_id"]: c["images_per_turn"] for c in report["cases"]},
-                         {f12: [1, 0], ha: [0, 2, 0], upload: [0, 1]})
+                         {f12: [1, 0], ha: [0, 2, 0], upload: [0, 1], bare: [1, 0]})
         baseline = registry.select(["baseline"], ["VISION-20261210-10", "VISION-20261210-08"])
         raw, originals = registry.inputs(baseline)
         digests = {r["case_id"]: r["images"] for r in map(json.loads, raw.splitlines())}
         with tempfile.TemporaryDirectory(prefix="tmp-20261220-nsag-visual-") as tmp:
             out = Path(tmp) / "tmp-20261220-visual-bundle"
-            self.command("--suite", suite, "--selector", ha, "--selector", f12, "--selector", upload, "--export", out)
+            self.command("--suite", suite, "--selector", ha, "--selector", f12, "--selector", upload,
+                         "--selector", bare, "--export", out)
             path = out / "inputs.jsonl"
             rows = registry.select([suite], None)
             registry.bundle(rows, path, verify=True)
             payload = path.read_text()
             turns = list(map(json.loads, payload.splitlines()))
+            first = next(t for t in turns if t["case_id"] == bare)
+            self.assertEqual(first["user"], "")
+            self.assertNotIn("[仅发送图片]", payload)
             for case_id, images in [(f12, [digests["VISION-20261210-10"][:1], []]),
+                                    (bare, [digests["VISION-20261210-10"][:1], []]),
                                     (upload, [[], digests["VISION-20261210-10"][:1]]),
                                     (ha, [[], digests["VISION-20261210-08"], []])]:
                 case = [r for r in turns if r["case_id"] == case_id]
@@ -156,14 +162,15 @@ class VisualCasesTest(unittest.TestCase):
             run.assert_not_called()
 
     @patch("visual_cases.subprocess.run")
-    def test_local_ollama_accepts_verified_visual_turns_only_as_ocr(self, run):
+    def test_local_ollama_preserves_verified_images_and_explicit_mode(self, run):
         case = "SYN-20261220-VISUAL-HA-001"
         selected = ["--suite", registry.VISUAL_SUITE, "--selector", case]
         with tempfile.TemporaryDirectory(prefix="tmp-20261220-visual-ollama-") as tmp:
             local = ["--live-ollama", tmp]
             target = ["--out", Path(tmp) / "tmp-20261220-visual-ollama.jsonl"]
             for args in (local, [*local, *target], [*selected, *local],
-                         [*selected, *local, *target, "--direct-images"],
+                         [*local, *target, "--direct-images"],
+                         [*selected, *local, *target, "--direct-images", "--ollama-port", "0"],
                          [*selected, *local, *target, "--live-deepseek", tmp],
                          [*selected, *local, *target, "--live-minimax", tmp],
                          [*selected, "--ollama-port", "11435"],
@@ -177,19 +184,20 @@ class VisualCasesTest(unittest.TestCase):
             def check(cmd, **kwargs):
                 self.assertEqual([s for s in cmd if s.startswith("-nsag-live-")], ["-nsag-live-ollama"])
                 self.assertEqual(cmd[cmd.index("-nsag-live-ollama") + 1], str(Path(tmp).resolve()))
-                self.assertNotIn("-nsag-direct-images", cmd)
+                self.assertEqual("-nsag-direct-images" in cmd, "--direct-images" in options)
                 source = Path(cmd[cmd.index("-nsag-input") + 1])
                 registry.bundle(visual_cases.selection([case], registry.VISUAL_SUITE), source, verify=True)
                 self.assertEqual(cmd[cmd.index("-nsag-visual-sha256") + 1],
                                  hashlib.sha256(source.read_bytes()).hexdigest())
 
             run.side_effect = check
-            for options, port in (([], "11434"), (["--ollama-port", "11435"], "11435")):
+            for options, port in (([], "11434"), (["--ollama-port", "11435"], "11435"),
+                                  (["--direct-images", "--ollama-port", "11436"], "11436")):
                 result = self.command(*selected, *local, *target, *options)
                 self.assertEqual(result["totals"], {"cases": 1, "turns": 3, "images": 2})
                 cmd = run.call_args.args[0]
                 self.assertEqual(cmd[cmd.index("-nsag-ollama-port") + 1], port)
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_count, 3)
 
     @patch("visual_cases.subprocess.run")
     def test_minimax_requires_explicit_visual_selection_and_image_mode(self, run):

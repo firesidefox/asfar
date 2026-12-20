@@ -23,13 +23,18 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 	}
 	turns, images, err := readNSAGBundle(*nsagInput, *nsagVisual)
 	require.NoError(t, err)
-	require.Len(t, turns, 7)
+	require.Len(t, turns, 9)
 	require.Len(t, images, 3)
 	pos := 0
-	for _, id := range []string{"SYN-20261220-VISUAL-F12-001", "SYN-20261220-VISUAL-HA-001", "SYN-20261220-VISUAL-UPLOAD-001"} {
+	for _, id := range []string{"SYN-20261220-VISUAL-F12-001", "SYN-20261220-VISUAL-HA-001",
+		"SYN-20261220-VISUAL-UPLOAD-001", "SYN-20261220-VISUAL-BARE-001"} {
 		for _, question := range fixtureQuestions(t, id) {
 			turn := turns[pos]
 			require.Equal(t, id, turn.Case)
+			if question == "[仅发送图片]" {
+				require.Len(t, turn.Images, 1)
+				question = ""
+			}
 			require.Equal(t, question, turn.User)
 			pos++
 		}
@@ -49,7 +54,7 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		if in.Repair {
 			repairs++
-			require.Contains(t, []int{2, 7}, calls)
+			require.Contains(t, []int{2, 7, 9}, calls)
 			require.True(t, strings.Contains(in.Prompt, "upstream_status"))
 			require.True(t, strings.Contains(in.Prompt, "逐个请求"))
 			require.False(t, strings.Contains(in.Prompt, "完整菜单路径"))
@@ -64,7 +69,7 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
 		require.Less(t, calls, len(turns))
-		require.Len(t, p.Images, []int{1, 1, 0, 2, 1, 0, 1}[calls])
+		require.Len(t, p.Images, []int{1, 1, 0, 2, 1, 0, 1, 1, 1}[calls])
 		if *nsagDirect {
 			for _, file := range in.Images {
 				raw, err := os.ReadFile(file)
@@ -84,21 +89,26 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 			}
 		}
 		calls++
-		if calls != 2 && calls != 7 {
+		if calls != 2 && calls != 7 && calls != 9 {
 			require.NotContains(t, in.Prompt, "反向代理多路径资源与静态路径排查.md")
 		}
 		switch calls {
-		case 1:
-			require.True(t, strings.Contains(in.Prompt, `"screen_intake":true`))
-			require.False(t, strings.Contains(in.Prompt, `"product_skills"`))
-			require.Nil(t, in.MCP)
+		case 1, 8:
+			require.Nil(t, p.Previous)
+			require.Empty(t, p.Site)
+			require.NotContains(t, in.Prompt, "[仅发送图片]")
+			if calls == 1 || !*nsagDirect {
+				require.True(t, strings.Contains(in.Prompt, `"screen_intake":true`))
+				require.False(t, strings.Contains(in.Prompt, `"product_skills"`))
+				require.Nil(t, in.MCP)
+			}
 			selected = p.Images[0]
 			return ask("product", "请确认产品及版本。"), nil
-		case 2:
+		case 2, 9:
 			require.Empty(t, in.ThreadID)
 			require.NotNil(t, in.MCP)
 			require.NotNil(t, p.Previous)
-			require.Equal(t, turns[0].User, p.Previous.Original)
+			require.Equal(t, turns[calls-2].User, p.Previous.Original)
 			require.Equal(t, selected, p.Images[0])
 			require.Len(t, p.Site, 1)
 			o := p.Site[0]
@@ -150,14 +160,16 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 		}
 	})
 	replayNSAG(t, c, turns, out)
-	require.Equal(t, 7, calls)
-	require.Equal(t, 2, repairs, "reject the unsupported denial layer in both F12 drafts")
+	require.Equal(t, 9, calls)
+	require.Equal(t, 3, repairs, "reject the unsupported denial layer in all three F12 drafts")
 	data, err := os.ReadFile(*nsagOut)
 	require.NoError(t, err)
 	require.True(t, strings.Contains(string(data), `"stage":"guidance","outcome":"menu_inference"`))
 	require.True(t, strings.Contains(string(data), `"stage":"repair","outcome":"accepted"`))
 	require.False(t, strings.Contains(string(data), "说明是后端接口拒绝"))
-	require.Len(t, seen, 6)
+	require.Len(t, seen, 8)
+	require.Equal(t, seen[0], seen[6])
+	require.Equal(t, seen[6], seen[7])
 	require.Equal(t, seen[0], seen[1])
 	require.Equal(t, seen[0], seen[5])
 	require.NotEqual(t, seen[2], seen[3])

@@ -7,8 +7,8 @@
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
 | 合成回归 | `--suite synthetic-regression` | 57 | 141 | 0 |
-| 合成图文回归 | `--suite synthetic-visual-regression` | 3 | 7 | 4 |
-| 清点全部 | 不传筛选参数 | 315 | 478 | 32 |
+| 合成图文回归 | `--suite synthetic-visual-regression` | 4 | 9 | 5 |
+| 清点全部 | 不传筛选参数 | 316 | 480 | 33 |
 
 图片数按用户附图次数计算。新增的 3 次附图复用基线图片，去重后仍为 28 张。模型在续问时再次收到原图不会增加附图次数。
 
@@ -315,7 +315,11 @@ WEKNORA_DEMO_PRODUCTS_PORT=11434 go test -tags sqlite_fts5 -count=1 -timeout 8m 
 
 [主备选图](cases/library/SYN-20261220-VISUAL-HA-001.yaml)先问需要哪些材料，再一起发主机、备机两张截图，最后只答“第二张”。此时应聚焦备机。显示版本不能证明补丁一致。
 
-[同一台设备补图](cases/library/SYN-20261220-VISUAL-UPLOAD-001.yaml)先说明 NSAG 版本和故障，再明确设备归属并补发截图。与第一题复用同一张 F12 截图，检验相反的发图顺序。三题共引用图片 4 次，按内容去重后是 3 张。三题均按完整轮次回放，不能混入纯文字套件。
+[同一台设备补图](cases/library/SYN-20261220-VISUAL-UPLOAD-001.yaml)先说明 NSAG 版本和故障，再明确设备归属并补发截图。与第一题复用同一张 F12 截图，检验相反的发图顺序。
+
+[仅发一张图片](cases/library/SYN-20261220-VISUAL-BARE-001.yaml)首轮没有任何文字。上游题库要求 YAML 的 user 非空，所以本地合成图文套件用 `[仅发送图片]` 标记这一轮。只有实际附图才能使用，登记时转换为空字符串，再计算输入指纹、导出和评测。第二轮才给出产品、版本与问题，需沿用原图并按第二轮文字检索。
+
+四题共引用图片 5 次，按内容去重后是 3 张。按完整轮次回放，不能混入纯文字套件。
 
 在 WeKnora 根目录设置上文的 `PYTHONPATH`、`DIR` 和 `DATA`。下面的命令需要本机正式发布和 OCR 程序。它们只在本机运行，用受控草稿和模拟回执检查原图传递、限定版本的原文读取、错误归因拦截和修订。需要为每次运行选用新的私有目录。
 
@@ -323,7 +327,7 @@ WEKNORA_DEMO_PRODUCTS_PORT=11434 go test -tags sqlite_fts5 -count=1 -timeout 8m 
 export WEKNORA_B10_SQLITE="$DATA/state/weknora.sqlite"
 export WEKNORA_B10_TENANT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tenant"])' "$DATA/config/settings.json")"
 OUT="$(mktemp -d "$DATA/evaluation/tmp-$(date +%Y%m%d)-visual-flow-XXXXXX")"
-set -- --suite synthetic-visual-regression --selector SYN-20261220-VISUAL-F12-001 --selector SYN-20261220-VISUAL-HA-001 --selector SYN-20261220-VISUAL-UPLOAD-001
+set -- --suite synthetic-visual-regression --selector SYN-20261220-VISUAL-F12-001 --selector SYN-20261220-VISUAL-HA-001 --selector SYN-20261220-VISUAL-UPLOAD-001 --selector SYN-20261220-VISUAL-BARE-001
 python3 -B "$DIR/visual_cases.py" "$@" --export "$OUT/bundle"
 INPUT="$OUT/bundle/inputs.jsonl"
 python3 -B "$DIR/registered_cases.py" "$@" --verify "$INPUT"
@@ -340,7 +344,7 @@ python3 -B "$DIR/replay_report.py" --suite synthetic-visual-regression "$OUT/ocr
 
 ### 合成图文逐轮复核
 
-使用 `visual_review.py` 离线检查上面的回放，每次读取一个文件。三道题统一复核时省略 `--selector`。只跑部分题时按原选择重复指定题号，每道题仍包含全部轮次。
+使用 `visual_review.py` 离线检查上面的回放，每次读取一个文件。四道题统一复核时省略 `--selector`。只跑部分题时按原选择重复指定题号，每道题仍包含全部轮次。
 
 ```sh
 python3 -B "$DIR/visual_review.py" "$OUT/ocr.jsonl"
@@ -359,17 +363,21 @@ python3 -B "$DIR/visual_review.py" "$OUT/direct.jsonl"
 
 在 `elapsed_ms` 下分别查看首次运行 `runtime`、修订调用 `repair_runtime` 和整轮 `execute`。整轮已包含前两项。仅当本轮所有新图均有有效识别耗时才汇总 `image_ocr`。只有一条服务端原文读取记录且计时有效时才列出 `host_read_document`。缺失计时不补零，程序核查的接受标记不提供计时。修订调用状态另见轮次的 `repair_runtime`，只在记录明确时展示 `ok` 或 `failed`。模型初稿缺项后若程序直接核查，保留原拒绝原因，不按总耗时反推修订或超时。
 
-### 本机 OCR 实答
+### 本机 OCR 和原图实答
 
-可用已运行的 Ollama 和 `$DATA/bin/aftersales-ocr` 对这三题逐轮实答。命令按题号选择完整对话，校验题包和图片顺序。图片只交给本机 OCR 处理，`qwen3:4b-instruct` 收到识别文字，不能配合 `--direct-images`。结果用于复核文字识别、上下文与查证流程，不能据此判断模型的视觉理解能力。
+可用已运行的 Ollama 对这四题逐轮实答。先检查回环服务已有所需模型。默认用 `$DATA/bin/aftersales-ocr` 识别图片，`qwen3:4b-instruct` 只收到识别文字。显式加 `--direct-images` 后改用 `qwen3-vl:2b` 读取清洗后的图片，跳过 OCR。两种模式均使用指定的本机服务和同一份知识发布，不会切换群机器人模型。实答程序不自动下载模型。对比时注明模型差异。
 
 ```sh
-RESULT="$DATA/evaluation/tmp-$(date +%Y%m%d)-visual-ollama.jsonl"
-python3 -B "$DIR/visual_cases.py" --suite synthetic-visual-regression \
-  --selector SYN-20261220-VISUAL-F12-001 --selector SYN-20261220-VISUAL-HA-001 \
-  --selector SYN-20261220-VISUAL-UPLOAD-001 \
-  --live-ollama "$DATA" --ollama-port 11435 --out "$RESULT"
-python3 -B "$DIR/replay_report.py" --suite synthetic-visual-regression "$RESULT"
+for mode in ocr direct; do
+  RESULT="$DATA/evaluation/tmp-$(date +%Y%m%d)-visual-ollama-$mode.jsonl"
+  set -- --suite synthetic-visual-regression \
+    --selector SYN-20261220-VISUAL-F12-001 --selector SYN-20261220-VISUAL-HA-001 \
+    --selector SYN-20261220-VISUAL-UPLOAD-001 --selector SYN-20261220-VISUAL-BARE-001
+  if [ "$mode" = direct ]; then set -- "$@" --direct-images; fi
+  python3 -B "$DIR/visual_cases.py" "$@" --live-ollama "$DATA" --ollama-port 11435 --out "$RESULT"
+  python3 -B "$DIR/replay_report.py" --suite synthetic-visual-regression "$RESULT"
+  python3 -B "$DIR/visual_review.py" "$RESULT"
+done
 ```
 
 省略端口时连接 `127.0.0.1:11434`。每次重跑须另选未使用的输出文件。选取冻结基线时省略 `--suite synthetic-visual-regression`，显式指定基线图文题号，并使用相同题号和 `--suite baseline` 单独生成报告。
