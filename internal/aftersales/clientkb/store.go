@@ -234,8 +234,13 @@ func (h *Hit) preview(body string, offset int) {
 	h.Excerpt = string(runes[start:min(start+previewSize, len(runes))])
 }
 
-// Only an explicit multi-word topic can displace a lead. Keep each term
-// whole (including error codes) and in order in one visible table cell.
+var compactTopics = [...]*regexp.Regexp{
+	regexp.MustCompile(`^(安装|卸载|升级|启动|登录|认证|连接|握手)(失败|异常|超时)$`),
+	regexp.MustCompile(`^(日志|安装|配置)(路径|目录)$`),
+}
+
+// Keep each term whole (including error codes) and in order in one
+// visible table cell.
 func supportTopic(q string) *regexp.Regexp {
 	parts := strings.Fields(q)
 	if len(parts) < 2 || len(parts) > 24 || exclusion.MatchString(q) {
@@ -398,6 +403,19 @@ func (s *Store) Search(ctx context.Context, product, query string, limit int) ([
 	// that the page covers the topic. Check the visible text before merging.
 	if product == "" || limit < 2 || len(hits) == 0 {
 		return hits, nil
+	}
+	// Preserve normal scoring and exact body hits. Only expand a standalone
+	// symptom or location for the same-cell support check below.
+	for _, pattern := range compactTopics {
+		if words := pattern.FindStringSubmatch(q); words != nil {
+			if slices.ContainsFunc(hits, func(h Hit) bool {
+				return h.Answerable && h.MatchStart > 0 && strings.Contains(h.Excerpt, q)
+			}) {
+				return hits, nil
+			}
+			q = words[1] + " " + words[2]
+			break
+		}
 	}
 	topic := supportTopic(q)
 	if topic == nil {

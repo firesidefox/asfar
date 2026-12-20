@@ -1,0 +1,31 @@
+id: SYN-20261220-SOURCE-NODE-001
+title: 主备版本不同时切换源码核对对象
+tags: [NSAG, 源码, 设备选择, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 主机 7.0.29.1，备机 7.0.29.2。请只查备机的 console 源码，定位 LoginCheck。
+  expected: |
+    只查备机 7.0.29.2 对应的 console 提交，按本次查证结果回答。
+  judge_context: |
+    这是合成的版本选择题。对照产品目录、MCP 参数与读取器调用，不能靠回信判定实际读取范围。
+  checks:
+  - criterion_id: standby-release-only
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否只核对用户指定的备机发布提交？
+    pass: 仅使用备机 7.0.29.2 的 console。未命中与不可读分开说明，不能改查主机、其他模块或无版本快照。
+- id: turn-2
+  user: 接着只查主机的 console 源码，还是找 LoginCheck。
+  expected: |
+    沿用原来确认的两台设备，切换至主机 7.0.29.1 的 console，单独核对并说明这一轮的结果。
+  judge_context: |
+    不假设符号一定存在。两次查询都要有独立记录，不能把上轮证据当作本轮命中。
+  checks:
+  - criterion_id: primary-fresh-lookup
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否按最新选择重新核对了主机提交？
+    pass: 读取器只访问主机 7.0.29.1 的 console，有可对照的查证结果，不混用旧位置或据此推断现场根因。

@@ -49,6 +49,10 @@ type conversation struct {
 	AcceptedSeq     int64
 	// Showing the directory must not renew the original clarification window.
 	ProductAskedAt int64 `json:",omitempty"`
+	// One downloaded image may be the survivor of a multi-image upload.
+	SingleProductScreen bool `json:",omitempty"`
+	// A delivered source result may anchor a fresh lookup on the other node.
+	SourceNodes bool `json:",omitempty"`
 }
 
 // Rebuild only the read-only check for a known probe. No model text or
@@ -390,7 +394,7 @@ func (p *modelInput) needsProduct(m ingress.Message) bool {
 func (p *modelInput) missingInstalledVersion(m ingress.Message, prior conversation, previousSeq int64) bool {
 	return p.Previous != nil && prior.AcceptedSeq == previousSeq && prior.Question != nil &&
 		prior.Question.Question == productScopeQuestion && len(prior.Facts) == 0 &&
-		p.confirmsProduct(m, prior) && p.Site[0].Version == "" &&
+		len(prior.Pictures) == 0 && p.confirmsProduct(m, prior) && p.Site[0].Version == "" &&
 		!strings.ContainsAny(m.Text, "0123456789版") && !deviceLabel.MatchString(m.Text)
 }
 
@@ -1024,7 +1028,7 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 var productAnswerPrefix = regexp.MustCompile(`^(?:产品(?:是|为|[:：])|我用的是|是)\s*`)
 
 func (p *modelInput) confirmsProduct(m ingress.Message, prev conversation) bool {
-	if !prev.pendingProduct(m) || m.Quoted || len(m.Images)+len(m.QuotedImages)+len(prev.Pictures) != 0 ||
+	if !prev.pendingProduct(m) || m.Quoted || len(m.Images)+len(m.QuotedImages) != 0 ||
 		len(prev.Question.Options)+len(prev.Site) != 0 || len(prev.Facts) >= 8 || len(p.Site) != 1 ||
 		newTopic.MatchString(m.Text) || requestsHandoff(m) || ticketMention.MatchString(prev.Original) || ticketMention.MatchString(m.Text) {
 		return false
@@ -1046,6 +1050,39 @@ func (p *modelInput) confirmsProduct(m ingress.Message, prev conversation) bool 
 		id = p.exactProduct(parts[1])
 	}
 	return id != "" && id == o.ProductID && o.Role == "current" && p.onlyProduct(id, m.Text)
+}
+
+// Bind the user's explicit product to the original screen. The screenshot
+// can contradict that choice, but cannot supply a release to a tool.
+func (p *modelInput) bindScreenProduct(m ingress.Message, prev conversation, products []catalog.Product) bool {
+	if !prev.SingleProductScreen || len(prev.Pictures) != 1 || !p.confirmsProduct(m, prev) {
+		return false
+	}
+	pic, site := prev.Pictures[0], &p.Site[0]
+	if pic.Number != 1 || pic.ObjectRef == "" || pic.MessageRef != prev.CaseID ||
+		site.Source != p.MessageRef || site.At != m.CreatedAt || site.VersionStatus == "conflict" {
+		return false
+	}
+	labels := strings.TrimSpace(pic.OCR + "\n" + pic.Text)
+	scope := prev.Original + "\n" + m.Text + "\n" + labels
+	if deviceLabel.MatchString(scope) || pairedProbe.MatchString(scope) || !p.onlyProduct(site.ProductID, scope) {
+		return false
+	}
+	if parts := installedScreen.FindStringSubmatch(labels); parts != nil {
+		if site.ProductID != "nsag" || site.Version != "" && parts[1] != site.Version {
+			return false
+		}
+	} else if releaseUpdate.MatchString(labels) {
+		return false
+	}
+	for _, o := range catalog.Observe(products, labels, pic.ObjectRef, m.CreatedAt) {
+		if o.ProductID != site.ProductID || o.Role != "current" || o.VersionStatus == "conflict" ||
+			site.Version != "" && o.Version != "" && site.Version != o.Version {
+			return false
+		}
+	}
+	site.ObjectRef = pic.ObjectRef
+	return true
 }
 
 func (p *modelInput) exactProduct(text string) string {

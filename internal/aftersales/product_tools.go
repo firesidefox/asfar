@@ -86,7 +86,7 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 	}
 	if releaseSource {
 		offer("release")
-		add("query_source", "仅按唯一现场版本与已登记模块定位用户原文中的关键词。source_reader_configured 只表示配置了读取器，不能证明提交可读。"+location, mcp.WithString("version", mcp.Required()), mcp.WithString("module_id", mcp.Required()), mcp.WithString("query", mcp.Required()))
+		add("query_source", "仅按唯一现场版本与已登记模块定位用户原文中的关键词。指定主机或备机时按 observations 的 node 选择 object_ref 和现用版本，未明确对应关系先追问，不能按顺序猜。source_reader_configured 只表示配置了读取器，不能证明提交可读。"+location, mcp.WithString("version", mcp.Required()), mcp.WithString("module_id", mcp.Required()), mcp.WithString("query", mcp.Required()))
 	}
 	if repository {
 		offer("repository")
@@ -147,7 +147,7 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 			release := map[string]any{"id": r.ID, "release_version": r.Version, "series": r.Series, "model": r.Model, "build": r.Build, "status": r.Status, "released_at": r.ReleasedAt, "changes": r.Changes, "evidence_ref": r.EvidenceRef}
 			var modules []string
 			for _, m := range r.Modules {
-				if requested && tools.releaseReader(product, m, r.Version) {
+				if requested && tools.releaseReader(product, m, r.Version, q.ObjectRef) {
 					modules = append(modules, m.ModuleID)
 				}
 			}

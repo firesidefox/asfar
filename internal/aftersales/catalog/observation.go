@@ -18,6 +18,7 @@ type Selection struct {
 type Observation struct {
 	ProductID          string `json:"product_id"`
 	ObjectRef          string `json:"object_ref"`
+	Node               string `json:"node,omitempty"`
 	Version            string `json:"observed_version"`
 	Role               string `json:"version_role"`
 	Source             string `json:"source_ref"`

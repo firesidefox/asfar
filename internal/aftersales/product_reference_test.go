@@ -190,6 +190,53 @@ func TestPublishedNSAGReferenceTerms(t *testing.T) {
 	require.Equal(t, []string{"terms", "empty"}, outcomes)
 }
 
+func TestPublishedNSAGReferenceLongLines(t *testing.T) {
+	c := publishedPilot(t)(t)
+	calls := 0
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		for _, tc := range []struct{ query, suffix, mode string }{
+			{"历史包", "/nsag-upgrade-route/SKILL.md", ""},
+			{"历史包 配置管理员", "/nsag-upgrade-route/SKILL.md", "terms"},
+			{"switch/return", "/references/claim-evidence-playbook.md", ""},
+			{"lua_shared_dicts", "/Apisix/_FACTS.toml", ""},
+		} {
+			raw := toolResult(t, in, "search_product_references", map[string]any{"product_id": "nsag", "query": tc.query})
+			var result retrieval.ReferenceSearch
+			require.NoError(t, json.Unmarshal([]byte(raw), &result))
+			require.Contains(t, raw, `"reference_only":true`)
+			require.NotContains(t, raw, "evidence_id")
+			i := slices.IndexFunc(result.Locations, func(hit retrieval.ReferenceLocation) bool {
+				return strings.HasSuffix(hit.Path, tc.suffix)
+			})
+			if i < 0 {
+				t.Errorf("no read position for %q", tc.query)
+				continue
+			}
+			require.Equal(t, tc.mode, result.MatchMode)
+			hit := result.Locations[i]
+			raw = toolResult(t, in, "read_product_reference", map[string]any{"product_id": "nsag", "path": hit.Path, "start": hit.Start})
+			var page struct{ Text string }
+			require.NoError(t, json.Unmarshal([]byte(raw), &page))
+			require.Contains(t, raw, `"reference_only":true`)
+			require.NotContains(t, raw, "evidence_id")
+			line, _, _ := strings.Cut(page.Text, "\n")
+			for term := range strings.FieldsSeq(tc.query) {
+				require.Contains(t, line, term)
+				if !strings.Contains(result.Text, term) {
+					t.Errorf("preview missing %q at %s:%d", term, tc.suffix, hit.Start)
+				}
+			}
+		}
+		return ask("fault_time", "请补充发生时间。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("refs", "me", "NSAG 7.0.29.2 的历史包如何查证？", c.Clock().UnixMilli()+1))
+	process(t, s)
+	require.Empty(t, deliver(t, s, "sent").AtUserIDs)
+	require.Equal(t, 1, calls)
+}
+
 func TestPublishedNSAGReferenceNumbers(t *testing.T) {
 	c := publishedPilot(t)(t)
 	calls := 0

@@ -4,9 +4,56 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSourceNodeRequiresAnObservedRole(t *testing.T) {
+	p := catalog.Product{ID: "nsag", Enabled: true}
+	observe := func(text string) catalog.Observations {
+		site := catalog.Observe([]catalog.Product{p}, text, "first", 100)
+		site.Annotate([]catalog.Product{p})
+		return site
+	}
+	const v = "7.0.29.2"
+	// The ordering here is intentional. Neither order nor version identifies a device.
+	site := observe("NSAG 备机 7.0.29.2，主机 7.0.29.2。")
+	require.Len(t, site, 2)
+	tools := turnTools{site: site, question: "请只查备机的 console 源码。"}
+	require.True(t, tools.nodeAllowed("nsag", v, "nsag-2"))
+	require.False(t, tools.nodeAllowed("nsag", v, "nsag-1"))
+	require.False(t, tools.nodeAllowed("nsag", "7.0.29.1", "nsag-2"))
+	require.False(t, tools.snapshotAllowed(false))
+	require.True(t, tools.moduleAllowed(p, "console"))
+	require.False(t, tools.moduleAllowed(p, "trp"))
+	tools.answers = []string{"只查主机的 console 源码。", "定位 LoginCheck。"}
+	require.True(t, tools.nodeAllowed("nsag", v, "nsag-1"))
+	require.False(t, tools.nodeAllowed("nsag", v, "nsag-2"))
+	tools.answers = append(tools.answers, "只查主机源码，不查主机。")
+	require.False(t, tools.nodeAllowed("nsag", v, ""))
+	tools.answers = nil
+	tools.question = "只查主机的源码。"
+	for _, text := range []string{"NSAG 7.0.29.2。", "NSAG 主机目标版本 7.0.29.2。", "NSAG 主机 7.0.29.2，主机 7.0.29.1。"} {
+		tools.site = observe(text)
+		require.NotEmpty(t, tools.site)
+		require.False(t, tools.nodeAllowed("nsag", v, ""), text)
+	}
+	tools.question = "先别查备机的源码。"
+	require.False(t, tools.sourceRequested())
+
+	prev := conversation{SourceNodes: true, Site: site, AskedAt: 100}
+	var in modelInput
+	m := ingress.Message{CreatedAt: 200, Text: "接着只查主机的 console 源码。"}
+	require.True(t, in.continuesNodeSource(m, prev))
+	for _, text := range []string{"只查主机源码。", "接着只查主机日志。", "接着只查主机的源码，请转研发。", "接着只查主机源码，另外一个问题。"} {
+		other := m
+		other.Text = text
+		require.False(t, in.continuesNodeSource(other, prev), text)
+	}
+	m.CreatedAt += 600000
+	require.False(t, in.continuesNodeSource(m, prev))
+}
 
 func TestSourceRestrictionsIgnoreConfigurationExamples(t *testing.T) {
 	tools := turnTools{

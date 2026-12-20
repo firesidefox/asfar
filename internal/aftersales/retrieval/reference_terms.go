@@ -69,10 +69,17 @@ func (l *Library) LookupReferences(scope, query string, limit int) (ReferenceSea
 		}
 		// Do not advertise a page when the output budget hid a term.
 		before := preview
+		complete := true
 		for _, line := range m.lines {
-			if !preview.add(m.path+":"+strconv.Itoa(line)+": ", l.files[m.path].lines[line-1], referencePreviewRunes) {
+			var excerpt string
+			excerpt, complete = l.files[m.path].referencePreview(line, terms)
+			if !complete || !preview.add(m.path+":"+strconv.Itoa(line)+": ", excerpt, referencePreviewRunes) {
 				break
 			}
+		}
+		if !complete {
+			preview = before
+			continue
 		}
 		if len(preview.text) >= libraryCap {
 			preview = before
@@ -90,8 +97,8 @@ func (l *Library) LookupReferences(scope, query string, limit int) (ReferenceSea
 // A full version like 7.0.21.2 must never match 7.0.21.27.
 var referenceSeries = regexp.MustCompile(`(?:^|[^0-9.])[0-9]+(?:\.[0-9]+){1,2}$`)
 
-// Check boundaries in the full line, including the first hidden character.
-func visibleReferenceTerm(text, term string, limit int) bool {
+// Check numeric boundaries in the full line, before clipping any preview.
+func referenceTermIndex(text, term string) int {
 	digit := func(c byte) bool { return c >= '0' && c <= '9' }
 	for pos := 0; pos < len(text); {
 		i := strings.Index(text[pos:], term)
@@ -100,19 +107,63 @@ func visibleReferenceTerm(text, term string, limit int) bool {
 		}
 		start := pos + i
 		end := start + len(term)
-		if end > limit && utf8.RuneCountInString(text[:end]) > limit {
-			break
-		}
 		left := digit(term[0]) && start > 0 && (digit(text[start-1]) ||
 			text[start-1] == '.' && start > 1 && digit(text[start-2]))
 		right := digit(term[len(term)-1]) && end < len(text) && (digit(text[end]) ||
 			text[end] == '.' && end+1 < len(text) && digit(text[end+1]) && !referenceSeries.MatchString(term))
 		if !left && !right {
-			return true
+			return start
 		}
 		pos = start + 1
 	}
-	return false
+	return -1
+}
+
+// Keep the original prefix when it shows all hits. Otherwise show the
+// matching windows in source order, marking omissions explicitly. Case
+// folding may change byte offsets, so slice the original by rune position.
+func (f libraryFile) referencePreview(line int, terms []string) (string, bool) {
+	raw, folded := f.lines[line-1], f.folded[line-1]
+	if len(terms) == 0 || len(raw) <= referencePreviewRunes || !f.readableLine(line) {
+		return raw, true
+	}
+	type span struct{ start, end int }
+	var hits []span
+	last, budget := 0, referencePreviewRunes
+	for _, term := range terms {
+		if i := referenceTermIndex(folded, term); i >= 0 {
+			start, width := utf8.RuneCountInString(folded[:i]), utf8.RuneCountInString(term)
+			hits = append(hits, span{start, start + width})
+			last = max(last, start+width)
+			budget -= width + 2 // reserve omission marks on both sides
+		}
+	}
+	if last <= referencePreviewRunes {
+		return raw, true
+	}
+	if budget < 0 {
+		return raw, false
+	}
+	slices.SortFunc(hits, func(a, b span) int { return cmp.Compare(a.start, b.start) })
+	source := []rune(raw)
+	padding := budget / (2 * len(hits))
+	var out strings.Builder
+	cursor := 0
+	for _, hit := range hits {
+		start, end := max(cursor, hit.start-padding), min(len(source), hit.end+padding)
+		if end <= cursor {
+			continue
+		}
+		if start > cursor {
+			out.WriteRune('…')
+		}
+		out.WriteString(string(source[start:end]))
+		cursor = end
+	}
+	if cursor < len(source) {
+		out.WriteRune('…')
+	}
+	return out.String(), true
 }
 
 // Keep the closest occurrences without joining unrelated files or pages.
@@ -121,7 +172,7 @@ func (f libraryFile) termWindow(name string, terms []string) []int {
 	name = strings.ToLower(name)
 	var needed []string
 	for _, term := range terms {
-		if !visibleReferenceTerm(name, term, libraryCap) {
+		if referenceTermIndex(name, term) < 0 {
 			needed = append(needed, term)
 		}
 	}
@@ -134,7 +185,7 @@ func (f libraryFile) termWindow(name string, terms []string) []int {
 	for i, line := range f.folded {
 		changed := false
 		for j, term := range needed {
-			if visibleReferenceTerm(line, term, referencePreviewRunes) {
+			if referenceTermIndex(line, term) >= 0 {
 				lines[j], offsets[j], changed = i+1, size, true
 			}
 		}

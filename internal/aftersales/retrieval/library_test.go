@@ -26,7 +26,7 @@ func TestReferenceTermsNeedOneReadablePage(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := lib.LookupReferences("./site", "kong 60000", 20)
-	want := []ReferenceLocation{{"site/b.toml", 1}, {"site/kong/c.toml", 1}, {"site/a.toml", 2}}
+	want := []ReferenceLocation{{"site/b.toml", 1}, {"site/kong/c.toml", 1}, {"site/h.toml", 1}, {"site/a.toml", 2}}
 	if err != nil || got.MatchMode != "terms" || !slices.Equal(got.Locations, want) || strings.Contains(got.Text, "leak") {
 		t.Fatalf("locations %v, error %v", got.Locations, err)
 	}
@@ -55,6 +55,61 @@ func TestReferenceTermsNeedOneReadablePage(t *testing.T) {
 	got, err = lib.LookupReferences("site/a.toml", "kong 60000", 1)
 	if err != nil || got.Text != "" || len(got.Locations) != 0 {
 		t.Errorf("partial group: %+v", got)
+	}
+}
+
+func TestReferencePreviewShowsLateTerms(t *testing.T) {
+	const prefix = "site/a.md:2: "
+	line := "升级" + strings.Repeat("长K", 201) + "60443 4430 7.0.21.27 端口443 版本7.0.21.2 历史包由配置管理员确认"
+	lib, err := NewLibrary(map[string]string{
+		"site/a.md":  "标题\n" + line,
+		"other/a.md": "历史包 配置管理员",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		query, mode, visible string
+	}{
+		{"历史包", "", "历史包"}, {"7.0.21.2", "", "版本7.0.21.2"},
+		{"443", "", "端口443"}, {"历史包 配置管理员", "terms", "历史包 配置管理员"},
+		{"升级 配置管理员", "terms", "升级 配置管理员"},
+		{"升级|配置管理员", "", "升级 配置管理员"},
+	} {
+		r, err := lib.LookupReferences("site", tc.query, 1)
+		if err != nil || r.MatchMode != tc.mode || !slices.Equal(r.Locations, []ReferenceLocation{{"site/a.md", 2}}) {
+			t.Errorf("%s: %v, mode %q, error %v", tc.query, r.Locations, r.MatchMode, err)
+			continue
+		}
+		body, ok := strings.CutPrefix(r.Text, prefix)
+		if !ok || !utf8.ValidString(body) || utf8.RuneCountInString(body) > referencePreviewRunes {
+			t.Fatalf("%s: invalid preview", tc.query)
+		}
+		for term := range strings.FieldsSeq(tc.visible) {
+			if !strings.Contains(body, term) {
+				t.Errorf("%s: hidden term %q", tc.query, term)
+			}
+		}
+	}
+	page, err := lib.ReadReference("site/a.md", 2, ReferencePageLines)
+	if err != nil || page.Text != "2 "+line {
+		t.Fatalf("original changed: %v", err)
+	}
+}
+
+func TestReferenceAlternativesIncludeOnlyLateMatch(t *testing.T) {
+	lib, err := NewLibrary(map[string]string{
+		"0": strings.Repeat("长", 360) + " 低频",
+		"a": strings.Repeat("高频\n", 25),
+		"b": strings.Repeat("长", 360) + " 历史包",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, locations, err := lib.SearchReferences("", "高频|历史包|低频", 3)
+	want := []ReferenceLocation{{"0", 1}, {"a", 1}, {"b", 1}}
+	if err != nil || !strings.Contains(text, "历史包") || !strings.Contains(text, "低频") || !slices.Equal(locations, want) {
+		t.Fatalf("missing late alternative %v, %v", locations, err)
 	}
 }
 

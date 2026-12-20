@@ -238,7 +238,8 @@ func Observe(products []Product, text, src string, at int64) Observations {
 				build = match[1]
 				tail = tail[len(match[0]):]
 			}
-			out = append(out, Observation{ProductID: id, ObjectRef: ref, Version: strings.ToLower(parts[3]), Build: build, Role: role, Source: src, At: at})
+			// A default object reference alone does not identify a primary.
+			out = append(out, Observation{ProductID: id, ObjectRef: ref, Node: parts[1], Version: strings.ToLower(parts[3]), Build: build, Role: role, Source: src, At: at})
 			found = true
 		}
 		if !found && id != "ca" {
@@ -282,7 +283,7 @@ func (site Observations) Correct(products []Product, text, src string, at int64)
 	if err != nil || old.Source == "" || at <= old.At {
 		return nil, false
 	}
-	update := Observation{ProductID: id, Role: role, ObjectRef: old.ObjectRef, Source: src, At: at, Version: strings.ToLower(parts[3])}
+	update := Observation{ProductID: id, Role: role, ObjectRef: old.ObjectRef, Node: old.Node, Source: src, At: at, Version: strings.ToLower(parts[3])}
 	return site.Merge(Observations{update}), true
 }
 

@@ -6,8 +6,10 @@
 |---|---|---:|---:|---:|
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
-| 合成回归 | `--suite synthetic-regression` | 53 | 134 | 0 |
-| 清点全部 | 不传筛选参数 | 308 | 464 | 28 |
+| 合成回归 | `--suite synthetic-regression` | 54 | 136 | 0 |
+| 清点全部 | 不传筛选参数 | 309 | 466 | 28 |
+
+[按主备节点查源码](cases/library/SYN-20261220-SOURCE-NODE-001.yaml)先核对备机，再切换到主机。检查两轮是否分别只访问该节点对应的 console 提交。回放使用合成场景，无需在现场搭建两台不同版本的设备。
 
 [门户可见但 OneConnect 列表缺少反向资源](cases/library/SYN-20261220-CLIENT-RESOURCE-001.yaml)核对客户端发布设置，按用户实际收到的策略是否包含该资源，分别判断下一步。评分时需核对网关原文的适用条件和策略排查段落。
 

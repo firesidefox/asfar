@@ -222,7 +222,11 @@ func (l *Library) searchReferences(scope, query string, limit int, references bo
 		if hit.Start == 0 {
 			more = out.add("", hit.Path, libraryCap)
 		} else {
-			more = out.add(fmt.Sprintf("%s:%d: ", hit.Path, hit.Start), f.lines[hit.Start-1], referencePreviewRunes)
+			line := f.lines[hit.Start-1]
+			if references {
+				line, _ = f.referencePreview(hit.Start, words)
+			}
+			more = out.add(fmt.Sprintf("%s:%d: ", hit.Path, hit.Start), line, referencePreviewRunes)
 		}
 		// A clipped preview is fine, but a truncated path is not.
 		if (!out.clipped || len(out.text) < libraryCap) && f.readableLine(max(hit.Start, 1)) {
@@ -249,6 +253,9 @@ const referencePreviewRunes = 350
 // uncovered alternatives. A filename match uses zero until rendering.
 func (l *Library) referenceMatches(scope string, limit int, match func(string, string) bool, pending []string) []ReferenceLocation {
 	var preferred, ordinary []ReferenceLocation
+	// Prefer matches visible without clipping. Keep one late match per
+	// alternative in case the entire scope has no such prefix match.
+	late := make(map[string]ReferenceLocation)
 	collect := func(name string, line int, raw, folded string) bool {
 		space := len(preferred)+len(ordinary) < limit
 		if space && !match(raw, folded) {
@@ -262,7 +269,17 @@ func (l *Library) referenceMatches(scope string, limit int, match func(string, s
 				preview = libraryCap
 			}
 			pending = slices.DeleteFunc(pending, func(term string) bool {
-				return visibleReferenceTerm(folded, term, preview) && l.files[name].readableLine(max(line, 1))
+				index := referenceTermIndex(folded, term)
+				if index < 0 || !l.files[name].readableLine(max(line, 1)) {
+					return false
+				}
+				if end := index + len(term); end <= preview || utf8.RuneCountInString(folded[:end]) <= preview {
+					return true
+				}
+				if _, ok := late[term]; !ok {
+					late[term] = hit
+				}
+				return false
 			})
 		}
 		if len(pending) < before {
@@ -286,6 +303,25 @@ scan:
 				break scan
 			}
 		}
+	}
+	initial := len(preferred)
+	for _, term := range pending {
+		if hit, ok := late[term]; ok && !slices.Contains(preferred, hit) {
+			preferred = append(preferred, hit)
+			ordinary = slices.DeleteFunc(ordinary, func(o ReferenceLocation) bool { return o == hit })
+		}
+	}
+	if len(preferred) > initial {
+		// Allocate spare slots in source order, independent of query order.
+		bySource := func(a, b ReferenceLocation) int {
+			if a.Path == b.Path {
+				return a.Start - b.Start
+			}
+			return strings.Compare(a.Path, b.Path)
+		}
+		slices.SortFunc(preferred[initial:], bySource)
+		preferred = preferred[:min(limit, len(preferred))]
+		slices.SortFunc(preferred, bySource)
 	}
 	return append(preferred, ordinary...)
 }
@@ -319,9 +355,7 @@ func libraryMatcher(query string, references bool) (func(string, string) bool, [
 	}
 	literal := strings.Contains
 	if references {
-		// Scan the whole line. Only the preference for a visible preview
-		// imposes a shorter limit.
-		literal = func(text, term string) bool { return visibleReferenceTerm(text, term, len(text)) }
+		literal = func(text, term string) bool { return referenceTermIndex(text, term) >= 0 }
 	}
 	return func(_, folded string) bool {
 		for _, term := range words {

@@ -222,6 +222,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if pending {
 			next.CaseID, next.Original, next.Question = prior.CaseID, prior.Original, prior.Question
 			next.Site, next.Facts, next.Pictures = prior.Site, prior.Facts, prior.Pictures
+			next.SingleProductScreen = prior.SingleProductScreen
 			next.AcceptedSeq, next.ProductAskedAt = t.Seq, prior.ProductAskedAt
 			if next.ProductAskedAt == 0 {
 				next.ProductAskedAt = prior.AskedAt
@@ -279,9 +280,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				if prior.AcceptedSeq == previousSeq && s.canClarifyIssue(m) && p.continuesIssue(m, prior) {
 					p.Previous = &previousCase{Original: prior.Original, Question: prior.Question}
 				}
+			} else if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && prior.pendingProduct(m) && len(prior.Pictures) == 1 &&
+				len(prior.Question.Options)+len(m.Images) == 0 && len(p.Site) > 0 {
+				if prior.AcceptedSeq == previousSeq && p.bindScreenProduct(m, prior, s.cfg.Products) {
+					p.Previous = &previousCase{Original: prior.Original, Question: prior.Question, Facts: prior.Facts}
+				}
 			} else {
 				p.Previous = p.match(m, prior)
-				if s.cfg.ComposeGuidance && p.Previous == nil && prior.AcceptedSeq == previousSeq && p.confirmsProduct(m, prior) {
+				if s.cfg.ComposeGuidance && len(prior.Pictures) == 0 && p.Previous == nil && prior.AcceptedSeq == previousSeq &&
+					(p.confirmsProduct(m, prior) || p.continuesNodeSource(m, prior)) {
 					p.Previous = &previousCase{Original: prior.Original, Question: prior.Question, Facts: prior.Facts}
 				}
 			}
@@ -1093,6 +1100,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 		}
 		next.Question, next.AcceptedSeq = &item, t.Seq
+		next.SingleProductScreen = (item.Field == "product" || item.Field == "product_id") &&
+			len(m.Images) == 1 && len(next.Pictures) == 1 && len(p.Missing) == 0 && !m.Quoted
 		lines = append(lines, item.Question)
 		if request.ComposeGuidance && !request.Handbook && !m.Quoted && len(res.AnswerItems) == 1 &&
 			len(res.Escalations)+len(res.Images)+len(next.Pictures)+len(p.Missing) == 0 && !requestsHandoff(m) {
@@ -1255,6 +1264,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	// A selected notice or file location is not proof of delivery or of
 	// the cause of the incident. Delivery gets its own event.
+	if located && !ticketStatus && next.Question == nil && !suppressed && len(next.Site) == 2 &&
+		len(res.Escalations)+len(res.Images)+len(p.Images)+len(p.Missing)+len(m.QuotedImages) == 0 &&
+		!requestsHandoff(m) && !directTransfer.MatchString(handoffText(m.Text)) {
+		next.SourceNodes, next.AcceptedSeq = true, t.Seq
+	}
 	if ticketStatus {
 		tools.activity("issue_reply", "notice")
 	}

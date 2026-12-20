@@ -263,6 +263,12 @@ func TestSourceRestrictionSelectsOneOfTwoCurrentVersions(t *testing.T) {
 		versions []string
 	}{
 		{"both", "请查源码定位 LoginCheck。", []string{"7.0.28", "7.0.29.2"}},
+		{"just-standby", "只查备机的源码定位 LoginCheck。", []string{"7.0.29.2"}},
+		{"just-primary", "仅查看主机对应的 admin 源码定位 LoginCheck。", []string{"7.0.28"}},
+		{"exclude-primary", "请查源码定位 LoginCheck，不要查主机。", []string{"7.0.29.2"}},
+		{"negative", "请查源码定位 LoginCheck，不要查备机的源码。", []string{"7.0.28"}},
+		{"sample", `只查主机的源码定位 LoginCheck。配置样例：{"note":"只查备机源码"}`, []string{"7.0.28"}},
+		{"logs", "只查主机日志。请查源码定位 LoginCheck。", []string{"7.0.28", "7.0.29.2"}},
 		{"primary", "只查 7.0.28 的源码定位 LoginCheck。", []string{"7.0.28"}},
 		{"standby", "只查当前 7.0.29.2 版本对应的 admin 源码定位 LoginCheck。", []string{"7.0.29.2"}},
 		{"example", `只查 7.0.28 的源码定位 LoginCheck。配置样例：{"note":"只查 7.0.29.2 的源码"}`, []string{"7.0.28"}},

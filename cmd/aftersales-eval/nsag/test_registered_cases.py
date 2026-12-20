@@ -20,8 +20,8 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("53 题，134 轮，0 张图片", self.command("--suite", "synthetic-regression"))
-        self.assertIn("合计 308 题，464 轮，28 张图片", self.command())
+        self.assertIn("54 题，136 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("合计 309 题，466 轮，28 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -48,6 +48,7 @@ class RegisteredCasesTest(unittest.TestCase):
             ("SOURCE-SCOPE", ["源码快照", "不查快照", "只按手册"], ["login.go", "source-withdrawn"]),
             ("SOURCE-REPO", ["只查 spa-kernel 仓库"], ["spa-firewall", "no_source_files"]),
             ("SOURCE-SHORT", ["只查 console"], ["shorthand-module-boundary", "scoped-lookup-result", "读取器", "trp"]),
+            ("SOURCE-NODE", ["只查备机", "接着只查主机"], ["standby-release-only", "primary-fresh-lookup", "读取器"]),
             ("MGMT-INTAKE", ["管理台可以通过反向代理", "临时维护本机管理台", "登录页才用 UKey"],
              ["establish-access-scope", "identify-login-stage", "preserve-login-method", "原文读取记录", "L3VPN"]),
             ("ISSUE-WITHDRAW", ["只查本地索引", "先别查这张工单", "只查本地索引。算了，先别查这张工单。仅凭第一次的结果"],
@@ -182,7 +183,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 1, 3, 1, 1, 2, 2, 2, 3, 3, 4, 3, 4, 1, 4, 3, 1, 2, 4, 2, 1])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 1, 3, 1, 1, 2, 2, 2, 3, 3, 4, 3, 4, 1, 4, 3, 1, 2, 4, 2, 1, 2])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]

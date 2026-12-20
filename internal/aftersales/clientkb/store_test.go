@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -122,6 +123,80 @@ func TestClientSearchDoesNotPromotePartialOrHiddenSupport(t *testing.T) {
 		require.Equal(t, "card", h.Kind)
 		require.False(t, h.Answerable)
 	}
+}
+
+func TestScopedTopicCompactSearch(t *testing.T) {
+	for _, tc := range []struct {
+		query, body string
+		want        bool
+	}{
+		{"认证失败", "认证在哪一步失败？", true},
+		{"日志目录", "日志的保存目录。", true},
+		{"连接超时", "连接\n请求超时。", false},
+		{"连接失败", "连接 | 操作失败", false},
+		{"安装失败", "安装https://example.org/失败", false},
+		{"启动失败", "启动" + strings.Repeat("例", 250) + "失败", false},
+		// The 1621-rune preamble places 登录 at the end of page two.
+		{"登录失败", strings.Repeat("例", 3198-1621) + "登录提示失败。", false},
+		{"安全策略", "安全性有风险，检查其他策略。", false},
+		{"排除认证失败", "认证在哪一步失败？", false},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			var rows [][5]string
+			for i := range 9 {
+				rows = append(rows, [5]string{fmt.Sprintf("%024x", i), "sslproxy", "card", tc.query, tc.query})
+			}
+			const id = "aaaaaaaaaaaaaaaaaaaaaa77"
+			rows = append(rows, [5]string{id, "sslproxy", "support", "排查手册",
+				strings.Repeat("说明", 810) + "\n" + tc.body})
+			store, err := clientkb.Open(fixture(t, rows...))
+			require.NoError(t, err)
+			defer store.Close()
+			for _, q := range []string{tc.query, "SSL Proxy " + tc.query} {
+				hits, err := store.Search(t.Context(), "sslproxy", q, 8)
+				require.NoError(t, err)
+				require.Len(t, hits, 8)
+				for i := range 7 {
+					require.Equal(t, rows[i][0], hits[i].ID)
+				}
+				if !tc.want {
+					require.Equal(t, rows[7][0], hits[7].ID)
+					continue
+				}
+				require.Equal(t, id, hits[7].ID)
+				require.Equal(t, 2, hits[7].MatchStart)
+				require.Contains(t, hits[7].Excerpt, tc.body)
+				page, err := store.Read(t.Context(), "sslproxy", id, hits[7].MatchStart)
+				require.NoError(t, err)
+				require.Contains(t, page.Text, tc.body)
+			}
+			for _, scope := range []string{"", "sslproxy"} {
+				limit := 8
+				if scope != "" {
+					limit = 1
+				}
+				hits, err := store.Search(t.Context(), scope, tc.query, limit)
+				require.NoError(t, err)
+				require.Len(t, hits, limit)
+				for _, hit := range hits {
+					require.False(t, hit.Answerable)
+				}
+			}
+		})
+	}
+}
+
+func TestScopedTopicRetainsExactHitBeforeCompactExpansion(t *testing.T) {
+	store, err := clientkb.Open(fixture(t,
+		[5]string{"aaaaaaaaaaaaaaaaaaaaaa78", "sslproxy", "support", "手册", "检查日志目录。"},
+		[5]string{"aaaaaaaaaaaaaaaaaaaaaa79", "sslproxy", "support", "SSLProxy 说明", "日志的保存目录。"},
+	))
+	require.NoError(t, err)
+	defer store.Close()
+	hits, err := store.Search(t.Context(), "sslproxy", "日志目录", 2)
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+	require.Contains(t, hits[0].Excerpt, "日志目录")
 }
 
 func TestScopedTopicPreservesReadableMatch(t *testing.T) {
@@ -384,30 +459,34 @@ func TestOfflineClientSnapshot(t *testing.T) {
 	store, err := clientkb.Open(path)
 	require.NoError(t, err)
 	defer store.Close()
-	for client, query := range map[string]string{
-		"sslclient":  "安装 失败",
-		"sslproxy":   "日志 路径",
-		"oneconnect": "认证 失败",
+	for _, tc := range []struct{ client, words string }{
+		{"sslclient", "安装 失败"},
+		{"sslclient", "连接 失败"},
+		{"sslclient", "连接 超时"},
+		{"sslproxy", "日志 路径"},
+		{"sslproxy", "日志 目录"},
+		{"oneconnect", "认证 失败"},
 	} {
-		t.Run(client+"-support", func(t *testing.T) {
-			hits, err := store.Search(t.Context(), client, query, 8)
-			require.NoError(t, err)
-			for _, h := range hits {
-				if !h.Answerable || h.Kind != "support" || h.MatchStart < 1 {
-					continue
-				}
-				page, err := store.Read(t.Context(), client, h.ID, h.MatchStart)
+		words := strings.Fields(tc.words)
+		topic := regexp.MustCompile(strings.Join(words, `[^|\n]*`))
+		for _, query := range []string{tc.words, strings.Join(words, "")} {
+			t.Run(tc.client+"-support-"+query, func(t *testing.T) {
+				hits, err := store.Search(t.Context(), tc.client, query, 8)
 				require.NoError(t, err)
-				words := strings.Fields(query)
-				for line := range strings.SplitSeq(page.Text, "\n") {
-					if _, after, ok := strings.Cut(line, words[0]); ok && strings.Contains(after, words[1]) {
-						t.Logf("query=%q support=%q page=%d", query, page.Title, h.MatchStart)
+				for i, h := range hits {
+					if !h.Answerable || h.Kind != "support" || h.MatchStart < 1 {
+						continue
+					}
+					page, err := store.Read(t.Context(), tc.client, h.ID, h.MatchStart)
+					require.NoError(t, err)
+					if topic.MatchString(h.Excerpt) && topic.MatchString(page.Text) {
+						t.Logf("query=%q rank=%d page=%d", query, i+1, h.MatchStart)
 						return
 					}
 				}
-			}
-			t.Fatal("no readable support page for the complete topic")
-		})
+				t.Fatal("no readable support page for the complete topic")
+			})
+		}
 	}
 	for client, term := range map[string]string{"oneconnect": "Android", "sslproxy": "状态", "scp": "握手"} {
 		t.Run(client+"-topic", func(t *testing.T) {

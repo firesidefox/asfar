@@ -11,6 +11,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/clientsource"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/source"
 	"github.com/google/uuid"
@@ -49,8 +50,8 @@ func snapshotBinding(p catalog.Product, ref, version string) bool {
 	})
 }
 
-func (tools *turnTools) releaseReader(p catalog.Product, m catalog.Module, version string) bool {
-	if !tools.releaseAllowed(version) || !tools.moduleAllowed(p, m.ModuleID) || !tools.branchAllowed(m.Ref) {
+func (tools *turnTools) releaseReader(p catalog.Product, m catalog.Module, version, object string) bool {
+	if !tools.nodeAllowed(p.ID, version, object) || !tools.releaseAllowed(version) || !tools.moduleAllowed(p, m.ModuleID) || !tools.branchAllowed(m.Ref) {
 		return false
 	}
 	ref := m.RepositoryRef
@@ -79,7 +80,7 @@ func (tools *turnTools) sourceTools() (release, client, module bool) {
 		}
 		for _, v := range p.Versions {
 			if v.Status != "draft" && slices.ContainsFunc(v.Modules, func(m catalog.Module) bool {
-				return tools.releaseReader(p, m, v.Version)
+				return tools.releaseReader(p, m, v.Version, "")
 			}) {
 				release = true
 				break
@@ -149,6 +150,84 @@ var excludedModule = regexp.MustCompile(`(?i)` + declineLookup + moduleTarget + 
 var onlyRepository = regexp.MustCompile(`(?i)` + onlyLookup + `\s*(?:(` + moduleName + `)\s*(?:的)?仓库|[^，。；,;\n]*仓库)`)
 var declinedRepository = regexp.MustCompile(`(?i)` + declineLookup + `[^，。；,;\n]*仓库|仓库\s*(?:先|暂时)?` + declineLookup)
 
+// Bind a node only when it qualifies a source request or is the complete
+// selection. "只查主机日志" must not narrow a separate source request.
+var sourceNode = regexp.MustCompile(`(?i)(?:(` + onlyLookup + `)|` + declineLookup + `)\s*(主机|备机)\s*` +
+	`(?:(?:当前|现场|安装)?版本?)?` + releaseSuffix + `\s*((?:` + releaseNumber + releaseSuffix + `)?(?:` +
+	moduleList + `|` + shortSource + `|` + sourceNoun + `)|[，。；,;\n！？?!]|$)`)
+
+// Return the latest explicit node selection. An exclusion alone can
+// select only a positively identified opposite node. Conflicts select none.
+func (tools *turnTools) sourceNodeLimit() (string, bool) {
+	for text := range tools.sourceInstructions() {
+		var selected string
+		for _, match := range sourceNode.FindAllStringSubmatch(text, -1) {
+			node := match[2]
+			if match[1] == "" {
+				if node == "主机" {
+					node = "备机"
+				} else {
+					node = "主机"
+				}
+			}
+			if selected != "" && selected != node {
+				return "", true
+			}
+			selected = node
+		}
+		if selected != "" {
+			return selected, true
+		}
+	}
+	return "", false
+}
+
+func (tools *turnTools) nodeAllowed(product, version, object string) bool {
+	node, limited := tools.sourceNodeLimit()
+	if !limited {
+		return true
+	}
+	return node != "" && slices.ContainsFunc(tools.site, func(o catalog.Observation) bool {
+		return o.ProductID == product && o.Node == node && catalog.Role(o.Role) == "current" &&
+			o.Source != "" && o.ObjectRef != "" && (object == "" || o.ObjectRef == object) &&
+			o.VersionStatus != "conflict" && o.Version == version
+	})
+}
+
+// Only carry observations from a verified pair, not locations, evidence
+// handles or the prior SDK thread. The new message must request a lookup.
+func (p *modelInput) continuesNodeSource(m ingress.Message, prior conversation) bool {
+	if !prior.SourceNodes || !prior.recentReply(m) || len(prior.Facts) >= 8 || len(prior.Site) != 2 ||
+		len(p.Site)+len(m.Images)+len(m.QuotedImages) > 0 || requestsHandoff(m) ||
+		newTopic.MatchString(m.Text) || ticketMention.MatchString(m.Text) || directTransfer.MatchString(handoffText(m.Text)) {
+		return false
+	}
+	text := strings.TrimSpace(m.Text)
+	if !m.Quoted && !strings.HasPrefix(text, "接着") && !strings.HasPrefix(text, "这次") && !strings.HasPrefix(text, "改为") {
+		return false
+	}
+	a, b := prior.Site[0], prior.Site[1]
+	if a.ProductID != b.ProductID || a.ObjectRef == b.ObjectRef || a.Node == "" || b.Node == "" || a.Node == b.Node ||
+		a.Role != "current" || b.Role != "current" || a.VersionStatus != "confirmed" || b.VersionStatus != "confirmed" {
+		return false
+	}
+	current := turnTools{question: text}
+	node, limited := current.sourceNodeLimit()
+	return limited && node != "" && current.sourceRequested()
+}
+
+// Keep the other selectors on a positive request, e.g. "只查备机的 admin
+// 源码". Excluding one node cannot initiate a new lookup on its own.
+func withoutSourceNode(text string) string {
+	return sourceNode.ReplaceAllStringFunc(text, func(clause string) string {
+		match := sourceNode.FindStringSubmatch(clause)
+		if match[1] == "" {
+			return " "
+		}
+		return match[1] + " " + match[3]
+	})
+}
+
 // Pasted configuration may contain an example request, but never selects
 // a reader. sourceTerm still checks symbols against the original messages.
 func (tools *turnTools) sourceInstructions() iter.Seq[string] {
@@ -166,7 +245,7 @@ func (tools *turnTools) sourceInstructions() iter.Seq[string] {
 // It never establishes a new site observation.
 func (tools *turnTools) releaseAllowed(version string) bool {
 	for text := range tools.sourceInstructions() {
-		if match := releaseOnly.FindStringSubmatch(text); match != nil && match[1] != "" {
+		if match := releaseOnly.FindStringSubmatch(withoutSourceNode(text)); match != nil && match[1] != "" {
 			return sourceVersion.FindString(match[1]) == version
 		}
 	}
@@ -241,6 +320,7 @@ func (tools *turnTools) sourceRequested() bool {
 	// A later withdrawal overrides the original request. A short reply
 	// with just an error code or a corrected name preserves that decision.
 	for answer := range tools.sourceInstructions() {
+		answer = withoutSourceNode(answer)
 		// Declining a snapshot or one module still permits a separate request.
 		if declinedRelease.MatchString(answer) {
 			return false
@@ -260,6 +340,9 @@ func (tools *turnTools) sourceRequested() bool {
 // A versioned module needs explicit consent to use a non-release snapshot.
 // Short follow-ups preserve the most recent decision about snapshots.
 func (tools *turnTools) snapshotAllowed(requireExplicit bool) bool {
+	if _, limited := tools.sourceNodeLimit(); limited {
+		return false
+	}
 	for text := range tools.sourceInstructions() {
 		// A module-specific exclusion is neither a snapshot request for
 		// other modules nor a withdrawal of an independent request.
@@ -292,6 +375,7 @@ func (tools *turnTools) moduleAllowed(p catalog.Product, module string) bool {
 		})
 	}
 	for text := range tools.sourceInstructions() {
+		text = withoutSourceNode(text)
 		for _, match := range excludedModule.FindAllStringSubmatch(text, -1) {
 			if module == "" || listed(match[1], false) || listed(match[2], false) ||
 				slices.ContainsFunc(match[3:], func(list string) bool { return listed(list, true) }) {
@@ -322,7 +406,7 @@ func (tools *turnTools) querySource(ctx context.Context, req mcp.CallToolRequest
 	}
 	module := req.GetString("module_id", "")
 	m, err := tools.site.Source(product, q, module)
-	if !tools.sourceRequested() || err != nil || q.Version == "" || module == "" || !tools.releaseReader(product, m, q.Version) {
+	if !tools.sourceRequested() || err != nil || q.Version == "" || module == "" || !tools.releaseReader(product, m, q.Version, q.ObjectRef) {
 		return mcp.NewToolResultError("没有可读取的唯一现场源码快照"), nil
 	}
 	query, failure := tools.sourceTerm(req)
