@@ -442,6 +442,18 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		next.Site = next.Site.Merge(rows)
 	}
+	// A caption can explicitly answer the screenshot request in the upload
+	// itself. Retain the user's device observation, never an old attachment
+	// or SDK thread. A bare upload still goes through isolated identification.
+	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && len(m.Images) == 1 &&
+		sameScreen.MatchString(screenCaption.ReplaceAllString(strings.TrimSpace(m.Text), "")) {
+		if owner := s.screenCandidate(&p, m, prior, next, previousSeq); owner != nil {
+			o := owner.Device
+			o.ObjectRef = next.Pictures[0].ObjectRef
+			next.Site = catalog.Observations{o}
+			p.Previous = &previousCase{Original: owner.Original, Question: prior.Question, Facts: owner.Facts}
+		}
+	}
 	if p.Previous != nil {
 		next.CaseID, next.Original = prior.CaseID, prior.Original
 		answer := m.Text
@@ -709,7 +721,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		tools.mu.Lock()
 		needsOwner := tools.needsScreenOwner(res, err)
 		tools.mu.Unlock()
-		if needsOwner {
+		if needsOwner && !m.Quoted && strings.TrimSpace(m.Text) == "" {
 			if owner := s.screenCandidate(&p, m, prior, next, previousSeq); owner != nil {
 				return next.askScreenOwner(owner, t.Seq), err
 			}

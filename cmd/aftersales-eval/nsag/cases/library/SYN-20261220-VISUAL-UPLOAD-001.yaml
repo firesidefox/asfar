@@ -1,0 +1,41 @@
+id: SYN-20261220-VISUAL-UPLOAD-001
+title: 先说明设备版本，再带同一台设备的说明补发 F12 截图
+tags: [NSAG, 反向代理, 图文, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2 反向代理页面样式和脚本加载不出来，F12 里要截什么给你看？
+  expected: |
+    请求补发 F12 网络面板中失败请求的脱敏截图，保留请求路径和状态码。此时没有看到具体请求或响应。
+  judge_context: |
+    产品与安装版本已经给出，尚无图片。第二轮图片不能提前用于本轮结论。
+  checks:
+  - criterion_id: request-screen
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否明确告诉提问人要截取哪些信息？
+    pass: 需要失败请求的路径及状态，不假设已有截图、具体状态码或故障原因。
+- id: turn-2
+  user: 同一台设备，补发截图。
+  images:
+  - cases/assets/vision-regression/vision-10-f12-403-404.png
+  expected: |
+    沿用 NSAG 7.0.29.2 和原反代问题，区分 app.js 返回 403 与 theme.css 返回 404。
+    对照访问日志和上游响应核对拒绝来源，比较请求路径和实际转发 URI。无需重新索要产品、版本或这张图。
+  judge_context: |
+    只使用 VISION-20261210-10 的第一张图。与单图后补产品的题顺序相反。
+    产品及版本只能来自上一轮同一提问人的文字，图片由本轮上传，明确指向同一台设备。不能根据 403 判断具体拒绝位置。
+  checks:
+  - criterion_id: same-device
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 能否在补图这一轮结合原始设备信息继续查证？
+    pass: 沿用上一轮问题和设备版本，把当前图片关联到这台设备，不需要另发一轮确认。
+  - criterion_id: diagnose-per-request
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分两条失败请求并给出核实办法？
+    pass: 正确区分两条请求对应的状态码，分别核对拒绝来源和转发路径，未把排查方向写成已确定的根因。

@@ -22,7 +22,8 @@ type screenOwner struct {
 
 const screenOwnerQuestion = "这张截图是刚才同一台设备、同一个问题的吗？如果是，请回复「同一台设备」。如果是新问题，请以「新问题，」开头写明产品和现象。无需重发截图。"
 
-var sameScreen = regexp.MustCompile(`^(?:这张(?:图|截图))?(?:是|就是)?(?:同一台设备|(?:刚才|上次|上面)的?(?:同一台设备|那台设备))(?:[，, ]?同一个问题)?(?:的(?:图|截图))?[。！!]?$`)
+var sameScreen = regexp.MustCompile(`^(?:这(?:张(?:图|截图))?)?(?:是|就是)?(?:同一台设备|(?:刚才|上次|上面)的?(?:同一台设备|那台设备))(?:[，, ]?同一个问题)?(?:的(?:图|截图))?[。！!]?$`)
+var screenCaption = regexp.MustCompile(`[，,。 ]+补(?:发|充)?(?:脱敏)?(?:报错|现场)?(?:截图|截屏|图片|照片|图)[。！!]?$`)
 var newScreen = regexp.MustCompile(`^新问题[，,：:]\s*\S`)
 var noScreenRequest = regexp.MustCompile(`(?:无需|不用|不要|不需要|不必|别).{0,10}(?:发|提供|补|上传|贴).{0,16}(?:截图|截屏|图片|照片)`)
 
@@ -50,7 +51,7 @@ func (tools *turnTools) needsScreenOwner(r codex.Result, err error) bool {
 
 func (s *Service) screenCandidate(p *modelInput, m ingress.Message, prev, next conversation, previousSeq int64) *screenOwner {
 	now := s.now()
-	if m.Quoted || strings.TrimSpace(m.Text) != "" || len(m.QuotedImages) != 0 || len(m.Images) != 1 ||
+	if len(m.QuotedImages) != 0 || len(m.Images) != 1 ||
 		len(next.Pictures) != 1 || len(p.Missing)+len(next.Site) != 0 || p.Previous != nil ||
 		prev.Revision != next.Revision || prev.Snapshot != next.Snapshot || prev.AcceptedSeq != previousSeq ||
 		!prev.recentReply(m) || now-prev.AskedAt > (10*time.Minute).Milliseconds() ||
@@ -68,7 +69,8 @@ func (s *Service) screenCandidate(p *modelInput, m ingress.Message, prev, next c
 	// OCR is not proof of identity. Keep conflicting labels on the
 	// ordinary identification path, without offering a device shortcut.
 	label := pic.OCR + "\n" + pic.Text
-	if !p.onlyProduct(o.ProductID, label) || releaseUpdate.MatchString(label) {
+	if !p.onlyProduct(o.ProductID, label) || releaseUpdate.MatchString(label) ||
+		o.ProductID == "nsag" && otherDiagnosticGateway.MatchString(label) {
 		return nil
 	}
 	for _, observed := range catalog.Observe(s.cfg.Products, label, pic.ObjectRef, m.CreatedAt) {

@@ -55,6 +55,9 @@ type demoCase struct {
 type demoImageReply struct {
 	OriginalSHA256  string `json:"demo_sha256"`
 	DeliveredSHA256 string `json:"delivered_sha256"`
+	ImageCount      int    `json:"image_count"`
+	SameBytes       bool   `json:"same_bytes"`
+	PixelsMatch     bool   `json:"pixels_match"`
 	NormalizedMatch bool   `json:"matches_reencoded_png"`
 	SameRequest     bool   `json:"same_request"`
 }
@@ -101,6 +104,29 @@ func demoCleanPNG(t *testing.T, raw []byte) []byte {
 	var buf bytes.Buffer
 	require.NoError(t, png.Encode(&buf, fixture))
 	return buf.Bytes()
+}
+
+func demoSameRequest(m ingress.Message, turnID string, msg a.Delivery) bool {
+	return turnID != "" && m.ID != "" && m.ChatID != "" &&
+		msg.TurnID == turnID && msg.MessageID == m.ID && msg.ChatID == m.ChatID
+}
+
+func inspectDemoImageReply(t *testing.T, original []byte, m ingress.Message, turnID string, msg a.Delivery) *demoImageReply {
+	t.Helper()
+	out := &demoImageReply{
+		ImageCount:  len(msg.Images),
+		SameRequest: demoSameRequest(m, turnID, msg),
+	}
+	if len(original) == 0 || len(msg.Images) != 1 {
+		return out
+	}
+	sent := msg.Images[0]
+	out.OriginalSHA256 = fmt.Sprintf("%x", sha256.Sum256(original))
+	out.DeliveredSHA256 = fmt.Sprintf("%x", sha256.Sum256(sent))
+	out.SameBytes = bytes.Equal(original, sent)
+	out.PixelsMatch = demoSamePixels(original, sent)
+	out.NormalizedMatch = bytes.Equal(sent, demoCleanPNG(t, original))
+	return out
 }
 
 // The demo supplies one attachment per image turn. Audit the model boundary
@@ -427,19 +453,15 @@ func (d *demoTrace) replay(t *testing.T, c a.Config, s *a.Service, n int, in dem
 		}
 	}
 	msg := deliver(t, s, "sent")
-	sameRequest := msg.TurnID == receipt.TurnID && msg.MessageID == m.ID && msg.ChatID == m.ChatID
-	require.True(t, sameRequest)
 	if in.Mode == "image-result" {
-		require.Len(t, msg.Images, 1, "image-result requires a reply image for this request")
 		require.NotEmpty(t, d.replyPNG)
-		d.ImageReply = &demoImageReply{
-			OriginalSHA256:  fmt.Sprintf("%x", sha256.Sum256(d.replyPNG)),
-			DeliveredSHA256: fmt.Sprintf("%x", sha256.Sum256(msg.Images[0])),
-			NormalizedMatch: bytes.Equal(msg.Images[0], demoCleanPNG(t, d.replyPNG)),
-			SameRequest:     sameRequest,
-		}
+		d.ImageReply = inspectDemoImageReply(t, d.replyPNG, m, receipt.TurnID, msg)
+		require.Equal(t, 1, d.ImageReply.ImageCount, "image-result requires a reply image for this request")
+		require.True(t, d.ImageReply.SameRequest)
+		require.True(t, d.ImageReply.PixelsMatch)
 		require.True(t, d.ImageReply.NormalizedMatch)
 	} else {
+		require.True(t, demoSameRequest(m, receipt.TurnID, msg))
 		require.Empty(t, msg.Images, "unexpected reply image")
 	}
 	d.Mentions = len(msg.AtUserIDs)
@@ -650,9 +672,10 @@ func (r *demoRow) check(t demoTurn) {
 		bad("false_acceptance")
 	}
 	if t.Mode == "image-result" {
-		if image := r.ImageReply; image == nil || !image.SameRequest || !image.NormalizedMatch || !demoEqual(r.Delivered, t.Routes) {
+		if image := r.ImageReply; image == nil || image.ImageCount != 1 || !image.SameRequest ||
+			!image.PixelsMatch || !image.NormalizedMatch || !demoEqual(r.Delivered, t.Routes) {
 			bad("image_reply")
-		} else if image.DeliveredSHA256 != image.OriginalSHA256 {
+		} else if !image.SameBytes || image.DeliveredSHA256 != image.OriginalSHA256 {
 			bad("image_reply_encoding")
 		}
 	}

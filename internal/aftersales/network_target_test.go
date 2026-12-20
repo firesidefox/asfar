@@ -672,6 +672,44 @@ func TestMismatchedProbeIsNotSearchEvidence(t *testing.T) {
 	require.Equal(t, e, r.Evidence[0])
 }
 
+func TestGitAdjacentNavigation(t *testing.T) {
+	hit := retrieval.Evidence{
+		ID: "winner", SourceType: "document", Readable: true, DocumentID: "doc", MatchStart: 9,
+		ReviewStatus: "approved", SourceRef: "kb/nine", ApplicableTo: "7.0.29.2", Excerpt: "检查业务出口",
+	}
+	before := hit
+	before.ID, before.SourceRef, before.MatchStart, before.Excerpt = "prior", "kb/eight", 8, "按实际路径核对出口"
+	for _, tc := range []struct {
+		name   string
+		change func(*retrieval.Evidence)
+	}{
+		{"adjacent", nil},
+		{"other-kb", func(h *retrieval.Evidence) { h.SourceRef = "other/eight" }},
+		{"other-version", func(h *retrieval.Evidence) { h.ApplicableTo = "7.0.29.1" }},
+		{"gap", func(h *retrieval.Evidence) { h.MatchStart = 7 }},
+		{"future", func(h *retrieval.Evidence) { h.MatchStart = 10 }},
+		{"oversize", func(h *retrieval.Evidence) { h.Excerpt = strings.Repeat("x", 15000) }},
+		{"non-answer", func(h *retrieval.Evidence) { h.ReviewStatus = "draft" }},
+		{"unrelated", func(h *retrieval.Evidence) { h.Excerpt = "请确认对端心跳接口可达。" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := before
+			if tc.change != nil {
+				tc.change(&row)
+			}
+			r := retrieval.Result{Evidence: []retrieval.Evidence{hit, row}, Leads: []retrieval.Evidence{before}}
+			_, starts := compactGitHits(&r, applicationEndpoint)
+			require.Equal(t, []retrieval.Evidence{hit}, r.Evidence)
+			require.Empty(t, r.Leads)
+			if tc.change == nil {
+				require.Equal(t, 8, starts[hit.DocumentID])
+			} else {
+				require.Empty(t, starts)
+			}
+		})
+	}
+}
+
 func TestNavigationLeadsDoNotAdvertiseCitationIDs(t *testing.T) {
 	res := retrieval.Result{
 		Evidence: []retrieval.Evidence{

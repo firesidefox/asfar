@@ -19,19 +19,22 @@ import (
 // scripted to exercise the service boundary, not to score a vision model.
 func TestPublishedNSAGVisualFollowups(t *testing.T) {
 	if *nsagVisual == "" || *nsagLive != "" || *nsagMiniMax != "" || *nsagLocal != "" {
-		t.Skip("select the synthetic visual pair and a local publication")
+		t.Skip("select the synthetic visual suite and a local publication")
 	}
 	turns, images, err := readNSAGBundle(*nsagInput, *nsagVisual)
 	require.NoError(t, err)
-	require.Len(t, turns, 5)
+	require.Len(t, turns, 7)
 	require.Len(t, images, 3)
-	for i, id := range []string{"SYN-20261220-VISUAL-F12-001", "SYN-20261220-VISUAL-HA-001"} {
-		for j, question := range fixtureQuestions(t, id) {
-			turn := turns[2*i+j]
+	pos := 0
+	for _, id := range []string{"SYN-20261220-VISUAL-F12-001", "SYN-20261220-VISUAL-HA-001", "SYN-20261220-VISUAL-UPLOAD-001"} {
+		for _, question := range fixtureQuestions(t, id) {
+			turn := turns[pos]
 			require.Equal(t, id, turn.Case)
 			require.Equal(t, question, turn.User)
+			pos++
 		}
 	}
+	require.Equal(t, len(turns), pos)
 	c := publishedPilot(t)(t)
 	c.Snapshot = "scripted-visual/" + c.Snapshot
 	helper := filepath.Join(filepath.Dir(os.Getenv("WEKNORA_B10_SQLITE")), "..", "bin", "aftersales-ocr")
@@ -46,7 +49,7 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		if in.Repair {
 			repairs++
-			require.Equal(t, 2, calls)
+			require.Contains(t, []int{2, 7}, calls)
 			require.True(t, strings.Contains(in.Prompt, "upstream_status"))
 			require.True(t, strings.Contains(in.Prompt, "逐个请求"))
 			require.False(t, strings.Contains(in.Prompt, "完整菜单路径"))
@@ -61,7 +64,7 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
 		require.Less(t, calls, len(turns))
-		require.Len(t, p.Images, []int{1, 1, 0, 2, 1}[calls])
+		require.Len(t, p.Images, []int{1, 1, 0, 2, 1, 0, 1}[calls])
 		if *nsagDirect {
 			for _, file := range in.Images {
 				raw, err := os.ReadFile(file)
@@ -112,7 +115,7 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 			p.Images[0].Label, p.Images[1].Label = "第一张", "第二张"
 			r.AnswerItems[0].Options = p.Images
 			return r, nil
-		default:
+		case 5:
 			require.NotNil(t, p.Previous)
 			require.Equal(t, selected, p.Images[0])
 			require.Equal(t, 2, p.Images[0].ImageNo)
@@ -120,18 +123,35 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 				require.Empty(t, o.Version, "displayed version is not an installed release")
 			}
 			return ask("version", "请核对第二张图对应设备的完整升级记录及补丁。"), nil
+		case 6:
+			require.Nil(t, p.Previous)
+			require.Len(t, p.Site, 1)
+			require.Equal(t, "7.0.29.2", p.Site[0].Version)
+			require.Empty(t, in.Images)
+			return ask("screenshot", "请补发 F12 网络面板失败请求的脱敏截图，保留请求路径和状态码。"), nil
+		default:
+			require.NotNil(t, p.Previous)
+			require.Equal(t, turns[5].User, p.Previous.Original)
+			require.Len(t, p.Site, 1)
+			o, pic := p.Site[0], p.Images[0]
+			require.Equal(t, o.ObjectRef, pic.ObjectRef)
+			require.NotEqual(t, o.Source, pic.MessageRef)
+			require.Equal(t, "nsag", o.ProductID)
+			require.Equal(t, "7.0.29.2", o.Version)
+			return visualProxyCheck(t, in, o.ObjectRef), nil
 		}
 	})
 	replayNSAG(t, c, turns, out)
-	require.Equal(t, 5, calls)
-	require.Equal(t, 1, repairs, "reject the unsupported denial layer in the first draft")
+	require.Equal(t, 7, calls)
+	require.Equal(t, 2, repairs, "reject the unsupported denial layer in both F12 drafts")
 	data, err := os.ReadFile(*nsagOut)
 	require.NoError(t, err)
 	require.True(t, strings.Contains(string(data), `"stage":"guidance","outcome":"menu_inference"`))
 	require.True(t, strings.Contains(string(data), `"stage":"repair","outcome":"accepted"`))
 	require.False(t, strings.Contains(string(data), "说明是后端接口拒绝"))
-	require.Len(t, seen, 5)
+	require.Len(t, seen, 6)
 	require.Equal(t, seen[0], seen[1])
+	require.Equal(t, seen[0], seen[5])
 	require.NotEqual(t, seen[2], seen[3])
 	require.Equal(t, seen[3], seen[4])
 }

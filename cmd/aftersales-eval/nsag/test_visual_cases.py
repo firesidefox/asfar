@@ -33,22 +33,24 @@ class VisualCasesTest(unittest.TestCase):
     def test_multi_turn_export_reuses_ordered_frozen_images_and_excludes_judging(self):
         suite = "synthetic-visual-regression"
         f12, ha = "SYN-20261220-VISUAL-F12-001", "SYN-20261220-VISUAL-HA-001"
+        upload = "SYN-20261220-VISUAL-UPLOAD-001"
         report = self.command("--suite", suite)
-        self.assertEqual(report["totals"], {"cases": 2, "turns": 5, "images": 3})
+        self.assertEqual(report["totals"], {"cases": 3, "turns": 7, "images": 4})
         self.assertEqual({c["case_id"]: c["images_per_turn"] for c in report["cases"]},
-                         {f12: [1, 0], ha: [0, 2, 0]})
+                         {f12: [1, 0], ha: [0, 2, 0], upload: [0, 1]})
         baseline = registry.select(["baseline"], ["VISION-20261210-10", "VISION-20261210-08"])
         raw, originals = registry.inputs(baseline)
         digests = {r["case_id"]: r["images"] for r in map(json.loads, raw.splitlines())}
         with tempfile.TemporaryDirectory(prefix="tmp-20261220-nsag-visual-") as tmp:
             out = Path(tmp) / "tmp-20261220-visual-bundle"
-            self.command("--suite", suite, "--selector", ha, "--selector", f12, "--export", out)
+            self.command("--suite", suite, "--selector", ha, "--selector", f12, "--selector", upload, "--export", out)
             path = out / "inputs.jsonl"
             rows = registry.select([suite], None)
             registry.bundle(rows, path, verify=True)
             payload = path.read_text()
             turns = list(map(json.loads, payload.splitlines()))
             for case_id, images in [(f12, [digests["VISION-20261210-10"][:1], []]),
+                                    (upload, [[], digests["VISION-20261210-10"][:1]]),
                                     (ha, [[], digests["VISION-20261210-08"], []])]:
                 case = [r for r in turns if r["case_id"] == case_id]
                 self.assertEqual([t["images"] for t in case], images)

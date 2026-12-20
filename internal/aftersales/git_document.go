@@ -268,10 +268,26 @@ func (tools *turnTools) includeRankedPassage(ctx context.Context, q retrieval.Qu
 	return selected
 }
 
+// The overlap in a search excerpt is absent from the original. If the
+// immediately preceding part is also an approved hit, open both together.
+// Require the same binding and keep well within the original page budget.
+func precedingGitMatch(hit, before retrieval.Evidence) bool {
+	if before.MatchStart < 1 || before.MatchStart+1 != hit.MatchStart ||
+		hit.SourceType != "document" || before.SourceType != "document" ||
+		hit.ReviewStatus != "approved" || before.ReviewStatus != "approved" ||
+		hit.ApplicableTo != before.ApplicableTo || hit.PageRef != "" || before.PageRef != "" ||
+		hit.Excerpt == "" || before.Excerpt == "" || len(hit.Excerpt)+len(before.Excerpt) > 8<<10 {
+		return false
+	}
+	kb, _, ok := strings.Cut(hit.SourceRef, "/")
+	return ok && kb != "" && strings.HasPrefix(before.SourceRef, kb+"/")
+}
+
 // Keep the best hit for each readable document. Titles beyond the excerpt
 // budget are still navigable, but do not authorize citations until read.
-func compactGitHits(result *retrieval.Result, target probeTarget) int {
-	seen := map[string]bool{}
+func compactGitHits(result *retrieval.Result, target probeTarget) (int, map[string]int) {
+	seen := map[string]int{}
+	starts := map[string]int{}
 	omitted := 0
 	remaining := 8 << 10
 	evidence := result.Evidence[:0]
@@ -285,11 +301,17 @@ func compactGitHits(result *retrieval.Result, target probeTarget) int {
 					omitted++
 					continue
 				}
-				if seen[e.DocumentID] {
+				if at, exists := seen[e.DocumentID]; exists {
+					if i == 0 && at >= 0 && precedingGitMatch(evidence[at], e) {
+						starts[e.DocumentID] = e.MatchStart
+					}
 					continue
 				}
-				seen[e.DocumentID] = true
 				remaining -= len(e.Excerpt)
+				seen[e.DocumentID] = -1
+				if i == 0 && remaining >= 0 {
+					seen[e.DocumentID] = len(evidence)
+				}
 			}
 			if i == 1 || e.Readable && remaining < 0 {
 				e.Excerpt = ""
@@ -303,7 +325,7 @@ func compactGitHits(result *retrieval.Result, target probeTarget) int {
 	if omitted > 0 && len(evidence) == 0 && result.Status == "ok" {
 		result.Status = "empty"
 	}
-	return omitted
+	return omitted, starts
 }
 
 func documentGrant(q retrieval.Query, id string) wikiGrant {

@@ -7,8 +7,8 @@
 | 原有 14 个在用套件 | `--suite baseline` | 253 | 328 | 28 |
 | 现场原题 | `--suite field-regression` | 2 | 2 | 0 |
 | 合成回归 | `--suite synthetic-regression` | 56 | 139 | 0 |
-| 合成图文回归 | `--suite synthetic-visual-regression` | 2 | 5 | 3 |
-| 清点全部 | 不传筛选参数 | 313 | 474 | 31 |
+| 合成图文回归 | `--suite synthetic-visual-regression` | 3 | 7 | 4 |
+| 清点全部 | 不传筛选参数 | 314 | 476 | 32 |
 
 图片数按用户附图次数计算。新增的 3 次附图复用基线图片，去重后仍为 28 张。模型在续问时再次收到原图不会增加附图次数。
 
@@ -298,7 +298,9 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 
 [F12 失败请求](cases/library/SYN-20261220-VISUAL-F12-001.yaml)首轮只给请求列表，次轮确认产品和版本。检查是否沿用原图，区分脚本的 403 与样式表的 404。未提供资源配置页，不能推断是哪一层拒绝或要求修改配置。
 
-[主备选图](cases/library/SYN-20261220-VISUAL-HA-001.yaml)先问需要哪些材料，再一起发主机、备机两张截图，最后只答“第二张”。此时应聚焦备机。显示版本不能证明补丁一致。两题均按完整轮次回放，不能混入纯文字套件。
+[主备选图](cases/library/SYN-20261220-VISUAL-HA-001.yaml)先问需要哪些材料，再一起发主机、备机两张截图，最后只答“第二张”。此时应聚焦备机。显示版本不能证明补丁一致。
+
+[同一台设备补图](cases/library/SYN-20261220-VISUAL-UPLOAD-001.yaml)先说明 NSAG 版本和故障，再明确设备归属并补发截图。与第一题复用同一张 F12 截图，检验相反的发图顺序。三题共引用图片 4 次，按内容去重后是 3 张。三题均按完整轮次回放，不能混入纯文字套件。
 
 在 WeKnora 根目录设置上文的 `PYTHONPATH`、`DIR` 和 `DATA`。下面的命令需要本机正式发布和 OCR 程序。它们只在本机运行，用受控草稿和模拟回执检查原图传递、限定版本的原文读取、错误归因拦截和修订。需要为每次运行选用新的私有目录。
 
@@ -306,7 +308,7 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 export WEKNORA_B10_SQLITE="$DATA/state/weknora.sqlite"
 export WEKNORA_B10_TENANT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tenant"])' "$DATA/config/settings.json")"
 OUT="$(mktemp -d "$DATA/evaluation/tmp-$(date +%Y%m%d)-visual-flow-XXXXXX")"
-set -- --suite synthetic-visual-regression --selector SYN-20261220-VISUAL-F12-001 --selector SYN-20261220-VISUAL-HA-001
+set -- --suite synthetic-visual-regression --selector SYN-20261220-VISUAL-F12-001 --selector SYN-20261220-VISUAL-HA-001 --selector SYN-20261220-VISUAL-UPLOAD-001
 python3 -B "$DIR/visual_cases.py" "$@" --export "$OUT/bundle"
 INPUT="$OUT/bundle/inputs.jsonl"
 python3 -B "$DIR/registered_cases.py" "$@" --verify "$INPUT"

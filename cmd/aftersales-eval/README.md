@@ -53,7 +53,9 @@ go test -tags sqlite_fts5 -count=1 -v ./internal/aftersales -run '^TestDemoRoute
 
 产品澄清题区分三种路径。`host_scope` 由服务直接追问产品，检查群候选范围和产品列表入口。`host` 包括服务处理的工单澄清。`simulated_runtime` 由替身追问，保留 `model_clarification` 未核验标记。换题后由服务追问产品时，同一会话额外回复一个不同产品。只有实际核对下一轮提示中的故障原文、观察、知识命中与历史隔离后，才记录 `checked_after_product_reply`。额外回复不增加原套件轮数。
 
-`image_input` 分别比较原文件与模型输入文件的 SHA-256、解码后的每个像素、图片序号及所属消息。两张纯色样图只能验证传递，不能验证模型能否看懂业务截图。`image-result` 另核对随答复发出的唯一图片、请求归属与重编码后的内容。`image_reply_encoding` 表示与原 PNG 的文件字节不同，`image_reply` 表示回图或归属核对失败。
+`image_input` 分别比较原文件与模型输入文件的 SHA-256、解码后的每个像素、图片序号及所属消息。两张纯色样图只能验证传递，不能验证模型能否看懂业务截图。
+
+`image-result` 使用预先登记的合成图。报告的 `image_reply` 核对图片张数（`image_count`）、轮次及来源消息和群（`same_request`）、图像尺寸与逐像素 RGBA（`pixels_match`）、重编码后的 PNG（`matches_reencoded_png`）及原文件字节（`same_bytes`）。只有请求和产品相符、唯一回图的像素与重编码结果都正确时，原文件字节或 SHA-256 的差异才单列为 `image_reply_encoding`，仍计入 demo 差异。图片数量、归属或画面不符均判为 `image_reply`。本项只核对模拟投递收到的内容，未验证现场绘图、钉钉上传或客户端渲染。可单独运行 `go test -tags sqlite_fts5 -count=1 ./internal/aftersales -run '^TestDemoRouterImageReply$'` 检查判分。
 
 逐轮比较 `demo_routes`、`observed`、`probe_targets`、`get_product` 和 `knowledge_marker_hits`。对双产品独立问题，`delivered_markers` 记录最终回信中带来源且只出现一次的标记。原题的 `workerErrors` 指定某产品不可用时，为该产品只建 FAQ，另一产品使用文档。模拟查询向量超时，检查 FAQ 检索失败的 `failed_knowledge_tools` 和另一产品关键词检索成功后的实际回信。该注入覆盖 WeKnora 的知识工具错误，未模拟独立进程的 HTTP 响应。
 

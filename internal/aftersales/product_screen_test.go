@@ -17,14 +17,16 @@ import (
 func TestSupportProductScreen(t *testing.T) {
 	const first = "内网访问提示连接失败。"
 	for _, tc := range []struct {
-		name, answer, version string
-		ocr, list, restart    bool
+		name, answer, version     string
+		ocr, list, restart, quote bool
 	}{
-		{"direct", "是 NSAG 7.0.29.2，只有内网用户受影响。", "7.0.29.2", false, false, false},
-		{"short", "NSAG", "", false, false, false},
-		{"ocr", "产品是 NSAG，只有内网用户受影响。", "", true, false, false},
-		{"after list", "NSAG 7.0.29.2", "7.0.29.2", true, true, true},
-		{"after restart", "是 NSAG", "", false, true, true},
+		{"direct", "是 NSAG 7.0.29.2，只有内网用户受影响。", "7.0.29.2", false, false, false, false},
+		{"short", "NSAG", "", false, false, false, false},
+		{"ocr", "产品是 NSAG，只有内网用户受影响。", "", true, false, false, false},
+		{"after list", "NSAG 7.0.29.2", "7.0.29.2", true, true, true, false},
+		{"after restart", "是 NSAG", "", false, true, true, false},
+		{"verified-direct", "是 NSAG 7.0.29.2，只有内网用户受影响。", "7.0.29.2", false, false, false, true},
+		{"verified-ocr", "NSAG", "", true, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := demoFixture(t, "", nil)
@@ -50,6 +52,7 @@ func TestSupportProductScreen(t *testing.T) {
 					} `json:"images"`
 				}
 				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				require.NotContains(t, in.Prompt, "引文占位")
 				require.Len(t, p.Images, 1)
 				pic := p.Images[0]
 				require.Equal(t, originalID, pic.Ref)
@@ -102,7 +105,15 @@ func TestSupportProductScreen(t *testing.T) {
 				s = open(t, c)
 			}
 			at = at.Add(time.Minute)
-			answerID = receive(t, s, message("answer", "me", tc.answer, at.UnixMilli())).TurnID
+			reply := message("answer", "me", tc.answer, at.UnixMilli())
+			if tc.quote {
+				reply.Quoted, reply.ReplyToBot, reply.QuotedID = true, true, "out-first"
+				// Only the verified receipt links the original upload. Ignore
+				// the inline quote text and any attachment supplied with it.
+				reply.QuotedText = "引文占位"
+				reply.QuotedImages = []ingress.Image{{Number: 1, Code: "quoted"}}
+			}
+			answerID = receive(t, s, reply).TurnID
 			process(t, s)
 			d := deliver(t, s, "sent")
 			require.Contains(t, d.Text, "发生时间")
@@ -132,6 +143,11 @@ func TestSupportProductScreenBoundaries(t *testing.T) {
 		{"multiple-images", detail, ""},
 		{"missing-second", detail, ""},
 		{"quoted", detail, ""},
+		{"wrong-quote", detail, ""},
+		{"other-sender", detail, ""},
+		{"verified-conflict", detail, "NSAG 7.0.28.1"},
+		{"verified-new-image", detail, ""},
+		{"verified-text-only", detail, ""},
 		{"new-image", detail, ""},
 		{"other-user", detail, ""},
 		{"unknown", detail, ""},
@@ -164,7 +180,7 @@ func TestSupportProductScreenBoundaries(t *testing.T) {
 				require.NotContains(t, in.Prompt, first)
 				require.NotContains(t, in.Prompt, originalID)
 				require.NotContains(t, in.Prompt, "previous_case")
-				if tc.name == "new-image" {
+				if tc.name == "new-image" || tc.name == "verified-new-image" {
 					require.Len(t, in.Images, 1)
 				} else {
 					require.Empty(t, in.Images)
@@ -174,7 +190,12 @@ func TestSupportProductScreenBoundaries(t *testing.T) {
 			})
 			s := open(t, c)
 			m := message("first", "me", first, at.UnixMilli())
-			m.Images = []ingress.Image{{Number: 1, Code: "first"}}
+			if tc.name == "verified-text-only" {
+				// Keep the first turn on the runtime clarification path.
+				m.Text += "错误码 E201。"
+			} else {
+				m.Images = []ingress.Image{{Number: 1, Code: "first"}}
+			}
 			if tc.name == "multiple-images" || tc.name == "missing-second" {
 				m.Images = append(m.Images, ingress.Image{Number: 2, Code: "second"})
 			}
@@ -202,6 +223,15 @@ func TestSupportProductScreenBoundaries(t *testing.T) {
 			switch tc.name {
 			case "quoted":
 				reply.Quoted = true
+			case "wrong-quote":
+				reply.Quoted, reply.ReplyToBot, reply.QuotedID = true, true, "out-other"
+			case "other-sender":
+				reply.Quoted, reply.QuotedID = true, "out-first"
+			case "verified-conflict", "verified-new-image", "verified-text-only":
+				reply.Quoted, reply.ReplyToBot, reply.QuotedID = true, true, "out-first"
+				if tc.name == "verified-new-image" {
+					reply.Images = []ingress.Image{{Number: 1, Code: "new"}}
+				}
 			case "other-user":
 				reply.UserID = "other"
 			case "new-image":

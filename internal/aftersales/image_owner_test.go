@@ -162,6 +162,133 @@ func TestImageOwnerConfirmation(t *testing.T) {
 	}
 }
 
+// An explicit caption can identify the screen at upload time. A plain
+// attachment, a different question, or conflicting screen labels cannot.
+func TestImageOwnerCaption(t *testing.T) {
+	const report = "NSAG 7.0.29.2，访问应用时返回 502。"
+	const caption = "同一台设备，补发截图。"
+	for _, tc := range []struct {
+		name, text, ocr string
+		linked          bool
+	}{
+		{"direct", caption, "", true},
+		{"ocr", "这是刚才那台设备的截图。", "浏览器报错 502", true},
+		{"verified-quote", "同一台设备", "", true},
+		{"same-issue", "同一台设备，同一个问题的截图", "", true},
+		{"bare", "", "", false},
+		{"different-question", "同一台设备，另一个问题。", "", false},
+		{"wrong-product", caption, "AISG 7.0.6", false},
+		{"dedicated-nsag", caption, "AISG 7.0.6", false},
+		{"wrong-version", caption, "NSAG 7.0.28.1", false},
+		{"two-screens", caption, "", false},
+		{"two-devices", caption, "", false},
+		{"not-requested", caption, "", false},
+		{"wrong-quote", caption, "", false},
+		{"other-user", caption, "", false},
+		{"unknown-delivery", caption, "", false},
+		{"expired", caption, "", false},
+		{"no-request", caption, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := demoFixture(t, "", nil)
+			if tc.name == "dedicated-nsag" {
+				c.Products = c.Products[:1]
+				c.Groups = map[string][]string{"room": {"nsag"}}
+			}
+			now := time.UnixMilli(1000)
+			c.Clock = func() time.Time { return now }
+			c.Image = func(context.Context, string) ([]byte, error) { return pngData(t, 64), nil }
+			if tc.ocr != "" {
+				c.ImageOCR = func(context.Context, []byte) (string, error) { return tc.ocr, nil }
+			}
+			var original, current string
+			calls := 0
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				calls++
+				require.Empty(t, in.ThreadID)
+				if calls == 1 {
+					switch tc.name {
+					case "no-request":
+						return ask("time", "请提供发生时间。"), nil
+					case "not-requested":
+						return ask("purpose", "无需补发截图，请说明访问入口。"), nil
+					}
+					return ask("screenshot", "请补发刚才 502 的截图。"), nil
+				}
+				var p struct {
+					Previous *struct{ Original string } `json:"previous_case"`
+					Site     catalog.Observations       `json:"observations"`
+					Images   []codex.Option             `json:"images"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				if !tc.linked {
+					require.Nil(t, p.Previous)
+					require.NotContains(t, in.Prompt, original)
+					require.NotContains(t, in.Prompt, report)
+					return ask("product", "请说明产品。"), nil
+				}
+				require.NotNil(t, p.Previous)
+				require.Equal(t, report, p.Previous.Original)
+				require.Len(t, p.Images, 1)
+				require.Equal(t, current, p.Images[0].MessageRef)
+				require.Equal(t, tc.ocr == "", len(in.Images) == 1)
+				require.Len(t, p.Site, 1)
+				o := p.Site[0]
+				require.Equal(t, original, o.Source)
+				require.Equal(t, p.Images[0].ObjectRef, o.ObjectRef)
+				require.Equal(t, "7.0.29.2", o.Version)
+				require.Equal(t, "nsag", o.ProductID)
+				query := map[string]any{"product_id": "nsag", "query": "隔离测试标记", "object_ref": o.ObjectRef}
+				require.Contains(t, toolResult(t, in, "search_product_knowledge", query), "隔离测试标记 nsag")
+				return ask("time", "请说明发生时间。"), nil
+			})
+			s := open(t, c)
+			first := message("report", "alice", report, now.UnixMilli())
+			if tc.name == "two-devices" {
+				first.Text = "两台 " + report
+			}
+			original = receive(t, s, first).TurnID
+			process(t, s)
+			status := "sent"
+			if tc.name == "unknown-delivery" {
+				status = "unknown"
+			}
+			deliver(t, s, status)
+			now = now.Add(time.Minute)
+			m := message("upload", "alice", tc.text, now.UnixMilli())
+			m.Images = []ingress.Image{{Number: 1, Code: "one"}}
+			switch tc.name {
+			case "direct":
+				s = open(t, c)
+			case "verified-quote", "wrong-quote":
+				m.Quoted, m.ReplyToBot, m.QuotedID = true, true, "out-report"
+				if tc.name == "wrong-quote" {
+					m.QuotedID = "out-other"
+				}
+			case "two-screens":
+				m.Images = append(m.Images, ingress.Image{Number: 2, Code: "two"})
+			case "other-user":
+				m.UserID = "bob"
+			}
+			current = receive(t, s, m).TurnID
+			if tc.name == "expired" {
+				now = now.Add(11 * time.Minute)
+			}
+			process(t, s)
+			d := deliver(t, s, "sent")
+			require.Empty(t, d.AtUserIDs)
+			require.Equal(t, 2, calls)
+			if tc.linked {
+				require.Contains(t, d.Text, "发生时间")
+			}
+			var ticket string
+			require.NoError(t, c.DB.Table("support_turns").Where("id=?", current).Pluck("ticket_id", &ticket).Error)
+			require.Equal(t, tc.linked, ticket == original)
+			none(t, s)
+		})
+	}
+}
+
 func TestImageOwnerDuringProviderLimit(t *testing.T) {
 	c := demoFixture(t, "", nil)
 	now := time.UnixMilli(1000)

@@ -357,10 +357,12 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			return mcp.NewToolResultError("产品或资料不可用"), nil
 		}
 		var omitted int
+		var entryStarts map[string]int
 		var networkRow string
 		var steps, listeners []retrieval.Evidence
 		var auth, listener *retrieval.Evidence
 		if s.cfg.ComposeGuidance {
+			ranked := len(result.Evidence)
 			listeners = tools.includeCommandPort(ctx, q, &result)
 			tools.includeVersionMethod(ctx, q, &result)
 			networkRow = tools.includeProbePassage(ctx, q, &result)
@@ -370,7 +372,14 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			if len(steps) == 1 {
 				auth = tools.managementAuthentication(ctx, q, result.Evidence)
 			}
-			omitted = compactGitHits(&result, tools.probe)
+			// includeRankedPassage prepends an exact match, such as the
+			// applicable release boundary. Keep its precise entry point.
+			var exactDocument string
+			if len(result.Evidence) > ranked {
+				exactDocument = result.Evidence[0].DocumentID
+			}
+			omitted, entryStarts = compactGitHits(&result, tools.probe)
+			delete(entryStarts, exactDocument)
 		}
 		tools.mcpDocumentsRead("retrieval", retrievalOutcome(result, omitted), start, result.Evidence, len(result.Leads), omitted)
 		tools.mu.Lock()
@@ -410,6 +419,11 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			}
 			isNetwork := networkRow != "" && e.ID == networkRow
 			tools.retainEvidence(q, e)
+			// Change only the public navigation hint. The retained citation
+			// must still identify the exact winning passage, never its neighbor.
+			if start := entryStarts[e.DocumentID]; published && e.Readable && start > 0 {
+				e.MatchStart = start
+			}
 			if isNetwork {
 				tools.probeNetwork = e.ID
 			}

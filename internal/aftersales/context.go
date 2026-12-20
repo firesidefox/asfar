@@ -1029,7 +1029,12 @@ func (p *modelInput) match(m ingress.Message, prev conversation) *previousCase {
 var productAnswerPrefix = regexp.MustCompile(`^(?:产品(?:是|为|[:：])|我用的是|是)\s*`)
 
 func (p *modelInput) confirmsProduct(m ingress.Message, prev conversation) bool {
-	if !prev.pendingProduct(m) || m.Quoted || len(m.Images)+len(m.QuotedImages) != 0 ||
+	// pendingProduct verifies the quoted bot receipt and reply window.
+	// Accept a quote only for the single original upload checked by bindScreenProduct.
+	if m.Quoted && (!prev.SingleProductScreen || len(prev.Pictures) != 1) {
+		return false
+	}
+	if !prev.pendingProduct(m) || len(m.Images)+len(m.QuotedImages) != 0 ||
 		len(prev.Question.Options)+len(prev.Site) != 0 || len(prev.Facts) >= 8 || len(p.Site) != 1 ||
 		newTopic.MatchString(m.Text) || requestsHandoff(m) || ticketMention.MatchString(prev.Original) || ticketMention.MatchString(m.Text) {
 		return false
