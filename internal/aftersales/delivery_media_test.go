@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,34 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
+
+// Verify the actual source keys and revisions granted by the installed
+// publication. No image is approved, stored or sent by this test.
+func TestPublishedNSAGImageBindings(t *testing.T) {
+	c := publishedPilot(t)(t)
+	query := retrieval.Query{ProductID: "nsag", Purpose: "answer", VersionRole: "current", Version: "7.0.29.2", Query: "主备心跳 IP 互通"}
+	result, err := c.Knowledge.Search(t.Context(), query)
+	require.NoError(t, err)
+	var images []a.PublishedImage
+	for _, h := range result.Evidence {
+		if !h.Readable || h.SourceType != "document" || h.ReviewStatus != "approved" {
+			continue
+		}
+		images = append(images, a.PublishedImage{ProductID: query.ProductID, SourceRef: h.SourceRef, Revision: h.SourceRevision})
+	}
+	require.NotEmpty(t, images)
+	stale := images[0]
+	stale.Revision += "-stale"
+	tenant, err := strconv.ParseUint(os.Getenv("WEKNORA_B10_TENANT"), 10, 64)
+	require.NoError(t, err)
+	db := openNSAGReplayDB(t, os.Getenv("WEKNORA_B10_SQLITE"))
+	report := a.CheckPublishedImages(t.Context(), db, tenant, append(images, stale))
+	t.Logf("current=%d stale=%d unverified=%d", report.Available, report.Mismatched, report.Unverified)
+	require.Equal(t, len(images), report.Available)
+	require.Equal(t, 1, report.Mismatched)
+	require.Zero(t, report.Unverified)
+	require.Equal(t, map[string]int{"revision_mismatch": 1}, report.Reasons)
+}
 
 func TestPublishedImageHintFollowsDeliveredGuidance(t *testing.T) {
 	const heading = "**请在系统诊断页导出诊断日志。** 先核对菜单位置。"

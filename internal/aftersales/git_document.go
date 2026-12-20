@@ -41,6 +41,7 @@ func (tools *turnTools) includeVersionMethod(ctx context.Context, q retrieval.Qu
 
 const captureKeywords = "抓包 网络接口 抓取时间 过滤表达式 复现"
 const networkKeywords = "主备机 独立配置 网络诊断 网卡 路由"
+const heartbeatKeywords = "主备心跳 IP 互通"
 
 // A completed upgrade has two release roles on one object. Only its
 // current release can supply probe evidence. Plans, mixed equipment and
@@ -96,6 +97,16 @@ func networkSettings(q retrieval.Query, h *retrieval.Evidence) bool {
 	return approvedNSAGDocument(q.ProductID, h) && h.ApplicableTo == q.Version && independentNetworkRow(h.Excerpt, q.Version)
 }
 
+// A backend connectivity table or a failover procedure cannot establish
+// how to check the peer path. Require the two-node read-only instructions
+// and the route interpretation on the same approved original.
+func heartbeatSettings(q retrieval.Query, h *retrieval.Evidence) bool {
+	return q.VersionRole == "current" && q.Version != "" && approvedNSAGDocument(q.ProductID, h) &&
+		h.ApplicableTo == q.Version && strings.Contains(h.Excerpt, "两节点只读检查") &&
+		strings.Contains(h.Excerpt, "ip route get <对端心跳IP>") &&
+		strings.Contains(h.Excerpt, "ping -c") && strings.Contains(h.Excerpt, "路由是否走心跳网卡")
+}
+
 // Spend the usual supplemental lookup before the SDK turn. A search
 // overlap is not an original. Recheck the same row on the page itself.
 func (tools *turnTools) preloadProbe(ctx context.Context, p *modelInput, capture bool) {
@@ -108,12 +119,14 @@ func (tools *turnTools) preloadProbe(ctx context.Context, p *modelInput, capture
 		return
 	}
 	keywords, stage, matches := networkKeywords, "probe_network_lookup", networkSettings
-	if capture {
+	if tools.probe == peerLink {
+		keywords, stage, matches = heartbeatKeywords, "probe_heartbeat_lookup", heartbeatSettings
+	} else if capture {
 		keywords, stage, matches = captureKeywords, "probe_capture_lookup", captureSettings
 	}
 	q := tools.knowledgeQuery(o, "answer", keywords)
 	if id := tools.preloadOriginal(ctx, p, q, stage, matches, ""); id != "" {
-		if !capture {
+		if keywords == networkKeywords {
 			tools.probeNetwork = id
 		}
 		tools.preloadQuery = q.Query

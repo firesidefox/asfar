@@ -61,6 +61,16 @@ go test -tags sqlite_fts5 -count=1 -v ./internal/aftersales -run '^TestDemoRoute
 
 模型故障注入检查服务的错误分类、回信、重复执行和转研副作用。请求超时时应明确结果尚未收到。转发题核对运行时看到的当轮原话，独立 Worker 实际接收的报文仍标为 `worker_wire_text`。
 
+可另行运行 [demo Worker 对照程序](nsag/demo_worker_probe.mjs)。从 WeKnora 根目录执行以下命令。相邻 demo 需已安装 Node 依赖，默认使用 `../my-after-sales-ai-agent-demo/router-agent/evals/cases`。也可以通过 `WEKNORA_DEMO_ROUTER_CASES` 指定受信任的 demo 目录，该程序会执行其评测脚本和 CLI。
+
+```sh
+node cmd/aftersales-eval/nsag/demo_worker_probe.mjs
+```
+
+程序根据原题、前文和群默认值构造派发请求，使用 demo 自带的回环 Worker 接收 HTTP 报文。输出为每个场景一行 JSON，含请求摘要、状态、回执和核对结果。三个转发场景核对正文和上下文，六个错误场景核对失败分类、次数及有无回执。协议校验失败时退出码非零。
+
+单独审阅 `raw_cli_reply_matches`。该字段将 CLI 直接返回的文本交给 demo 评分程序，保留超时是否说明结果未知、双产品中是否点名失败产品等差异。脚本没有运行路由模型，也没有向群发送消息。与 WeKnora 的 SDK 回环请求和多产品检索回放分别记录，不能据此把两种架构的传输格式或模型回答记为一致。
+
 另可使用本机 Node 和 `cmd/aftersales` 已安装的 Codex SDK，在回环地址模拟模型服务返回 401、403、429、503 和超时。测试使用合成凭据，并检查单次请求、隔离投递、错误提示和转研记录。此项不验证 demo 独立 Worker 的 HTTP 协议，不改变上述报告的 `worker_error_mapping`。
 
 ```sh

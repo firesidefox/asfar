@@ -171,14 +171,18 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 		return json.NewEncoder(stdout).Encode(result)
 	}
+	result := map[string]any{"channel_id": b.ChannelID, "binding_revision": b.Revision, "connection_epoch": b.Connection, "enabled": enabled}
 	if o.mode == "check" {
-		_, closeSources, err := o.supplements()
+		cfg, closeSources, err := o.supplements()
 		if err != nil {
 			return err
 		}
 		closeSources()
+		if o.publishedImages != "" {
+			result["published_images"] = aftersales.CheckPublishedImages(ctx, db, b.TenantID, cfg.ReplyImages)
+		}
 	}
-	return json.NewEncoder(stdout).Encode(map[string]any{"channel_id": b.ChannelID, "binding_revision": b.Revision, "connection_epoch": b.Connection, "enabled": enabled})
+	return json.NewEncoder(stdout).Encode(result)
 }
 
 func main() {

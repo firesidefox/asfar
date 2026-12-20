@@ -9,6 +9,17 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestMenuDenialProductErrorCode(t *testing.T) {
+	for _, msg := range []string{"NSAG 错误码：403", "错误代码为 403。", "NSAG 错误码是403"} {
+		assert.True(t, unsupportedDenialCause(msg, "说明是后端接口拒绝。"), msg)
+		assert.False(t, unsupportedDenialCause(msg, "请核对请求方法、脱敏路径和实际状态码。"), msg)
+		assert.False(t, denialNetworkReport("同一会话 F12 看到"+msg), msg)
+	}
+	for _, msg := range []string{"工单编号 403。", "错误码：4030", "查询返回错误码 403 条记录。", "错误代码：E403"} {
+		assert.False(t, unsupportedDenialCause(msg, "说明是后端接口拒绝。"), msg)
+	}
+}
+
 func TestMenuDenialMultipleNodes(t *testing.T) {
 	p := modelInput{Message: "两台设备都打不开，见截图。", Defaults: []string{"nsag"},
 		Site: catalog.Observations{{ProductID: "nsag"}, {ProductID: "nsag"}}}

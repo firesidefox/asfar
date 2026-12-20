@@ -53,6 +53,9 @@ type conversation struct {
 	SingleProductScreen bool `json:",omitempty"`
 	// A delivered source result may anchor a fresh lookup on the other node.
 	SourceNodes bool `json:",omitempty"`
+	// Keep both products in the original ticket. Only the failed product
+	// owns the clarification appended to a delivered partial answer.
+	PendingProduct *productQuestion `json:",omitempty"`
 }
 
 // Rebuild only the read-only check for a known probe. No model text or
@@ -713,7 +716,7 @@ var samePairProbe = regexp.MustCompile(`(?i)^(?:还是|仍是|仍然是)?同一�
 
 func (p *modelInput) redirectProbe(m ingress.Message, prev conversation) string {
 	if m.Quoted || len(m.Images)+len(m.QuotedImages)+len(prev.Pictures) != 0 ||
-		!prev.LastComposed || !prev.recentReply(m) || len(prev.Site) != 1 || len(p.Site) > 1 ||
+		!prev.recentReply(m) || len(p.Site) > 1 ||
 		newTopic.MatchString(m.Text) || requestsHandoff(m) || p.MessageRef == "" {
 		return ""
 	}
@@ -730,6 +733,10 @@ func (p *modelInput) redirectProbe(m ingress.Message, prev conversation) string 
 		from, to = to, from
 	}
 	if currentProbe(prev.Original, prev.Facts) != from || diagnosticTarget(parts[3]) != to {
+		return ""
+	}
+	if !prev.LastComposed && (prev.ProbeRequest == "" ||
+		prev.ProbeRequest != prev.probeTimeout() && prev.ProbeRequest != from.fallback(prev.Original+"\n"+strings.Join(prev.Facts, "\n"))) {
 		return ""
 	}
 	if len(p.Site) == 1 {

@@ -31,7 +31,7 @@ var sharedRelease = regexp.MustCompile(`^\s*(?:网关|设备)?\s*(?:当前)?(?:�
 var anotherRelease = regexp.MustCompile(releaseNumber)
 
 var transition = regexp.MustCompile(`^\s*(?:网关)?\s*(已经?|计划|准备|拟|打算|将)?\s*(?:从|由)?\s*` + releaseNumber +
-	`\s*(?:版本)?\s*(已经?)?升级(?:至|到)\s*` + releaseNumber + `\s*(?:版本)?\s*(成功后?|完成后?|之后|后)?`)
+	`\s*(?:版本)?\s*(已经?)?升级?(?:至|到)\s*` + releaseNumber + `\s*(?:版本)?\s*(成功后?|完成后?|之后|后)?`)
 var hypothetical = regexp.MustCompile(`(?:如果|若|假如|假设|计划|准备|拟|打算|将)\s*$`)
 var upgradeQuestion = regexp.MustCompile(`^[\s，,]*(?:是否|能否|会不会|需要|能不能|可否|如何|怎么)`)
 var unconfirmedUpgrade = regexp.MustCompile(`^[\s，,]*(?:了?[吗么？?]|失败|未成功|未完成|没成功|没完成)`)

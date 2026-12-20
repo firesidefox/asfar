@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
 
@@ -16,10 +17,23 @@ type productQuestion struct {
 }
 
 var (
-	separateQuestions = regexp.MustCompile(`^(?:请|麻烦)?(?:分别|分开|各自)(?:看看|看一下|排查|核对|查一下|处理)?[：:，,\s]*`)
-	questionBoundary  = regexp.MustCompile(`\s*(?:以及|和|与|[、，,。；;\n])\s*`)
-	productOpening    = regexp.MustCompile(`^\*\*([a-zA-Z0-9_-]+)[ ：][^*\n]+\*\*`)
+	separateQuestions    = regexp.MustCompile(`^(?:请|麻烦)?(?:分别|分开|各自)(?:看看|看一下|排查|核对|查一下|处理)?[：:，,\s]*`)
+	questionBoundary     = regexp.MustCompile(`\s*(?:以及|和|与|[、，,。；;\n])\s*`)
+	productOpening       = regexp.MustCompile(`^\*\*([a-zA-Z0-9_-]+)[ ：][^*\n]+\*\*`)
+	productErrorQuestion = regexp.MustCompile(`错误(?:提示|信息|代码|码|原文)|报错(?:提示|信息|内容|原文)|状态码`)
+	productErrorAnswer   = regexp.MustCompile(`(?i)^(?:(报错|错误(?:码|代码|提示)?|返回|提示)\s*[是为:：]?\s*)?(?:E[0-9]{3,6}|HTTP\s*[45][0-9]{2}|([45][0-9]{2}))[。.!！]?$`)
+	productTimeQuestion  = regexp.MustCompile(`时间|什么时候|几点|何时`)
 )
+
+func productPrefix(product catalog.Product, text string) int {
+	prefix := 0
+	for _, name := range append([]string{product.ID, product.Name}, product.Aliases...) {
+		if len(name) > prefix && len(text) >= len(name) && strings.EqualFold(text[:len(name)], name) {
+			prefix = len(name)
+		}
+	}
+	return prefix
+}
 
 // A bare pair of names is not two independent incidents. Use the order
 // of the clauses, since versioned observations may precede bare names.
@@ -43,13 +57,7 @@ func (tools *turnTools) productQuestions(p modelInput) []productQuestion {
 			if !ok {
 				return nil
 			}
-			names := append([]string{product.ID, product.Name}, product.Aliases...)
-			prefix := 0
-			for _, name := range names {
-				if len(name) > prefix && len(part) >= len(name) && strings.EqualFold(part[:len(name)], name) {
-					prefix = len(name)
-				}
-			}
+			prefix := productPrefix(product, part)
 			if prefix == 0 || strings.Trim(concreteValue.ReplaceAllString(part[prefix:], ""), " ：:") == "" {
 				continue
 			}
@@ -60,6 +68,109 @@ func (tools *turnTools) productQuestions(p modelInput) []productQuestion {
 		return nil
 	}
 	return questions
+}
+
+func (tools *turnTools) failedQuestion(p modelInput) *productQuestion {
+	if len(p.ProductQuestions) != 2 {
+		return nil
+	}
+	failed := tools.failedProducts()
+	if len(failed) != 1 {
+		return nil
+	}
+	for i := range p.ProductQuestions {
+		if p.ProductQuestions[i].ID == failed[0] {
+			return &p.ProductQuestions[i]
+		}
+	}
+	return nil
+}
+
+// The question may identify which product was requested, but it can never
+// establish its version or supply a new observation for retrieval.
+func namesFailedProduct(products []catalog.Product, question, id string) bool {
+	names := catalog.Observe(products, inlineText(question), "", 0)
+	return len(names) == 1 && names[0].ProductID == id && names[0].Version == ""
+}
+
+// A release question for one failed product should not hide a separate
+// answer backed by the other product's opened originals.
+func (tools *turnTools) independentVersionQuestion(p modelInput, failed *productQuestion, res codex.Result) bool {
+	if failed == nil || len(res.AnswerItems) != 2 || len(res.Images)+len(res.Escalations)+len(tools.facts) != 0 {
+		return false
+	}
+	ask, answer := res.AnswerItems[0], res.AnswerItems[1]
+	if answer.Kind == "clarify" {
+		ask, answer = answer, ask
+	}
+	if ask.Kind != "clarify" || (ask.Field != "version" && ask.Field != "product_version") ||
+		len(ask.Options) != 0 || !strings.Contains(ask.Question, "版本") ||
+		!namesFailedProduct(tools.service.cfg.Products, ask.Question, failed.ID) || !p.onlyProduct(failed.ID, ask.Question) {
+		return false
+	}
+	device, err := tools.site.Resolve(catalog.Selection{ProductID: failed.ID})
+	if err != nil || device.Source == "" || device.Version != "" || !p.versionSubject(ask.Question, device) {
+		return false
+	}
+	for _, q := range p.ProductQuestions {
+		if q.ID != failed.ID {
+			return tools.productScope(q, answer) != nil
+		}
+	}
+	return false
+}
+
+// Do not resume the whole two-product turn. Accept only an answer to
+// the failed side's own question, without reusing the other side's facts.
+func (p *modelInput) productFollowup(m ingress.Message, prev *conversation, products []catalog.Product) *previousCase {
+	q, ask := prev.PendingProduct, prev.Question
+	if q == nil || ask == nil || !prev.recentReply(m) || len(prev.Site) != 2 ||
+		len(ask.Options)+len(m.Images)+len(m.QuotedImages) != 0 || newTopic.MatchString(m.Text) ||
+		!p.onlyProduct(q.ID, m.Text) || !p.onlyProduct(q.ID, ask.Question) {
+		return nil
+	}
+	device, err := prev.Site.Resolve(catalog.Selection{ProductID: q.ID})
+	if err != nil || device.Source == "" || device.ObjectRef == "" || device.VersionStatus == "conflict" {
+		return nil
+	}
+	product, ok := catalog.Find(products, q.ID)
+	if !ok {
+		return nil
+	}
+	text := strings.TrimSpace(m.Text)
+	if prefix := productPrefix(product, text); prefix > 0 {
+		if len(p.Site) != 1 || p.Site[0].ProductID != q.ID {
+			return nil
+		}
+		text = strings.TrimLeft(text[prefix:], " ，,：:")
+	} else if !namesFailedProduct(products, ask.Question, q.ID) {
+		return nil
+	}
+	switch ask.Field {
+	case "error", "error_code", "error_message":
+		code := productErrorAnswer.FindStringSubmatch(text)
+		// A bare number could be a port or an issue number.
+		if !productErrorQuestion.MatchString(ask.Question) || code == nil || code[1] == "" && code[2] != "" {
+			return nil
+		}
+	case "time", "fault_time", "occurred_at":
+		if !productTimeQuestion.MatchString(ask.Question) || !faultTime.MatchString(text) {
+			return nil
+		}
+	case "version", "product_version":
+		// Reuse the single-device checks for a named reply, including
+		// role, object identity and provenance of the new observation.
+		scoped := *prev
+		scoped.Site = catalog.Observations{device}
+		if device.Version != "" || !p.versionSubject(ask.Question, device) || p.match(m, scoped) == nil {
+			return nil
+		}
+	default:
+		return nil
+	}
+	prev.Original, prev.Site = q.Text, catalog.Observations{device}
+	prev.ThreadID, prev.Facts = "", nil
+	return &previousCase{Original: q.Text, Question: ask}
 }
 
 // A product can use only its own opened originals. Restrict the input for

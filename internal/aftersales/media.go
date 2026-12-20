@@ -16,9 +16,12 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/aftersales/publication"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 type imageRef struct {
@@ -40,6 +43,32 @@ type PublishedImage struct {
 	ID, ProductID, SourceRef, Revision string
 	Expires                            time.Time
 	Data                               []byte
+}
+
+// CheckPublishedImages inspects the active entries returned by the manifest
+// loader. Read the catalog and the reviewed passages in one service snapshot.
+// This is diagnostic only. No check result grants permission to send a file.
+func CheckPublishedImages(ctx context.Context, db *gorm.DB, tenant uint64, images []PublishedImage) retrieval.ImageBindingReport {
+	if len(images) == 0 {
+		return retrieval.ImageBindingReport{Reasons: map[string]int{}}
+	}
+	snap, err := publication.Load(ctx, db, tenant, "D")
+	if err != nil {
+		return retrieval.ImageBindingReport{Unverified: len(images), Reasons: map[string]int{"publication_unavailable": len(images)}}
+	}
+	versions := map[string][]string{}
+	for _, p := range snap.Products {
+		for _, v := range p.Versions {
+			if v.Status == "active" || v.Status == "retired" {
+				versions[p.ID] = append(versions[p.ID], v.Version)
+			}
+		}
+	}
+	refs := make([]retrieval.ImageBinding, len(images))
+	for i, im := range images {
+		refs[i] = retrieval.ImageBinding{ProductID: im.ProductID, SourceRef: im.SourceRef, Revision: im.Revision}
+	}
+	return snap.Engine.CheckImageBindings(refs, versions)
 }
 
 // ValidData checks the same decoding and re-encoding limits as New, without

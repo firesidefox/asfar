@@ -245,7 +245,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			next.LastGuidance == verifiedCheck && next.Snapshot != "" && s.accepts(run, next.Snapshot) {
 			out = output{Body: verifiedCheck, Composed: true, Next: next, Snapshot: next.Snapshot,
 				LinkIndex: next.LastLinkIndex, verifiedStage: resultStage}
-		} else if failure == "timeout" && next != nil && next.ProbeRequest != "" && next.ProbeRequest == next.packetFollowup() &&
+		} else if failure == "timeout" && next != nil && next.ProbeRequest != "" && next.ProbeRequest == next.probeTimeout() &&
 			ctx.Err() == nil && s.accepts(ctx, next.Snapshot) {
 			// The execution deadline has expired. Revalidate the snapshot
 			// using the worker's live context, as for the commit below.

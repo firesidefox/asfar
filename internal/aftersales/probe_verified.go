@@ -9,6 +9,70 @@ import (
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
 
+var negatedHeartbeatFault = regexp.MustCompile(`(?:未|并未|没有|无|未见)(?:出现|发生)?(?:丢包|异常|超时|中断|断开|不通|不可达)`)
+
+// This check may be rebuilt after a timeout. It only asks the operator
+// for observations. Neither the partial draft nor a search hit is evidence.
+func (c conversation) heartbeatReport() bool {
+	if len(c.Pictures) != 0 || c.ThreadID != "" || !pairedProbe.MatchString(c.Original) ||
+		!strings.Contains(c.Original, "心跳") ||
+		uncertainUpgrade.MatchString(c.Original) || clientEcho.MatchString(c.Original) ||
+		operationalChange.MatchString(c.Original) || sourceRequest.MatchString(c.Original) ||
+		ticketMention.MatchString(c.Original) || strings.Contains(c.Original, "工单") {
+		return false
+	}
+	_, ok := probeDevice(c.Site)
+	if !ok {
+		return false
+	}
+	initial := diagnosticTarget(c.Original)
+	if initial != peerLink && initial != bothLinks {
+		return false
+	}
+	// A login timeout elsewhere in the message is not a heartbeat fault.
+	for _, part := range probeStatements(c.Original) {
+		if strings.Contains(part, "心跳") && !strings.ContainsAny(part, "？?") &&
+			probeFault.MatchString(negatedHeartbeatFault.ReplaceAllString(part, "")) {
+			return true
+		}
+	}
+	return false
+}
+
+const incompleteProbe = "本轮排查超时，尚未收到完整结果。"
+
+func (c conversation) probeTimeout() string {
+	if check := c.packetFollowup(); check != "" {
+		return check
+	}
+	// After an explicit change of target the new observation is in the
+	// question itself. Do not borrow any of the old path's packet history.
+	if len(c.Facts)+len(c.Pictures) == 0 && c.ThreadID == "" && gatewayEcho(c.Original) &&
+		diagnosticTarget(c.Original) == applicationEndpoint && sameProbeTarget.MatchString(c.Original) &&
+		!differentProbe.MatchString(c.Original) && !uncertainPacket.MatchString(c.Original) {
+		obs := observeProbe(c.Original)
+		if _, ok := probeDevice(c.Site); ok && obs.RequestSeen && obs.Ingress == ingressMiss && !obs.ReplySent {
+			if check, _ := nextPacketCheck(c.Original); check != "" {
+				return incompleteProbe + check
+			}
+		}
+	}
+	if !c.heartbeatReport() {
+		return ""
+	}
+	target := diagnosticTarget(c.Original)
+	if len(c.Facts) != 0 {
+		if target != bothLinks || len(c.Facts) != 1 {
+			return ""
+		}
+		target = remainingProbe(c.Facts[0])
+		if target == unspecified {
+			return ""
+		}
+	}
+	return incompleteProbe + target.fallback(c.Original+"\n"+strings.Join(c.Facts, "\n"))
+}
+
 // A simple report ends in the two gateway results. Requests for another
 // investigation, an operation or a diagnosis still need an agent turn.
 var extraProbeIntent = regexp.MustCompile(`(?i)请|如何|怎么|为什么|命令|脚本|日志|告警|补丁|回退|重启|切换|缺陷|怀疑|猜|可能|不确定|另外|还有|VPN|客户端|用户|证书|工单|源码|[?？]`)

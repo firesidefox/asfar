@@ -289,7 +289,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		// A failed delivery may leave an older extract available for repeat.
 		// Only the immediately preceding accepted guidance can take feedback.
-		if prior.PendingScreen == nil && (prior.Question != nil || prior.AcceptedSeq == previousSeq) {
+		if prior.PendingProduct != nil {
+			if prior.AcceptedSeq == previousSeq && s.cfg.ComposeGuidance && s.cfg.Handbook == nil {
+				p.Previous = p.productFollowup(m, &prior, s.cfg.Products)
+			}
+		} else if prior.PendingScreen == nil && (prior.Question != nil || prior.AcceptedSeq == previousSeq) {
 			if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && s.cfg.ReadIssues != nil &&
 				prior.Question != nil && (prior.Question.Field == "product" || prior.Question.Field == "product_id") &&
 				len(prior.Site) == 0 && ticketMention.MatchString(prior.Original) {
@@ -558,6 +562,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	request.Handbook = s.cfg.Handbook != nil
 	request.ComposeGuidance = s.cfg.ComposeGuidance
 	var observations string
+	var heartbeat bool
 	if request.ComposeGuidance {
 		checkedReply := func(body string) output {
 			tools.activity("answer_path", "host_direct")
@@ -626,6 +631,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 		}
 		p.ProbeTarget = tools.probe.hint(observations)
+		heartbeat = menuReport && tools.probe != unspecified && !tools.skipRecovery(p) &&
+			p.onlyProduct("nsag", observations) && next.heartbeatReport()
+		if heartbeat && tools.probe == peerLink &&
+			(p.Previous == nil || redirectedProbe != "" || remainingProbe(m.Text) == peerLink) {
+			tools.preloadProbe(ctx, &p, false)
+			if tools.preloadQuery == heartbeatKeywords {
+				p.ProbeTarget += "已打开当前版本两节点只读检查的原文。引用 manual 的 evidence_id，对照两端去往对端心跳地址的出接口和双向探测结果。未报告其他异常时不展开网段冲突、数据库或端口。"
+			}
+		}
 		if tools.probe == applicationEndpoint && pairedProbe.MatchString(tools.question) && echoOnly(observations) {
 			report := observeProbe(observations)
 			p.ProbeObservations = &report
@@ -633,6 +647,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				capture := report.RequestSeen || report.RequestMiss != "" || report.OtherRequest != "" || report.ReplySent || report.Ingress != ""
 				if capture && p.Previous != nil && prior.AcceptedSeq == previousSeq && prior.recentReply(m) {
 					tools.preloadProbe(ctx, &p, true)
+				} else if !capture && heartbeat && p.Previous != nil && remainingProbe(m.Text) == applicationEndpoint {
+					// The operator cleared the heartbeat fault. Open the current
+					// network comparison again, even when both probes failed.
+					tools.preloadProbe(ctx, &p, false)
 				} else if !capture && p.Previous == nil && gatewayEcho(observations) {
 					tools.preloadProbe(ctx, &p, false)
 					if tools.probeNetwork != "" && report.initial() {
@@ -705,11 +723,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	// every model field. Keep only this user's observations for a read-only
 	// check, never a pending tool action or a model thread.
 	if (errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)) &&
-		tools.preloadQuery != "" && len(res.Escalations)+len(res.Images) == 0 {
+		(tools.preloadQuery != "" || heartbeat) && len(res.Escalations)+len(res.Images) == 0 {
 		tools.mu.Lock()
 		readOnly := !tools.otherCall && !tools.clientLookup && len(tools.history)+len(tools.issueNotices)+len(tools.sources)+len(tools.facts) == 0
 		tools.mu.Unlock()
-		if check := next.packetFollowup(); readOnly && check != "" {
+		check := next.packetFollowup()
+		if check == "" && (heartbeat || redirectedProbe != "" && tools.preloadQuery == captureKeywords) {
+			check = next.probeTimeout()
+		}
+		if readOnly && check != "" {
 			if traceRuntime {
 				s.observePhase(t, "runtime", start, context.DeadlineExceeded)
 			}
@@ -890,6 +912,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	var suppressed, rejectedQuestion, located, matchedSource, withheld, ticketStatus bool
 	checkClaims := len(s.cfg.Products) > 0
 	compatibility := len(tools.facts) > 0 || strings.Contains(diagnosticContent(next.Original), "兼容")
+	failedQuestion := tools.failedQuestion(p)
 	// A general search hit is not a safe instruction while the model is
 	// still asking which product or release the user has. Keep validating
 	// citations but defer those instructions until the follow-up turn.
@@ -897,6 +920,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		return item.Kind == "clarify" && (item.Field == "version" || item.Field == "product_version" ||
 			item.Field == "product" || item.Field == "product_id")
 	})
+	if awaitingScope && !compatibility && tools.independentVersionQuestion(p, failedQuestion, res) {
+		awaitingScope = false
+	}
 	var followUps []versionQuestion
 	var excerpts []string
 	for _, item := range res.AnswerItems {
@@ -1272,6 +1298,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				next.Question.Question = strings.Join(strings.Fields(next.Question.Question), " ")
 			}
 			out.Body += "\n\n" + next.Question.Question
+			next.PendingProduct = failedQuestion
 		}
 	}
 	if s.cfg.CorpID != "" && unsupportedNotice.MatchString(out.Body) {

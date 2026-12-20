@@ -17,7 +17,7 @@ var (
 	otherConsoleTarget = regexp.MustCompile(`(?i)资源|业务|反代|代理|客户端|另问|工单|附件|例如|样例|其他设备|另一台|traceroute|探测|连通`)
 	consolePage        = regexp.MustCompile(`(?:打开|点击|进入|访问)[^。！？\n]{0,40}(?:页面|入口|菜单)|(?:管理台|控制台|菜单)页面`)
 	requestDenied      = regexp.MustCompile(`(?i)(?:\bHTTP(?:/[123](?:\.\d)?)?|状态码(?:为|是)?|(?:请求|接口|XHR)\s*返回(?:了|的是|为)?)\s*[:：]?\s*403\b`)
-	denialSummary      = regexp.MustCompile(`(?im)(?:(?:返回(?:了|的是|为)?|截?图(?:中|里)?的?)\s*[:：]?\s*403\b|\b403\s+Forbidden\b|^\s*403\s*(?:说明|表明|表示|代表|证明|就是))`)
+	denialSummary      = regexp.MustCompile(`(?im)(?:(?:返回(?:了|的是|为)?|截?图(?:中|里)?的?|错误(?:码|代码)(?:为|是)?)\s*[:：]?\s*403\b|\b403\s+Forbidden\b|^\s*403\s*(?:说明|表明|表示|代表|证明|就是))`)
 	deniedRequestRow   = regexp.MustCompile(`(?i)\b` + requestMethodPath + `[ \t]+(?:HTTP(?:/[123](?:\.\d)?)?[ \t]+)?403\b`)
 	requestTarget      = regexp.MustCompile(`(?i)\b` + requestMethodPath)
 	recordCount        = regexp.MustCompile(`\b403\s*条`)
