@@ -99,27 +99,33 @@ func (parts *supportParts) UnmarshalJSON(raw []byte) error {
 
 // Count slots, not successful downloads. The caller applies the four-image
 // limit after registration so even unsupported positions can be reported.
-func (body supportBody) parts(kind string) (string, []ingress.Image) {
+func (body supportBody) parts(kind string) (string, []ingress.Image, bool) {
 	var images []ingress.Image
+	unsupported := false
 	add := func(full, preview string) {
 		code := cmp.Or(strings.TrimSpace(full), strings.TrimSpace(preview))
 		images = append(images, ingress.Image{Number: len(images) + 1, Code: code})
 	}
-	if kind == "picture" {
+	switch kind {
+	case "picture":
 		add(body.DownloadCode, body.PictureDownloadCode)
+	case "file", "video", "audio":
+		unsupported = true
 	}
 	var texts []string
 	for _, p := range body.RichText {
 		switch strings.ToLower(cmp.Or(p.MsgType, p.Type)) {
 		case "picture", "image":
 			add(p.DownloadCode, p.PictureDownloadCode)
+		case "file", "video", "audio":
+			unsupported = true
 		case "", "text":
 			if s := strings.TrimSpace(cmp.Or(p.Text, p.Content)); s != "" {
 				texts = append(texts, s)
 			}
 		}
 	}
-	return cmp.Or(strings.Join(texts, "\n"), strings.TrimSpace(body.Text)), images
+	return cmp.Or(strings.Join(texts, "\n"), strings.TrimSpace(body.Text)), images, unsupported
 }
 
 func (in *supportCallback) readReply(m *ingress.Message) {
@@ -152,7 +158,7 @@ func (in *supportCallback) readReply(m *ingress.Message) {
 			return
 		}
 		m.ReplyToBot = in.ChatbotUserId != "" && (reply.SenderID == in.ChatbotUserId || reply.StaffID == in.ChatbotUserId)
-		m.QuotedText, m.QuotedImages = reply.Content.parts(reply.Type)
+		m.QuotedText, m.QuotedImages, _ = reply.Content.parts(reply.Type)
 	}
 	m.QuotedID = quotedID
 }
@@ -174,6 +180,8 @@ func (in *supportCallback) readMention(m *ingress.Message) {
 	if strings.HasPrefix(m.Text, "@") {
 		if i := strings.IndexFunc(m.Text, unicode.IsSpace); i > 1 {
 			m.Text = strings.TrimSpace(m.Text[i:])
+		} else if m.UnsupportedMedia && i < 0 && !strings.Contains(m.Text[1:], "@") {
+			m.Text = ""
 		}
 	}
 	// Removing the visible address must not promote rich text to a command.
@@ -210,7 +218,7 @@ func ParseSupportMessage(raw []byte, corpID string) (ingress.Message, error) {
 	if len(in.RichText) != 0 {
 		in.Content.RichText = in.RichText
 	}
-	m.Text, m.Images = in.Content.parts(in.Msgtype)
+	m.Text, m.Images, m.UnsupportedMedia = in.Content.parts(in.Msgtype)
 	m.Text = cmp.Or(m.Text, strings.TrimSpace(in.Text.Content))
 	in.readReply(&m)
 	in.readMention(&m)

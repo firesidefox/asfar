@@ -42,4 +42,7 @@ type Message struct {
 	RobotCode     string  `json:"robot_code,omitempty"`
 	Webhook       string  `json:"-"`
 	WebhookExpiry int64   `json:"-"`
+
+	// Current callback only. Never retain names or codes for unsupported media.
+	UnsupportedMedia bool `json:"-"`
 }

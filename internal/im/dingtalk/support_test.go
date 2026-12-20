@@ -115,6 +115,28 @@ func TestParseSupportMessageEnterpriseIdentity(t *testing.T) {
 	}
 }
 
+func TestUnsupportedMediaOnlyMarksCurrentMessage(t *testing.T) {
+	for _, tc := range []struct {
+		fields, text string
+		unsupported  bool
+		images       []ingress.Image
+	}{
+		{`"msgtype":"video","content":{"downloadCode":"not-an-image"}`, "", true, nil},
+		{`"msgtype":"audio","content":{"downloadCode":"not-an-image"}`, "", true, nil},
+		{`"msgtype":"richText","richText":[{"text":"@售后机器人"},{"type":"file","downloadCode":"not-an-image"}]`, "", true, nil},
+		{`"msgtype":"text","text":{"content":"看看这个","repliedMsg":{"msgType":"file","content":{"downloadCode":"not-an-image"}}}`, "看看这个", false, nil},
+		{`"msgtype":"richText","content":{"richText":[{"text":"图二有问题"},{"type":"picture"},{"type":"file","downloadCode":"not-an-image"},{"msgType":"picture","downloadCode":"pic2"}]}`, "图二有问题", true, []ingress.Image{{Number: 1}, {Number: 2, Code: "pic2"}}},
+		{`"msgtype":"picture","content":{}`, "", false, []ingress.Image{{Number: 1}}},
+	} {
+		m, err := ParseSupportMessage(supportRaw(`"isInAtList":true,`+tc.fields), "org")
+		require.NoError(t, err)
+		require.Equal(t, tc.unsupported, m.UnsupportedMedia)
+		require.Equal(t, tc.text, m.Text)
+		require.Equal(t, tc.images, m.Images)
+		require.Empty(t, m.Command)
+	}
+}
+
 func TestParseSupportMessageRequiresStandaloneMentionedCommand(t *testing.T) {
 	for _, tc := range []struct{ name, fields, want string }{
 		{"stripped", `"isInAtList":true,"text":{"content":"  /new "}`, "/new"},

@@ -33,6 +33,30 @@ func (s *Service) sanitizeMessage(text string) string {
 // or message. Every part still goes through the usual credential filter.
 var passwordLoginMethod = regexp.MustCompile(`(^|[，,；;。])[ \t]*(管理员)?(?:使用|用)?(?:口令|密码)登录(?:[。.]?[ \t]*$|。)`)
 
+const unsupportedMedia = "unsupported_media"
+
+// Unsupported media notices occupy durable inbox slots, but they are not
+// questions. A failed question, a command or a missing row still breaks
+// adjacency. Keep the actual accepted sequence for quote and receipt checks.
+func (s *Service) previousSequence(ctx context.Context, t turn, accepted int64) (int64, error) {
+	previous := t.Seq - 1
+	if accepted <= 0 || accepted >= previous {
+		return previous, nil
+	}
+	var notices int64
+	err := s.cfg.DB.WithContext(ctx).Model(&turn{}).
+		Where("state_id=? AND session_epoch=? AND binding_revision=?", t.StateID, t.SessionEpoch, t.BindingRevision).
+		Where("seq>? AND seq<? AND kind='control' AND failure_code=?", accepted, t.Seq, unsupportedMedia).
+		Count(&notices).Error
+	if err != nil {
+		return 0, err
+	}
+	if notices == previous-accepted {
+		return accepted, nil
+	}
+	return previous, nil
+}
+
 func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, error) {
 	b := s.cfg.Binding
 	if s.cfg.OnlyChatID != "" && m.ChatID != s.cfg.OnlyChatID {
@@ -41,12 +65,13 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 	if m.ID == "" || m.ChatID == "" || m.UserID == "" || (!m.Mentioned && !m.ReplyToBot) || (m.RobotCode != "" && m.RobotCode != b.BotID) || len(m.Text) > 256<<10 {
 		return Receipt{}, ErrInput
 	}
-	if m.Command != "" && (!m.Mentioned || m.Quoted || len(m.Images) > 0 || m.Text != m.Command) {
+	if m.Command != "" && (!m.Mentioned || m.Quoted || m.UnsupportedMedia || len(m.Images) > 0 || m.Text != m.Command) {
 		return Receipt{}, ErrInput
 	}
 	if m.Command != "" && m.Command != "/new" && m.Command != "/clear" && m.Command != "/stop" {
 		return Receipt{}, ErrInput
 	}
+	mediaOnly := m.UnsupportedMedia && m.Text == "" && len(m.Images) == 0
 	if s.cfg.ComposeGuidance {
 		m.Text = passwordLoginMethod.ReplaceAllString(m.Text, "${1}${2}用口令。")
 	}
@@ -122,6 +147,9 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 			t.InputCipher = ""
 		case m.CreatedAt <= 0 || m.CreatedAt == st.ClearCutoff || (m.Command != "" && m.CreatedAt <= st.LatestAt && m.Command != "/stop"):
 			notice = "无法确认消息与会话指令的先后顺序，请重新发送。"
+		case mediaOnly:
+			t.FailureCode = unsupportedMedia
+			notice = "暂不支持视频、语音或文件，请发送文字或图片消息。"
 		case m.Command == "/new" || m.Command == "/clear":
 			cancelID, err = s.cancel(tx, &st, m.CreatedAt, true)
 			if err != nil {

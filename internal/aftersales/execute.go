@@ -54,10 +54,9 @@ func dependentQuote(m ingress.Message) bool {
 		stepFeedback.MatchString(text) || stepQuestion.MatchString(text) || accessMethod.MatchString(text)
 }
 
-func (s *Service) repeatGuidance(ctx context.Context, t turn, m ingress.Message, prior conversation) (output, error) {
+func (s *Service) repeatGuidance(ctx context.Context, t turn, m ingress.Message, prior conversation, adjacent bool) (output, error) {
 	body := prior.LastGuidance
 	ticketID := prior.CaseID
-	adjacent := prior.AcceptedSeq == t.Seq-1
 	if !adjacent {
 		// An intervening failure may have saved a new case with
 		// the previous answer. Archive the repeat with its own ticket.
@@ -116,6 +115,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			prior = conversation{}
 		}
 	}
+	previousSeq, err := s.previousSequence(ctx, t, prior.AcceptedSeq)
+	if err != nil {
+		return output{}, err
+	}
 	defaults := s.cfg.Groups[t.ChatID]
 	var renewRef string
 	linked := false
@@ -149,7 +152,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if sameCase {
 			related := prior.handoffRequest(m)
 			linked = related && (prior.LastGuidance != "" || prior.ProbeRequest != "" || prior.HandoffOnly) &&
-				prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == t.Seq-1
+				prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == previousSeq
 			product, reference := handoffReference(m)
 			repeat := reference || short != nil || strings.TrimSpace(prior.Original) == text ||
 				command != text && quotedTransfer.MatchString(command)
@@ -209,7 +212,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && !m.Quoted && len(m.Images)+len(m.QuotedImages) == 0 &&
 		productListRequest.MatchString(strings.TrimSpace(m.Text)) {
-		pending := prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == t.Seq-1 && prior.pendingProduct(m)
+		pending := prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == previousSeq && prior.pendingProduct(m)
 		if pending {
 			next.CaseID, next.Original, next.Question = prior.CaseID, prior.Original, prior.Question
 			next.Site, next.Facts, next.Pictures = prior.Site, prior.Facts, prior.Pictures
@@ -233,7 +236,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if s.cfg.ComposeGuidance {
 		var recent conversation
-		if prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m) {
+		if prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == previousSeq && prior.recentReply(m) {
 			recent = prior
 		}
 		if referral := p.gatewayReferral(m, recent); referral != "" {
@@ -258,25 +261,25 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if prior.LastGuidance != "" && !m.Quoted && len(m.Images) == 0 && m.CreatedAt > prior.AskedAt {
 			switch strings.TrimSpace(m.Text) {
 			case "重复刚才的步骤", "重复一下", "再发一次":
-				return s.repeatGuidance(ctx, t, m, prior)
+				return s.repeatGuidance(ctx, t, m, prior, prior.AcceptedSeq == previousSeq)
 			}
 		}
 		// A failed delivery may leave an older extract available for repeat.
 		// Only the immediately preceding accepted guidance can take feedback.
-		if prior.Question != nil || prior.AcceptedSeq == t.Seq-1 {
+		if prior.Question != nil || prior.AcceptedSeq == previousSeq {
 			if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && s.cfg.ReadIssues != nil &&
 				prior.Question != nil && (prior.Question.Field == "product" || prior.Question.Field == "product_id") &&
 				len(prior.Site) == 0 && ticketMention.MatchString(prior.Original) {
-				if prior.AcceptedSeq == t.Seq-1 && s.canClarifyIssue(m) && p.continuesIssue(m, prior) {
+				if prior.AcceptedSeq == previousSeq && s.canClarifyIssue(m) && p.continuesIssue(m, prior) {
 					p.Previous = &previousCase{Original: prior.Original, Question: prior.Question}
 				}
 			} else {
 				p.Previous = p.match(m, prior)
-				if s.cfg.ComposeGuidance && p.Previous == nil && prior.AcceptedSeq == t.Seq-1 && p.confirmsProduct(m, prior) {
+				if s.cfg.ComposeGuidance && p.Previous == nil && prior.AcceptedSeq == previousSeq && p.confirmsProduct(m, prior) {
 					p.Previous = &previousCase{Original: prior.Original, Question: prior.Question, Facts: prior.Facts}
 				}
 			}
-			if version := p.confirmedImageVersion(m, prior); prior.AcceptedSeq == t.Seq-1 && version != "" {
+			if version := p.confirmedImageVersion(m, prior); prior.AcceptedSeq == previousSeq && version != "" {
 				pic := prior.Pictures[0]
 				outcome := "confirmed"
 				if version != prior.PendingImageVersion {
@@ -289,13 +292,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				// The confirmed image replaces only an unversioned product mention.
 				prior.Site = nil
 			}
-			if s.cfg.ComposeGuidance && p.Previous == nil && prior.AcceptedSeq == t.Seq-1 &&
+			if s.cfg.ComposeGuidance && p.Previous == nil && prior.AcceptedSeq == previousSeq &&
 				(p.bindInstalledAccessVersion(m, prior) || p.answersAccessClarification(m, prior)) {
 				p.Previous = &previousCase{Original: prior.Original, Question: prior.Question, Facts: prior.Facts}
 			}
 			// An intervening failed turn leaves the old clarification stored.
 			// A bare node cannot identify which question it answers.
-			if !m.Quoted && prior.AcceptedSeq != t.Seq-1 && p.standbyField(m.Text) != "" {
+			if !m.Quoted && prior.AcceptedSeq != previousSeq && p.standbyField(m.Text) != "" {
 				p.Previous = nil
 			}
 			if linked {
@@ -307,14 +310,14 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				// Keep only this message's independently observed scope.
 				prior.Site = nil
 			}
-			if s.cfg.ComposeGuidance && !linked && prior.AcceptedSeq == t.Seq-1 && p.bindDiagnosticReport(m, prior) {
+			if s.cfg.ComposeGuidance && !linked && prior.AcceptedSeq == previousSeq && p.bindDiagnosticReport(m, prior) {
 				p.Previous = &previousCase{Original: prior.Original, Facts: prior.Facts}
 				if prior.UnresolvedDiagnostic {
 					prior.Site = nil
 				}
 			}
 			if s.cfg.ComposeGuidance && prior.Question == nil && (prior.LastComposed || prior.ProbeRequest != "") {
-				if p.Previous == nil && (prior.ProbeRequest != menuReleaseCheck || prior.AcceptedSeq == t.Seq-1) {
+				if p.Previous == nil && (prior.ProbeRequest != menuReleaseCheck || prior.AcceptedSeq == previousSeq) {
 					p.Previous = p.continueGuidance(m, prior)
 				}
 				if p.Previous != nil {
@@ -473,7 +476,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				tools.libraryReady, request.Library = true, true
 				p.Guide = h.guide
 				// Carry delivered prose as context, never prior evidence or SDK tool grants.
-				if len(p.Recent) > 0 && prior.AcceptedSeq == t.Seq-1 {
+				if len(p.Recent) > 0 && prior.AcceptedSeq == previousSeq {
 					last, _, _ := strings.Cut(prior.LastGuidance, "〔")
 					p.LastReply = privacy.ManualText(last)
 				}
@@ -493,7 +496,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		textOnly := !request.Handbook && len(m.Images)+len(m.QuotedImages) == 0
 		menuReport := textOnly && !m.Quoted && len(next.Pictures)+len(p.Missing) == 0 && !requestsHandoff(m)
-		recent := prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m)
+		recent := prior.AcceptedSeq == previousSeq && prior.recentReply(m)
 		if menuReport && p.Previous == nil && p.PreviousUsage == "" {
 			var previousOwner string
 			if recent && prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot &&
@@ -547,7 +550,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			p.ProbeObservations = &report
 			if !request.Handbook && len(next.Pictures)+len(m.Images)+len(m.QuotedImages) == 0 && !requestsHandoff(m) {
 				capture := report.RequestSeen || report.OtherRequest != "" || report.ReplySent || report.Ingress != ""
-				if capture && p.Previous != nil && prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m) {
+				if capture && p.Previous != nil && prior.AcceptedSeq == previousSeq && prior.recentReply(m) {
 					tools.preloadProbe(ctx, &p, true)
 				} else if !capture && p.Previous == nil && gatewayEcho(observations) {
 					tools.preloadProbe(ctx, &p, false)
@@ -648,7 +651,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	// evidence, an unchanged scope and a valid delivery context.
 	if providerFailure(err) && ctx.Err() == nil && request.ComposeGuidance && !request.Handbook && !m.Quoted &&
 		res.ThreadID == "" && len(res.AnswerItems)+len(res.Escalations)+len(res.Images) == 0 &&
-		(p.Previous == nil || prior.AcceptedSeq == t.Seq-1 && prior.recentReply(m)) {
+		(p.Previous == nil || prior.AcceptedSeq == previousSeq && prior.recentReply(m)) {
 		if p.HandoffHint != "" && request.ThreadID == "" && res.Usage == (codex.Usage{}) {
 			if out, ok := tools.directHandoff(ctx, m, p, &next, err); ok {
 				return out, nil
@@ -689,7 +692,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		errors.Is(err, codex.ErrResult) {
 		if fixed, failure := tools.recoverStructure(ctx, p, request); failure == "" {
 			res, err, request.Repair = fixed, nil, true
-		} else if failure == "no_eligible_passages" && p.Previous != nil && prior.AcceptedSeq == t.Seq-1 &&
+		} else if failure == "no_eligible_passages" && p.Previous != nil && prior.AcceptedSeq == previousSeq &&
 			prior.recentReply(m) && len(m.Images)+len(m.QuotedImages) == 0 && !requestsHandoff(m) && ctx.Err() == nil {
 			// A failed reply must remain visible as a failure. Restore the
 			// reported observations only if there was no tool decision.
