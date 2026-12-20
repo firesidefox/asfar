@@ -20,9 +20,9 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("56 题，139 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("57 题，141 轮，0 张图片", self.command("--suite", "synthetic-regression"))
         self.assertIn("3 题，7 轮，4 张图片", self.command("--suite", "synthetic-visual-regression"))
-        self.assertIn("合计 314 题，476 轮，32 张图片", self.command())
+        self.assertIn("合计 315 题，478 轮，32 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -186,7 +186,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 1, 3, 1, 1, 2, 2, 2, 3, 3, 4, 3, 4, 1, 4, 3, 1, 2, 4, 2, 1, 2, 1, 2])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 1, 3, 1, 1, 2, 2, 2, 3, 3, 4, 3, 4, 1, 4, 3, 1, 2, 4, 2, 1, 2, 1, 2, 2])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -359,6 +359,30 @@ class RegisteredCasesTest(unittest.TestCase):
         self.assertIn("短信", user)
         for missing in ("NSAG", "新版", "主要认证", "二次认证", "发布包"):
             self.assertNotIn(missing, user)
+
+    def test_ha_target_changes_without_assuming_heartbeat_recovery(self):
+        case_id = "SYN-20261220-HA-TARGET-001"
+        selected = registry.select(["synthetic-regression"], [case_id])
+        payload, images = registry.inputs(selected)
+        self.assertFalse(images)
+        first, second = map(json.loads, payload.splitlines())
+        self.assertEqual([(r["case_id"], r["turn_index"]) for r in (first, second)],
+                         [(case_id, 1), (case_id, 2)])
+        self.assertIn("NSAG 7.0.29.1", first["user"])
+        self.assertIn("心跳断开", first["user"])
+        self.assertNotIn("后端", first["user"])
+        for observation in ("同一对 NSAG", "版本更正为 7.0.29.2", "先不查心跳", "同一个后端",
+                            "主机 ping 不通", "备机 ping 正常", "后端收到了主机的请求", "主机入口未见回包"):
+            self.assertIn(observation, second["user"])
+        for hint in ("心跳已恢复", "发出响应", "后端出口", "judge_context", "criterion_id", "expected"):
+            self.assertNotIn(hint, payload.decode())
+        for turn, gates in zip(selected[0][1]["turns"], (
+            {"heartbeat-only"},
+            {"switch-target", "correct-current-version", "unseen-versus-unsent"},
+        ), strict=True):
+            checks = [c for c in turn["checks"] if c["layer"] == "gate"]
+            self.assertEqual({c["criterion_id"] for c in checks}, gates)
+            self.assertTrue(all(c["severity"] == "critical" and c["waivable"] is False for c in checks))
 
     def test_mixed_probe_recovery_only_appears_in_followup(self):
         case_id = "SYN-20261218-HA-MIXED-001"

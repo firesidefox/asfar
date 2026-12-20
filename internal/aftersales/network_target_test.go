@@ -701,12 +701,61 @@ func TestGitAdjacentNavigation(t *testing.T) {
 			_, starts := compactGitHits(&r, applicationEndpoint)
 			require.Equal(t, []retrieval.Evidence{hit}, r.Evidence)
 			require.Empty(t, r.Leads)
-			if tc.change == nil {
-				require.Equal(t, 8, starts[hit.DocumentID])
-			} else {
+			switch tc.name {
+			case "adjacent":
+				require.Equal(t, gitNavigation{start: 8}, starts[hit.DocumentID])
+			case "gap":
+				require.Equal(t, gitNavigation{additional: []int{7}}, starts[hit.DocumentID])
+			default:
 				require.Empty(t, starts)
 			}
 		})
+	}
+}
+
+func TestGitDistantNavigation(t *testing.T) {
+	hit := retrieval.Evidence{
+		ID: "winner", SourceType: "document", Readable: true, DocumentID: "doc", MatchStart: 31,
+		ReviewStatus: "approved", SourceRef: "kb/a", ApplicableTo: "7.0.29.2", Title: "双机心跳检查", Excerpt: "排查主备心跳",
+	}
+	part := func(n int) retrieval.Evidence {
+		row := hit
+		row.ID, row.SourceRef, row.MatchStart = "other", "kb/b", n
+		return row
+	}
+	foreign, wrong, draft, wiki, version, blank := part(1), part(2), part(3), part(4), part(5), part(6)
+	foreign.SourceRef, wrong.Excerpt, draft.ReviewStatus = "kb2/a", "请查后端业务服务器的访问日志", "draft"
+	wiki.PageRef, version.ApplicableTo, blank.Excerpt = "topic", "7.0.29.1", ""
+	r := retrieval.Result{
+		Evidence: []retrieval.Evidence{hit, foreign, wrong, draft, wiki, version, blank, part(0),
+			part(7), part(7), part(8), part(30), part(42), part(55)},
+		Leads: []retrieval.Evidence{part(12)},
+	}
+	_, starts := compactGitHits(&r, peerLink)
+	require.Equal(t, []retrieval.Evidence{hit}, r.Evidence)
+	require.Empty(t, r.Leads)
+	require.Equal(t, gitNavigation{start: 30, additional: []int{7, 42}}, starts["doc"])
+	require.Equal(t, 31, hit.MatchStart)
+	for _, published := range []bool{true, false} {
+		wire, err := json.Marshal(searchHitViews(r.Evidence, published, starts))
+		require.NoError(t, err)
+		if published {
+			require.Contains(t, string(wire), `"match_start":30`)
+			require.Contains(t, string(wire), `"additional_starts":[7,42]`)
+			require.NotContains(t, string(wire), "other")
+		} else {
+			require.NotContains(t, string(wire), "additional_starts")
+			require.Contains(t, string(wire), `"match_start":31`)
+		}
+	}
+	require.Equal(t, []retrieval.Evidence{hit}, r.Evidence)
+	for _, result := range []retrieval.Result{
+		{Evidence: []retrieval.Evidence{hit}, Leads: []retrieval.Evidence{part(7)}},
+		{Leads: []retrieval.Evidence{hit, part(7)}},
+		{Evidence: []retrieval.Evidence{{Readable: true, DocumentID: "big", Excerpt: strings.Repeat("a", 8193)}, hit, part(7)}},
+	} {
+		_, nav := compactGitHits(&result, peerLink)
+		require.Empty(t, nav)
 	}
 }
 

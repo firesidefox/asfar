@@ -268,26 +268,49 @@ func (tools *turnTools) includeRankedPassage(ctx context.Context, q retrieval.Qu
 	return selected
 }
 
-// The overlap in a search excerpt is absent from the original. If the
-// immediately preceding part is also an approved hit, open both together.
-// Require the same binding and keep well within the original page budget.
-func precedingGitMatch(hit, before retrieval.Evidence) bool {
-	if before.MatchStart < 1 || before.MatchStart+1 != hit.MatchStart ||
-		hit.SourceType != "document" || before.SourceType != "document" ||
-		hit.ReviewStatus != "approved" || before.ReviewStatus != "approved" ||
-		hit.ApplicableTo != before.ApplicableTo || hit.PageRef != "" || before.PageRef != "" ||
-		hit.Excerpt == "" || before.Excerpt == "" || len(hit.Excerpt)+len(before.Excerpt) > 8<<10 {
+// Navigation is separate from the citation for the winning excerpt.
+type gitNavigation struct {
+	start      int
+	additional []int
+}
+
+func sameGitDocument(hit, other retrieval.Evidence) bool {
+	if hit.DocumentID == "" || hit.DocumentID != other.DocumentID || !hit.Readable || !other.Readable ||
+		hit.MatchStart < 1 || other.MatchStart < 1 || hit.MatchStart == other.MatchStart ||
+		hit.SourceType != "document" || other.SourceType != "document" ||
+		hit.ReviewStatus != "approved" || other.ReviewStatus != "approved" ||
+		hit.ApplicableTo != other.ApplicableTo || hit.PageRef != "" || other.PageRef != "" ||
+		hit.Excerpt == "" || other.Excerpt == "" {
 		return false
 	}
 	kb, _, ok := strings.Cut(hit.SourceRef, "/")
-	return ok && kb != "" && strings.HasPrefix(before.SourceRef, kb+"/")
+	return ok && kb != "" && strings.HasPrefix(other.SourceRef, kb+"/")
+}
+
+func (nav *gitNavigation) include(hit, other retrieval.Evidence) {
+	n := other.MatchStart
+	// The original lacks the overlap shown in the search excerpt. Open the
+	// preceding approved part together with the winner when both fit.
+	if n == hit.MatchStart-1 && len(hit.Excerpt)+len(other.Excerpt) <= 8<<10 {
+		nav.start = n
+	}
+	if n >= hit.MatchStart-1 && n <= hit.MatchStart+1 || len(nav.additional) >= 2 {
+		return
+	}
+	// Preserve ranking order. Never guess positions or grant unread text.
+	for _, prior := range nav.additional {
+		if n >= prior-1 && n <= prior+1 {
+			return
+		}
+	}
+	nav.additional = append(nav.additional, n)
 }
 
 // Keep the best hit for each readable document. Titles beyond the excerpt
 // budget are still navigable, but do not authorize citations until read.
-func compactGitHits(result *retrieval.Result, target probeTarget) (int, map[string]int) {
+func compactGitHits(result *retrieval.Result, target probeTarget) (int, map[string]gitNavigation) {
 	seen := map[string]int{}
-	starts := map[string]int{}
+	starts := map[string]gitNavigation{}
 	omitted := 0
 	remaining := 8 << 10
 	evidence := result.Evidence[:0]
@@ -302,8 +325,12 @@ func compactGitHits(result *retrieval.Result, target probeTarget) (int, map[stri
 					continue
 				}
 				if at, exists := seen[e.DocumentID]; exists {
-					if i == 0 && at >= 0 && precedingGitMatch(evidence[at], e) {
-						starts[e.DocumentID] = e.MatchStart
+					if i == 0 && at >= 0 && sameGitDocument(evidence[at], e) && !target.unrelatedPassage(e.Excerpt) {
+						nav := starts[e.DocumentID]
+						nav.include(evidence[at], e)
+						if nav.start != 0 || len(nav.additional) != 0 {
+							starts[e.DocumentID] = nav
+						}
 					}
 					continue
 				}

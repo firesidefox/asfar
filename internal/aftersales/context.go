@@ -706,6 +706,55 @@ func (p *modelInput) sameDeployment(m ingress.Message, prev conversation, mode s
 		now.Source != "" && now.Source == p.MessageRef && now.At == m.CreatedAt && len(deploymentRelease.FindAllString(m.Text, 2)) == 1
 }
 
+// A corrected version and a new diagnostic target can arrive together.
+// Resolve only the same pair. Earlier packet observations and the former
+// target are not observations of the new path.
+var samePairProbe = regexp.MustCompile(`(?i)^(?:还是|仍是|仍然是)?同一对\s*(?:NSAG\s*)?(?:网关|设备)?[，,。；; ]+\s*(?:(?:当前|现场)?版本号?\s*(?:更正为|纠正为)\s*v?(\d+\.\d+\.\d+\.\d+)\s*[，,。；; ]+\s*)?(?:先|暂时)?不查(心跳(?:链路)?|后端(?:访问)?)了?\s*[，,。；; ]+\s*(?:改查|改为查|转查)(.+)$`)
+
+func (p *modelInput) redirectProbe(m ingress.Message, prev conversation) string {
+	if m.Quoted || len(m.Images)+len(m.QuotedImages)+len(prev.Pictures) != 0 ||
+		!prev.LastComposed || !prev.recentReply(m) || len(prev.Site) != 1 || len(p.Site) > 1 ||
+		newTopic.MatchString(m.Text) || requestsHandoff(m) || p.MessageRef == "" {
+		return ""
+	}
+	parts := samePairProbe.FindStringSubmatch(strings.TrimSpace(m.Text))
+	if parts == nil || !p.onlyProduct("nsag", m.Text) {
+		return ""
+	}
+	old, ok := probeDevice(prev.Site)
+	if !ok || old.Node != "" || !pairedProbe.MatchString(prev.Original) || m.CreatedAt <= old.At {
+		return ""
+	}
+	from, to := peerLink, applicationEndpoint
+	if strings.HasPrefix(parts[2], "后端") {
+		from, to = to, from
+	}
+	if currentProbe(prev.Original, prev.Facts) != from || diagnosticTarget(parts[3]) != to {
+		return ""
+	}
+	if len(p.Site) == 1 {
+		now := p.Site[0]
+		if now.ProductID != old.ProductID || now.ObjectRef != old.ObjectRef || now.Node != "" ||
+			catalog.Role(now.Role) != "current" || now.Version != "" && now.Version != parts[1] ||
+			now.Source != p.MessageRef || now.At != m.CreatedAt {
+			return ""
+		}
+	}
+	version := parts[1]
+	if deploymentRelease.MatchString(parts[3]) {
+		return ""
+	}
+	if version != "" {
+		if catalog.NSAGIndexRef(version) == "" {
+			return ""
+		}
+		old = catalog.Observation{ProductID: old.ProductID, ObjectRef: old.ObjectRef, Role: "current",
+			Version: version, Source: p.MessageRef, At: m.CreatedAt}
+	}
+	p.Site = catalog.Observations{old}
+	return strings.TrimSpace(parts[3])
+}
+
 // Reuse only the authenticated, delivered reply in this user's session.
 // Never use quoted callback content or infer a version from a screenshot.
 func (p *modelInput) continueGuidance(m ingress.Message, prev conversation) *previousCase {

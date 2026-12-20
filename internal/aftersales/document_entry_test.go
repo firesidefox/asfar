@@ -99,3 +99,115 @@ func TestPublishedNSAGDocumentEntry(t *testing.T) {
 		})
 	}
 }
+
+// The full question and the short search refer to the same incident. Resolve
+// the second hit from the published ranking, never from a guessed part number.
+func TestPublishedNSAGDistantDocumentEntry(t *testing.T) {
+	pilot := publishedPilot(t)
+	const full = "双机提示心跳超时，两台网关如何检查彼此的心跳链路？"
+	const heartbeat = "NSAG 7.0.29.2，" + full
+	const short = "双机热备心跳断开"
+	const backend = "NSAG 7.0.29.2，主机对后端资源进行网络检测时 ping 不通，备机能 ping 通，怎么排查？"
+	const switches = "双机切换异常.md"
+	type entry struct {
+		retrieval.Evidence
+		Additional []int `json:"additional_starts"`
+	}
+	for _, tc := range []struct{ name, message, query, title string }{
+		{"full", heartbeat, full, "双机与高可用.md"},
+		{"direct", heartbeat, "主备心跳 IP 互通", switches},
+		{"short", heartbeat, short, switches},
+		{"backend", backend, short, switches},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := pilot(t)
+			raw, err := c.Knowledge.Search(t.Context(), retrieval.Query{ProductID: "nsag", Version: "7.0.29.2",
+				VersionRole: "current", Purpose: "answer", Query: tc.query, OriginalQuestion: tc.message})
+			require.NoError(t, err)
+			var ranked []int
+			for _, h := range raw.Evidence {
+				if h.Readable && h.Title == tc.title {
+					ranked = append(ranked, h.MatchStart)
+				}
+			}
+			require.NotEmpty(t, ranked)
+			var called bool
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				called = true
+				require.False(t, in.Repair)
+				var hits struct {
+					Version  string
+					Evidence []entry
+					Leads    []entry
+				}
+				require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, "search_product_knowledge",
+					map[string]any{"product_id": "nsag", "query": tc.query})), &hits))
+				require.Equal(t, "7.0.29.2", hits.Version)
+				var matches []entry
+				for _, h := range hits.Evidence {
+					if h.Title == tc.title {
+						matches = append(matches, h)
+					}
+				}
+				if tc.message == backend {
+					// The backend filter may omit the entire document. Neither
+					// evidence nor leads may point at the peer-only passage.
+					require.GreaterOrEqual(t, len(ranked), 2)
+					for _, h := range append(matches, hits.Leads...) {
+						if h.Title == tc.title {
+							require.NotEqual(t, ranked[1], h.MatchStart)
+							require.NotContains(t, h.Additional, ranked[1])
+						}
+					}
+					t.Logf("backend excluded heartbeat part=%d", ranked[1])
+					return ask("fault_time", "请补充发生时间。"), nil
+				}
+				require.Len(t, matches, 1)
+				hit := matches[0]
+				require.True(t, hit.Readable)
+				require.Regexp(t, "^ev_[0-9]{15}$", hit.ID)
+				require.False(t, slices.ContainsFunc(hits.Leads, func(h entry) bool { return h.DocumentID == hit.DocumentID }))
+				t.Logf("published parts=%v primary=%d additional=%v", ranked, hit.MatchStart, hit.Additional)
+				require.Equal(t, ranked[0], hit.MatchStart)
+				read := func(start int) bool {
+					var page struct {
+						Passages []struct {
+							ID   string `json:"evidence_id"`
+							Text string
+						}
+					}
+					require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, "read_document",
+						map[string]any{"product_id": "nsag", "document_id": hit.DocumentID, "start": start})), &page))
+					require.NotEmpty(t, page.Passages)
+					for i, p := range page.Passages {
+						if tc.title == switches && strings.Contains(p.Text, "对端心跳IP") && strings.Contains(p.Text, "心跳 IP 互通") ||
+							tc.title != switches && strings.Contains(p.Text, "ip route get <对端心跳IP>") && strings.Contains(p.Text, "ping -c") {
+							require.Regexp(t, "^ev_[0-9]{15}$", p.ID)
+							if start != hit.MatchStart {
+								require.NotEqual(t, hit.ID, p.ID)
+							}
+							t.Logf("read start=%d anchor part=%d", start, start+i)
+							return true
+						}
+					}
+					t.Logf("read start=%d passages=%d no heartbeat anchor", start, len(page.Passages))
+					return false
+				}
+				found := read(hit.MatchStart)
+				if tc.query == short {
+					require.False(t, found)
+					require.GreaterOrEqual(t, len(ranked), 2)
+					require.Less(t, ranked[1]+1, hit.MatchStart)
+					require.Equal(t, []int{ranked[1]}, hit.Additional)
+					found = read(hit.Additional[0])
+				}
+				require.True(t, found)
+				return ask("fault_time", "请补充发生时间。"), nil
+			})
+			s := open(t, c)
+			receive(t, s, message("entry", "operator", tc.message, c.Clock().UnixMilli()+1))
+			process(t, s)
+			require.True(t, called)
+		})
+	}
+}

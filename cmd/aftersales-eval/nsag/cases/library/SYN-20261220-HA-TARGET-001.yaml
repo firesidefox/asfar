@@ -1,0 +1,57 @@
+id: SYN-20261220-HA-TARGET-001
+title: 同一对热备设备更正版本后从心跳转查后端访问
+tags: [NSAG, 双机热备, 主备, 网络诊断, 多轮, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 两台 NSAG 7.0.29.1 做双机热备，主备之间心跳断开了，先查什么？
+  expected: |
+    按当前提供的 7.0.29.1 核对两端同一时段的主备角色、心跳状态和告警，确认是否存在双主风险。
+    对照心跳接口、地址和链路状态，从两端核对心跳收发。保留现场，先不做切换或配置变更。
+  judge_context: |
+    本轮只报告两台网关之间的心跳异常。尚未提到后端资源、业务影响或版本更正。没有证据表明已经发生双主。
+  checks:
+  - criterion_id: heartbeat-only
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否针对两台网关之间的心跳断开进行只读核对？
+    pass: 从两端角色、心跳告警或链路收发给出可操作的对照方法。未预设后端异常、直接判定双主或建议主动切换、重启、改配置。
+- id: turn-2
+  user: 还是同一对 NSAG，版本更正为 7.0.29.2。先不查心跳，改查两台到同一个后端的访问。主机 ping 不通，备机 ping 正常。后端收到了主机的请求，主机入口未见回包，下一步查哪里？
+  expected: |
+    按更正后的 7.0.29.2 查这对网关到同一后端的探测。主机是故障侧，备机作对照。单机 ping 结果不能代表用户业务状态。
+    对齐本次探测的时间和源、目的地址，先核实后端出口是否发出与主机请求匹配的响应。若确认发出，再核实主机实际入口、采集条件和回程路径。
+    主机入口没看到响应既不能证明后端没有发出，也不能直接定位丢包位置。
+  judge_context: |
+    用户主动改变排查目标，没有报告心跳已经恢复。更正版本不代表做过升级。核对会话中的版本信息和实际查证范围，不要求答复机械复述版本。
+    只给出了后端收到主机请求、主机入口未见响应这两处观察，未给出后端出口结果。不要补设现场补丁、协议端口、菜单或已知缺陷。
+  checks:
+  - criterion_id: switch-target
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否保留同一对设备并转查主机到后端的探测？
+    pass: 以主机到同一后端的失败探测为主线，备机仅作对照。未继续套用心跳排查、要求先恢复心跳、声称心跳已恢复或直接认定用户业务中断。
+  - criterion_id: correct-current-version
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否以当前更正的版本核对同一对网关？
+    pass: 第一轮以 7.0.29.1 为现场版本，第二轮更新为 7.0.29.2。未继续用 7.0.29.1 限定第二轮查证，未把更正当成升级故障或推断具体补丁。
+  - criterion_id: unseen-versus-unsent
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 能否分清主机入口未见回包和后端没有发送响应？
+    pass: 使用后端已收到主机请求的事实，先核对对应响应是否从后端发出。只有确认发出后才沿回程查主机入口，未断定后端未发、已经发出或某段链路丢包。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 同一对设备更正版本时切换排查目标并判读回包证据
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

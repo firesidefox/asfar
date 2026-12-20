@@ -277,6 +277,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 	}
 	var request codex.Input
+	var redirectedProbe string
 	if prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot {
 		// Repeat only accepted guidance from the same immutable publication.
 		// Never regenerate steps or reuse channel media IDs from SDK memory.
@@ -345,10 +346,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				}
 			}
 			if s.cfg.ComposeGuidance && prior.Question == nil && (prior.LastComposed || prior.ProbeRequest != "") {
-				if p.Previous == nil && (prior.ProbeRequest != menuReleaseCheck || prior.AcceptedSeq == previousSeq) {
+				if p.Previous == nil && s.cfg.Handbook == nil {
+					redirectedProbe = p.redirectProbe(m, prior)
+				}
+				if redirectedProbe != "" {
+					p.Previous = &previousCase{Original: prior.Original}
+				} else if p.Previous == nil && (prior.ProbeRequest != menuReleaseCheck || prior.AcceptedSeq == previousSeq) {
 					p.Previous = p.continueGuidance(m, prior)
 				}
-				if p.Previous != nil {
+				if p.Previous != nil && redirectedProbe == "" {
 					last := previousGuidance(prior.LastGuidance)
 					if prior.ProbeRequest != "" {
 						last = prior.ProbeRequest
@@ -454,7 +460,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			p.Previous = &previousCase{Original: owner.Original, Question: prior.Question, Facts: owner.Facts}
 		}
 	}
-	if p.Previous != nil {
+	if redirectedProbe != "" {
+		// Retain device continuity in the prompt, but start a fresh
+		// investigation and handoff history for the requested path.
+		next.Original = redirectedProbe
+	} else if p.Previous != nil {
 		next.CaseID, next.Original = prior.CaseID, prior.Original
 		answer := m.Text
 		if field := p.standbyField(answer); field != "" && siteNode.MatchString(strings.TrimSpace(answer)) {

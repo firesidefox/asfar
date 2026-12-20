@@ -144,6 +144,7 @@ export class Codex {
           assert.match(policy, /简单.*直接查正式资料/)
           assert.match(policy, /技能或配套手册.*related_documents.*read_document.*document_id.*start.*passages.*evidence_id/)
           assert.match(policy, /readable=true.*match_start.*作为 start.*相邻/)
+          assert.match(policy, /当前页未覆盖.*additional_starts.*同一文档的 start.*实际读到的 evidence_id/)
           assert.match(policy, /related_references.*_MODULE_REGISTRY\.toml.*_FACTS\.toml/)
           assert.match(policy, /事实表.*related_documents.*read_document/)
           assert.match(policy, /产品指引.*AGENTS\.md.*原始素材.*related_documents.*read_document/)

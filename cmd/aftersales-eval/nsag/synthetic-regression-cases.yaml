@@ -60,3 +60,4 @@ case_files:
 - cases/library/SYN-20261220-SOURCE-NODE-001.yaml
 - cases/library/SYN-20261220-PRODUCT-SPLIT-001.yaml
 - cases/library/SYN-20261220-ISSUE-PRODUCT-001.yaml
+- cases/library/SYN-20261220-HA-TARGET-001.yaml

@@ -16,14 +16,18 @@ const (
 	bothLinks
 )
 
+const heartbeatLoss = `心跳(?:口|线|网卡|接口|链路)?(?:已经?|突然|频繁|间歇性|反复|持续|仍然?|还是|依然|继续)?(?:断开|中断)`
+
 var (
 	connectivity      = regexp.MustCompile(`(?i)\b(?:ping|icmp|traceroute)\b|连通|探测|不通|丢包|不可达|超时|网络检测|路由|网络诊断|链路`)
 	backendEndpoint   = regexp.MustCompile(`(?i)后端|上游服务|应用服务器|业务服务器|资源服务器|业务地址|目标资源|upstream`)
 	clusterLink       = regexp.MustCompile(`(?i)心跳|同步(?:口|网卡|端口|链路|网络|接口)|keepalived|vrrp`)
-	probeFault        = regexp.MustCompile(`超时|不通|不可达|不正常|丢包|中断|异常`)
+	heartbeatOutage   = regexp.MustCompile(heartbeatLoss)
+	plannedHeartbeat  = regexp.MustCompile(`(?:拟|(?:计划|准备|打算|模拟|假设|如果|假如|若)[^，,。；;！？?但\n]{0,16}?)(?:` + heartbeatLoss + `|` + disconnectHeartbeat + `)`)
+	probeFault        = regexp.MustCompile(`超时|不通|不可达|不正常|丢包|中断|异常|` + heartbeatLoss)
 	noProbeFault      = regexp.MustCompile(`(?:无|没有)(?:丢包|异常|超时)$`)
-	persistentFault   = regexp.MustCompile(`(?:仍然?|还是|依然|继续)(?:有|会|出现)?(?:超时|不通|不可达|不正常|丢包|中断|异常)`)
-	ambiguousStatus   = regexp.MustCompile(`不|未|非|无|否|时而|偶尔|有时|异常|超时|丢包|报错|故障|失败|中断|之前|原来|以前|如果|假设|？|\?`)
+	persistentFault   = regexp.MustCompile(`(?:仍然?|还是|依然|继续)(?:有|会|出现)?(?:超时|不通|不可达|不正常|丢包|中断|断开|异常)`)
+	ambiguousStatus   = regexp.MustCompile(`不|未|非|无|否|时而|偶尔|有时|异常|超时|丢包|报错|故障|失败|中断|断开|之前|原来|以前|如果|假设|？|\?`)
 	confirmedProbe    = regexp.MustCompile(`(^|[，,。；;\n])\s*(?:用户|您|你|现场)?已经?确认(?:过)?`)
 	checkAction       = regexp.MustCompile(`检查|核对|确认|查看|验证|排查|建议|请|执行|尝试|先查|对比|是否|需|应当`)
 	operationalChange = regexp.MustCompile(`(?:逐台|串行|批量)安装|安装(?:对应|该|最新|此|指定)?补丁(?:$|[。！,，；;\s]|后|再)|` + routeChange + `|` + nodeChange + `|` + disconnectHeartbeat + `|切换主备|主备切换后|重启(?:系统|服务|设备|网关|主机|备机)|回退到`)
@@ -319,8 +323,33 @@ func reportedEchoFields(question string) (same, different echoField) {
 	return
 }
 
+// Only split a contrast between different destinations. In “心跳正常但有时丢包”
+// both observations still describe the heartbeat.
+func probeStatements(question string) []string {
+	var statements []string
+	for _, part := range strings.FieldsFunc(question, func(r rune) bool {
+		return strings.ContainsRune("，,。；;\n", r)
+	}) {
+		left, right, ok := strings.Cut(part, "但")
+		if ok && (backendEndpoint.MatchString(left) && clusterLink.MatchString(right) ||
+			clusterLink.MatchString(left) && backendEndpoint.MatchString(right)) {
+			statements = append(statements, left)
+			part = right
+			if !strings.HasPrefix(part, "是否") {
+				part = strings.TrimPrefix(part, "是")
+			}
+		}
+		statements = append(statements, part)
+	}
+	return statements
+}
+
 func diagnosticTarget(question string) probeTarget {
-	if !connectivity.MatchString(question) {
+	// A proposed failover drill is not a report of a lost heartbeat.
+	if strings.Contains(question, "心跳") {
+		question = plannedHeartbeat.ReplaceAllString(question, "")
+	}
+	if !connectivity.MatchString(question) && !heartbeatOutage.MatchString(question) {
 		return unspecified
 	}
 	app, cluster := backendEndpoint.MatchString(question), clusterLink.MatchString(question)
@@ -329,9 +358,7 @@ func diagnosticTarget(question string) probeTarget {
 		// Keep mixed or ambiguous failures unfiltered.
 		app, cluster = false, false
 		var appFault, peerFault bool
-		for _, part := range strings.FieldsFunc(question, func(r rune) bool {
-			return strings.ContainsRune("，,。；;\n", r)
-		}) {
+		for _, part := range probeStatements(question) {
 			// A negative loss report is a comparison, not another fault.
 			part = noProbeFault.ReplaceAllString(strings.TrimSpace(part), "正常")
 			if strings.HasSuffix(part, "正常") && !ambiguousStatus.MatchString(part) &&

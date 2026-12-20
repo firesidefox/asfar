@@ -1,6 +1,7 @@
 package aftersales
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -154,7 +155,7 @@ func toolJSON(x any) (*mcp.CallToolResult, error) {
 // identity, revision and ranking routes on the retained citation, not in
 // the model's search result. Wiki and other retrieval modes keep their
 // original source references.
-func searchHitView(hit *retrieval.Evidence, published bool) any {
+func searchHitView(hit *retrieval.Evidence, published bool, nav gitNavigation) any {
 	if hit == nil {
 		return nil
 	}
@@ -163,16 +164,18 @@ func searchHitView(hit *retrieval.Evidence, published bool) any {
 	}
 	return struct {
 		*retrieval.Evidence
-		SourceRef      string   `json:"source_ref,omitempty"`
-		SourceRevision string   `json:"source_revision,omitempty"`
-		MatchedBy      []string `json:"matched_by,omitempty"`
-	}{Evidence: hit}
+		MatchStart       int      `json:"match_start,omitempty"`
+		AdditionalStarts []int    `json:"additional_starts,omitempty"`
+		SourceRef        string   `json:"source_ref,omitempty"`
+		SourceRevision   string   `json:"source_revision,omitempty"`
+		MatchedBy        []string `json:"matched_by,omitempty"`
+	}{Evidence: hit, MatchStart: cmp.Or(nav.start, hit.MatchStart), AdditionalStarts: nav.additional}
 }
 
-func searchHitViews(hits []retrieval.Evidence, published bool) []any {
+func searchHitViews(hits []retrieval.Evidence, published bool, entries map[string]gitNavigation) []any {
 	views := make([]any, len(hits))
 	for i := range hits {
-		views[i] = searchHitView(&hits[i], published)
+		views[i] = searchHitView(&hits[i], published, entries[hits[i].DocumentID])
 	}
 	return views
 }
@@ -357,7 +360,7 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			return mcp.NewToolResultError("产品或资料不可用"), nil
 		}
 		var omitted int
-		var entryStarts map[string]int
+		var entryStarts map[string]gitNavigation
 		var networkRow string
 		var steps, listeners []retrieval.Evidence
 		var auth, listener *retrieval.Evidence
@@ -419,11 +422,6 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			}
 			isNetwork := networkRow != "" && e.ID == networkRow
 			tools.retainEvidence(q, e)
-			// Change only the public navigation hint. The retained citation
-			// must still identify the exact winning passage, never its neighbor.
-			if start := entryStarts[e.DocumentID]; published && e.Readable && start > 0 {
-				e.MatchStart = start
-			}
 			if isNetwork {
 				tools.probeNetwork = e.ID
 			}
@@ -462,10 +460,10 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			Steps          []any               `json:"management_procedure,omitempty"`
 			Listener       any                 `json:"management_listener,omitempty"`
 		}{
-			Result: result, Evidence: searchHitViews(result.Evidence, published), Leads: searchHitViews(result.Leads, published),
+			Result: result, Evidence: searchHitViews(result.Evidence, published, entryStarts), Leads: searchHitViews(result.Leads, published, nil),
 			Images: images, Manual: tools.manualSearch(q),
-			Direction: searchHitView(direction, published), Authentication: searchHitView(auth, published),
-			Steps: searchHitViews(steps, published), Listener: searchHitView(listener, published),
+			Direction: searchHitView(direction, published, gitNavigation{}), Authentication: searchHitView(auth, published, gitNavigation{}),
+			Steps: searchHitViews(steps, published, nil), Listener: searchHitView(listener, published, gitNavigation{}),
 		})
 	}
 	return tools.product(ctx, req)
