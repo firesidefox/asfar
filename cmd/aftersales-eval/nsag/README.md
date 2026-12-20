@@ -325,6 +325,23 @@ python3 -B "$DIR/replay_report.py" --suite synthetic-visual-regression "$OUT/ocr
 
 逐轮对照原题的 `image_count` 和首次运行模型时的 `prompt_images`。`current` 记录本轮图片数，`previous` 记录沿用的图片数，`none` 表示首次调用未附图。无此记录时无法判断。OCR 模式统计送入提示词的识别结果，旧图复用无需重新识别。修订不重复计数。即使有截图输入，也不能证明模型读对了图片。线上模型实答需按[基线图文和模型实答](#基线图文和模型实答)显式选题和选择模型，并加 `--suite synthetic-visual-regression`。
 
+### 合成图文逐轮复核
+
+使用 `visual_review.py` 离线检查上面的回放，每次读取一个文件。三道题统一复核时省略 `--selector`。只跑部分题时按原选择重复指定题号，每道题仍包含全部轮次。
+
+```sh
+python3 -B "$DIR/visual_review.py" "$OUT/ocr.jsonl"
+python3 -B "$DIR/visual_review.py" "$OUT/direct.jsonl"
+```
+
+脚本先核对输入指纹、轮序、快照、图片来源与张数，再检查前文衔接、选图和回复中的明确缺项。新回放用 `image_numbers` 记录首次调用时所用的原始图号。双机题最后一轮应为 `previous` 一张、图号 `[2]`。旧回放只有张数，无法证明选对图片。
+
+- `definite_failure` 表示发现明确缺项或矛盾，如丢失前文、选错图号、脚本和样式表的状态码写反。原因见 `findings`。
+- `insufficient_evidence` 表示缺轮、回执未确认或证据不足。缺失的观测项见 `unknown`。
+- `manual_review` 表示仍须逐轮核对原题标准，尤其要核对拒绝发生在哪一层的证据、日志字段归属、操作风险和主备差异。脚本不输出原话或通过率。
+
+`runtime` 单列本轮首次模型调用的状态，`execution_failed` 保留服务执行失败，`delivery` 表示模拟交付。程序补问或独立核查后送达仍可能伴随执行失败。程序核查反代截图时，`proxy_screen_check` 需能追溯到本轮打开的两段原文，有资源配置页时可为三段。核查后成文看 `accepted_by`，执行失败后的补救回复看 `failure_reply`。命令返回 1 表示存在明确缺项、证据不足或执行失败，0 只表示已进入人工复核，2 表示输入校验失败。
+
 ### 本机 OCR 实答
 
 可用已运行的 Ollama 和 `$DATA/bin/aftersales-ocr` 对这三题逐轮实答。命令按题号选择完整对话，校验题包和图片顺序。图片只交给本机 OCR 处理，`qwen3:4b-instruct` 收到识别文字，不能配合 `--direct-images`。结果用于复核文字识别、上下文与查证流程，不能据此判断模型的视觉理解能力。

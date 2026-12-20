@@ -700,6 +700,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		if !request.Handbook && !m.Quoted && !requestsHandoff(m) && prior.AcceptedSeq == previousSeq {
 			tools.preloadProxyScreen(ctx, &p)
+			tools.preloadPairScreen(ctx, &p, prior)
 		}
 		if menuReport && request.ThreadID == "" && (heartbeat || redirectedProbe != "") && tools.focusProbe(&p, m.Text) {
 			p.ProbeBrief = true
@@ -737,12 +738,34 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	res, err := s.runModel(ctx, request)
 	closeTools() // A correction must not reopen retrieval or register another matter.
 	if request.ComposeGuidance && !request.Handbook && request.ThreadID == "" && len(res.Escalations)+len(res.Images) == 0 {
-		if check := next.screenQuestion(m, &p, t.Seq, s.now()); check != nil {
+		check := next.screenQuestion(m, &p, t.Seq, s.now())
+		if prior.AcceptedSeq == previousSeq {
+			check = next.pairScreenQuestion(m, &p, prior, check, t.Seq, s.now())
+		}
+		if check != nil {
 			defer func() {
 				if result.Next == nil && len(res.Escalations)+len(res.Images) == 0 &&
 					(errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runErr, codex.ErrResult) || errors.Is(runErr, ErrUnverified)) &&
 					tools.readOnlyProbe() {
 					result = output{Next: check, Snapshot: check.Snapshot, verifiedStage: "screen_request"}
+				}
+			}()
+		} else if p.ScreenFocus != "" && !m.Quoted && !requestsHandoff(m) {
+			// Never resume a failed SDK turn. A verified network table and
+			// original can support a separate, read-only comparison.
+			defer func() {
+				if result.Next != nil || len(res.Escalations)+len(res.Images) != 0 ||
+					!(errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runErr, codex.ErrResult) || errors.Is(runErr, ErrUnverified)) ||
+					len(res.AnswerItems) > 1 || len(res.AnswerItems) == 1 && res.AnswerItems[0].Kind != "guidance" {
+					return
+				}
+				tools.mu.Lock()
+				defer tools.mu.Unlock()
+				if body := tools.checkedNetworkRows(p); body != "" {
+					check := &conversation{CaseID: next.CaseID, Revision: next.Revision, Original: next.Original,
+						Instance: next.Instance, Snapshot: next.Snapshot, Site: next.Site, Facts: next.Facts,
+						LastGuidance: body, LastComposed: true, AcceptedSeq: t.Seq}
+					result = output{Next: check, Snapshot: check.Snapshot, verifiedCheck: body, verifiedStage: "proxy_screen_check"}
 				}
 			}()
 		}
@@ -1208,6 +1231,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				tools.activity("image_version", "ignored")
 			}
 		}
+		if request.ComposeGuidance && !request.Handbook && len(res.AnswerItems) == 1 && len(res.Escalations)+len(res.Images) == 0 &&
+			prior.AcceptedSeq == previousSeq && !compatibility {
+			next.refinePairQuestion(m, &p, prior, &item, s.now())
+		}
 		next.Question, next.AcceptedSeq = &item, t.Seq
 		next.SingleProductScreen = (item.Field == "product" || item.Field == "product_id") &&
 			len(m.Images) == 1 && len(next.Pictures) == 1 && len(p.Missing) == 0 && !m.Quoted
@@ -1280,6 +1307,14 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		len(p.Missing) == 0 && !compatibility && !suppressed && !located && len(used) > 0 {
 		if body, index, refs := tools.composePublished(ctx, p, request, res.AnswerItems); body != "" {
 			out.Body, out.Composed, out.LinkIndex, imageRefs = body, true, index, refs
+		}
+	}
+	if withheld && !out.Composed && out.Body == "" {
+		if request.ComposeGuidance && !request.Handbook && !suppressed && !compatibility &&
+			len(res.Images)+len(res.Escalations) == 0 && len(res.AnswerItems) == 1 && res.AnswerItems[0].Kind == "guidance" {
+			if body := tools.checkedNetworkRows(p); body != "" {
+				out.Body, out.Composed = body, true
+			}
 		}
 	}
 	if withheld && !out.Composed && out.Body == "" {

@@ -33,6 +33,42 @@ func staticImage(_ data: Data, png: Bool) -> Bool {
     return false
 }
 
+// Vision can enumerate a Network table one column at a time. Only join
+// cells that line up in the image. Never pair two lists by their length.
+func recognizedText(_ observations: [VNRecognizedTextObservation]) -> String {
+    let cells = observations.compactMap { observation -> (text: String, box: CGRect)? in
+        guard let text = observation.topCandidates(1).first?.string else { return nil }
+        return (text, observation.boundingBox)
+    }
+    let original = cells.map(\.text).joined(separator: "\n")
+    guard cells.count <= 256, cells.contains(where: { ["Status", "状态"].contains($0.text) }) else { return original }
+    var output: [String] = []
+    var columns: [CGFloat] = []
+    var pending = cells.sorted { $0.box.midY > $1.box.midY }[...]
+    while let first = pending.first {
+        let row = pending.prefix {
+            first.box.midY - $0.box.midY <= min(first.box.height, $0.box.height) * 0.4
+        }.sorted { $0.box.minX < $1.box.minX }
+        guard !row.isEmpty else { return original }
+        pending = pending.dropFirst(row.count)
+        if columns.isEmpty {
+            let labels = row.prefix(3).map(\.text)
+            if labels == ["Name", "Status", "Type"] || labels == ["名称", "状态", "类型"] {
+                columns = row.map { $0.box.minX }
+            } else {
+                output.append(contentsOf: row.map(\.text))
+                continue
+            }
+        }
+        guard row.count == columns.count,
+              zip(row, columns).allSatisfy({ abs($0.0.box.minX - $0.1) < 0.025 }),
+              zip(row, row.dropFirst()).allSatisfy({ $0.0.box.maxX <= $0.1.box.minX })
+        else { return original }
+        output.append(row.map(\.text).joined(separator: "\t"))
+    }
+    return columns.isEmpty ? original : output.joined(separator: "\n")
+}
+
 func recognize(_ directory: Int32, _ name: String, png: Bool) -> String? {
     let fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
     guard fd >= 0 else { return nil }
@@ -61,7 +97,7 @@ func recognize(_ directory: Int32, _ name: String, png: Bool) -> String? {
     request.recognitionLanguages = ["zh-Hans", "en-US"]
     let handler = VNImageRequestHandler(cgImage: image, orientation: orientation)
     do { try handler.perform([request]) } catch { return nil }
-    let text = request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n") ?? ""
+    let text = recognizedText(request.results ?? [])
     return text.isEmpty ? nil : text
 }
 

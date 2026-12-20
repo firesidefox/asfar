@@ -208,16 +208,38 @@ var proxyAsset = regexp.MustCompile(`(?i)样式|脚本|静态(?:文件|资源)|\
 // just a version or an image caption. Search from the original symptom,
 // never from untrusted OCR text or a version inferred from pixels.
 func (tools *turnTools) preloadProxyScreen(ctx context.Context, p *modelInput) {
-	if tools.service.cfg.Knowledge == nil || len(p.Images) != 1 || len(p.Site) != 1 ||
-		len(p.Manual) != 0 || p.Previous == nil || tools.skipRecovery(*p) ||
+	if tools.service.cfg.Knowledge == nil || len(p.Images) == 0 || len(p.Images) > 2 || len(p.Site) != 1 ||
+		len(p.Manual) != 0 || tools.skipRecovery(*p) || pairedProbe.MatchString(tools.question) ||
+		!p.onlyProduct("nsag", tools.question) || otherDiagnosticGateway.MatchString(tools.question) ||
 		!capturePanel.MatchString(tools.question) || !proxyAsset.MatchString(tools.question) ||
 		!strings.Contains(tools.question, "反代") && !strings.Contains(tools.question, "反向代理") ||
 		ticketMention.MatchString(tools.question) || strings.Contains(tools.question, "源码") {
 		return
 	}
 	o, ok := probeDevice(p.Site)
-	if !ok || o.Source == "" || o.Source == p.Images[0].MessageRef || o.ObjectRef != p.Images[0].ObjectRef {
+	if !ok || o.Source == "" {
 		return
+	}
+	// One question can supply both the network panel and the resource page.
+	// It must explicitly identify a single gateway, independent of the images.
+	config := len(p.Images) == 2
+	if p.Previous == nil {
+		if o.Source != p.MessageRef || config && !strings.Contains(tools.question, "配置") {
+			return
+		}
+	} else if config || o.Source == p.Images[0].MessageRef || o.ObjectRef != p.Images[0].ObjectRef {
+		return
+	}
+	for _, pic := range p.Images {
+		if p.Previous == nil && pic.MessageRef != p.MessageRef || !p.onlyProduct("nsag", pic.OCR) ||
+			otherDiagnosticGateway.MatchString(pic.OCR) || pairedProbe.MatchString(pic.OCR) {
+			return
+		}
+		for _, v := range panelVersion.FindAllStringSubmatch(pic.OCR, -1) {
+			if v[1] != o.Version {
+				return
+			}
+		}
 	}
 	const title = "反向代理多路径资源与静态路径排查"
 	q := tools.knowledgeQuery(o, "answer", title)
@@ -232,8 +254,22 @@ func (tools *turnTools) preloadProxyScreen(ctx context.Context, p *modelInput) {
 			!strings.Contains(path.Excerpt, "URI") {
 			return nil
 		}
+		if config {
+			version := diagnosticBoundary(q.ProductID, doc.Passages, "停用该入口")
+			if version == nil || !hasDiagnosticTerms(version.Excerpt, "管理发布路径", "location", "7.0.28.2") ||
+				!inConsoleRange(o.Version, "7.0.28.2", o.Version) {
+				return nil
+			}
+			return []retrieval.Evidence{*logs, *version, *path}
+		}
 		return []retrieval.Evidence{*logs, *path}
 	})
+	if len(p.Manual) > 0 {
+		p.ScreenFocus = proxyScreenFocus
+		if config {
+			p.ScreenFocus += proxyConfigFocus
+		}
+	}
 }
 
 func networkSettings(q retrieval.Query, h *retrieval.Evidence) bool {

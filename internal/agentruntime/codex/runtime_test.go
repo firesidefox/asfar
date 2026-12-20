@@ -59,6 +59,8 @@ func TestSDKPublishedGuidanceExamplePreservesCopyableBlocks(t *testing.T) {
 	_, err = rt.Run(t.Context(), codex.Input{Prompt: "published-guidance", ComposeGuidance: true})
 	require.NoError(t, err)
 	for _, id := range []string{"ev_123456789012345", "untrusted-value"} {
+		_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"screen_focus":"private-instruction","manual":[{"document_id":"doc","passage":"private-material","evidence_id":"` + id + `"}]}`})
+		require.NoError(t, err)
 		_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"diagnostic_focus":"private-instruction","manual":[{"document_id":"doc","passage":"private-material","evidence_id":"` + id + `"}]}`})
 		require.NoError(t, err)
 		_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"probe_target":"private-instruction","manual":[{"document_id":"doc","passage":"private-material","evidence_id":"` + id + `"}]}`})

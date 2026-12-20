@@ -88,7 +88,7 @@ export class Codex {
           assert.match(policy, /边界.*版本号.*不重叠/)
           assert.match(policy, /HA.*可用.*实测/)
         }
-        if (prompt.startsWith('{"diagnostic_focus":') || prompt.startsWith('{"probe_target":')) {
+        if (prompt.startsWith('{"diagnostic_focus":') || prompt.startsWith('{"probe_target":') || prompt.startsWith('{"screen_focus":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
           assert.doesNotMatch(policy, /private-instruction|private-material|untrusted-value/)
           const example = policy.split("\n").find(line => line.startsWith("格式示意 "))
@@ -98,7 +98,8 @@ export class Codex {
             const [item] = JSON.parse(example.slice(example.indexOf("{"), example.lastIndexOf("}") + 1)).answer_items
             assert.deepEqual(item.evidence_ids, ["ev_123456789012345"])
             assert.doesNotMatch(item.text, /具体值|```/)
-            assert.match(example, prompt.startsWith('{"probe_target":') ? /probe_target/ : /diagnostic_focus/)
+            assert.ok(example.includes(Object.keys(JSON.parse(prompt))[0]))
+            if (prompt.startsWith('{"screen_focus":')) assert.match(policy, /逐行对应失败请求与状态码/)
           }
         }
         if (prompt.startsWith('{"probe_brief":')) {

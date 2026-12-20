@@ -21,6 +21,7 @@ REJECTIONS = frozenset("""
     format private_or_invalid restricted_markup reserved unverified_claim unsupported_value
     management_access mode_mismatch build_inference passage_not_used missing_argument unsupported_block incomplete_plan
     command_inference command_scope listener_inference port_inference menu_order menu_route menu_inference menu_change unsafe_operation
+    proxy_screen_incomplete
     response_body_inference handshake_inference login_scope client_scope absent_client reachability_inference deployment_stage diagnostic_incomplete
 """.split()) | PROBE_REJECTIONS
 MODEL_RESULTS = frozenset("""
@@ -115,7 +116,8 @@ def unique(pairs):
 
 
 ACCEPTANCE_STAGES = ("guidance", "repair", "version_check", "menu_check", "deployment_check", "probe_check", "diagnostic_check",
-                     "access_verification", "access_intake", "client_login", "client_identity", "client_checklist")
+                     "access_verification", "access_intake", "client_login", "client_identity", "client_checklist",
+                     "proxy_screen_check")
 ORIGINAL_READS = {"read_document": "ok", "client_read": "ok", "deployment_rows": "matched",
                   "management_procedure": "matched", "management_direction": "matched", "management_authentication": "matched",
                   "management_listener": "matched"}
@@ -429,14 +431,22 @@ def checked_plan_originals(events, accepted):
     return False
 
 
-def checked_diagnostic_originals(events):
-    """Match the checked pair against the host's read in this turn."""
+def checked_diagnostic_originals(events, check="diagnostic_check"):
+    """Match the selected originals against the host's read in this turn."""
     reads = []
+    proxy = check == "proxy_screen_check"
+    matched = False
     for event in events:
         if (event["stage"], event["outcome"], event.get("origin")) == ("read_document", "ok", "host"):
             reads.append(source_digests(event) if "sources" in event else [])
-        if (event["stage"], event["outcome"]) == ("diagnostic_check", "accepted"):
+        if proxy and event["stage"] == "proxy_screen_lookup":
+            if matched or not reads or event["outcome"] != "matched":
+                return False
+            matched = True
+        if (event["stage"], event["outcome"]) == (check, "accepted"):
             pair = source_digests(event) if "sources" in event else []
+            if proxy:
+                return matched and len(pair) in (2, 3) and len(pair) == len(set(pair)) and reads == [pair]
             return len(pair) == len(set(pair)) == 2 and reads == [pair]
     return False
 
@@ -490,13 +500,16 @@ def outcome(row):
             result["reply_context"] = context[0]
         elif not context and [v for k, v in stages if k == "quote_context"] == ["verified"]:
             result["reply_context"] = "quoted"
-    for stage in ("deployment_lookup", "interface_lookup", "probe_network_lookup", "probe_capture_lookup", "diagnostic_lookup", "proxy_screen_lookup"):
+    for stage in ("deployment_lookup", "interface_lookup", "probe_network_lookup", "probe_capture_lookup",
+                  "diagnostic_lookup", "proxy_screen_lookup", "pair_screen_lookup"):
         lookups = [v for k, v in stages if k == stage]
         if len(lookups) == 1 and lookups[0] in ("matched", "unavailable", "ambiguous", "no_exact_row"):
             result[stage] = lookups[0]
     if links:
         result["published_link"] = link
     accepted = [k for k, v in stages if k in ACCEPTANCE_STAGES and v == "accepted"]
+    if accepted == ["proxy_screen_check"] and not checked_diagnostic_originals(events, "proxy_screen_check"):
+        accepted = []
     fallback = ("guidance", "fallback") in stages
     action = execute[0] if execute else ""
     if row["execution_failed"] or (action and action not in ("composed", "recorded", "clarify", "escalation")):
@@ -519,14 +532,16 @@ def outcome(row):
                 if (looked_up and ("issue_status", "withdrawn") not in stages
                         and marker < stages.index(("failure_reply", "issue_reply"))):
                     result["failure_reply"] = "issue_reply"
-            # The host can deliver an independently checked reply after the
-            # provider fails. Attribute only the reply, never a model success.
-            if (row["execution_failed"] and row["composed"] and receipt == "sent" and row["simulated_reply"].strip()
-                    and not fallback and len(replies) == 1 and replies == accepted
-                    and (replies[0] in ("deployment_check", "access_intake")
-                         or replies[0] == "diagnostic_check" and checked_diagnostic_originals(events))
-                    and stages.index((replies[0], "accepted")) < stages.index(("failure_reply", replies[0]))):
-                result["failure_reply"] = replies[0]
+        # Attribute an independently checked reply, never a model success.
+        if (row["execution_failed"] and row["composed"] and receipt == "sent" and row["simulated_reply"].strip()
+                and not fallback and len(replies) == 1 and replies == accepted
+                and stages.index((replies[0], "accepted")) < stages.index(("failure_reply", replies[0]))):
+            check = replies[0]
+            if (check == "proxy_screen_check" and action in ("invalid_model_result", "unverified_output", "timeout")
+                    or action in ("provider_unavailable", "provider_usage_limit")
+                    and (check in ("deployment_check", "access_intake", "proxy_screen_check")
+                         or check == "diagnostic_check" and checked_diagnostic_originals(events))):
+                result["failure_reply"] = check
     elif not action or not row["simulated_reply"].strip() or row["composed"] != (action == "composed"):
         result["output"] = "incomplete"
     elif action == "recorded" and ("product_scope", "redirect") in stages and not fallback and not accepted:
@@ -647,6 +662,17 @@ def visual_input(row, refs, index, result, available):
             raise ValueError
     elif origin not in limits or not 1 <= count <= limits[origin]:
         raise ValueError
+    if "image_numbers" in event:
+        # A failed decode can leave only image 2. Bound the ordinal against
+        # the uploaded set, separately from the count of usable images.
+        numbers = event["image_numbers"]
+        candidates = refs[first:index] if origin == "previous" else [ref]
+        last = max((r["image_count"] for r in candidates), default=0)
+        if (not isinstance(numbers, list) or len(numbers) != count
+                or any(type(n) is not int or not 1 <= n <= last for n in numbers)
+                or numbers != sorted(set(numbers))):
+            raise ValueError
+        result["image_numbers"] = numbers
     if mode == "direct":
         sizes = [e.get("image_count") for e in direct]
         if any(type(n) is not int for n in sizes) or sizes != ([count] if count else []):
@@ -655,7 +681,7 @@ def visual_input(row, refs, index, result, available):
     return mode
 
 
-def read_run(path, refs, number):
+def read_run(path, refs, number, *, inspect_row=None):
     try:
         raw = path.read_bytes()
     except OSError:
@@ -683,6 +709,8 @@ def read_run(path, refs, number):
             prior = handoff_chain(row, results[i], prior)
             if "image_count" in refs[i]:
                 mode = visual_input(row, refs, i, results[i], available)
+            if inspect_row is not None:
+                inspect_row(row, results[i])
             if row["simulated_reply"].strip():
                 replies[i] = sha256(row["simulated_reply"].encode()).digest()
         except (KeyError, TypeError, ValueError, RecursionError):

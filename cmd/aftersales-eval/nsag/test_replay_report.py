@@ -1554,8 +1554,39 @@ class ReplayReportTest(unittest.TestCase):
         self.assertEqual(result["failure_reply"], "diagnostic_check")
         self.assertNotIn("accepted_by", result)
 
+    def test_proxy_screen_response_requires_opened_pair_and_never_credits_the_model(self):
+        a, b = "a" * 16, "b" * 16
+        read = dict(stage="read_document", outcome="ok", origin="host", sources=[a, b])
+        lookup = dict(stage="proxy_screen_lookup", outcome="matched")
+        rejected = dict(stage="guidance", outcome="proxy_screen_incomplete")
+        check = dict(stage="proxy_screen_check", outcome="accepted", sources=[a, b])
+        reply = dict(stage="failure_reply", outcome="proxy_screen_check")
+        row = self.row(0)
+        row["trace"][:1] = [read, lookup, dict(stage="runtime", outcome="ok"), rejected, check]
+        result = audit.outcome(row)
+        self.assertEqual(result["answer_origin"], "host_checked")
+        self.assertEqual(result["accepted_by"], "proxy_screen_check")
+        self.assertEqual(result["validation"], ["guidance/proxy_screen_incomplete"])
+        self.assertEqual(result["citations"]["in_host_read"], 2)
+        altered = audit.outcome(dict(row, trace=[dict(read, sources=[a]), *row["trace"][1:]]))
+        self.assertNotIn("accepted_by", altered)
+        row = self.row(0, "timeout")
+        row["composed"] = True
+        tail = row["trace"]
+        for ids in ([a, b], [a, b, "c" * 16]):
+            trace = [dict(read, sources=ids), lookup, dict(check, sources=ids), reply, *tail]
+            failed = audit.outcome(dict(row, trace=trace))
+            self.assertEqual(failed.get("failure_reply"), "proxy_screen_check")
+            self.assertEqual(failed["output"], "failed")
+            self.assertNotIn("accepted_by", failed)
+        for prefix in ([read, check, reply], [read, lookup, reply, check], [read, lookup, check, reply, reply],
+                       [dict(read, origin="mcp"), lookup, check, reply],
+                       [read, lookup, dict(check, sources=[a, a]), reply]):
+            self.assertNotIn("failure_reply", audit.outcome(dict(row, trace=[*prefix, *tail])))
+
     def test_preloaded_original_does_not_imply_final_citation(self):
-        for lookup in ("probe_network_lookup", "probe_capture_lookup", "diagnostic_lookup", "proxy_screen_lookup"):
+        for lookup in ("probe_network_lookup", "probe_capture_lookup", "diagnostic_lookup", "proxy_screen_lookup",
+                       "pair_screen_lookup"):
             row = self.row(0, "fallback")
             row["trace"].insert(0, dict(stage=lookup, outcome="matched"))
             result = audit.outcome(row)

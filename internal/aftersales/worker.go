@@ -241,6 +241,9 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			if failure == "timeout" {
 				out.Body = "本轮排查超时，尚未收到完整结果。\n\n" + out.Body
 			}
+		} else if resultStage == "proxy_screen_check" && verifiedCheck != "" && next != nil &&
+			next.LastGuidance == verifiedCheck && next.Snapshot != "" && ctx.Err() == nil && s.accepts(ctx, next.Snapshot) {
+			out = output{Body: verifiedCheck, Composed: true, Next: next, Snapshot: next.Snapshot, verifiedStage: resultStage}
 		} else if screenLimit(runErr) && next != nil && next.PendingScreen != nil && next.Question != nil &&
 			next.Question.Question == screenOwnerQuestion && next.Snapshot != "" && s.accepts(run, next.Snapshot) {
 			out.Body += "\n\n" + screenOwnerQuestion
@@ -430,7 +433,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		kind := "retry"
 		if handoffFailed {
 			kind = "handoff"
-		} else if out.verifiedStage == "screen_request" {
+		} else if out.verifiedStage == "screen_request" || out.verifiedStage == "proxy_screen_check" {
 			kind = out.verifiedStage
 		} else if out.verifiedStage == "issue_reply" {
 			kind = "issue_reply"

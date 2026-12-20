@@ -361,6 +361,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		}
 	}
 	body, reason := draft(item)
+	if body != "" && !p.coversNetworkRows(item.Text) {
+		body, reason = "", "proxy_screen_incomplete"
+	}
 	if len(items) == 1 && p.DiagnosticFocus != "" {
 		if checked, handled := tools.diagnosticCheck(p, item, reason, "guidance"); handled {
 			return checked, 0, nil
@@ -511,6 +514,17 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	}
 	start := time.Now()
 	ids := tools.withPairedListener(item.EvidenceIDs)
+	if p.ScreenFocus != "" {
+		p.RepairHint = p.ScreenFocus
+		// The model may keep the browser observation but omit the
+		// adjacent original for matching the upstream URI.
+		if len(ids) == 1 && slices.ContainsFunc(p.Manual, func(m manualSection) bool { return m.ID == ids[0] }) {
+			ids = nil
+			for _, m := range p.Manual {
+				ids = append(ids, m.ID)
+			}
+		}
+	}
 	if reason == "probe_pair" && len(ids) == 1 && slices.Contains(tools.probePair[:], ids[0]) {
 		// Give the rewrite both originals. The returned citations must
 		// still pass the same checks as the first draft.
@@ -538,6 +552,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return checked, 0, nil
 	}
 	body, reason = draft(item)
+	if body != "" && !p.coversNetworkRows(item.Text) {
+		body, reason = "", "proxy_screen_incomplete"
+	}
 	if len(items) == 1 && p.DiagnosticFocus != "" {
 		if checked, handled := tools.diagnosticCheck(p, item, reason, "repair"); handled {
 			return checked, 0, nil

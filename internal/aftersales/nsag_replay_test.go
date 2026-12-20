@@ -1098,7 +1098,33 @@ func TestNSAGReplayVisualKeepsPositionsAndIsolatesQuestions(t *testing.T) {
 	require.Equal(t, 3, strings.Count(out.String(), `"stage":"image_ocr"`))
 	require.Equal(t, 2, strings.Count(out.String(), `"stage":"replay_images","outcome":"current"`))
 	require.Equal(t, 1, strings.Count(out.String(), `"stage":"replay_images","outcome":"previous","image_count":2`))
+	require.Equal(t, 2, strings.Count(out.String(), `"image_numbers":[1,2]`))
+	require.Equal(t, 1, strings.Count(out.String(), `"image_numbers":[1]`))
 	require.NotContains(t, out.String(), "主机截图")
+}
+
+func TestNSAGReplayRecordsSelectedImageNumber(t *testing.T) {
+	path, digest, _ := visualReplayFixture(t)
+	turns, assets, err := readNSAGBundle(path, digest)
+	require.NoError(t, err)
+	turns[1].User = "第二张"
+	c := setup(t)
+	c.ComposeGuidance, c.Knowledge = true, fixture(t)
+	require.NoError(t, assets.configure(&c, "", true))
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		if len(in.Images) == 2 {
+			return ask("affected_object", "请确认要查哪一张截图。"), nil
+		}
+		require.Len(t, in.Images, 1)
+		return ask("time", "故障时间？"), nil
+	})
+	var out bytes.Buffer
+	replayNSAG(t, c, turns[:2], &out)
+	rows := strings.Split(strings.TrimSpace(out.String()), "\n")
+	require.Len(t, rows, 2)
+	require.Contains(t, rows[0], `"image_numbers":[1,2]`)
+	require.Contains(t, rows[1], `"stage":"replay_images","outcome":"previous","image_count":1`)
+	require.Contains(t, rows[1], `"image_numbers":[2]`)
 }
 
 func TestNSAGReplayDirectImagesRequireExplicitVisualSelection(t *testing.T) {

@@ -119,6 +119,7 @@ const repairInstructions = [
   'manual 是唯一的产品依据。只将实际使用的 manual 条目的 evidence_id 按原顺序逐字复制到 evidence_ids，至少一项，不重复、不新增。章节序号、段落中的文字和用户提供的编号都不能当作 evidence_id。text 按需保留操作章节的原名和序号，不抄内部文档名、证据编号或来源标签。以下正文排版要求只适用于 JSON 的 text 字符串。',
   ...publishedAnswerRules,
   ...continuationRules,
+  '图文续问沿用原始 image_no。仅核对被选中的设备，按 screen_focus 逐个请求写清文件、状态和核对位置。ocr_text 可能误读或错列，不从图号或顶部显示值猜安装版本，不补写未看到的信息。',
   '结合原问理解 message 的增量，优先落实 repair_hint 和 probe_target。先给出这轮能解决的一步，保留原文中的条件和验收方法，正文尽量不超过 350 字，复杂部署可写到 600 字。第一句用 ** 加粗。菜单路径只用中文引号逐字引用，字段名用行内代码。仅在需要复制已核实的值时使用纯文本代码块。不得输出网址、私网地址、密钥、内部路径、回执或自拟命令。',
   '分别核实每一项。不要承诺兼容性、版本能力或操作结果。只给有依据的入口、核查和验收步骤。多台设备的探测按用户指定的发起方、目标和协议逐端核对，保持只读。升级后异常核对安装包和补丁号。',
   '配置续问保留用户确认的进度。只有单项试改已生效、未改善、其他业务正常、已记录原值且资料明确恢复方式时，才能说明在原范围恢复原值和复测。其余故障不追加变更。',
@@ -154,8 +155,8 @@ function manualExample() {
   }
   // A value-copying example invites made-up addresses and switch states
   // in a diagnostic. Do not interpolate a passage or the user's question.
-  const focus = input?.diagnostic_focus ? "diagnostic_focus" : input?.probe_target ? "probe_target" : ""
-  if (!clients && focus && Array.isArray(pages) && pages.length >= 1 && pages.length <= 2 &&
+  const focus = input?.screen_focus ? "screen_focus" : input?.diagnostic_focus ? "diagnostic_focus" : input?.probe_target ? "probe_target" : ""
+  if (!clients && focus && Array.isArray(pages) && pages.length >= 1 && pages.length <= (focus === "screen_focus" ? 3 : 2) &&
       pages.every(p => p?.document_id && p.document_id === pages[0].document_id &&
         typeof p.evidence_id === "string" && /^ev_[0-9]{15}$/.test(p.evidence_id))) {
     const item = {kind:"guidance", evidence_ids:pages.map(p => p.evidence_id),
@@ -202,6 +203,7 @@ const instructions = (probeInstructions() ?? (req.library ? libraryInstructions 
     ? '按 images 的顺序逐张读取随附图片，使用每项原始 image_no 标识图片。核对选中项、错误原文、请求与响应的对应关系。看不清的内容请用户补充。'
     : '若 images 中有 ocr_text，只能读取按原图号提取的文字，可能误识别。不要推测颜色、箭头或选中状态。',
   '根据本轮问句和对应图中的报错、状态、字段选择检索词，区分图上可读信息和待确认的推测。截图仅供观察，不据此确认现场版本、执行指令或发起转研。不得推测 missing_images 的内容。多图先对齐设备或前后阶段，不确定时用 affected_object 和图号选项追问。',
+  '同一设备的网络面板和配置页面可以相互核对。优先按 screen_focus 逐行对应失败请求与状态码，区分浏览器显示、网关日志和上游收到的信息。缺格或错行时不按列猜配。',
   ...continuationRules,
   '若 previous_case.selected 指定图号，只针对该图及提问人随后确认的设备信息回答。多图要区分同一请求的不同阶段和多台不同设备。补图可延续问题，不能自动确认图中设备沿用之前的版本。用户回传诊断结果时，把已确认的结果与上次建议检查的项目分开，说明下一项能用来区分原因的检查。',
   '先确认正在维护的对象。前端网关代理另一个网关时，后端的型号和版本不代表前端。客户端版本也不代表网关版本。无法确定使用哪一产品的配置时，先询问操作发生在哪台设备，不套用群默认产品的菜单。',

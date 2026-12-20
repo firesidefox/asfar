@@ -107,6 +107,7 @@ type modelInput struct {
 	ProbeTarget       string                  `json:"probe_target,omitempty"`
 	ProbeBrief        bool                    `json:"probe_brief,omitempty"`
 	DiagnosticFocus   string                  `json:"diagnostic_focus,omitempty"`
+	ScreenFocus       string                  `json:"screen_focus,omitempty"`
 	ProbeObservations *probeObservations      `json:"probe_observations,omitempty"`
 	Recent            []string                `json:"recent_messages,omitempty"`
 	IssueLookup       bool                    `json:"issue_lookup,omitempty"`

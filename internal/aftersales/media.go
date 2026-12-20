@@ -24,6 +24,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const maxScreenRunes = 1600
+
 type imageRef struct {
 	MessageRef string `json:"message_ref"`
 	ObjectRef  string `json:"object_ref"`
@@ -137,7 +139,7 @@ func (s *Service) pictures(ctx context.Context, t turn, in input, p *modelInput)
 			}
 			pic.Data = nil
 			runes := []rune(text)
-			pic.OCR = string(runes[:min(1600, len(runes))])
+			pic.OCR = string(runes[:min(maxScreenRunes, len(runes))])
 			s.observe(t, start, Diagnostic{Stage: "image_ocr", Outcome: "read"})
 		}
 		if s.cfg.ImageText != nil {

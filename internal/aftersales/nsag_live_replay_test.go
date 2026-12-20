@@ -348,9 +348,16 @@ func nsagReceiptProof(t *testing.T, db *gorm.DB, d a.Delivery, matters []nsagHan
 	return []string{fmt.Sprintf("%x", key[:8])}
 }
 
+// Local replay metadata only. A count of one cannot distinguish selecting
+// the first screenshot from selecting the second after a multi-image turn.
+type replayEvent struct {
+	a.Diagnostic
+	ImageNumbers []int `json:"image_numbers,omitempty"`
+}
+
 // Inspect the first runtime call only. An OCR read records decoding, not
 // whether the same text was actually supplied again on a later turn.
-func replayImageInput(t *testing.T, in codex.Input, current string, uploads map[string]int, direct bool) a.Diagnostic {
+func replayImageInput(t *testing.T, in codex.Input, current string, uploads map[string]int, direct bool) replayEvent {
 	t.Helper()
 	var prompt struct {
 		Ref    string `json:"message_ref"`
@@ -362,7 +369,8 @@ func replayImageInput(t *testing.T, in codex.Input, current string, uploads map[
 	}
 	require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
 	require.True(t, prompt.Ref == current && current != "")
-	d := a.Diagnostic{Turn: fmt.Sprintf("%x", sha256.Sum256([]byte(current)))[:16], Stage: "replay_images", Outcome: "none", ImageCount: len(prompt.Images)}
+	d := replayEvent{Diagnostic: a.Diagnostic{Turn: fmt.Sprintf("%x", sha256.Sum256([]byte(current)))[:16],
+		Stage: "replay_images", Outcome: "none", ImageCount: len(prompt.Images)}}
 	if direct {
 		require.Len(t, in.Images, len(prompt.Images))
 	} else {
@@ -373,6 +381,7 @@ func replayImageInput(t *testing.T, in codex.Input, current string, uploads map[
 		require.True(t, pic.Ref == prompt.Images[0].Ref && pic.Number > last && pic.Number <= uploads[pic.Ref],
 			"image order or owner does not match a supplied attachment in this case")
 		require.Equal(t, direct, pic.Text == "")
+		d.ImageNumbers = append(d.ImageNumbers, pic.Number)
 		last = pic.Number
 		d.Outcome = "current"
 		if pic.Ref != current {
@@ -384,13 +393,14 @@ func replayImageInput(t *testing.T, in codex.Input, current string, uploads map[
 
 func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 	t.Helper()
-	var trace []a.Diagnostic
+	var trace []replayEvent
 	var mu sync.Mutex
-	c.Observe = func(d a.Diagnostic) {
+	observe := func(d replayEvent) {
 		mu.Lock()
 		trace = append(trace, d)
 		mu.Unlock()
 	}
+	c.Observe = func(d a.Diagnostic) { observe(replayEvent{Diagnostic: d}) }
 	c.ComposeGuidance = true
 	c.Groups = map[string][]string{"room": {"nsag"}}
 	uploads := map[string]int{}
@@ -399,7 +409,7 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 	if slices.ContainsFunc(turns, func(turn nsagTurn) bool { return len(turn.Images) > 0 }) {
 		runtime := c.Runtime
 		c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
-			observed.Do(func() { c.Observe(replayImageInput(t, in, current, uploads, c.ImageOCR == nil)) })
+			observed.Do(func() { observe(replayImageInput(t, in, current, uploads, c.ImageOCR == nil)) })
 			return runtime.Run(ctx, in)
 		})
 	}
@@ -483,14 +493,14 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 			states = append(states, "notified")
 		}
 		if len(states) > 0 {
-			pos := slices.IndexFunc(events, func(e a.Diagnostic) bool { return e.Stage == "execute" })
+			pos := slices.IndexFunc(events, func(e replayEvent) bool { return e.Stage == "execute" })
 			require.NotEqual(t, -1, pos)
 			for _, state := range states {
 				item := a.Diagnostic{Turn: events[pos].Turn, Stage: "simulated_handoff", Outcome: state}
 				if state == "notified" || state == "existing_open" {
 					item.Sources = nsagReceiptProof(t, c.DB, d, matters)
 				}
-				events = slices.Insert(events, pos, item)
+				events = slices.Insert(events, pos, replayEvent{Diagnostic: item})
 				pos++
 			}
 		}
@@ -508,15 +518,15 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 				digest := sha256.Sum256(raw)
 				link.Outcome, link.Sources = "attached", []string{fmt.Sprintf("%x", digest[:8])}
 			}
-			events = slices.Insert(events, last, link)
+			events = slices.Insert(events, last, replayEvent{Diagnostic: link})
 		}
 		require.NoError(t, enc.Encode(struct {
 			replayRef
-			Snapshot string         `json:"snapshot"`
-			Reply    string         `json:"simulated_reply"`
-			Composed bool           `json:"composed"`
-			Failed   bool           `json:"execution_failed"`
-			Trace    []a.Diagnostic `json:"trace"`
+			Snapshot string        `json:"snapshot"`
+			Reply    string        `json:"simulated_reply"`
+			Composed bool          `json:"composed"`
+			Failed   bool          `json:"execution_failed"`
+			Trace    []replayEvent `json:"trace"`
 		}{row.replayRef, snapshot, d.Text, d.Composed, err != nil, events}))
 		if err != nil {
 			t.Errorf("execution failed at turn %d (%T)", i+1, err)

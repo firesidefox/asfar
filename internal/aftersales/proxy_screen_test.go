@@ -1,0 +1,169 @@
+package aftersales_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	a "github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/stretchr/testify/require"
+)
+
+const requestList = "Network\nName\tStatus\tType\nindex.html\t200\tdocument\n/icons/base.css\t404\tstylesheet\n/v2/app-7.js\t403\tscript"
+
+func TestPublishedNSAGProxyScreenVersionConflict(t *testing.T) {
+	c := publishedPilot(t)(t)
+	now := time.UnixMilli(2000)
+	c.Clock = func() time.Time { return now }
+	c.Image = func(context.Context, string) ([]byte, error) { return pngData(t, 'a'), nil }
+	c.ImageOCR = func(context.Context, []byte) (string, error) { return "Version: 7.0.28.1\n" + requestList, nil }
+	calls := 0
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		if calls == 1 {
+			return ask("product", "请确认产品及版本。"), nil
+		}
+		require.True(t, strings.Contains(in.Prompt, "7.0.28.1"), "screenshot was not carried over")
+		require.True(t, strings.Contains(in.Prompt, "7.0.29.2"))
+		require.False(t, strings.Contains(in.Prompt, "screen_focus"))
+		return ask("version", "请确认安装版本与截图中版本是否一致。"), nil
+	})
+	s := open(t, c)
+	m := message("screen", "alice", "反代页面样式和脚本加载不出来，见 F12 截图，怎么查？", 2000)
+	m.Images = []ingress.Image{{Code: "a", Number: 1}}
+	receive(t, s, m)
+	process(t, s)
+	deliver(t, s, "sent")
+	now = time.UnixMilli(3000)
+	receive(t, s, message("release", "alice", "是 NSAG 7.0.29.2，刚才的图就是这台设备。", 3000))
+	process(t, s)
+	d := deliver(t, s, "sent")
+	require.Equal(t, 2, calls)
+	require.NotContains(t, d.Text, "base.css")
+}
+
+func TestPublishedNSAGProxyScreenReview(t *testing.T) {
+	pilot := publishedPilot(t)
+	for _, tc := range []struct {
+		name, input, question string
+		direct, config        bool
+	}{
+		{"incomplete", requestList, "NSAG 7.0.29.2 反代样式和脚本缺失，F12 如图。", false, false},
+		{"unissued", requestList, "NSAG 7.0.29.2 反代样式和脚本缺失，F12 如图。", false, false},
+		{"timeout", requestList, "NSAG 7.0.29.2 反代样式和脚本缺失，F12 如图。", false, false},
+		{"configuration", requestList, "NSAG 7.0.29.2 反向代理页面样式和脚本加载不出来，F12 和资源配置截图，怎么查路径模式？", false, true},
+		{"direct", "", "NSAG 7.0.29.2 反代样式和脚本缺失，F12 如图。", true, false},
+		{"ambiguous", strings.Replace(requestList, "\t404\t", "\t\t", 1), "NSAG 7.0.29.2 反代样式和脚本缺失，F12 如图。", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := pilot(t)
+			var checked []string
+			c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "proxy_screen_check" {
+					checked = append(checked, d.Outcome)
+				}
+			}
+			c.Image = func(_ context.Context, id string) ([]byte, error) { return pngData(t, id[0]), nil }
+			if !tc.direct {
+				n := 0
+				c.ImageOCR = func(_ context.Context, _ []byte) (string, error) {
+					n++
+					if n == 2 {
+						return "NSAG 7.0.29.2 反向代理编辑页\n页面顶部操作栏按钮\n［保存］［取消］［工具箱］", nil
+					}
+					return tc.input, nil
+				}
+			}
+			calls := 0
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				calls++
+				var p struct {
+					Manual []struct {
+						ID   string `json:"evidence_id"`
+						Text string `json:"passage"`
+					} `json:"manual"`
+					Focus  string `json:"screen_focus"`
+					Repair string `json:"repair_hint"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &p))
+				require.Contains(t, p.Focus, "逐个请求")
+				require.Contains(t, p.Focus, "网关")
+				require.GreaterOrEqual(t, len(p.Manual), 2)
+				if tc.config {
+					require.Contains(t, in.Prompt, "base.css")
+					require.Len(t, p.Manual, 3)
+					require.Contains(t, p.Manual[1].Text, "停用该入口")
+				}
+				if tc.direct {
+					require.Len(t, in.Images, 1)
+				}
+				if tc.name == "unissued" {
+					return guide("ev_000000000000000"), nil
+				}
+				if tc.name == "timeout" {
+					return codex.Result{}, context.DeadlineExceeded
+				}
+				r := guide(p.Manual[0].ID)
+				if !in.Repair {
+					r.AnswerItems[0].Text = "**先核对失败路径。**\n\n查看 F12 的失败请求，对照用户访问日志。\n\n" + strings.Repeat("`", 3) + "text\nunknown-block\n" + strings.Repeat("`", 3)
+					return r, nil
+				}
+				require.Nil(t, in.MCP)
+				require.Contains(t, p.Repair, "逐个请求")
+				require.NotContains(t, p.Repair, "完整的菜单路径")
+				r.AnswerItems[0].Text = "**请核对访问该资源时的完整请求路径。**\n\n使用浏览器 F12 工具查看失败请求的完整信息，重点比对 status 与 upstream_status，确认请求是否命中后端资源。"
+				return r, nil
+			})
+			s := open(t, c)
+			m := message("assets", "alice", tc.question, 2000)
+			m.Images = []ingress.Image{{Code: "a", Number: 1}}
+			if tc.config {
+				m.Images = append(m.Images, ingress.Image{Code: "b", Number: 2})
+			}
+			receive(t, s, m)
+			switch tc.name {
+			case "unissued", "timeout":
+				ok, err := s.Process(context.Background())
+				require.True(t, ok)
+				if tc.name == "unissued" {
+					require.ErrorIs(t, err, a.ErrUnverified)
+				} else {
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				}
+				require.Equal(t, 1, calls)
+			default:
+				process(t, s)
+				require.Equal(t, 2, calls)
+			}
+			d := deliver(t, s, "sent")
+			require.Empty(t, d.AtUserIDs)
+			require.NotContains(t, d.Text, "重点比对")
+			require.NotContains(t, d.Text, "unknown-block")
+			if tc.direct || tc.name == "ambiguous" {
+				require.NotContains(t, d.Text, "base.css")
+				require.NotContains(t, d.Text, "app-7.js")
+				return
+			}
+			require.Equal(t, []string{"accepted"}, checked, d.Text)
+			require.True(t, d.Composed, d.Text)
+			require.Regexp(t, `base\.css.{0,16}404`, d.Text)
+			require.Regexp(t, `app-7\.js.{0,16}403`, d.Text)
+			require.Contains(t, d.Text, "网关")
+			require.Contains(t, d.Text, "upstream_status")
+			require.Contains(t, d.Text, "URI")
+			require.Contains(t, d.Text, "〔nsag")
+			require.NotContains(t, d.Text, "试改")
+			if tc.config {
+				require.Contains(t, d.Text, "管理发布路径")
+				require.Contains(t, d.Text, "停用")
+				require.Contains(t, d.Text, "第 2 张")
+				require.Contains(t, d.Text, "工具箱")
+				require.Contains(t, d.Text, "location")
+			}
+		})
+	}
+}

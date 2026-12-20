@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,12 +31,18 @@ func screenshot(t *testing.T, lines ...string) []byte {
 	face, err := opentype.NewFace(f, &opentype.FaceOptions{Size: 48, DPI: 72})
 	require.NoError(t, err)
 	defer face.Close()
-	img := image.NewRGBA(image.Rect(0, 0, 780, 118*len(lines)))
+	width := 780
+	if strings.Contains(lines[0], "\t") {
+		width = 1580
+	}
+	img := image.NewRGBA(image.Rect(0, 0, width, 118*len(lines)))
 	draw.Draw(img, img.Bounds(), image.White, image.Point{}, draw.Src)
 	d := font.Drawer{Dst: img, Src: image.NewUniform(color.Black), Face: face}
 	for i, line := range lines {
-		d.Dot = fixed.P(32, 76+118*i)
-		d.DrawString(line)
+		for col, cell := range strings.Split(line, "\t") {
+			d.Dot = fixed.P(32+520*col, 76+118*i)
+			d.DrawString(cell)
+		}
 	}
 	var data bytes.Buffer
 	require.NoError(t, png.Encode(&data, img))
@@ -167,4 +174,22 @@ func TestLocalVision(t *testing.T) {
 	text, err = read(t.Context(), screenshot(t, "Product: NSAG", "Installed Version: 7.0.29.2"))
 	require.NoError(t, err)
 	require.Equal(t, "Product: NSAG\nInstalled Version: 7.0.29.2", text)
+}
+
+func TestNetworkTableVision(t *testing.T) {
+	path := os.Getenv("WEKNORA_TEST_SCREEN_OCR")
+	if path == "" {
+		t.Skip("set WEKNORA_TEST_SCREEN_OCR to the compiled cmd/aftersales-eval/ocr.swift")
+	}
+	read, err := screenocr.New(path)
+	require.NoError(t, err)
+	// Vision may enumerate columns before rows. Use a different order and
+	// different names from the support examples to catch offset errors.
+	lines := []string{"Name\tStatus\tType", "main.css\t404\tstylesheet", "app.js\t403\tscript", "home.html\t200\tdocument"}
+	text, err := read(t.Context(), screenshot(t, lines...))
+	require.NoError(t, err)
+	require.Equal(t, strings.ToLower(strings.Join(lines, "\n")), strings.ToLower(text))
+	text, err = read(t.Context(), screenshot(t, lines[0], "main.css\t\tstylesheet", lines[2], lines[3]))
+	require.NoError(t, err)
+	require.NotContains(t, text, "main.css\t403")
 }
