@@ -36,20 +36,20 @@ func patchIndex(t *testing.T) *issueindex.Index {
 func TestNSAGIssuePatchProductCorrection(t *testing.T) {
 	questions := fixtureQuestions(t, "SYN-20261220-ISSUE-PRODUCT-001")
 	require.Len(t, questions, 2)
-	for _, patch := range []string{"7.0.29.2-patch005", "7.0.29.2-patch006"} {
-		t.Run(patch, func(t *testing.T) {
+	for _, input := range []string{"7.0.29.2-patch005", "7.0.29.2-patch006", "7.0.29.2 patch005", "7.0.29.2 patch006"} {
+		t.Run(input, func(t *testing.T) {
+			patch := strings.Replace(input, " ", "-", 1)
 			cfg := setup(t)
 			cfg.Clock = func() time.Time { return time.UnixMilli(150) }
 			cfg.Products, cfg.ComposeGuidance = pair(t), true
 			cfg.Groups = map[string][]string{"room": {"nsag"}}
 			cfg.Products[0].Resources = []catalog.Resource{{Kind: "issue", Ref: issueindex.Project, Scope: catalog.Scope{All: true}}}
 			idx := patchIndex(t)
-			reads := 0
+			var reads []string
 			cfg.ReadIssues = func(ctx context.Context, q a.IssueQuery) ([]a.Issue, error) {
-				reads++
+				reads = append(reads, q.Version)
 				require.Equal(t, "nsag", q.ProductID)
 				require.Equal(t, issueindex.Project, q.Project)
-				require.Equal(t, patch, q.Version)
 				require.False(t, q.Explicit || q.ReadBody)
 				require.Empty(t, q.Attachment)
 				return idx.Read(ctx, q)
@@ -75,9 +75,9 @@ func TestNSAGIssuePatchProductCorrection(t *testing.T) {
 			receive(t, s, message("first", "one", questions[0], 100))
 			process(t, s)
 			first := deliver(t, s, "sent")
-			require.Zero(t, reads)
+			require.Empty(t, reads)
 			require.Contains(t, first.Text, "无法核实")
-			receive(t, s, message("second", "one", strings.ReplaceAll(questions[1], "7.0.29.2-patch005", patch), 200))
+			receive(t, s, message("second", "one", strings.ReplaceAll(questions[1], "7.0.29.2-patch005", input), 200))
 			process(t, s)
 			next := deliver(t, s, "sent")
 			require.Equal(t, 2, turn)
@@ -87,11 +87,11 @@ func TestNSAGIssuePatchProductCorrection(t *testing.T) {
 			require.NotContains(t, next.Text, "patch001")
 			require.NotContains(t, next.Text, "已生效")
 			if patch == "7.0.29.2-patch005" {
-				require.Equal(t, 2, reads)
+				require.Equal(t, []string{patch, patch}, reads)
 				require.Contains(t, next.Text, "收录")
 				require.Contains(t, next.Text, "现场")
 			} else {
-				require.Equal(t, 1, reads)
+				require.Equal(t, []string{patch}, reads)
 				require.Contains(t, next.Text, "未匹配")
 			}
 			none(t, s)
@@ -143,6 +143,7 @@ func TestNSAGIssuePatchOriginal(t *testing.T) {
 func TestNSAGIssuePatchSelection(t *testing.T) {
 	const first, latest = "7.0.29.2-patch001", "7.0.29.2-patch005"
 	const comparison = "NSAG 请比较 " + first + " 和 " + latest + " 的工单目录。"
+	const mixed = "NSAG 请比较 " + first + " 和 7.0.29.2 PATCH005 的工单目录。"
 	const upgrade = "NSAG 从 7.0.29.1 已升级至 7.0.29.2。请核对 " + latest + " 的记录。"
 	for _, tc := range []struct {
 		name, message, query, role, want string
@@ -151,6 +152,16 @@ func TestNSAGIssuePatchSelection(t *testing.T) {
 		{"comparison-second", comparison, latest, "", latest},
 		{"comparison-unlisted", comparison, "7.0.29.2-patch003", "", ""},
 		{"comparison-ambiguous-ticket", comparison, "#321", "", ""},
+		{"mixed-ticket", mixed, "#321", "", ""},
+		{"mixed-directory", mixed, "V7.0.29.2 PATCH005", "", latest},
+		{"spaced-repeated", "NSAG 请核对 V7.0.29.2  PATCH005 和 " + latest, "#321", "", latest},
+		{"spaced-wrong-base", "NSAG 7.0.29.1 请核对 7.0.29.2 patch005 的工单。", "#321", "", ""},
+		{"spaced-unlisted", "NSAG 请核对 7.0.29.2 patch005 的工单。", first, "", ""},
+		{"incomplete-number", "NSAG 请核对 7.0.29.2 patch05 的工单。", "#321", "", ""},
+		{"incomplete-base", "NSAG 请核对 7.0.29 patch005 的工单。", "#321", "", ""},
+		{"partial-list", "NSAG 请核对 7.0.29.2 patch005 和 patch001 的工单。", "#321", "", ""},
+		{"spaced-package", "NSAG 请核对 7.0.29.2 patch005.zip 的工单。", "#321", "", ""},
+		{"spaced-package-and-directory", "NSAG 日志中有 7.0.29.2 patch001.zip，请查 " + latest, "#321", "", latest},
 		{"current", upgrade, "#321", "current", latest},
 		{"previous", upgrade, "#321", "previous", ""},
 		{"standard", "NSAG 7.0.29.2 请查工单 #321。", "#321", "", "7.0.29.2"},

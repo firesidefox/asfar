@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -26,6 +27,7 @@ func New(path string) (func(context.Context, []byte) (string, error), error) {
 		info.Mode().Perm()&0111 == 0 || info.Mode().Perm()&0022 != 0 {
 		return nil, errors.New("screenocr: expected an absolute path to a trusted local executable")
 	}
+	var started atomic.Bool
 	return func(ctx context.Context, data []byte) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -37,8 +39,6 @@ func New(path string) (func(context.Context, []byte) (string, error), error) {
 		if err != nil || cfg.Width > 8192 || cfg.Height > 8192 || cfg.Width*cfg.Height > 12e6 {
 			return "", errRead
 		}
-		ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
 		dir, err := os.MkdirTemp("", "tmp-"+time.Now().Format("20060102")+"-screen-ocr-")
 		if err != nil {
 			return "", errRead
@@ -49,6 +49,14 @@ func New(path string) (func(context.Context, []byte) (string, error), error) {
 			return "", errRead
 		}
 
+		// Vision can compile its on-device model on the first request.
+		// Allow this once per reader, always within the parent turn deadline.
+		timeout := 8 * time.Second
+		if !started.Swap(true) {
+			timeout = 35 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
 		cmd := exec.CommandContext(ctx, path, dir)
 		cmd.Dir = dir
 		cmd.Env = []string{"HOME=" + dir, "TMPDIR=" + dir, "PATH=/usr/bin:/bin"}

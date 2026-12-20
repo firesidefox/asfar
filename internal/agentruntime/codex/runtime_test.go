@@ -61,11 +61,28 @@ func TestSDKPublishedGuidanceExamplePreservesCopyableBlocks(t *testing.T) {
 	for _, id := range []string{"ev_123456789012345", "untrusted-value"} {
 		_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"diagnostic_focus":"private-instruction","manual":[{"document_id":"doc","passage":"private-material","evidence_id":"` + id + `"}]}`})
 		require.NoError(t, err)
+		_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"probe_target":"private-instruction","manual":[{"document_id":"doc","passage":"private-material","evidence_id":"` + id + `"}]}`})
+		require.NoError(t, err)
 	}
 	_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"client_comparison":["oneconnect","sslclient"],"manual":[{"title":"oneconnect · 日志","evidence_id":"ev_123456789012345"},{"title":"sslclient · 诊断","evidence_id":"ev_234567890123456"}]}`})
 	require.NoError(t, err)
 	_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"product_questions":[{"product_id":"aisg","question":"private-symptom"},{"product_id":"nsag","question":"other-symptom"}]}`})
 	require.NoError(t, err)
+}
+
+func TestSDKVerifiedProbeInstructions(t *testing.T) {
+	rt, err := codex.New(fixture(t))
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		id     string
+		repair bool
+	}{
+		{"ev_123456789012345", false}, {"ev_1", true}, {"untrusted-value", false},
+	} {
+		_, err := rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Repair: tc.repair,
+			Prompt: `{"probe_brief":true,"probe_target":"private-instruction","manual":[{"document_id":"doc","passage":"private-material","evidence_id":"` + tc.id + `"}]}`})
+		require.NoError(t, err)
+	}
 }
 
 func TestSDKPublishedRepairIsIsolated(t *testing.T) {

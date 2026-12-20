@@ -254,7 +254,8 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			next != nil && next.ProbeRequest != "" && s.accepts(run, next.Snapshot) {
 			invalid := failure == "invalid_model_result"
 			packet := (invalid || providerFailure(runErr)) && next.ProbeRequest == next.packetFollowup()
-			if accessPrompt(next.ProbeRequest) || packet || invalid && (next.ProbeRequest == loadCheck || next.ProbeRequest == menuReleaseCheck) {
+			if accessPrompt(next.ProbeRequest) || packet || invalid && (next.ProbeRequest == loadCheck || next.ProbeRequest == menuReleaseCheck ||
+				next.ProbeRequest == next.probeFailure(invalidProbe)) {
 				out = output{Body: next.ProbeRequest, Next: next, Snapshot: next.Snapshot}
 			}
 		}

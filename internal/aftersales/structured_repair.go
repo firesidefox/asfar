@@ -31,7 +31,7 @@ func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string)
 	site := tools.site
 	// Only a preloaded current-release probe can ignore the historical
 	// role. Validate every passage below, including later tool results.
-	if tools.probe == applicationEndpoint && tools.preloadQuery != "" && len(site) == 2 {
+	if tools.probe != unspecified && tools.preloadQuery != "" && len(site) == 2 {
 		if current, ok := probeDevice(site); ok {
 			site = catalog.Observations{current}
 			originalsOnly = true

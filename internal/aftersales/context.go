@@ -105,6 +105,7 @@ type modelInput struct {
 	ProductQuestions  []productQuestion       `json:"product_questions,omitempty"`
 	RepairHint        string                  `json:"repair_hint,omitempty"`
 	ProbeTarget       string                  `json:"probe_target,omitempty"`
+	ProbeBrief        bool                    `json:"probe_brief,omitempty"`
 	DiagnosticFocus   string                  `json:"diagnostic_focus,omitempty"`
 	ProbeObservations *probeObservations      `json:"probe_observations,omitempty"`
 	Recent            []string                `json:"recent_messages,omitempty"`
@@ -736,7 +737,8 @@ func (p *modelInput) redirectProbe(m ingress.Message, prev conversation) string 
 		return ""
 	}
 	if !prev.LastComposed && (prev.ProbeRequest == "" ||
-		prev.ProbeRequest != prev.probeTimeout() && prev.ProbeRequest != from.fallback(prev.Original+"\n"+strings.Join(prev.Facts, "\n"))) {
+		prev.ProbeRequest != prev.probeTimeout() && prev.ProbeRequest != prev.probeFailure(invalidProbe) &&
+			prev.ProbeRequest != from.fallback(prev.Original+"\n"+strings.Join(prev.Facts, "\n"))) {
 		return ""
 	}
 	if len(p.Site) == 1 {

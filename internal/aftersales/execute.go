@@ -633,6 +633,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		p.ProbeTarget = tools.probe.hint(observations)
 		heartbeat = menuReport && tools.probe != unspecified && !tools.skipRecovery(p) &&
 			p.onlyProduct("nsag", observations) && next.heartbeatReport()
+		if heartbeat && tools.probe == bothLinks && p.Previous == nil {
+			tools.preloadPair(ctx, &p)
+		}
 		if heartbeat && tools.probe == peerLink &&
 			(p.Previous == nil || redirectedProbe != "" || remainingProbe(m.Text) == peerLink) {
 			tools.preloadProbe(ctx, &p, false)
@@ -689,7 +692,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				}
 			}
 		}
-		tools.attachGuide(&p)
+		if menuReport && request.ThreadID == "" && (heartbeat || redirectedProbe != "") && tools.focusProbe(&p, m.Text) {
+			p.ProbeBrief = true
+			tools.probeBrief = true
+		} else {
+			tools.attachGuide(&p)
+		}
 	}
 	p.IssueLookup = (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil
 	tools.attachIssueIndex(&p, m, in.IssueIndexID)
@@ -724,14 +732,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	// check, never a pending tool action or a model thread.
 	if (errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)) &&
 		(tools.preloadQuery != "" || heartbeat) && len(res.Escalations)+len(res.Images) == 0 {
-		tools.mu.Lock()
-		readOnly := !tools.otherCall && !tools.clientLookup && len(tools.history)+len(tools.issueNotices)+len(tools.sources)+len(tools.facts) == 0
-		tools.mu.Unlock()
 		check := next.packetFollowup()
 		if check == "" && (heartbeat || redirectedProbe != "" && tools.preloadQuery == captureKeywords) {
 			check = next.probeTimeout()
 		}
-		if readOnly && check != "" {
+		if check != "" && tools.readOnlyProbe() {
 			if traceRuntime {
 				s.observePhase(t, "runtime", start, context.DeadlineExceeded)
 			}
@@ -812,6 +817,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		errors.Is(err, codex.ErrResult) {
 		if fixed, failure := tools.recoverStructure(ctx, p, request); failure == "" {
 			res, err, request.Repair = fixed, nil, true
+		} else if tools.probeBrief && ctx.Err() == nil && (failure == "timeout" || failure == "invalid_result" || failure == "invalid_citations") &&
+			len(res.AnswerItems) == 0 && res.ThreadID == "" && tools.readOnlyProbe() {
+			// Keep the original error and the operator's facts. The worker
+			// independently rebuilds the check before delivering it.
+			if check := next.probeFailure(invalidProbe); check != "" {
+				next.ProbeRequest, next.AcceptedSeq = check, t.Seq
+				tools.activity("guidance", "fallback")
+				return output{Next: &next, Snapshot: s.cfg.Snapshot}, err
+			}
 		} else if failure == "no_eligible_passages" && p.Previous != nil && prior.AcceptedSeq == previousSeq &&
 			prior.recentReply(m) && len(m.Images)+len(m.QuotedImages) == 0 && !requestsHandoff(m) && ctx.Err() == nil {
 			// A failed reply must remain visible as a failure. Restore the

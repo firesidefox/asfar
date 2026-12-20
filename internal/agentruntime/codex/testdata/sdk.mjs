@@ -88,7 +88,7 @@ export class Codex {
           assert.match(policy, /边界.*版本号.*不重叠/)
           assert.match(policy, /HA.*可用.*实测/)
         }
-        if (prompt.startsWith('{"diagnostic_focus":')) {
+        if (prompt.startsWith('{"diagnostic_focus":') || prompt.startsWith('{"probe_target":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
           assert.doesNotMatch(policy, /private-instruction|private-material|untrusted-value/)
           const example = policy.split("\n").find(line => line.startsWith("格式示意 "))
@@ -98,7 +98,21 @@ export class Codex {
             const [item] = JSON.parse(example.slice(example.indexOf("{"), example.lastIndexOf("}") + 1)).answer_items
             assert.deepEqual(item.evidence_ids, ["ev_123456789012345"])
             assert.doesNotMatch(item.text, /具体值|```/)
-            assert.match(example, /diagnostic_focus/)
+            assert.match(example, prompt.startsWith('{"probe_target":') ? /probe_target/ : /diagnostic_focus/)
+          }
+        }
+        if (prompt.startsWith('{"probe_brief":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          assert.doesNotMatch(policy, /private-instruction|private-material|untrusted-value/)
+          const id = JSON.parse(prompt).manual[0].evidence_id
+          if (id === "untrusted-value") {
+            assert.match(policy, /版本分界.*端口用途/)
+          } else {
+            assert.ok(policy.length < 1400)
+            assert.match(policy, /probe_target/)
+            assert.match(policy, /只读/)
+            assert.ok(policy.includes(id))
+            assert.doesNotMatch(policy, /具体值如下|用户给出的完整值|本次现象能确认的范围/)
           }
         }
         if (prompt.startsWith('{"product_questions":')) {

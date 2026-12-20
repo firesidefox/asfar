@@ -8,6 +8,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProbeBriefDoesNotInventTopology(t *testing.T) {
+	tools := turnTools{probe: peerLink, probeBrief: true, question: "主备之间心跳断开了，先查什么？",
+		evidence: map[string]citation{"A": {item: retrieval.Evidence{Title: "双机", Excerpt: "核对两端心跳接口和角色。"}}}}
+	for _, statement := range []string{"确保地址正确且在同网段。", "心跳接口必须在同一子网。", "主设备应持续发送心跳，备设备应能接收并响应。"} {
+		_, why := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**核对两端心跳接口和角色。**\n\n1. " + statement, EvidenceIDs: []string{"A"}})
+		require.Equal(t, "probe_inference", why, statement)
+	}
+	_, why := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**核对两端心跳接口和角色。**\n\n1. 记录两台设备各自的心跳收发情况。", EvidenceIDs: []string{"A"}})
+	require.Empty(t, why)
+}
+
+func TestProbeResponseSender(t *testing.T) {
+	const question = "两台到同一个后端的访问。主机 ping 不通，备机 ping 正常。后端收到了主机的请求，主机入口未见回包，下一步查哪里？"
+	for _, body := range []string{
+		"需核查网关出口是否发出响应及主机入口采集是否覆盖完整报文。",
+		"请确认主机出接口是否发送了 ICMP 回包。",
+		"在后端入口核实是否发出应答。",
+	} {
+		require.Equal(t, "probe_capture", applicationEndpoint.rejection(body, question), body)
+	}
+	for _, body := range []string{
+		"先核对后端出口是否发出响应，再确认主机入口是否看到回包。",
+		"核查网关出口是否发出请求，后端入口是否收到请求。",
+		"不要让网关出口发出响应。",
+		"核实后端是否向主机发出响应。",
+	} {
+		require.Empty(t, applicationEndpoint.rejection(body, question), body)
+	}
+}
+
 func TestProbeKeepsReportedComparisonButRejectsCheckingAnotherLink(t *testing.T) {
 	const question = "主机偶尔 ping 不通备机的心跳地址。双机页面同时报对端心跳超时。两边到后端资源的检测一直正常，用户访问也正常。"
 	tools := turnTools{question: question, probe: diagnosticTarget(question), evidence: map[string]citation{
@@ -30,6 +60,28 @@ func TestProbeKeepsReportedComparisonButRejectsCheckingAnotherLink(t *testing.T)
 		{"已确认后端正常，请提供 ping 目标端口。", "probe_protocol"},
 		{"后端正常，先检查后端的访问日志。", "target_mismatch"},
 		{"后端正常，建议切换主备。", "probe_change"},
+		{"若告警时间一致，说明问题在链路层面。", "probe_inference"},
+		{"若路径异常，则说明路由配置或网关设置存在问题。", "probe_inference"},
+		{"若响应延迟或缺失，判断为链路问题。", "probe_inference"},
+		{"有丢包即可判定是心跳链路故障。", "probe_inference"},
+		{"仅当同一轮探测中响应与请求时间关联清晰且无丢包时，才可判定链路正常。", "probe_inference"},
+		{"双向 ping 都成功就能证明心跳正常。", "probe_inference"},
+		{"单次探测无丢包不能判定链路正常。", ""},
+		{"记录心跳正常时的双向收发作为对照。", ""},
+		{"判据为双向响应时间一致且无丢包。", "probe_inference"},
+		{"两端探测时延必须完全相同。", "probe_inference"},
+		{"在两台设备上分别确认主备角色，核对心跳地址是否为对端主节点的地址，避免角色误判。", "probe_inference"},
+		{"主备两端都向主机的心跳地址发起探测。", "probe_inference"},
+		{"不能据此判断为链路问题。", ""},
+		{"不要求双向响应时间一致，先对照两端的心跳收发记录。", ""},
+		{"对齐两端时钟，按报文标识和序号核对双向响应时间是否一致。", ""},
+		{"两台设备核对主备角色，备机向主节点的心跳地址探测，主机向备机的心跳地址探测。", ""},
+		{"请在备机核对心跳地址是否为对端主节点的地址。", ""},
+		{"不要让两端都向主机的心跳地址发起探测。", ""},
+		{"告警时间一致，也不能说明问题在链路层面。", ""},
+		{"请检查路由配置是否存在问题。", ""},
+		{"告警一致只能帮助对齐时间，请先核实心跳收发。", ""},
+		{"若到对端的路由走了其他接口，先对照接口规划和路由表。", ""},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
 			_, reason := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", Text: "**核对两端心跳接口和角色。** " + tc.text, EvidenceIDs: []string{"A"}})

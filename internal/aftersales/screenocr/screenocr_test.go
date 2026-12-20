@@ -121,6 +121,22 @@ func TestRejectAmbiguousOrFailedResults(t *testing.T) {
 	}
 }
 
+func TestVisionColdStart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("simulate slow Vision initialization")
+	}
+	read, err := screenocr.New(executable(t, "sleep 9; ok"))
+	require.NoError(t, err)
+	data := screenshot(t)
+	_, err = read(t.Context(), []byte("invalid"))
+	require.Error(t, err)
+	text, err := read(t.Context(), data)
+	require.NoError(t, err)
+	require.Contains(t, text, "NSAG")
+	_, err = read(t.Context(), data)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
 func TestCancellationCleansUp(t *testing.T) {
 	read, err := screenocr.New(executable(t, "exec sleep 15"))
 	require.NoError(t, err)

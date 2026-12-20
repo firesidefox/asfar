@@ -42,6 +42,115 @@ func (tools *turnTools) includeVersionMethod(ctx context.Context, q retrieval.Qu
 const captureKeywords = "抓包 网络接口 抓取时间 过滤表达式 复现"
 const networkKeywords = "主备机 独立配置 网络诊断 网卡 路由"
 const heartbeatKeywords = "主备心跳 IP 互通"
+const pairedKeywords = heartbeatKeywords + " " + networkKeywords
+
+// Only a simple, read-only comparison can use the shorter instructions.
+// Keep the full workflow for urgent incidents, other requests and cases
+// needing additional evidence from a different system.
+var extendedProbe = regexp.MustCompile(`(?i)阻断|瘫痪|崩溃|大面积|不可用|无法访问|(?:业务|用户|客户|生产)[^，。！？\n]{0,8}(?:不通|中断|异常|失败|无法|不能|断网|用不了)|数据丢失|双主|脑裂|切换|切主|重启|改动|修改|回退|缺陷|已知问题|工单|源码|研发|历史|命令|日志|脚本|附件|截图|菜单|怎么配|对比版本|版本差异|排班|客户端|登录|端口|VPN|Redis|VRRP|TCP|UDP|[45]\d\d\b`)
+
+// The full passage and its original grant stay available to read_document.
+// Only the draft receives a selection of verbatim observations. In
+// particular, keep the scope condition and never remove argument markers
+// from a command to turn it into executable text.
+func heartbeatExcerpt(text string) string {
+	start := strings.Index(text, "两节点只读检查")
+	if start < 0 {
+		return ""
+	}
+	intro, rest, ok := strings.Cut(text[start:], "：")
+	if !ok || !strings.Contains(intro, "未阻断或同步排障时") || strings.ContainsAny(intro, "\r\n<>") {
+		return ""
+	}
+	const route = "到对端心跳 IP 路由是否走心跳网卡"
+	if !strings.Contains(rest, route) {
+		return ""
+	}
+	return intro + "……" + route
+}
+
+func (tools *turnTools) focusProbe(p *modelInput, text string) bool {
+	// A healthy physical port is an observation, not a port lookup.
+	scope := tools.question + "\n" + strings.Join(tools.answers, "\n") + "\n" + text
+	scope = strings.ReplaceAll(scope, "物理端口", "")
+	if p.ProbeTarget == "" || len(p.Matters)+len(p.Images)+len(p.Missing)+len(p.ProductQuestions) != 0 ||
+		p.HandoffHint != "" || p.PreviousUsage != "" || p.DiagnosticFocus != "" || tools.skipRecovery(*p) || extendedProbe.MatchString(scope) {
+		return false
+	}
+	if p.Previous != nil && remainingProbe(text) == unspecified && !samePairProbe.MatchString(strings.TrimSpace(text)) {
+		return false
+	}
+	current, ok := probeDevice(p.Site)
+	if !ok || len(p.Manual) == 0 || len(p.Manual) > 2 || (tools.probe == bothLinks) != (len(p.Manual) == 2) {
+		return false
+	}
+	for _, page := range p.Manual {
+		c := tools.evidence[page.ID]
+		if !c.original || c.role != "current" || current.ObjectRef != c.object || current.Version != c.item.ApplicableTo ||
+			!approvedNSAGDocument(c.product, &c.item) || page.DocumentID == "" || page.DocumentID != c.item.DocumentID {
+			return false
+		}
+	}
+	page := &p.Manual[0]
+	switch {
+	case tools.probe == peerLink && tools.preloadQuery == heartbeatKeywords,
+		tools.probe == bothLinks && tools.preloadQuery == pairedKeywords:
+		brief := heartbeatExcerpt(page.Text)
+		if brief == "" {
+			return false
+		}
+		page.Text = brief
+	case tools.probe == applicationEndpoint && p.ProbeObservations != nil && tools.preloadQuery == captureKeywords:
+		var fields []string
+		prefixes := []string{"- 网络接口：", "- 抓取时间：", "- 过滤表达式："}
+		for line := range strings.SplitSeq(page.Text, "\n") {
+			if len(fields) < len(prefixes) && strings.HasPrefix(line, prefixes[len(fields)]) {
+				field, _, _ := strings.Cut(line, "，例如")
+				fields = append(fields, field)
+			}
+		}
+		if len(fields) != len(prefixes) || !strings.Contains(page.Text, "数据包捕获") {
+			return false
+		}
+		page.Text = "数据包捕获\n" + strings.Join(fields, "\n")
+	case tools.probe == applicationEndpoint && p.ProbeObservations != nil && tools.preloadQuery == networkKeywords:
+	default:
+		return false
+	}
+	return true
+}
+
+// A mixed report needs two independent originals. Share the same search,
+// verify both hits against their own pages, and grant neither on a partial
+// match. preloadPage validates the version, ID and publication at each read.
+func (tools *turnTools) preloadPair(ctx context.Context, p *modelInput) {
+	o, ok := probeDevice(tools.site)
+	if !ok || tools.service.cfg.Knowledge == nil {
+		return
+	}
+	q := tools.knowledgeQuery(o, "answer", pairedKeywords)
+	var peer, network retrieval.Evidence
+	match := func(q retrieval.Query, h *retrieval.Evidence) bool {
+		return peer.ID == "" && heartbeatSettings(q, h) || network.ID == "" && networkSettings(q, h)
+	}
+	id := tools.preloadPage(ctx, p, q, "probe_pair_lookup", match, func(page retrieval.DocumentPage) []retrieval.Evidence {
+		row := page.Passages[0]
+		if heartbeatSettings(q, &row) {
+			peer = row
+		} else {
+			network = row
+		}
+		if peer.ID == "" || network.ID == "" || peer.ID == network.ID {
+			return nil
+		}
+		return []retrieval.Evidence{peer, network}
+	})
+	if id != "" {
+		tools.preloadQuery = pairedKeywords
+		tools.probePair = [2]string{p.Manual[0].ID, p.Manual[1].ID}
+		p.ProbeTarget += "心跳与后端各有一份原文。分别写明两项核查，引用两份原文。"
+	}
+}
 
 // A completed upgrade has two release roles on one object. Only its
 // current release can supply probe evidence. Plans, mixed equipment and
@@ -160,29 +269,37 @@ func (tools *turnTools) preloadPage(ctx context.Context, p *modelInput, q retrie
 		start := time.Now()
 		r, err := s.cfg.Knowledge.Search(ctx, q)
 		if err != nil || r.Status != "ok" || r.Verification != "clear" || r.NoEligibleSources {
+			tools.documentsRead("retrieval", "unavailable", start, nil, 0, 0)
 			tools.activity(stage, "unavailable")
 			return
 		}
+		tools.documentsRead("retrieval", "ok", start, r.Evidence, len(r.Leads), 0)
 		for _, hit := range r.Evidence {
 			if !matches(q, &hit) || hit.MatchStart < 1 || tools.probe.unrelatedPassage(hit.Title+"\n"+hit.Excerpt) {
 				continue
 			}
-			tools.documentsRead("retrieval", "ok", start, []retrieval.Evidence{hit}, 0, 0)
-			start = time.Now()
+			start := time.Now()
 			page, err := s.cfg.Knowledge.ReadGitDocument(ctx, q, hit.DocumentID, hit.MatchStart)
 			if err != nil || len(page.Passages) == 0 || s.current(ctx, tools.turn) != nil || !s.publicationCurrent(ctx) {
-				tools.documentsRead("read_document", "unavailable", time.Time{}, nil, 0, 0)
+				tools.documentsRead("read_document", "unavailable", start, nil, 0, 0)
 				return
 			}
 			original := page.Passages[0]
 			if original.ID != hit.ID || !matches(q, &original) || tools.probe.unrelatedPassage(original.Title+"\n"+original.Excerpt) {
+				tools.documentsRead("read_document", "no_exact_row", start, page.Passages[:1], 0, 0)
 				continue
 			}
 			parts := selectParts(page)
+			// The pair is granted together, but each read opened only its
+			// own match, including when the other half never arrives.
+			opened := parts
+			if len(parts) == 0 || stage == "probe_pair_lookup" {
+				opened = page.Passages[:1]
+			}
+			tools.documentsRead("read_document", "ok", start, opened, 0, 0)
 			if len(parts) == 0 {
 				continue
 			}
-			tools.documentsRead("read_document", "ok", start, parts, 0, 0)
 			p.Manual = nil
 			for _, e := range parts {
 				tools.retainOriginal(q, &e)

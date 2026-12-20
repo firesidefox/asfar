@@ -443,6 +443,8 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint = "不要复写链接、脱敏占位符、来源标记、人员提及或操作回执。涉及认证只说明需核实的管理权限，不给出或索取凭据。保留已核实的准备项、判据和只读核对方法。"
 	case "target_mismatch":
 		p.RepairHint = p.ProbeTarget
+	case "probe_pair":
+		p.RepairHint = "在正文分开写两条链路的核查方法，引用各自的原文。" + p.ProbeTarget
 	case "probe_protocol":
 		p.RepairHint = echoHint
 	case "probe_neighbor":
@@ -450,7 +452,10 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	case "probe_origin", "probe_basis":
 		p.RepairHint = "引用本机网络或采集方法的依据。只有现场明确对比业务时再单独说明客户端流量。" + p.ProbeTarget
 	case "probe_inference":
-		p.RepairHint = "探测结果不同不能证明路径不同或回程异常。只说现场已观察到的现象。" + p.ProbeTarget
+		p.RepairHint = "只陈述现场结果。探测差异不能证明路径不同或回程异常，单次探测也不能判断链路或心跳是否正常。" + p.ProbeTarget
+		if tools.probeBrief && (tools.probe == peerLink || tools.probe == bothLinks) {
+			p.RepairHint += "只记录双方的实际收发，不规定心跳协议行为或网段。"
+		}
 	case "probe_capture":
 		p.RepairHint = "区分后端与网关。后端由服务器管理员核对收发，不能套用网关菜单。先采集再复现，采集范围内未见响应不能证明后端未发包。" + p.ProbeTarget
 	case "response_body_inference":
@@ -506,6 +511,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	}
 	start := time.Now()
 	ids := tools.withPairedListener(item.EvidenceIDs)
+	if reason == "probe_pair" && len(ids) == 1 && slices.Contains(tools.probePair[:], ids[0]) {
+		// Give the rewrite both originals. The returned citations must
+		// still pass the same checks as the first draft.
+		ids = tools.probePair[:]
+	}
 	if basis := tools.missingProbeBasis(ids); basis != "" && len(ids) < maxRepairPassages {
 		ids = append(slices.Clip(ids), basis)
 	}
@@ -710,6 +720,19 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	if p.DiagnosticFocus != "" && (len(p.Manual) == 0 || !slices.Contains(ids, p.Manual[0].ID)) {
 		p.DiagnosticFocus = ""
 	}
+	var probePages []manualSection
+	if p.ProbeBrief {
+		p.ProbeBrief = len(p.Manual) == len(ids)
+		for i, id := range ids {
+			if !p.ProbeBrief || id != p.Manual[i].ID {
+				p.ProbeBrief = false
+				break
+			}
+		}
+		if p.ProbeBrief {
+			probePages = p.Manual
+		}
+	}
 	p.Manual = nil
 	labels := make([]string, 0, maxRepairPassages)
 	byLabel := make(map[string]string, maxRepairPassages)
@@ -735,7 +758,9 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 		c := tools.evidence[id]
 		// Match the MCP excerpt without replacing the retained link marker.
 		passage := c.item.Excerpt
-		if approvedNSAGDocument(c.product, &c.item) {
+		if len(probePages) > 0 {
+			passage = probePages[len(labels)-1].Text
+		} else if approvedNSAGDocument(c.product, &c.item) {
 			passage = publishedGitExcerpt(passage)
 		}
 		p.Manual = append(p.Manual, manualSection{ID: label, Title: c.item.Title, Text: passage})
@@ -897,8 +922,22 @@ func (tools *turnTools) unrelatedForwarding(ids []string, inputs, prose string) 
 	return clients > 0 && (clients == len(ids) || !clientTraffic.MatchString(inputs) || !clientTraffic.MatchString(prose))
 }
 
+// Naming both faults in a headline is not a check of either link.
+func (tools *turnTools) coversProbePair(ids []string, text string) bool {
+	peer, network := tools.probePair[0], tools.probePair[1]
+	if tools.probe != bothLinks || peer == "" || network == "" {
+		return true
+	}
+	steps := strings.TrimPrefix(text, guidanceOpening.FindString(text))
+	return slices.Contains(ids, peer) && slices.Contains(ids, network) &&
+		clusterLink.MatchString(steps) && backendEndpoint.MatchString(steps)
+}
+
 func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string) {
 	text := strings.TrimSpace(strings.ReplaceAll(item.Text, "\r\n", "\n"))
+	if !tools.coversProbePair(item.EvidenceIDs, text) {
+		return "", "probe_pair"
+	}
 	// Some manuals use an ASCII arrow. Normalize quoted paths only, then
 	// apply the same source ordering check to both spellings.
 	if strings.Contains(text, "->") {
@@ -937,6 +976,9 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	if tools.beforeStandbyJoin() && (prematureComparison(plain) ||
 		resourceGap.MatchString(tools.message) && (!stopJoin.MatchString(plain) || assumedOverwrite.MatchString(plain))) {
 		return "", "deployment_stage"
+	}
+	if tools.probeBrief && (tools.probe == peerLink || tools.probe == bothLinks) && heartbeatRequirement.MatchString(plain) {
+		return "", "probe_inference"
 	}
 	if reason := tools.probe.rejection(plain, inputs); reason != "" {
 		return "", reason

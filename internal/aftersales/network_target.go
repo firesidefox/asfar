@@ -36,12 +36,14 @@ var (
 	probeCheck        = regexp.MustCompile(`(?:核对|确认|检查|查看)(?:实际|当前)?(?:(?:业务|服务|链路)是否可用|用户能否(?:正常)?访问|高可用(?:状态|告警|事件))`)
 	afterUpgrade      = regexp.MustCompile(`(?:升(?:级)?(?:到|至)\s*[Vv]?\d+(?:\.\d+)+\s*(?:版本)?|升级|安装补丁|打补丁)\s*(?:完成|成功|之)?后|已经?升级`)
 	uncertainUpgrade  = regexp.MustCompile(`如果|假如|假设|计划|准备|打算|预计|尚未|未升级|没有升级|是否`)
-	pathVerdict       = regexp.MustCompile(`(?:说明|表明|证明|判定|断定|意味着|可见|根因是|原因是).{0,20}?(?:路径|选路|路由|出口|回程).{0,8}?(?:不同|不一致|差异|异常|有误|错误|故障|有问题|不通|丢包)|(?:方向在|问题在|故障在|原因在|根因在|锁定|就是)(?:后端|目标端|服务器)?(?:回程|回包路径|返回路径)`)
-	uncertainVerdict  = regexp.MustCompile(`(?:不能|不要|无法|不足以|不代表|并非|并不|未能|尚未|可能|能否|是否|不)(?:据此|直接|仅凭.{1,6}|就|完全|足以)?(?:判定|断定|确定|说明|证明)?$`)
-	pathHypothesis    = regexp.MustCompile(`可能|或许|也许|是否|有无|疑似|不一定|未必`)
-	businessResult    = regexp.MustCompile(`(?i)(?:(?:用户|客户端|VPN).{0,16}(?:访问|使用|连接).{0,10}|业务(?:访问|使用|运行|连接)?(?:也|仍然|仍|已|未)?)(?:正常|失败|超时|异常|受影响|不受影响|可用|不可用|中断|不通)|用户(?:无法|不能)访问`)
-	impactUnknown     = regexp.MustCompile(`(?:不能|无法|不足以|尚未)(?:据此|直接)?(?:判断|证明|推断|确定|确认|说明|判定)|不代表|不确定|不清楚`)
-	businessRequest   = regexp.MustCompile(`(?i)(?:用户|业务|客户端|VPN).{0,24}(?:是否|能否|有无|有没有)|(?:确认|反馈|记录|回传|核对).{0,12}(?:用户|业务|客户端|VPN).{0,24}(?:结果|情况|影响|状态)|` +
+	pathVerdict       = regexp.MustCompile(`(?:说明|表明|证明|判定|断定|意味着|可见|根因是|原因是).{0,20}?(?:路径|选路|路由|出口|回程).{0,8}?(?:不同|不一致|差异|异常|有误|错误|故障|有问题|存在问题|不通|丢包)|` +
+		`(?:判断|判定|认定|断定|确定|说明|表明|证明)(?:为|是)?(?:(?:物理|心跳)?链路(?:问题|故障|异常|正常)|心跳(?:机制)?正常)|` +
+		`(?:方向在|问题在|故障在|原因在|根因在|锁定|就是)(?:后端|目标端|服务器)?(?:回程|回包路径|返回路径|(?:物理|心跳)?链路)`)
+	uncertainVerdict = regexp.MustCompile(`(?:不能|不要|无法|不足以|不代表|并非|并不|未能|尚未|可能|能否|是否|不)(?:据此|直接|仅凭.{1,6}|就|完全|足以)?(?:判定|断定|确定|说明|证明)?$`)
+	pathHypothesis   = regexp.MustCompile(`可能|或许|也许|是否|有无|疑似|不一定|未必`)
+	businessResult   = regexp.MustCompile(`(?i)(?:(?:用户|客户端|VPN).{0,16}(?:访问|使用|连接).{0,10}|业务(?:访问|使用|运行|连接)?(?:也|仍然|仍|已|未)?)(?:正常|失败|超时|异常|受影响|不受影响|可用|不可用|中断|不通)|用户(?:无法|不能)访问`)
+	impactUnknown    = regexp.MustCompile(`(?:不能|无法|不足以|尚未)(?:据此|直接)?(?:判断|证明|推断|确定|确认|说明|判定)|不代表|不确定|不清楚`)
+	businessRequest  = regexp.MustCompile(`(?i)(?:用户|业务|客户端|VPN).{0,24}(?:是否|能否|有无|有没有)|(?:确认|反馈|记录|回传|核对).{0,12}(?:用户|业务|客户端|VPN).{0,24}(?:结果|情况|影响|状态)|` +
 		`请(?:说明|告知|反馈)(?:当前|目前)?(?:受影响的(?:实际)?业务范围|业务影响范围)`)
 	pairedProbe       = regexp.MustCompile(`主、?备|主机.{0,36}备机|备机.{0,36}主机|两台|两个?节点|双机|各节点`)
 	probeWindow       = regexp.MustCompile(`同一(?:个)?时(?:间|段|刻|点)|相近(?:的)?时(?:间|段|刻)|同时(?:间窗|探测|检测|测试)`)
@@ -516,6 +518,7 @@ func captureAction(text string, action *regexp.Regexp) bool {
 var jointCaptureMenu = regexp.MustCompile(`(?:^|[，,。；;：:\n])\s*请?(?:两端|双方)(?:先|同时|开始|开启|启动)*(?:采集|抓包)[^。\n]{0,20}(?:主机|备机|网关)单独向(?:同一)?(?:后端|服务器)[^。\n]{0,30}[；;，,]\s*(?:采集|抓包)(?:使用|用|沿用|进入)[「“"\s]*网络配置\s*→\s*网络诊断`)
 
 var (
+	wrongEchoSender  = regexp.MustCompile(`(?i)(?:(?:网关|主机|备机)(?:本机)?(?:出口|出接口)?|后端(?:服务器)?(?:入口|入接口))(?:核对|核实|检查|确认)?(?:是否|有没有|已|能否)?(?:发出|发送)了?\s*(?:ICMP\s*)?(?:响应|回包|应答|echo\s*reply)`)
 	serverEgressOnly = regexp.MustCompile(`(?:请|让)?后端(?:服务器|管理员|侧)?(?:按|在|用|从)(?:其)?(?:实际)?(?:出口|出接口)(?:核对|核实|确认|检查)(?:是否|有没有)(?:收到|看到|抓到)请求[、，,和及](?:是否|有没有)?(?:发出|发送)响应`)
 	ingressOnEgress  = regexp.MustCompile(`(?i)(?:核对|检查|查看)(?:故障)?(主机|备机)(?:回程)?入口的?\s*(?:ICMP\s*)?(?:回包|响应)[。；;：:\s]+(?:\d+[.、]\s*)?请?在(?:故障)?(主机|备机)(?:业务)?(?:出接口|出口)(?:做一次|开始)?(?:采集|抓包)(?:[：:。；;]|$)`)
 	sharedInterface  = regexp.MustCompile(`(?:^|[。；;，,\n])\s*(若|如|如果)?已确认(后端|主机|备机)收发(?:共用|使用|走)?同一(?:个|块)?(?:接口|网卡)[。；;，,]?\s*$`)
@@ -524,6 +527,16 @@ var (
 // An outgoing interface does not establish the incoming capture point.
 // Keep checks of the outgoing request or outgoing response alone valid.
 func wrongCapturePoint(text, question string) bool {
+	// In a gateway-originated ping, the gateway sends the request.
+	// An echo reply leaves the backend, even if both NICs are shared.
+	if gatewayEcho(question) {
+		for _, m := range wrongEchoSender.FindAllStringIndex(text, -1) {
+			before := strings.TrimSpace(text[:m[0]])
+			if !peerSourceCaution.MatchString(before) && !strings.HasSuffix(before, "向") && !strings.HasSuffix(before, "给") {
+				return true
+			}
+		}
+	}
 	// A condition on the instruction is valid. A hypothetical user
 	// question is not confirmation that the two directions share a NIC.
 	qualified := func(node, prefix string) bool {
@@ -573,11 +586,30 @@ func infersCaptureOutcome(text string) bool {
 	return false
 }
 
+// Each gateway probes the other gateway. Scope a shared target to the
+// paired subject, not a subsequent instruction for one named node.
+const pairedLatency = `(?:双向|两端|主备)(?:探测)?(?:响应时间|时延|延迟|耗时)`
+
+// The short excerpt authorizes observing the two nodes, not prescribing
+// their addressing plan or a particular heartbeat protocol.
+var heartbeatRequirement = regexp.MustCompile(
+	`(?:确保|保证|必须|要求|应当?|需要)[^，。；\n]{0,15}同一?(?:网段|子网)|` +
+		`(?:主|备)(?:机|节点|设备)(?:必须|应当?|需要)(?:能|持续|主动|定期){0,2}(?:发送心跳|接收并响应)`)
+
+var heartbeatInference = regexp.MustCompile(
+	`(?:两台(?:网关|设备|主机)?|主、?备(?:两端)?|两端|双端)上?(?:分别)?(?:(?:确认|核对|检查)(?:主备)?角色[，,]\s*)?(?:都|均|需|要|请|先|应){0,3}` +
+		`(?:(?:核对|确认|检查)?(?:对端)?心跳地址(?:是否)?(?:为|指向)|向|指向|探测)(?:对端)?(?:主机|主节点|备机|备节点)的?(?:心跳)?(?:地址|IP)|` +
+		`(?:(?:判据为|判据是|要求|必须)` + pairedLatency + `|` + pairedLatency + `(?:应当?|应该|必须|要求|需要))(?:完全)?(?:相同|一致)`)
+
 // A probe outcome cannot establish the route or return path. Reject direct
 // deductions, not a question, hypothesis or warning about that same inference.
 func (target probeTarget) rejection(text, question string) string {
 	if target == unspecified {
 		return ""
+	}
+	opening := strings.TrimLeft(text, "* ")
+	if strings.HasPrefix(opening, "本次现象能确认的范围。") || strings.HasPrefix(opening, "…") {
+		return "format"
 	}
 	// A single target with both links in the input means the user already
 	// supplied a healthy comparison. Ignore only a completed confirmation
@@ -591,6 +623,14 @@ func (target probeTarget) rejection(text, question string) string {
 	}
 	if target.proposesChange(text) {
 		return "probe_change"
+	}
+	if target == peerLink || target == bothLinks {
+		for _, m := range heartbeatInference.FindAllStringIndex(text, -1) {
+			prefix := strings.TrimSpace(text[:m[0]])
+			if !peerSourceCaution.MatchString(prefix) && !uncertainVerdict.MatchString(prefix) {
+				return "probe_inference"
+			}
+		}
 	}
 	if (target == applicationEndpoint || target == bothLinks) && wrongNeighbor.MatchString(text) {
 		return "probe_neighbor"
@@ -818,7 +858,7 @@ func (target probeTarget) hint(question string) string {
 			return "先核实探测发起端。客户端经网关转发与网关本机探测分别取证，按实际路径对照本次请求与响应。" + echoHint
 		}
 		if check, _ := nextPacketCheck(question); check != "" {
-			hint = "只答本轮变化、下一步与判据。上轮建议不能当作已执行。优先核对已有同一轮记录。需复测时后端和故障端都先开始采集，再探测。不重复已完成的步骤和菜单。" + check
+			hint = "只答本轮变化、下一步与判据。上轮建议不能当作已执行。网关发请求，后端发响应。优先核对已有同一轮记录。需复测时后端和故障端都先开始采集，再探测。不重复已完成的步骤和菜单。" + check
 		} else {
 			hint = "网关本机探测和用户经网关访问分别取证。逐端核对目标、出口、源地址、路由和邻居解析。直连时查目标 IP 对应的邻居，只有经路由转发时才查下一跳。选路和邻居正常不能证明已发包，须以故障端出口发出或后端收到同次请求为据。网关发出但未见回包时，先查后端是否收到请求、是否发出响应，再查网关入口，不能直接归因于回程。"
 		}
@@ -833,7 +873,7 @@ func (target probeTarget) hint(question string) string {
 			}
 		}
 	case peerLink:
-		hint = "目标链路是设备间通信。对齐告警时间、双端角色、接口和地址，分别从对应源接口向对端检查，再对照同期链路计数与同步事件。业务正常或一次探测成功都不能证明心跳正常。"
+		hint = "目标链路是设备间通信。先核对两端主备角色、告警时间、心跳网卡和地址。各自从心跳接口向另一台的心跳地址做少量探测，主查备、备查主。对照同期接口丢包计数和心跳收发区分方向，不要求双向时延一致。业务正常或一次探测成功都不能证明心跳正常，单次丢包或告警时间一致也不能认定链路故障。"
 	case bothLinks:
 		hint = "分开核对心跳和后端探测。保留主备现状，对齐时间、双端角色、心跳接口和收发，再分别比较两台到同一后端的源地址、出口、路由和邻居。单独确认用户实际业务影响，不预设两个异常同因。"
 	default:

@@ -40,8 +40,19 @@ func (c conversation) heartbeatReport() bool {
 }
 
 const incompleteProbe = "本轮排查超时，尚未收到完整结果。"
+const invalidProbe = "本轮答复未通过核验。"
 
 func (c conversation) probeTimeout() string {
+	return c.probeFailure(incompleteProbe)
+}
+
+func (tools *turnTools) readOnlyProbe() bool {
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	return !tools.otherCall && !tools.clientLookup && len(tools.history)+len(tools.issueNotices)+len(tools.sources)+len(tools.facts) == 0
+}
+
+func (c conversation) probeFailure(notice string) string {
 	if check := c.packetFollowup(); check != "" {
 		return check
 	}
@@ -53,7 +64,7 @@ func (c conversation) probeTimeout() string {
 		obs := observeProbe(c.Original)
 		if _, ok := probeDevice(c.Site); ok && obs.RequestSeen && obs.Ingress == ingressMiss && !obs.ReplySent {
 			if check, _ := nextPacketCheck(c.Original); check != "" {
-				return incompleteProbe + check
+				return notice + check
 			}
 		}
 	}
@@ -70,7 +81,7 @@ func (c conversation) probeTimeout() string {
 			return ""
 		}
 	}
-	return incompleteProbe + target.fallback(c.Original+"\n"+strings.Join(c.Facts, "\n"))
+	return notice + target.fallback(c.Original+"\n"+strings.Join(c.Facts, "\n"))
 }
 
 // A simple report ends in the two gateway results. Requests for another

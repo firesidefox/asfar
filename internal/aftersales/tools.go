@@ -36,7 +36,9 @@ type turnTools struct {
 	facts          map[string]fact
 	service        *Service
 	probe          probeTarget
-	probeNetwork   string // turn-local handle of the version-checked network row
+	probeBrief     bool      // this read-only turn cannot register a handoff
+	probePair      [2]string // heartbeat and backend originals for this turn
+	probeNetwork   string    // turn-local handle of the version-checked network row
 	turn           turn
 	question       string
 	message        string
@@ -103,7 +105,7 @@ func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func()
 	if tools.libraryReady {
 		tools.registerFiles(catalog, readOnly)
 	}
-	if tools.service.cfg.CorpID != "" {
+	if tools.service.cfg.CorpID != "" && !tools.probeBrief {
 		tools.registerEscalation(catalog, product)
 	}
 	handler := server.NewStreamableHTTPServer(catalog, server.WithStateLess(true))

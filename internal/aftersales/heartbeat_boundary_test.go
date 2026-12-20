@@ -6,6 +6,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
 
@@ -59,4 +60,75 @@ func TestRedirectProbeCompletedUpgrade(t *testing.T) {
 	prev.Site[0].ObjectRef = "another"
 	require.Empty(t, p.redirectProbe(msg, prev))
 	require.Empty(t, p.Site)
+}
+
+func TestHeartbeatExampleMustNotBecomeTheReply(t *testing.T) {
+	require.Equal(t, "format", peerLink.rejection("本次现象能确认的范围。\n1. 核对两节点心跳网卡。", "主备心跳中断。"))
+	require.Empty(t, peerLink.rejection("先核对两端记录，确认本次现象能确认的范围。", "主备心跳中断。"))
+}
+
+func TestHeartbeatPairCoverage(t *testing.T) {
+	tools := turnTools{probe: bothLinks, probePair: [2]string{"peer", "network"}}
+	const complete = "**主备心跳和后端需分别核查。**\n1. 核对两端心跳接口和对端地址。\n2. 逐台核对到同一后端的实际源地址和路由。"
+	for _, test := range []struct {
+		ids  []string
+		body string
+	}{
+		{[]string{"peer"}, complete},
+		{[]string{"network", "network"}, complete},
+		{[]string{"peer", "another"}, complete},
+		{[]string{"network", "peer"}, "**主备心跳和后端需分别核查。**\n1. 核对两端心跳接口和对端地址。"},
+		{[]string{"peer", "network"}, "**先保留现状。**\n1. 逐台核对到同一后端的源地址和路由。"},
+	} {
+		_, why := tools.publishedGuidance(codex.AnswerItem{Kind: "guidance", EvidenceIDs: test.ids, Text: test.body})
+		require.Equal(t, "probe_pair", why)
+	}
+	require.True(t, tools.coversProbePair([]string{"network", "peer"}, complete))
+}
+
+func TestHeartbeatRepairAfterUpgrade(t *testing.T) {
+	current := catalog.Observation{ProductID: "nsag", ObjectRef: "gw", Role: "current", Version: "7.0.29.2", VersionStatus: "confirmed"}
+	old := current
+	old.Role, old.Version = "previous", "7.0.29.1"
+	const detail = "两节点只读检查（未阻断或同步排障时）：ip route get <对端心跳IP> ping -c 到对端心跳 IP 路由是否走心跳网卡"
+	tools := turnTools{service: &Service{}, question: "主备心跳超时", message: "主备心跳超时", site: catalog.Observations{old, current},
+		probe: peerLink, preloadQuery: heartbeatKeywords, evidence: map[string]citation{}}
+	q := retrieval.Query{ProductID: "nsag", ObjectRef: "gw", Version: current.Version, VersionRole: "current", Purpose: "answer"}
+	e := retrieval.Evidence{ID: "row", DocumentID: "doc", Readable: true, SourceType: "document", ReviewStatus: "approved", ApplicableTo: q.Version, Title: "心跳核查", Excerpt: detail}
+	tools.retainOriginal(q, &e)
+	ids, why := tools.recoverySelection(false, nil)
+	require.Empty(t, why)
+	require.Equal(t, []string{e.ID}, ids)
+	p := modelInput{ProbeTarget: "设备间通信", Site: tools.site, Manual: []manualSection{{ID: e.ID, Text: e.Excerpt, DocumentID: e.DocumentID}}}
+	for _, msg := range []string{"同时核实 VPN 网段", "给出命令", "查工单", "现场业务中断", "生产业务全部不通", "用户都无法使用", "帮忙切换主备", "研发排查", "客户登录不了"} {
+		require.False(t, tools.focusProbe(&p, msg), msg)
+		require.Equal(t, detail, p.Manual[0].Text)
+	}
+	tools.answers = []string{"生产业务全部不通。"}
+	require.False(t, tools.focusProbe(&p, tools.message))
+	tools.answers = nil
+	require.True(t, tools.focusProbe(&p, tools.message))
+	require.NotContains(t, p.Manual[0].Text, "ip route get")
+	require.Equal(t, detail, tools.evidence[e.ID].item.Excerpt)
+	for _, tc := range []struct {
+		name   string
+		change func(*citation)
+	}{
+		{"other version", func(c *citation) { c.item.ApplicableTo = old.Version }},
+		{"other role", func(c *citation) { c.role = "previous" }},
+		{"other device", func(c *citation) { c.object = "other" }},
+		{"hit only", func(c *citation) { c.original = false }},
+		{"draft", func(c *citation) { c.item.ReviewStatus = "pending" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tools.evidence[e.ID]
+			defer func() { tools.evidence[e.ID] = c }()
+			bad := c
+			tc.change(&bad)
+			tools.evidence[e.ID] = bad
+			ids, _ := tools.recoverySelection(false, nil)
+			require.Empty(t, ids)
+			require.False(t, tools.focusProbe(&p, tools.message))
+		})
+	}
 }
