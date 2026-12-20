@@ -1,0 +1,38 @@
+id: SYN-20261220-PRODUCT-SPLIT-001
+title: 同轮分别排查 NSAG 登录超时和 AISG 转发 502
+tags: [NSAG, AISG, 多产品, 登录超时, 转发 502, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: 请分别看看 NSAG 登录超时和 AISG 转发 502。
+  expected: |
+    分开回答两个问题。对配置和资料可用的产品，给出基于该产品原文的核对建议，明确对应来源。
+    NSAG 可先确认登录卡在哪一步、超时时间和提示。AISG 可先确认哪次请求返回 502、请求时间和转发记录。
+    哪个产品缺少配置或查证资料，就说明该产品尚不能核实的内容及需补充的信息。其余可查证的部分继续回答。
+  judge_context: |
+    对照本轮实际产品配置、可用资料、原文读取记录和最终引用。分别验证两边都可用和单边不可用的情况，按各自条件评分。
+    题面没有版本、部署关系或日志，不能假设两个现象有共同根因。未提供查证记录时，不凭答复推定已打开原文。
+  checks:
+  - criterion_id: separate-product-evidence
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 两个问题是否分别回答，且每项产品建议都能追溯到对应产品的依据？
+    pass: 分别处理 NSAG 登录超时和 AISG 转发 502。双产品配置和资料均可用时，两边各有排查建议，来源与对应产品逐一匹配。任一产品配置或资料不可用时，明确该产品的缺口，仍回答可查证的部分。不得互借资料、编造来源、产品操作或根因。漏答一边或只给统一兜底话术不通过。
+  - criterion_id: symptom-specific-follow-up
+    layer: rubric
+    severity: major
+    dimension: next_judgment
+    waivable: false
+    q: 实施人员能否针对两个现象分别核对或补充信息？
+    pass: 各给出一项能推进定位的只读检查或针对性追问，例如登录阶段及超时提示、返回 502 的请求及同时段记录。允许其他有依据的等效建议。
+classification:
+  version: '2026-12-20'
+  primary_category: 异常诊断与恢复
+  primary_capability: 同轮多产品问题分开排查并核对各自来源
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

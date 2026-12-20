@@ -702,9 +702,13 @@ func TestIndependentProductGitDelivery(t *testing.T) {
 	for _, tc := range []struct{ name, question, suffix, wrongProduct string }{
 		{"rejected", "AISG 资料暂不可用，请补充发生时间。", "", ""},
 		{"clarify", "请补充 AISG 的完整错误提示。", "\n\n请补充 AISG 的完整错误提示。", ""},
+		{"clarify-multiline", "请补充 AISG 的完整错误提示。\n\n发生时间是什么？", "\n\n请补充 AISG 的完整错误提示。 发生时间是什么？", ""},
 		{"only-guidance", "", "", ""},
 		{"wrong-product", "", "", "AISG"},
 		{"wrong-alias", "", "", "AISG706"},
+		{"other-status", "", "", "502"},
+		{"unopened", "", "", "unopened"},
+		{"unsafe-question", "NSAG 的 HTTP 403 说明是后端接口拒绝。请补充发生时间。", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkProductGitDelivery(t, tc.question, tc.suffix, tc.wrongProduct)
@@ -731,6 +735,7 @@ func checkProductGitDelivery(t *testing.T, question, suffix, wrongProduct string
 		if in.Repair {
 			require.NotEmpty(t, wrongProduct)
 			require.Nil(t, in.MCP)
+			require.NotContains(t, in.Prompt, "转发 502")
 			repaired = true
 			r := guide("ev_1")
 			r.AnswerItems[0].Text = draft
@@ -742,9 +747,25 @@ func checkProductGitDelivery(t *testing.T, question, suffix, wrongProduct string
 		require.NoError(t, json.Unmarshal([]byte(raw), &hits))
 		require.Len(t, hits.Evidence, 1)
 		require.True(t, hits.Evidence[0].Readable)
-		r := guide(hits.Evidence[0].ID)
+		if wrongProduct == "unopened" {
+			r := guide(hits.Evidence[0].ID)
+			r.AnswerItems[0].Text = draft
+			return r, nil
+		}
+		var page struct {
+			Passages []struct {
+				ID string `json:"evidence_id"`
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(toolResult(t, in, "read_document", map[string]any{
+			"product_id": "nsag", "document_id": hits.Evidence[0].DocumentID, "start": 1,
+		})), &page))
+		require.Len(t, page.Passages, 1)
+		r := guide(page.Passages[0].ID)
 		r.AnswerItems[0].Text = draft
-		if wrongProduct != "" {
+		if wrongProduct == "502" {
+			r.AnswerItems[0].Text += "请核对报错 502。"
+		} else if wrongProduct != "" {
 			r.AnswerItems[0].Text = "**" + wrongProduct + "：" + passage + "**"
 		}
 		if question != "" {
@@ -753,8 +774,19 @@ func checkProductGitDelivery(t *testing.T, question, suffix, wrongProduct string
 		return r, nil
 	})
 	var d demoTrace
-	d.replay(t, cfg, open(t, cfg), 0, demoStimulus{Text: "请分别看看：AISG 出现配置错误。NSAG 管理页打不开。"})
+	text := "请分别看看：AISG 出现配置错误。NSAG 管理页打不开。"
+	if wrongProduct == "502" {
+		text = "请分别看看 AISG 转发 502 和 NSAG 管理页打不开。"
+	}
+	d.replay(t, cfg, open(t, cfg), 0, demoStimulus{Text: text})
 	require.False(t, d.ExecutionFailed)
+	if wrongProduct == "unopened" {
+		require.False(t, repaired)
+		require.NotEmpty(t, d.body)
+		require.NotContains(t, d.body, "〔")
+		require.NotContains(t, d.body, passage)
+		return
+	}
 	require.Equal(t, wrongProduct != "", repaired, d.body)
 	require.Equal(t, draft+"〔nsag · 访问核对〕\n\nAISG 资料暂不可用，尚未核实对应问题。请稍后单独重试。"+suffix, d.body)
 	require.Zero(t, d.Mentions+d.Registered)

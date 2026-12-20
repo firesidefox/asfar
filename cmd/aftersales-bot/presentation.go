@@ -28,6 +28,8 @@ var (
 )
 
 var (
+	productOpening = regexp.MustCompile(`^\*\*([A-Za-z0-9_-]+)[ ：][^*\n]+\*\*`)
+	productGap     = regexp.MustCompile(`^([A-Z0-9][A-Z0-9_-]{0,47}) 资料暂不可用，尚未核实对应问题。请稍后单独重试。$`)
 	// Adjacent Chinese text can leave the closing emphasis markers literal
 	// when a bold conclusion ends in punctuation.
 	joinedConclusion = regexp.MustCompile(`^(\*\*[^*\n]+[。！？]\*\*)([\p{L}\p{N}])`)
@@ -46,7 +48,7 @@ func composedPlain(s string) string {
 	return extraMarkup.Replace(plainText.Replace(s))
 }
 
-// The service marks only a checked, single-product reply as composed. Preserve
+// The service marks only checked guidance as composed. Preserve
 // balanced emphasis and inline terms, escaping the rest as literal Markdown.
 func composedLine(line string) string {
 	line = strings.TrimSpace(line)
@@ -110,13 +112,67 @@ func separateProse(body string) string {
 	return strings.Join(lines, "\n\n")
 }
 
-func composedMarkdown(d aftersales.Delivery, compact bool) string {
-	text := strings.ReplaceAll(d.Text, "\r\n", "\n")
-	match := citation.FindStringSubmatch(strings.TrimSpace(text))
-	if match == nil || verificationDate.MatchString(match[3]) {
-		return "" // Fail payload validation if the single server citation is missing.
+const composedRetry = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。"
+
+func matchesProductOpening(body, product string) bool {
+	m := productOpening.FindStringSubmatch(body)
+	return m != nil && strings.EqualFold(m[1], product) && !strings.Contains(body, "**来源**")
+}
+
+// Keep the service's failure notice and optional clarification outside the
+// healthy product's source. No Markdown or additional citations are allowed.
+func unavailableProduct(tail, answered string) string {
+	notice, question, ask := strings.Cut(tail, "\n\n")
+	gap := productGap.FindStringSubmatch(notice)
+	if gap == nil || strings.EqualFold(gap[1], answered) {
+		return ""
 	}
-	const retry = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。"
+	if !ask {
+		return composedPlain(notice)
+	}
+	if strings.ContainsAny(question, "〔〕\r\n") || productGap.MatchString(question) {
+		return ""
+	}
+	return composedPlain(notice) + "\n\n" + composedPlain(withoutLinks(question))
+}
+
+func composedMarkdown(d aftersales.Delivery, compact bool) string {
+	text := strings.TrimSpace(strings.ReplaceAll(d.Text, "\r\n", "\n"))
+	// A paragraph break inside a diagnosis (or code block) is not a
+	// product boundary. Only the service may write citation brackets.
+	first, tail, split := strings.Cut(text, "〕\n\n")
+	if split {
+		first += "〕"
+	}
+	match := citation.FindStringSubmatch(first)
+	if match == nil || verificationDate.MatchString(match[3]) {
+		return ""
+	}
+	blocks := []string{composedSection(match, d, compact)}
+	if split {
+		if d.ProductID != "" || len(d.AtUserIDs)+len(d.Images)+len(d.MediaIDs) != 0 {
+			return ""
+		}
+		if other := citation.FindStringSubmatch(tail); other != nil {
+			if d.Link != nil || other[2] == match[2] || verificationDate.MatchString(other[3]) ||
+				!matchesProductOpening(strings.TrimPrefix(match[1], composedRetry+"\n"), match[2]) ||
+				!matchesProductOpening(other[1], other[2]) {
+				return ""
+			}
+			blocks = append(blocks, composedSection(other, d, compact))
+		} else if gap := unavailableProduct(tail, match[2]); gap != "" {
+			blocks = append(blocks, gap)
+		} else {
+			return ""
+		}
+	}
+	if d.Footer != "" {
+		blocks = append(blocks, "**提示** "+composedPlain(withoutLinks(d.Footer)))
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
+func composedSection(match []string, d aftersales.Delivery, compact bool) string {
 	body := withoutLinks(strings.TrimSpace(match[1]))
 	if !compact {
 		body = separateProse(body)
@@ -124,8 +180,8 @@ func composedMarkdown(d aftersales.Delivery, compact bool) string {
 	lines := strings.Split(body, "\n")
 	for i := 0; i < len(lines); i++ {
 		open := strings.TrimSpace(lines[i])
-		if i == 0 && open == retry && len(lines) > 1 && lines[1] != "" {
-			lines[i] = retry + "\n"
+		if i == 0 && open == composedRetry && len(lines) > 1 && lines[1] != "" {
+			lines[i] = composedRetry + "\n"
 			continue
 		}
 		if open == "```" || open == "```text" || open == "```plaintext" {
@@ -158,9 +214,6 @@ func composedMarkdown(d aftersales.Delivery, compact bool) string {
 		blocks = append(blocks, "["+composedPlain(link.Title)+"]("+link.URL+")")
 	}
 	blocks = append(blocks, "**来源** "+source)
-	if d.Footer != "" {
-		blocks = append(blocks, "**提示** "+composedPlain(withoutLinks(d.Footer)))
-	}
 	return strings.Join(blocks, "\n\n")
 }
 

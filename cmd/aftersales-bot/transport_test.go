@@ -160,6 +160,84 @@ func TestComposedMarkdownNeedsOneVerifiedSource(t *testing.T) {
 	require.Equal(t, "\\*\\*普通文字\\*\\*\n\n\\`参数\\`", got)
 }
 
+func TestComposedIndependentProductsDelivery(t *testing.T) {
+	const retry = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。"
+	const nsag = "**NSAG 登录超时。**请核对响应时间。\n\n1. 记录 `状态码`。"
+	const aisg = "**AISG：转发异常。**\n\n请核对上游响应。"
+	const first = nsag + "〔nsag · 登录.md〕"
+	const second = aisg + "〔aisg · 转发.md、日志.TXT〕"
+	const nsagSource = "\n\n**来源** NSAG · 登录"
+	const aisgSource = "\n\n**来源** AISG · 转发、日志"
+	o := options{maxBytes: 4096}
+	for _, prefix := range []string{"", retry + "\n"} {
+		d := aftersales.Delivery{Composed: true, Text: strings.ReplaceAll(prefix+first+"\n\n"+second, "\n", "\r\n"), Footer: "仅供核对"}
+		require.NoError(t, o.validateDelivery(d))
+		want := strings.ReplaceAll(prefix, "\n", "\n\n") + strings.Replace(nsag, "**请", "**\n\n请", 1) + nsagSource + "\n\n" + aisg + aisgSource + "\n\n**提示** 仅供核对"
+		require.Equal(t, want, o.request(d).Text)
+		compact := strings.Replace(want, "**\n\n请核对响应", "**请核对响应", 1)
+		encoded, err := json.Marshal(map[string]any{"msgtype": "markdown", "markdown": map[string]string{"title": "售后支持", "text": compact}})
+		require.NoError(t, err)
+		small := options{maxBytes: len(encoded)}
+		require.NoError(t, small.validateDelivery(d))
+		require.Equal(t, compact, small.request(d).Text)
+		small.maxBytes--
+		require.Error(t, small.validateDelivery(d))
+	}
+	d := aftersales.Delivery{Composed: true, Text: second + "\n\n" + first}
+	require.True(t, strings.HasPrefix(o.request(d).Text, aisg+aisgSource+"\n\n**NSAG "))
+}
+
+func TestComposedUnavailableProductDelivery(t *testing.T) {
+	const answer = "**请核对管理页面的访问时间和浏览器响应状态，确认实际请求是否到达网关。**"
+	const gap = "\n\nAISG 资料暂不可用，尚未核实对应问题。请稍后单独重试。"
+	o := options{maxBytes: 4096}
+	for _, question := range []string{"", "\n\n请补充 AISG 的完整错误提示。"} {
+		d := aftersales.Delivery{Composed: true, Text: answer + "〔nsag · 访问核对〕" + gap + question, Footer: "仅供核对"}
+		require.NoError(t, o.validateDelivery(d))
+		want := answer + "\n\n**来源** NSAG · 访问核对" + gap + question + "\n\n**提示** 仅供核对"
+		require.Equal(t, want, o.request(d).Text)
+		require.Equal(t, want, composedMarkdown(d, true))
+	}
+	d := aftersales.Delivery{Composed: true, Text: answer + "〔nsag · 访问核对〕" + gap + "\n\n请补充 **提示** [详情](https://example.org) @all"}
+	require.True(t, strings.HasSuffix(o.request(d).Text, "\n\n请补充 \\*\\*提示\\*\\* 详情 ＠all"))
+	link := fixtureLink()
+	d.Link = &link
+	require.Contains(t, o.request(d).Text, "("+link.URL+")\n\n**来源** NSAG · 访问核对"+gap)
+}
+
+func TestComposedProductSectionsRejectInvalidBoundaries(t *testing.T) {
+	const first = "**NSAG 登录异常。**〔nsag · 登录〕"
+	const second = "**AISG 转发异常。**〔aisg · 转发〕"
+	const gap = "AISG 资料暂不可用，尚未核实对应问题。请稍后单独重试。"
+	o := options{maxBytes: 4096, maxMentions: 1, publishedImages: "/approved.json"}
+	for _, body := range []string{
+		first + second, first + "\n" + second, first + "\n\n" + first,
+		"**登录异常。**〔nsag · 登录〕\n\n" + second,
+		first + "\n\n**NSAG 转发异常。**〔aisg · 转发〕",
+		first + "\n\n**AISG706 转发异常。**〔aisg · 转发〕",
+		first + "\n\n**AISG 转发异常。**\n\n**来源** 其他手册〔aisg · 转发〕",
+		first + "\n\n**AISG 转发异常。**〔aisg · 2026-12-20〕",
+		first + "\n\n" + second + "\n\n**X 问题。**〔x · 手册〕",
+		first + "\n\n请补充完整错误提示。", first + "\n\n" + gap + "追加。",
+		first + "\n\n" + strings.Replace(gap, "AISG", "NSAG", 1),
+		first + "\n\n" + gap + "\n\n" + second,
+		first + "\n\n" + gap + "\n\n" + gap,
+	} {
+		d := aftersales.Delivery{Composed: true, Text: body, Footer: "仅供核对"}
+		require.Empty(t, o.request(d).Text, body)
+		require.Error(t, o.validateDelivery(d), body)
+	}
+	const valid = first + "\n\n" + second
+	link := fixtureLink()
+	for _, d := range []aftersales.Delivery{
+		{Composed: true, Text: valid, Link: &link},
+		{Composed: true, Text: valid, Images: [][]byte{{1}}},
+		{Composed: true, Text: valid, ProductID: "nsag", AtUserIDs: []string{"staff"}},
+	} {
+		require.Error(t, o.validateDelivery(d))
+	}
+}
+
 func TestLocationAndProgressKeepTheExactIdentifiers(t *testing.T) {
 	o := options{maxBytes: 4096}
 	location := "NSAG 7.0.29.2 · console · 提交 e6322dc576d0 · format.ts 第 246 行"

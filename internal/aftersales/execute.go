@@ -334,7 +334,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 					p.Previous = p.continueGuidance(m, prior)
 				}
 				if p.Previous != nil {
-					last, _, _ := strings.Cut(prior.LastGuidance, "〔")
+					last := previousGuidance(prior.LastGuidance)
 					if prior.ProbeRequest != "" {
 						last = prior.ProbeRequest
 					}
@@ -509,7 +509,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				p.Guide = h.guide
 				// Carry delivered prose as context, never prior evidence or SDK tool grants.
 				if len(p.Recent) > 0 && prior.AcceptedSeq == previousSeq {
-					last, _, _ := strings.Cut(prior.LastGuidance, "〔")
+					last := previousGuidance(prior.LastGuidance)
 					p.LastReply = privacy.ManualText(last)
 				}
 			} else {
@@ -528,6 +528,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		textOnly := !request.Handbook && len(m.Images)+len(m.QuotedImages) == 0
 		menuReport := textOnly && !m.Quoted && len(next.Pictures)+len(p.Missing) == 0 && !requestsHandoff(m)
+		if menuReport && p.Previous == nil && p.PreviousUsage == "" {
+			p.ProductQuestions = tools.productQuestions(p)
+		}
 		recent := prior.AcceptedSeq == previousSeq && prior.recentReply(m)
 		if menuReport && p.Previous == nil && p.PreviousUsage == "" {
 			var previousOwner string
@@ -1075,6 +1078,14 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			continue
 		}
 		if request.ComposeGuidance {
+			// A question appended to a partial answer must concern the
+			// failed side. It cannot add an unchecked 403 attribution.
+			if failed := tools.failedProducts(); len(p.ProductQuestions) == 2 && len(res.AnswerItems) > 1 && len(failed) == 1 &&
+				(!p.onlyProduct(failed[0], item.Question) || unsupportedDenialCause(observations, inlineText(item.Question))) {
+				tools.activity("clarification", "product_mismatch")
+				res.ThreadID = ""
+				continue
+			}
 			if safe, reason := p.checkedClarification(item, observations); reason != "" {
 				tools.activity("clarification", reason)
 				// Resume only the delivered question, never the rejected SDK draft.
@@ -1217,6 +1228,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if gap != "" && out.Body != "" && (!withheld || out.Composed) {
 		out.Body += "\n\n" + gap
 		if out.Composed && next.Question != nil {
+			// Preserve one paragraph for the validated clarification after
+			// the service notice, both on the wire and in the resumed turn.
+			if strings.ContainsAny(next.Question.Question, "\r\n") {
+				next.Question.Question = strings.Join(strings.Fields(next.Question.Question), " ")
+			}
 			out.Body += "\n\n" + next.Question.Question
 		}
 	}

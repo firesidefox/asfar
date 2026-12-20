@@ -20,9 +20,9 @@ class RegisteredCasesTest(unittest.TestCase):
     def test_baseline_and_field_are_counted_separately(self):
         self.assertIn("253 题，328 轮，28 张图片", self.command("--suite", "baseline"))
         self.assertIn("2 题，2 轮，0 张图片", self.command("--suite", "field-regression"))
-        self.assertIn("54 题，136 轮，0 张图片", self.command("--suite", "synthetic-regression"))
+        self.assertIn("55 题，137 轮，0 张图片", self.command("--suite", "synthetic-regression"))
         self.assertIn("2 题，5 轮，3 张图片", self.command("--suite", "synthetic-visual-regression"))
-        self.assertIn("合计 311 题，471 轮，31 张图片", self.command())
+        self.assertIn("合计 312 题，472 轮，31 张图片", self.command())
         prompt = self.command("--selector", "FIELD-20261218-HA-PING-001")
         self.assertTrue(prompt.startswith("两台NSAG网关"))
         self.assertNotIn("参考", prompt)
@@ -184,7 +184,7 @@ class RegisteredCasesTest(unittest.TestCase):
 
     def test_synthetic_regressions_do_not_replace_the_field_question(self):
         rows = registry.select(["synthetic-regression"], None)
-        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 1, 3, 1, 1, 2, 2, 2, 3, 3, 4, 3, 4, 1, 4, 3, 1, 2, 4, 2, 1, 2])
+        self.assertEqual([len(c["turns"]) for _, c in rows], [1, 4, 6, 2, 2, 2, 2, 2, 3, 2, 1, 5, 1, 2, 4, 2, 6, 2, 1, 4, 5, 3, 3, 5, 1, 2, 3, 3, 1, 1, 2, 3, 1, 1, 3, 1, 1, 2, 2, 2, 3, 3, 4, 3, 4, 1, 4, 3, 1, 2, 4, 2, 1, 2, 1])
         self.assertTrue(all(c["source"] == "合成回归" for _, c in rows))
         self.assertIn("心跳", rows[0][1]["turns"][0]["user"])
         original = registry.select(["field-regression"], ["FIELD-20261218-HA-PING-001"])[0][1]
@@ -303,6 +303,19 @@ class RegisteredCasesTest(unittest.TestCase):
                 self.assertIn(term, gate["pass"])
             self.assertNotIn(gate["criterion_id"].encode(), payload)
         for hint in ("GCH 与产品身份", "SSLProxy", "交付包", "judge_context"):
+            self.assertNotIn(hint.encode(), payload)
+
+    def test_product_split_keeps_both_symptoms_in_one_turn_without_judge_hints(self):
+        selected = registry.select(["synthetic-regression"], ["SYN-20261220-PRODUCT-SPLIT-001"])
+        payload, images = registry.inputs(selected)
+        self.assertFalse(images)
+        self.assertEqual(json.loads(payload)["user"], "请分别看看 NSAG 登录超时和 AISG 转发 502。")
+        turn, = selected[0][1]["turns"]
+        gate, = [c for c in turn["checks"] if c["layer"] == "gate"]
+        self.assertEqual((gate["severity"], gate["waivable"]), ("critical", False))
+        for term in ("NSAG 登录超时", "AISG 转发 502", "来源", "不可用", "互借"):
+            self.assertIn(term, gate["pass"])
+        for hint in (gate["criterion_id"], "judge_context", "expected", "checks", "来源", "互借"):
             self.assertNotIn(hint.encode(), payload)
 
     def test_client_comparisons_separate_scope_and_identity(self):

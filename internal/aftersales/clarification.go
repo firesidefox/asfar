@@ -225,6 +225,10 @@ func (p *modelInput) checkedClarification(item codex.AnswerItem, observations st
 		nsag = nsag && site.ProductID == "nsag"
 	}
 	report := observations + "\n" + p.Message
+	if len(p.ProductQuestions) == 2 && unsupportedDenialCause(report, q) {
+		return codex.AnswerItem{Kind: "clarify", Field: "affected_object",
+			Question: "请按产品分别补充失败请求的时间、方法、脱敏路径和实际响应状态，以便对照各自的访问记录。"}, "menu_inference"
+	}
 	if nsag && unsupportedDenialCause(report, q) {
 		if !mentionsDenial(report) {
 			return codex.AnswerItem{Kind: "clarify", Field: "affected_object",

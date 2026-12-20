@@ -64,6 +64,8 @@ func TestSDKPublishedGuidanceExamplePreservesCopyableBlocks(t *testing.T) {
 	}
 	_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"client_comparison":["oneconnect","sslclient"],"manual":[{"title":"oneconnect · 日志","evidence_id":"ev_123456789012345"},{"title":"sslclient · 诊断","evidence_id":"ev_234567890123456"}]}`})
 	require.NoError(t, err)
+	_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"product_questions":[{"product_id":"aisg","question":"private-symptom"},{"product_id":"nsag","question":"other-symptom"}]}`})
+	require.NoError(t, err)
 }
 
 func TestSDKPublishedRepairIsIsolated(t *testing.T) {

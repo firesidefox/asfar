@@ -300,6 +300,31 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			return tools.clientChecklist(p, clients), 0, nil
 		}
 	}
+	draft := tools.draftGuidance
+	if len(p.ProductQuestions) == 2 {
+		if len(tools.sources)+len(tools.issueNotices) != 0 || tools.clientLookup {
+			return "", 0, nil
+		}
+		failed := tools.failedProducts()
+		if len(failed) == 0 {
+			return tools.productGuidance(p, items), 0, nil
+		}
+		// With one failed lookup the remaining section may still be
+		// repaired, but only from the successful product's own inputs.
+		if len(failed) != 1 || len(items) != 1 {
+			return "", 0, nil
+		}
+		q := p.ProductQuestions[0]
+		if q.ID == failed[0] {
+			q = p.ProductQuestions[1]
+		}
+		tools = tools.productScope(q, items[0])
+		if tools == nil {
+			return "", 0, nil
+		}
+		p.Message, p.Site, p.ProductQuestions = q.Text, tools.site, nil
+		draft = tools.productDraft
+	}
 	// Split guidance has no single validated draft. Recompose once using
 	// only the original scoped citations. Never fold in questions or facts.
 	item := items[0]
@@ -335,7 +360,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			return checked, 0, nil
 		}
 	}
-	body, reason := tools.draftGuidance(item)
+	body, reason := draft(item)
 	if len(items) == 1 && p.DiagnosticFocus != "" {
 		if checked, handled := tools.diagnosticCheck(p, item, reason, "guidance"); handled {
 			return checked, 0, nil
@@ -502,7 +527,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if checked := tools.menuFollowup(p, item.EvidenceIDs); checked != "" {
 		return checked, 0, nil
 	}
-	body, reason = tools.draftGuidance(item)
+	body, reason = draft(item)
 	if len(items) == 1 && p.DiagnosticFocus != "" {
 		if checked, handled := tools.diagnosticCheck(p, item, reason, "repair"); handled {
 			return checked, 0, nil

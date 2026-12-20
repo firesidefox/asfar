@@ -99,6 +99,7 @@ type modelInput struct {
 	Previous          *previousCase           `json:"previous_case,omitempty"`
 	Manual            []manualSection         `json:"manual,omitempty"`
 	ClientComparison  []string                `json:"client_comparison,omitempty"`
+	ProductQuestions  []productQuestion       `json:"product_questions,omitempty"`
 	RepairHint        string                  `json:"repair_hint,omitempty"`
 	ProbeTarget       string                  `json:"probe_target,omitempty"`
 	DiagnosticFocus   string                  `json:"diagnostic_focus,omitempty"`

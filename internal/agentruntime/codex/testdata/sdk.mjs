@@ -101,6 +101,17 @@ export class Codex {
             assert.match(example, /diagnostic_focus/)
           }
         }
+        if (prompt.startsWith('{"product_questions":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          const example = policy.split("\n").find(line => line.startsWith("格式示意 "))
+          const items = JSON.parse(example.slice(example.indexOf("{"), example.lastIndexOf("}") + 1)).answer_items
+          assert.equal(items.length, 2)
+          assert.match(items[0].text, /^\*\*AISG /)
+          assert.match(items[1].text, /^\*\*NSAG /)
+          assert.notDeepEqual(items[0].evidence_ids, items[1].evidence_ids)
+          assert.match(policy, /product_questions.*read_document.*各自.*原文/)
+          assert.doesNotMatch(policy, /private-symptom|other-symptom|除上述分客户端核对外/)
+        }
         if (prompt.startsWith('{"client_comparison":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
           const example = policy.split("\n").find(line => line.startsWith("格式示意 "))
