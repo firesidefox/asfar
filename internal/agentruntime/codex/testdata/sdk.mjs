@@ -44,6 +44,17 @@ export class Codex {
         const prompt = input[0].text
         if (prompt === "published-guidance" || prompt.startsWith('{"manual":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          assert.match(policy, /常规单资源故障优先恢复或验证业务.*低风险、可逆.*原失败业务验证/)
+          assert.match(policy, /已有完整基础版本时不默认索取补丁号和全套升级历史/)
+          assert.match(policy, /问题已经解决就收束，不追加例行追问/)
+          if (prompt === "published-guidance") {
+            assert.match(policy, /全局或整类核心业务中断.*立即停改.*调用 escalate.*不安排复现/)
+            assert.match(policy, /首次检索未命中、内部查证源不可用或现场缺信息，不自动转研/)
+            assert.match(policy, /有同范围的决定性原文就结束，不为使用每种工具继续查询/)
+            assert.doesNotMatch(policy, /关键事实无法核实时?或已排查仍无解时/)
+          } else {
+            assert.match(policy, /修订先覆盖用户问到的内容.*完整配置入口.*仅删除或修正/)
+          }
           assert.match(policy, /版本分界.*端口用途.*分别引用/)
           assert.match(policy, /登录身份是否为系统管理员.*核对两端管理权限/)
           assert.match(policy, /应用层签名.*TLS.*客户端证书/)
