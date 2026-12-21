@@ -740,12 +740,14 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 		return codex.Result{}, "skipped"
 	}
 	budget := 30 * time.Second
+	canRetry := false
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
 		if remaining < 20*time.Second {
 			return codex.Result{}, "skipped"
 		}
 		budget = min(budget, remaining-5*time.Second)
+		canRetry = remaining >= 65*time.Second && len(req.Images) == 0
 	}
 	if tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
 		return codex.Result{}, "skipped"
@@ -826,20 +828,33 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	}
 	req.Prompt, req.ThreadID, req.MCP, req.Repair = string(prompt), "", nil, true
 	tools.citations("repair_passages", "selected", time.Time{}, ids)
-	retry, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	start := time.Now()
-	res, err := tools.service.runModel(retry, req)
-	tools.service.observeModel(tools.turn, "repair_runtime", start, res.Usage, err)
-	// Some SDK errors mask the child context's deadline. Report the
-	// failure class without logging the model response or raw error.
-	if err != nil {
-		switch {
-		case errors.Is(err, context.DeadlineExceeded) || retry.Err() == context.DeadlineExceeded:
-			return codex.Result{}, "timeout"
-		case errors.Is(err, context.Canceled) || retry.Err() == context.Canceled:
-			return codex.Result{}, "canceled"
+	var res codex.Result
+	for attempt := 0; ; attempt++ {
+		retry, cancel := context.WithTimeout(ctx, budget)
+		start := time.Now()
+		res, err = tools.service.runModel(retry, req)
+		tools.service.observeModel(tools.turn, "repair_runtime", start, res.Usage, err)
+		// Some SDK errors mask the child context's deadline. Check before
+		// canceling. Each attempt is a new, tool-free SDK session.
+		timedOut := err != nil && (errors.Is(err, context.DeadlineExceeded) || retry.Err() == context.DeadlineExceeded)
+		canceled := err != nil && (errors.Is(err, context.Canceled) || retry.Err() == context.Canceled)
+		cancel()
+		if !timedOut {
+			if canceled {
+				return codex.Result{}, "canceled"
+			}
+			break
 		}
+		// A normal repair may still have substantial time left after a
+		// stalled response. Retry once with identical reviewed evidence,
+		// leaving five seconds for validation and respecting the deadline.
+		deadline, ok := ctx.Deadline()
+		if !canRetry || attempt != 0 || !ok || ctx.Err() != nil || time.Until(deadline) < 35*time.Second ||
+			tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
+			return codex.Result{}, "timeout"
+		}
+		budget = min(30*time.Second, time.Until(deadline)-5*time.Second)
+		tools.activity("repair_retry", "timeout")
 	}
 	if err != nil && !errors.Is(err, codex.ErrResult) {
 		return codex.Result{}, "runtime_error"

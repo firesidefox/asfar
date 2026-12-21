@@ -242,3 +242,58 @@ func TestReadOnlyTimeoutFinishesFromOpenedOriginal(t *testing.T) {
 		})
 	}
 }
+
+func TestReadOnlyRepairRetriesOneTimeoutWithinTurn(t *testing.T) {
+	c := setup(t)
+	c.ComposeGuidance = true
+	c.Timeout = 120 * time.Second
+	all := retrieval.Scope{All: true}
+	c.Products = []catalog.Product{{Code: "NSAG", Name: "网关", Enabled: true, Resources: []catalog.Resource{{Kind: "document", Ref: "docs", Purpose: "answer", Scope: all}}}}
+	const excerpt = "远程维护前先核对管理通道与实际授权范围。"
+	var err error
+	c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true,
+		Bindings: []retrieval.Binding{{KBID: "docs", Scope: all, Items: []retrieval.Item{{
+			ID: "a", Title: "运维", Content: excerpt, Original: excerpt, DocumentID: "d", GitPath: "ops.md", GitPart: 1, Revision: "1", Approved: true, Scope: all,
+		}}}}}})
+	require.NoError(t, err)
+	var calls, retries int
+	var repairPrompt string
+	c.Observe = func(d a.Diagnostic) {
+		if d.Stage == "repair_retry" {
+			require.Equal(t, "timeout", d.Outcome)
+			retries++
+		}
+	}
+	c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
+		calls++
+		if !in.Repair {
+			toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "远程维护"})
+			toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": "d"})
+			return codex.Result{}, codex.ErrResult
+		}
+		require.Nil(t, in.MCP)
+		require.Empty(t, in.ThreadID)
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		require.LessOrEqual(t, time.Until(deadline), 30*time.Second)
+		if calls == 2 {
+			repairPrompt = in.Prompt
+			return codex.Result{}, context.DeadlineExceeded
+		}
+		require.Equal(t, 3, calls)
+		require.Equal(t, repairPrompt, in.Prompt)
+		r := guide("ev_1")
+		r.AnswerItems[0].Text = "**" + excerpt + "**"
+		return r, nil
+	})
+	s := open(t, c)
+	receive(t, s, message("repair-timeout", "person", "NSAG 远程维护如何准备？", 100))
+	taken, err := s.Process(t.Context())
+	require.True(t, taken)
+	require.NoError(t, err)
+	require.Equal(t, 3, calls)
+	require.Equal(t, 1, retries)
+	d := deliver(t, s, "sent")
+	require.True(t, d.Composed)
+	require.Contains(t, d.Text, excerpt)
+}
