@@ -180,21 +180,32 @@ func captureSettings(q retrieval.Query, h *retrieval.Evidence) bool {
 }
 
 var independentNetworkRule = regexp.MustCompile(`^主备(?:机|节点)?的?网卡[/、]IP[/、]路由(?:[/、]诊断)?(?:需|须|需要|必须)(?:各自|分别)?独立配置。?$`)
+var verifiedNetworkReleases = regexp.MustCompile("^\\s*`([0-9.]+)`(?:–`([0-9.]+)`)?(?:[（/、；]|$)")
+var networkEditionNotes = regexp.MustCompile("；源码 `[^`|；]+`）|；国外多语言专供 `[^`|；]+` 及未发布 [^；|]+ 同此$")
 
 // A search match can contain overlapping lines. Require the affirmative
 // statement on the verified release row itself, not on a neighboring row.
 func independentNetworkRow(excerpt, version string) bool {
 	found := false
 	for line := range strings.SplitSeq(excerpt, "\n") {
-		// Exclude adjacent patches, source tags and unreleased builds.
-		_, verified, _ := strings.Cut(line, "已核")
-		verified, _, _ = strings.Cut(verified, "/")
-		if !strings.Contains(verified, "`"+version+"`") || !strings.Contains(line, "主备") ||
+		// Only explicit endpoints of the leading standard release range
+		// qualify. Edition notes can name other releases before the first "/".
+		_, cell, _ := strings.Cut(line, "已核")
+		verified := verifiedNetworkReleases.FindStringSubmatch(cell)
+		if version == "" || verified == nil || version != verified[1] && version != verified[2] || !strings.Contains(line, "主备") ||
 			!strings.Contains(line, "网卡") && !strings.Contains(line, "路由") {
 			continue
 		}
-		_, rule, ok := strings.Cut(line, "；")
-		if !ok || !independentNetworkRule.MatchString(strings.Trim(rule, " |\t\r")) {
+		// Source and edition notes can contain semicolons. Do not skip
+		// arbitrary qualifiers or a contradictory rule before the last one.
+		end := strings.LastIndex(cell, "；")
+		if end < 0 {
+			return false
+		}
+		scope, rule := cell[:end], cell[end+len("；"):]
+		if strings.ContainsAny(networkEditionNotes.ReplaceAllString(scope, ""), "；|") ||
+			strings.Contains(scope, "不含") || strings.Contains(scope, "仅适用") || strings.Contains(scope, "除外") ||
+			!independentNetworkRule.MatchString(strings.Trim(rule, " |\t\r")) {
 			return false
 		}
 		found = true

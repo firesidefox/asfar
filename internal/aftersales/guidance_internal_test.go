@@ -10,6 +10,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestIndependentNetworkRowWithEditionNotes(t *testing.T) {
+	// Console page map, Git 6fa0113. A note and an edition both use the
+	// same delimiter as the final rule. Only the first range is standard.
+	const scope = "已核 `7.0.28.2`–`7.0.29.2`（含 `patch001–005`）、已发布抗量子版 `7.0.30.1`（默认不推荐升级；源码 `develop-7.0.30.1`）；国外多语言专供 `7.0.29.3` 及未发布 `patch006`/`develop-7.0.30.0` 同此"
+	const rule = "主备机网卡/IP/路由/诊断需各自独立配置"
+	const row = "| 网络配置全量 | " + scope + "；" + rule + " |"
+	for _, version := range []string{"7.0.28.2", "7.0.29.2"} {
+		require.True(t, independentNetworkRow(row, version), version)
+	}
+	require.True(t, independentNetworkRow(strings.Replace(row, "；主备", "； 主备", 1), "7.0.29.2"))
+	const prior = "已核 `7.0.28.2`–`7.0.29.2`/`patch001–006`/源码标签 `7.0.29.3`（交付态未知）/未发布 `develop-7.0.30.0`–`30.1`"
+	require.True(t, independentNetworkRow(strings.Replace(row, scope, prior, 1), "7.0.29.2"))
+	for _, version := range []string{"", "7.0.29", "7.0.29.3", "7.0.30.1", "patch006", "patch001–005", "develop-7.0.30.0", "develop-7.0.30.1"} {
+		require.False(t, independentNetworkRow(row, version), version)
+	}
+	for _, invalid := range []string{
+		strings.Replace(row, "7.0.29.2", "7.0.29.20", 1),
+		strings.Replace(row, "已核", "未核", 1),
+		strings.Replace(row, "需各自", "无需各自", 1),
+		strings.Replace(row, "国外多语言专供", "仅适用于国外多语言专供", 1),
+		strings.Replace(row, "（含", "（不含基础版，仅含", 1),
+		strings.Replace(row, "（含", "（基础版除外，含", 1),
+		strings.Replace(row, "；"+rule, "；主备机网卡无需独立配置；"+rule, 1),
+		strings.Replace(row, "；"+rule, "；仅适用于专供版；"+rule, 1),
+		strings.Replace(row, "；"+rule, " | 另一列；"+rule, 1),
+		strings.Replace(row, "；"+rule, " |\n| 另一行；"+rule, 1),
+		row + "\n" + strings.Replace(row, "需各自", "无需各自", 1),
+	} {
+		require.False(t, independentNetworkRow(invalid, "7.0.29.2"), invalid)
+	}
+}
+
 func TestProbeCheckRevalidatesNetworkOriginalAndScope(t *testing.T) {
 	const q = "两台 NSAG 7.0.29.2 到同一后端，备机 ping 不通，主机正常。"
 	const row = "| 网络配置全量 | 已核 `7.0.28.2`–`7.0.29.2`/源码标签 `7.0.29.3`；主备机网卡/IP/路由/诊断需各自独立配置 |"
