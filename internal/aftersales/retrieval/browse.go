@@ -9,12 +9,13 @@ import (
 )
 
 type Entry struct {
-	ID        string   `json:"id"`
-	Kind      string   `json:"kind"`
-	Title     string   `json:"title"`
-	Content   string   `json:"content,omitempty"`
-	SourceRef string   `json:"source_ref"`
-	Sources   []Source `json:"sources,omitempty"`
+	ID        string            `json:"id"`
+	Kind      string            `json:"kind"`
+	Title     string            `json:"title"`
+	Content   string            `json:"content,omitempty"`
+	SourceRef string            `json:"source_ref"`
+	Sources   []Source          `json:"sources,omitempty"`
+	Documents []RelatedDocument `json:"related_documents,omitempty"`
 }
 
 func (b *Binding) ref(id string) string {
@@ -69,6 +70,13 @@ func (e *Engine) Browse(ctx context.Context, q Query, kind, id string) ([]Entry,
 				entry.Content = item.Content
 				if kind == "wiki" {
 					entry.Sources = slices.Clone(item.Sources)
+					seenDocs := map[string]bool{}
+					for _, src := range item.Sources {
+						if part := allowed[src.ID]; part != nil && part.GitPath != "" && part.DocumentID != "" && !seenDocs[part.DocumentID] {
+							seenDocs[part.DocumentID] = true
+							entry.Documents = append(entry.Documents, RelatedDocument{Title: part.documentTitle(), DocumentID: b.ref(part.DocumentID), Start: 1})
+						}
+					}
 					for i := range entry.Sources {
 						entry.Sources[i].ID = b.ref(entry.Sources[i].ID)
 					}

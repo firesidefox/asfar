@@ -23,6 +23,11 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
+type ContextLocation struct {
+	Location
+	Excerpt string `json:"excerpt"`
+}
+
 type Location struct {
 	File string `json:"file"`
 	Line int    `json:"line"`
@@ -70,6 +75,17 @@ func (r *Reader) Read(ctx context.Context, module catalog.Module, query string) 
 
 // ReadPinnedSnapshot uses the separate content-addressed mirror layout.
 // A snapshot pin cannot select a release mirror or a branch.
+// ReadContext reads bounded context only around matches found in the exact
+// configured release. The repository path is never returned.
+func (r *Reader) ReadContext(ctx context.Context, module catalog.Module, query string) ([]ContextLocation, error) {
+	if !repository.MatchString(module.RepositoryRef) {
+		return nil, unavailable
+	}
+	var hits []ContextLocation
+	_, err := r.read(ctx, module.RepositoryRef, strings.ToLower(module.CommitSHA), query, false, &hits)
+	return hits, err
+}
+
 func (r *Reader) ReadPinnedSnapshot(ctx context.Context, name, sha, query string) ([]Location, error) {
 	if query == "" {
 		return nil, unavailable
@@ -119,7 +135,7 @@ func (r *Reader) CheckPinnedSnapshot(ctx context.Context, name, sha string) erro
 	return err
 }
 
-func (r *Reader) read(ctx context.Context, repoName, sha, query string, pinned bool) ([]Location, error) {
+func (r *Reader) read(ctx context.Context, repoName, sha, query string, pinned bool, snippets ...*[]ContextLocation) ([]Location, error) {
 	probe := pinned && query == ""
 	n := utf8.RuneCountInString(query)
 	if !ValidCommit(sha) || !probe && (n < 2 || n > 128 || strings.TrimSpace(query) != query ||
@@ -262,6 +278,33 @@ func (r *Reader) read(ctx context.Context, repoName, sha, query string, pinned b
 		loc := Location{name, line}
 		if loc.Valid() && (len(found) == 0 || found[len(found)-1] != loc) {
 			found = append(found, loc)
+			if len(snippets) > 0 && len(*snippets[0]) < 3 {
+				ref := string(file)
+				size, err := git("cat-file", "-s", ref).Output()
+				n, parseErr := strconv.Atoi(strings.TrimSpace(string(size)))
+				if err == nil && parseErr == nil && n > 0 && n <= 512<<10 {
+					blob, err := git("cat-file", "blob", ref).Output()
+					if err == nil && len(blob) == n {
+						if !utf8.Valid(blob) && legacy {
+							blob, _ = simplifiedchinese.GBK.NewDecoder().Bytes(blob)
+						}
+						if utf8.Valid(blob) {
+							lines := strings.Split(string(blob), "\n")
+							if line <= len(lines) {
+								start, end := max(0, line-9), min(len(lines), line+8)
+								excerpt := privacy.RepositoryText(strings.Join(lines[start:end], "\n"))
+								runes := []rune(excerpt)
+								if len(runes) > 2000 {
+									runes = runes[:2000]
+								}
+								if strings.TrimSpace(string(runes)) != "" {
+									*snippets[0] = append(*snippets[0], ContextLocation{loc, string(runes)})
+								}
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	return found, nil

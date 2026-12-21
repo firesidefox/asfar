@@ -151,7 +151,25 @@ def refresh_online_sources(home, directory, tenant, hosts):
     return state["state"] == "ready"
 
 
-def run(home, tenant, channel, kb, online_hosts=""):
+def refresh_workflow_indexes(home, directory, tenant, kb):
+    # Derived indexes have an independent readiness state. A failure cannot
+    # invalidate the already published originals.
+    path = directory / "workflow-indexes.json"
+    state = {"tenant_id": tenant, "kb_id": kb, "attempted_at": timestamp()}
+    cmd = [str(home / "bin/aftersales-sync"), "-db", str(home / "state/weknora.sqlite"),
+           "-tenant", tenant, "-kb", kb]
+    for name, args in (("vector", ["-index-vectors", "-vector-limit", "512"]),
+                       ("wiki", ["-build-wiki", "-wiki-limit", "8"])):
+        try:
+            result = subprocess.check_output([*cmd, *args], timeout=900)
+            state[name] = {"state": "ready", "progress": result.decode().strip().splitlines()[-1]}
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            state[name] = {"state": "failed"}
+        save(path, dict(state, updated_at=timestamp()))
+    return all(state[name]["state"] == "ready" for name in ("vector", "wiki"))
+
+
+def run(home, tenant, channel, kb, online_hosts="", workflow_indexes=False):
     root = home / "state/git-sync"
     root.mkdir(mode=0o700, exist_ok=True)
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -162,7 +180,8 @@ def run(home, tenant, channel, kb, online_hosts=""):
         binding = dict(tenant_id=tenant, channel_id=channel, product_id="nsag", kb_id=kb)
         knowledge_ready = attempt(home, root / "status.json", binding)
         sources_ready = refresh_online_sources(home, root, tenant, online_hosts) if online_hosts else True
-        return knowledge_ready and sources_ready
+        indexes_ready = refresh_workflow_indexes(home, root, tenant, kb) if knowledge_ready and workflow_indexes else True
+        return knowledge_ready and sources_ready and indexes_ready
     finally:
         os.close(fd)
 
@@ -174,10 +193,11 @@ if __name__ == "__main__":
     parser.add_argument("--channel", required=True)
     parser.add_argument("--kb", required=True)
     parser.add_argument("--online-source-hosts", default="")
+    parser.add_argument("--workflow-indexes", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        if not run(args.home, args.tenant, args.channel, args.kb, args.online_source_hosts):
+        if not run(args.home, args.tenant, args.channel, args.kb, args.online_source_hosts, args.workflow_indexes):
             sys.exit(1)
     except (OSError, ValueError, KeyError):
         print(timestamp(), "stage=git_sync_status reason=unavailable", file=sys.stderr, flush=True)

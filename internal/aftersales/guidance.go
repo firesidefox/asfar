@@ -354,7 +354,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	for _, id := range item.EvidenceIDs {
 		c, ok := tools.evidence[id]
 		if !ok || c.product != first.product || c.role != first.role || c.object != first.object ||
-			c.item.ApplicableTo != first.item.ApplicableTo || (c.item.ReviewStatus != "approved" && c.item.ReviewStatus != "client_guidance") || !c.item.Readable && reviewedClaim(c.item.Title, c.item.Excerpt) {
+			!composableScope(c.item, first.item) || (c.item.ReviewStatus != "approved" && c.item.ReviewStatus != "client_guidance" && c.item.ReviewStatus != "source_verified" && c.item.ReviewStatus != "history_verified") || !c.item.Readable && reviewedClaim(c.item.Title, c.item.Excerpt) {
 			return "", 0, nil
 		}
 	}
@@ -1233,4 +1233,16 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		text = tools.requestAccessFacts(text, inputs, reviewed)
 	}
 	return text + "〔" + first.product + " · " + strings.Join(titles, "、") + "〕", ""
+}
+
+// A standard implementation or historical record is scoped by the actual
+// observed device already checked above. It can complement all-version docs.
+func composableScope(a, b retrieval.Evidence) bool {
+	if a.ApplicableTo == b.ApplicableTo {
+		return true
+	}
+	supplement := func(e retrieval.Evidence) bool {
+		return e.ReviewStatus == "source_verified" || e.ReviewStatus == "history_verified"
+	}
+	return supplement(a) && b.ApplicableTo == "all" || supplement(b) && a.ApplicableTo == "all"
 }

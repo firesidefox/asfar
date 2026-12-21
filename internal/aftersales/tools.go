@@ -24,53 +24,55 @@ import (
 // One short-lived loopback endpoint per SDK execution. The caller cannot set
 // a tenant, channel, knowledge base, publication group or original question.
 type turnTools struct {
-	caseID         string
-	handoffSummary string
-	handoffBrief   bool
-	renewRef       string
-	imageText      map[string]string
-	wiki           map[wikiGrant]bool
-	documents      map[wikiGrant]bool
-	site           business.Observations
-	exampleOnly    []string
-	answers        []string
-	previousUsage  string
-	facts          map[string]fact
-	service        *Service
-	probe          probeTarget
-	probeBrief     bool      // this read-only turn cannot register a handoff
-	probePair      [2]string // heartbeat and backend originals for this turn
-	probeNetwork   string    // turn-local handle of the version-checked network row
-	turn           turn
-	question       string
-	message        string
-	mu             sync.Mutex
-	extraLookup    sync.Once
-	interfaceRead  sync.Once // A keyword retry must not consume the adjacent-page read.
-	preloadQuery   string    // keywords of the original opened before the first model call
-	displayProduct string
-	consoleDenial  bool // current unquoted report, independent of any preceding menu conversation
-	called         bool
-	closed         bool // reject late SDK requests once the model has returned
-	otherCall      bool
-	nonIssueCall   bool
-	clientLookup   bool
-	libraryReady   bool
-	history        []Issue
-	issueNotices   map[string]bool // handles for the single ticket named in this turn
-	issueIndexID   string          // a scoped, turn-local link beside the user's symptom
-	issueDefault   bool            // standalone ticket lookup in a dedicated NSAG group
-	issueReply     string          // latest scoped lookup, including a miss without a citation handle
-	evidence       map[string]citation
-	searchOK       map[searchTarget]bool // explicit current products only; absence means no completed search
-	evidenceRefs   map[string]string
-	accessSteps    [2]string         // route and verification from a single scoped chapter
-	accessPair     [2]string         // opened management direction and certificate boundary
-	accessText     map[string]string // opened management passages by scoped retrieval ID
-	listenerPair   [2]string         // scoped handles for the matched local and adjacent HTTPS rows
-	manualRefs     map[string]manualSection
-	sources        map[string]sourceEvidence
-	sourceCalls    int
+	caseID             string
+	handoffSummary     string
+	handoffBrief       bool
+	renewRef           string
+	imageText          map[string]string
+	wiki               map[wikiGrant]bool
+	documents          map[wikiGrant]bool
+	site               business.Observations
+	exampleOnly        []string
+	answers            []string
+	previousUsage      string
+	facts              map[string]fact
+	service            *Service
+	probe              probeTarget
+	probeBrief         bool      // this read-only turn cannot register a handoff
+	probePair          [2]string // heartbeat and backend originals for this turn
+	probeNetwork       string    // turn-local handle of the version-checked network row
+	turn               turn
+	question           string
+	message            string
+	mu                 sync.Mutex
+	extraLookup        sync.Once
+	interfaceRead      sync.Once // A keyword retry must not consume the adjacent-page read.
+	preloadQuery       string    // keywords of the original opened before the first model call
+	displayProduct     string
+	consoleDenial      bool // current unquoted report, independent of any preceding menu conversation
+	called             bool
+	closed             bool // reject late SDK requests once the model has returned
+	otherCall          bool
+	nonIssueCall       bool
+	clientLookup       bool
+	libraryReady       bool
+	history            []Issue
+	historyGrants      map[string]wikiGrant
+	historySearchCalls int
+	issueNotices       map[string]bool // handles for the single ticket named in this turn
+	issueIndexID       string          // a scoped, turn-local link beside the user's symptom
+	issueDefault       bool            // standalone ticket lookup in a dedicated NSAG group
+	issueReply         string          // latest scoped lookup, including a miss without a citation handle
+	evidence           map[string]citation
+	searchOK           map[searchTarget]bool // explicit current products only; absence means no completed search
+	evidenceRefs       map[string]string
+	accessSteps        [2]string         // route and verification from a single scoped chapter
+	accessPair         [2]string         // opened management direction and certificate boundary
+	accessText         map[string]string // opened management passages by scoped retrieval ID
+	listenerPair       [2]string         // scoped handles for the matched local and adjacent HTTPS rows
+	manualRefs         map[string]manualSection
+	sources            map[string]sourceEvidence
+	sourceCalls        int
 	// Count the whole turn, including rejected and unfinished requests.
 	dispatches          int
 	emptyClientSearches int
@@ -375,6 +377,11 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 			}
 			tools.mcpActivity("retrieval", "unavailable")
 			return mcp.NewToolResultError("产品或资料不可用"), nil
+		}
+		for _, route := range []string{"vector", "keyword", "wiki"} {
+			if status := result.Routes[route]; status != "" {
+				tools.mcpActivity("retrieval_"+route, status)
+			}
 		}
 		var omitted int
 		var entryStarts map[string]gitNavigation

@@ -123,7 +123,9 @@ func (e *Engine) candidates(p *Product, q Query) map[string][]row {
 			switch item.Kind {
 			case "document":
 				if e.group != "B" {
-					pool["vector"] = append(pool["vector"], r)
+					if !e.nativeSemantic || b.EmbeddingModelID != "" {
+						pool["vector"] = append(pool["vector"], r)
+					}
 					pool["keyword"] = append(pool["keyword"], r)
 				}
 			case "faq":
@@ -151,6 +153,7 @@ type hit struct {
 	rank          int // one-based rank within a vector space
 	fallbackOrder int
 	score         float64
+	semanticScore float64
 	paths         []string
 	wiki          *Item
 }
@@ -247,6 +250,10 @@ func (e *Engine) rerank(ctx context.Context, q Query, hits []hit, res *Result) {
 	}
 	slices.SortStableFunc(hits, func(a, b hit) int { return cmp.Compare(b.score, a.score) })
 	for _, h := range hits {
+		if h.score < e.lead && e.nativeSemantic && h.semanticScore >= 0.55 {
+			res.Leads = append(res.Leads, e.reference(q, h, false))
+			continue
+		}
 		if h.score < e.lead {
 			continue
 		}

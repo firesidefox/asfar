@@ -46,7 +46,7 @@ type Binding struct {
 
 // GuidanceRevision identifies the host's routing and conversation rules.
 // Replays and live service snapshots must invalidate old guidance together.
-const GuidanceRevision = "guidance-v181"
+const GuidanceRevision = "guidance-v182"
 
 type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)
@@ -102,23 +102,27 @@ type Config struct {
 	Observe         func(Diagnostic)
 	// ProductDB uses live tenant publications. Products + Knowledge provide
 	// the self-contained alternative for isolated, reproducible replays.
-	ProductDB       *gorm.DB
-	ReadSource      func(context.Context, catalog.Module, string) ([]source.Location, error)
-	ProductSource   func(context.Context, string, catalog.Resource, catalog.Module, string) (string, []source.Location, error)
-	ReadIssues      func(context.Context, IssueQuery) ([]Issue, error)
-	ClientKnowledge ClientKnowledge
-	Supplements     SupplementRevisions
-	ClientSource    func(context.Context, string, string) ([]clientsource.Hit, error)
-	ModuleSource    func(context.Context, string, string) ([]clientsource.Hit, error)
-	ClientCoverage  func(string) (clientsource.Coverage, error)
-	ModuleCoverage  func(string) (clientsource.Coverage, error)
-	clientReader    *clientsource.Reader
-	moduleReader    *clientsource.Reader
-	TrialGroup      string
-	Products        []catalog.Product
-	ReplyImages     []PublishedImage
-	GitReplyImages  func(context.Context, string, *retrieval.Engine) []PublishedImage
-	ReplyLinks      []PublishedLink
+	ProductDB            *gorm.DB
+	ReadSource           func(context.Context, catalog.Module, string) ([]source.Location, error)
+	ReadSourceContext    func(context.Context, catalog.Module, string) ([]source.ContextLocation, error)
+	ProductSourceContext func(context.Context, string, catalog.Resource, catalog.Module, string) (string, []source.ContextLocation, error)
+	ProductSource        func(context.Context, string, catalog.Resource, catalog.Module, string) (string, []source.Location, error)
+	ReadIssues           func(context.Context, IssueQuery) ([]Issue, error)
+	HistoricalIssues     bool
+	ClientKnowledge      ClientKnowledge
+	Supplements          SupplementRevisions
+	ClientSource         func(context.Context, string, string) ([]clientsource.Hit, error)
+	ModuleSource         func(context.Context, string, string) ([]clientsource.Hit, error)
+	ClientCoverage       func(string) (clientsource.Coverage, error)
+	ModuleCoverage       func(string) (clientsource.Coverage, error)
+	clientReader         *clientsource.Reader
+	moduleReader         *clientsource.Reader
+	TrialGroup           string
+	Products             []catalog.Product
+	ReplyImages          []PublishedImage
+	GitReplyImages       func(context.Context, string, *retrieval.Engine) []PublishedImage
+	SemanticKnowledge    func(context.Context, string, *retrieval.Engine) *retrieval.Engine
+	ReplyLinks           []PublishedLink
 	// Snapshot identifies the complete immutable catalog, model and policy.
 	// Changing it prevents reuse of queued results and previous SDK threads.
 	Snapshot string
@@ -157,6 +161,11 @@ func New(c Config) (*Service, error) {
 	c.ArchiveKey = append([]byte(nil), c.ArchiveKey...)
 	if c.ProductDB != nil && (c.Knowledge != nil || len(c.Products) != 0) {
 		return nil, ErrInput
+	}
+	if c.ProductDB != nil {
+		if err := c.DB.AutoMigrate(&KnowledgeGap{}); err != nil {
+			return nil, err
+		}
 	}
 	if c.ComposeGuidance {
 		if c.Handbook != nil {
@@ -279,6 +288,7 @@ type input struct {
 	archiveImages map[int][]byte
 }
 type output struct {
+	gapReason      string           // maintenance observation, never sent to the model or user
 	Provenance     *ReplyProvenance `json:",omitempty"`
 	passages       []string         // verbatim excerpts or a repeat of a delivered answer
 	imageNotice    string           // host-generated attachment status, also valid on runtime failure
@@ -374,6 +384,9 @@ func (s *Service) executionView(ctx context.Context) (*Service, error) {
 		return nil, err
 	}
 	c.Products, c.Knowledge = bundle.Products, bundle.Engine
+	if c.SemanticKnowledge != nil {
+		c.Knowledge = c.SemanticKnowledge(ctx, bundle.ID, bundle.Engine)
+	}
 	if c.GitReplyImages != nil {
 		c.ReplyImages = append(append([]PublishedImage(nil), c.ReplyImages...), c.GitReplyImages(ctx, bundle.ID, bundle.Engine)...)
 	}

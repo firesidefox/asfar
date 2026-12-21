@@ -165,6 +165,14 @@ func (r *Reader) Pull(ctx context.Context, tenant uint64, p catalog.Product, b c
 // ReadProduct never contacts the remote. Only a repository-only request
 // may use the configured snapshot. A partial release must not fall back.
 func (r *Reader) ReadProduct(ctx context.Context, tenant uint64, productID string, b catalog.Resource, m catalog.Module, query string) (string, []Location, error) {
+	return r.readProduct(ctx, tenant, productID, b, m, query)
+}
+func (r *Reader) ReadProductContext(ctx context.Context, tenant uint64, productID string, b catalog.Resource, m catalog.Module, query string) (string, []ContextLocation, error) {
+	var hits []ContextLocation
+	sha, _, err := r.readProduct(ctx, tenant, productID, b, m, query, &hits)
+	return sha, hits, err
+}
+func (r *Reader) readProduct(ctx context.Context, tenant uint64, productID string, b catalog.Resource, m catalog.Module, query string, snippets ...*[]ContextLocation) (string, []Location, error) {
 	if tenant == 0 || productID == "" || !online(b) || m.RepositoryRef != b.Ref {
 		return "", nil, unavailable
 	}
@@ -187,6 +195,6 @@ func (r *Reader) ReadProduct(ctx context.Context, tenant uint64, productID strin
 	if err != nil || !commit.MatchString(sha) || pin != "" && sha != pin {
 		return "", nil, unavailable
 	}
-	rows, err := r.read(ctx, name, sha, query, false)
+	rows, err := r.read(ctx, name, sha, query, false, snippets...)
 	return sha, rows, err
 }

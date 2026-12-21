@@ -344,6 +344,9 @@ func fuse(byRoute map[string][]hit) []hit {
 					h.passage = candidate.passage
 				}
 			case "vector", "keyword":
+				if route == "vector" && candidate.row.binding.EmbeddingModelID != "" {
+					h.semanticScore = max(h.semanticScore, candidate.score)
+				}
 				if !hybrid {
 					h.score = candidate.score
 					if route == "keyword" && byRoute[route][0].score > 1 {

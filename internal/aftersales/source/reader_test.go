@@ -113,3 +113,17 @@ func TestRefuseUntrustedInputsAndNonCommits(t *testing.T) {
 	_, err = r.Read(t.Context(), module, "LoginCheck")
 	require.Error(t, err)
 }
+
+func TestReadReleaseContextContainsBoundedMatchingCode(t *testing.T) {
+	root, m, _ := fixture(t)
+	r, err := New(root)
+	require.NoError(t, err)
+	hits, err := r.ReadContext(t.Context(), m, "LoginCheck")
+	require.NoError(t, err)
+	require.NotEmpty(t, hits)
+	for _, h := range hits {
+		require.True(t, h.Location.Valid())
+		require.Contains(t, h.Excerpt, "LoginCheck")
+		require.NotContains(t, h.File, "secrets")
+	}
+}

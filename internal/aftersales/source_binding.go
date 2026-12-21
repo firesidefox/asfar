@@ -77,6 +77,10 @@ func (c *Config) BindReleaseSource(root string, tenant uint64) error {
 		return err
 	}
 	c.ReadSource = reader.Read
+	c.ReadSourceContext = reader.ReadContext
+	c.ProductSourceContext = func(ctx context.Context, id string, repo catalog.Resource, module catalog.Module, query string) (string, []source.ContextLocation, error) {
+		return reader.ReadProductContext(ctx, tenant, id, repo, module, query)
+	}
 	c.ProductSource = func(ctx context.Context, id string, repo catalog.Resource, module catalog.Module, query string) (string, []source.Location, error) {
 		return reader.ReadProduct(ctx, tenant, id, repo, module, query)
 	}

@@ -42,8 +42,11 @@ func (idx *Index) withKWS(path string, attachment attachmentReader) (func(contex
 		return nil, err
 	}
 	return func(ctx context.Context, q a.IssueQuery) ([]a.Issue, error) {
+		if q.HistorySearch {
+			return idx.searchHistory(ctx, path, home, q)
+		}
 		items, err := idx.Read(ctx, q)
-		if err != nil || len(items) != 1 || !q.Explicit || q.ID == "" {
+		if err != nil || len(items) != 1 || (!q.Explicit && !q.Historical) || q.ID == "" {
 			return items, err
 		}
 		evidence := attachment != nil && (q.ReadBody || q.Attachment != "")
@@ -54,15 +57,7 @@ func (idx *Index) withKWS(path string, attachment attachmentReader) (func(contex
 			}
 		}
 		id, _ := strconv.Atoi(q.ID) // Read already checked the canonical decimal ID.
-		var project int
-		for _, r := range idx.rows[id] {
-			if r.Role != "" && r.Project > 0 {
-				if project != 0 && project != r.Project {
-					return items, nil
-				}
-				project = r.Project
-			}
-		}
+		project, _ := idx.scopedProject(id)
 		if project != 0 {
 			data, state := readIssue(ctx, path, home, id, project)
 			// Keep the offline summary intact. A readable ticket may lack
@@ -131,22 +126,7 @@ func readIssue(ctx context.Context, path, home string, id, project int) (issueDa
 		return issueData{}, "unavailable"
 	}
 	if err != nil {
-		var failure struct {
-			Error struct {
-				Status  int    `json:"status_code"`
-				Type    string `json:"type"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(stderr.buf.Bytes(), &failure) == nil {
-			if failure.Error.Status == 401 || failure.Error.Status == 403 || failure.Error.Type == "http_error" && kwsHTTPAuth.MatchString(failure.Error.Message) {
-				return issueData{}, "forbidden"
-			}
-			if failure.Error.Type == "http_error" && strings.HasPrefix(failure.Error.Message, "公共 SSO 已失效且自动恢复未成功") && strings.Contains(failure.Error.Message, "redmine auth warmup --instance dev") {
-				return issueData{}, "login_required"
-			}
-		}
-		return issueData{}, "unavailable"
+		return issueData{}, kwsFailure(stderr.buf.Bytes())
 	}
 	var reply struct {
 		OK   bool      `json:"ok"`
@@ -160,6 +140,25 @@ func readIssue(ctx context.Context, path, home string, id, project int) (issueDa
 		return issueData{}, "forbidden"
 	}
 	return reply.Data, "read"
+}
+
+func kwsFailure(raw []byte) string {
+	var failure struct {
+		Error struct {
+			Status  int    `json:"status_code"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &failure) == nil {
+		if failure.Error.Status == 401 || failure.Error.Status == 403 || failure.Error.Type == "http_error" && kwsHTTPAuth.MatchString(failure.Error.Message) {
+			return "forbidden"
+		}
+		if failure.Error.Type == "http_error" && strings.HasPrefix(failure.Error.Message, "公共 SSO 已失效且自动恢复未成功") && strings.Contains(failure.Error.Message, "redmine auth warmup --instance dev") {
+			return "login_required"
+		}
+	}
+	return "unavailable"
 }
 
 var kwsHTTPAuth = regexp.MustCompile(`(?i)^HTTP[ :]+(?:401|403)(?: |:|$)`)

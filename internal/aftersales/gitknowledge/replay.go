@@ -27,8 +27,8 @@ func ReplayFiles(ctx context.Context, db *gorm.DB, tenant uint64, kbID, repo, co
 	if err := db.Where("tenant_id=? AND id=? AND is_temporary=?", tenant, kbID, false).Take(&kb).Error; err != nil {
 		return nil, err
 	}
-	if kb.Type != types.KnowledgeBaseTypeDocument || !kb.IsKeywordEnabled() || kb.IsVectorEnabled() {
-		return nil, errors.New("Git replay needs a keyword-only document knowledge base")
+	if kb.Type != types.KnowledgeBaseTypeDocument || !kb.IsKeywordEnabled() {
+		return nil, errors.New("Git replay needs a keyword-enabled document knowledge base")
 	}
 	files, err := list(ctx, repo, commit)
 	if err != nil {

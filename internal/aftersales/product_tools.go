@@ -80,9 +80,17 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 		add("read_product_reference", "读取查证参考。产品指引用 AGENTS.md，技能用 .agents/skills/技能名/SKILL.md，原始素材用检索返回的 path，配套手册、模块注册表和事实表用 related_references 返回的路径。start 默认 1，用 next_start 续读。从 related_documents 取 document_id 和可选 start 调用 read_document，引用正式原文。", version, mcp.WithString("path", mcp.Required()), mcp.WithNumber("start"))
 	}
 	add("get_version", "查询发布记录。发布版本不能证明设备已安装此版。", mcp.WithString("version", mcp.Required()))
+	if tools.service.cfg.HistoricalIssues {
+		add("search_historical_issues", "具体错误或现场处理经验不足时按实际报错词搜索历史工单，最多两次。结果仅为候选。", version, mcp.WithString("query", mcp.Required()))
+		add("read_historical_issue", "读取本轮历史候选正文及公开处理记录，引用仅证明历史记录。", version, mcp.WithString("issue_id", mcp.Required()))
+	}
 	if tools.service.cfg.ReadIssues != nil {
 		add("search_issues", "按单号或完整补丁号查询。NSAG 离线索引仅收录范围和部分补丁目录，不含工单正文。start 从 1 开始，每次最多 20 条，NSAG 补丁目录最多 50 条。", version, mcp.WithString("query", mcp.Required()), mcp.WithNumber("start"))
 		add("get_issue", "使用检索返回的 issue_id 查项目内记录。verified=false 不能证明正文或附件。若返回 evidence_id，查询状态时单独用 guidance 引用该 ID，服务会回显实际查到的范围和状态。", version, mcp.WithString("issue_id", mcp.Required()))
+	}
+	if tools.offerSourceVerification() {
+		offer("verification")
+		add("verify_release_source", "需要判断匹配版本的默认设置、代码实现或资料冲突时主动查证。返回固定提交的有限源码原文，仅核实标准实现，不证明现场状态。先用 get_product 确认可查模块，query 使用问题或已读原文中出现的标识符。", mcp.WithString("version", mcp.Required()), mcp.WithString("module_id", mcp.Required()), mcp.WithString("query", mcp.Required()))
 	}
 	if releaseSource {
 		offer("release")
@@ -124,6 +132,8 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 		return tools.productReference(req)
 	case "wiki_index", "wiki_search", "wiki_read_page", "read_document":
 		return tools.browse(ctx, req)
+	case "search_historical_issues", "read_historical_issue":
+		return tools.historyTool(ctx, req, product, q)
 	case "search_issues", "get_issue":
 		return tools.issues(ctx, req, product)
 	case "get_product", "get_version":
@@ -146,8 +156,10 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 			}
 			release := map[string]any{"id": r.ID, "release_version": r.Version, "series": r.Series, "model": r.Model, "build": r.Build, "status": r.Status, "released_at": r.ReleasedAt, "changes": r.Changes, "evidence_ref": r.EvidenceRef}
 			var modules []string
+			observation, obsErr := tools.site.Resolve(catalog.Selection{ProductID: product.ID, Role: "current", ObjectRef: q.ObjectRef})
 			for _, m := range r.Modules {
-				if requested && tools.releaseReader(product, m, r.Version, q.ObjectRef) {
+				proactive := obsErr == nil && observation.VersionStatus == "confirmed" && observation.ReleaseVersion == r.Version && tools.canVerifySource(product, catalog.Selection{ProductID: product.ID, Version: r.Version, Role: "current", ObjectRef: observation.ObjectRef}, m)
+				if (requested && tools.releaseReader(product, m, r.Version, q.ObjectRef)) || proactive {
 					modules = append(modules, m.ModuleID)
 				}
 			}
@@ -174,6 +186,8 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 			}
 		}
 		return toolJSON(info)
+	case "verify_release_source":
+		return tools.verifySource(ctx, req, product, q)
 	case "query_source":
 		return tools.querySource(ctx, req, product, q)
 	case "query_repository":

@@ -39,9 +39,10 @@ func ReadDraftForDocuments(ctx context.Context, db *gorm.DB, tenantID uint64, kb
 		var kb struct {
 			Type             string
 			IndexingStrategy []byte
+			EmbeddingModelID string
 			FAQConfig        []byte `gorm:"column:faq_config"`
 		}
-		if err := tx.Model(&types.KnowledgeBase{}).Select("type", "indexing_strategy", "faq_config").Where("tenant_id = ? AND id = ? AND is_temporary = ?", tenantID, kbID, false).Take(&kb).Error; err != nil {
+		if err := tx.Model(&types.KnowledgeBase{}).Select("type", "indexing_strategy", "faq_config", "embedding_model_id").Where("tenant_id = ? AND id = ? AND is_temporary = ?", tenantID, kbID, false).Take(&kb).Error; err != nil {
 			return err
 		}
 		kind := types.ChunkTypeText
@@ -55,7 +56,12 @@ func ReadDraftForDocuments(ctx context.Context, db *gorm.DB, tenantID uint64, kb
 
 		scoped := func() *gorm.DB { return tx.Where("tenant_id = ? AND knowledge_base_id = ?", tenantID, kbID) }
 		var strategy types.IndexingStrategy
-		wiki := kind == types.ChunkTypeText && strategy.Scan(kb.IndexingStrategy) == nil && strategy.WikiEnabled
+		strategyErr := strategy.Scan(kb.IndexingStrategy)
+		wiki := kind == types.ChunkTypeText && strategyErr == nil && strategy.WikiEnabled
+		if strategy.VectorEnabled && kb.EmbeddingModelID != "" {
+			draft.EmbeddingModelID = kb.EmbeddingModelID
+			draft.VectorSpaces = []string{kb.EmbeddingModelID}
+		}
 		docsQuery, chunksQuery := scoped(), scoped()
 		if kind == types.ChunkTypeText && !wiki && ids != nil {
 			if len(ids) == 0 {

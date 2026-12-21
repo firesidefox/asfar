@@ -21,6 +21,7 @@ type IssueQuery struct {
 	Query, ID                   string
 	Explicit                    bool // The current message names one ticket and allows a live lookup.
 	ReadBody                    bool
+	HistorySearch, Historical   bool
 	Attachment                  string
 }
 

@@ -99,6 +99,13 @@ func (tools *turnTools) browse(ctx context.Context, req mcp.CallToolRequest) (*m
 	if err != nil || id != "" && len(entries) != 1 {
 		return mcp.NewToolResultError("没有符合范围的已发布资料"), nil
 	}
+	if kind == "wiki" {
+		status := "empty"
+		if len(entries) > 0 {
+			status = "matched"
+		}
+		tools.mcpActivity(req.Params.Name, status)
+	}
 	for i := range entries {
 		e := &entries[i]
 		e.Title, e.Content = privacy.Text(e.Title), privacy.Text(e.Content)
@@ -106,6 +113,9 @@ func (tools *turnTools) browse(ctx context.Context, req mcp.CallToolRequest) (*m
 			tools.mu.Lock()
 			if tools.wiki == nil {
 				tools.wiki = map[wikiGrant]bool{}
+			}
+			for _, doc := range e.Documents {
+				tools.allowDocument(q, doc.DocumentID)
 			}
 			for _, doc := range e.Sources {
 				grant.Page, grant.Doc = id, doc.ID

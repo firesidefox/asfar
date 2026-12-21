@@ -77,6 +77,11 @@ func (e *Engine) collect(ctx context.Context, q Query, pool map[string][]row, re
 				})}
 				spaces[group.name] = space
 			}
+			if e.nativeSemantic && (route == "vector" || route == "faq") && group.name != "default" && space == nil {
+				group.err = errors.New("configured semantic index unavailable")
+				done <- response{bucket: group, err: group.err}
+				continue
+			}
 			group.err = context.DeadlineExceeded // default for a missing response
 			group.elapsed = e.timeout.Milliseconds()
 			go func() {

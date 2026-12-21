@@ -38,9 +38,10 @@ type Binding struct {
 	Purpose string `json:"purpose,omitempty"` // answer (default) or identify
 	// Replicas use the same publication identity. An absent list selects
 	// the default local index or NewWithModels' single embedding model.
-	VectorSpaces []string `json:"vector_spaces,omitempty"`
-	Scope        Scope    `json:"scope"`
-	Items        []Item   `json:"items"`
+	VectorSpaces     []string `json:"vector_spaces,omitempty"`
+	EmbeddingModelID string   `json:"embedding_model_id,omitempty"`
+	Scope            Scope    `json:"scope"`
+	Items            []Item   `json:"items"`
 	// Sanitized, non-citable reference files from this Git publication only.
 	GitReferences map[string]string `json:"git_references,omitempty"`
 	GitCommit     string            `json:"git_commit,omitempty"`

@@ -25,14 +25,15 @@ type Reranker interface {
 }
 
 type Engine struct {
-	products     []Product
-	group        string
-	lead, accept float64
-	timeout      time.Duration
-	spaces       map[string]vectorIndex
-	lexical      map[*Item]termVector
-	gitRefs      map[*Binding]*Library
-	ranker       Reranker
+	products       []Product
+	group          string
+	lead, accept   float64
+	timeout        time.Duration
+	spaces         map[string]vectorIndex
+	lexical        map[*Item]termVector
+	gitRefs        map[*Binding]*Library
+	ranker         Reranker
+	nativeSemantic bool
 }
 
 type vectorIndex struct {

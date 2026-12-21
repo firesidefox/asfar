@@ -60,6 +60,7 @@ func (o options) supplements() (aftersales.Config, func(), error) {
 		if o.kws != "" {
 			if o.issueEvidence {
 				c.ReadIssues, err = index.WithEvidenceKWS(o.kws)
+				c.HistoricalIssues = true
 				c.Snapshot += "/explicit-evidence"
 			} else {
 				c.ReadIssues, err = index.WithKWS(o.kws)

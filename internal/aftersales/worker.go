@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/duty"
@@ -156,7 +157,23 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 	if s.cfg.ProductDB != nil {
 		s.observePhase(t, "prepare", started, runErr)
 	}
+	checked := map[string]string{}
+	var traceMu sync.Mutex
 	if runErr == nil {
+		if view != s {
+			observe := view.cfg.Observe
+			view.cfg.Observe = func(d Diagnostic) {
+				switch d.Stage {
+				case "retrieval", "retrieval_vector", "retrieval_keyword", "retrieval_wiki", "wiki_search", "wiki_read_page", "source_verify", "history_search", "history_read", "guidance":
+					traceMu.Lock()
+					checked[d.Stage] = d.Outcome
+					traceMu.Unlock()
+				}
+				if observe != nil {
+					observe(d)
+				}
+			}
+		}
 		if view != s && len(view.cfg.ArchiveKey) != 0 {
 			view.provenance = &ReplyProvenance{Publication: view.publicationID, Snapshot: view.cfg.Supplements.Version(), Guidance: GuidanceRevision}
 		}
@@ -401,6 +418,24 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			}
 			if err := tx.Model(&st).Update("context_cipher", value).Error; err != nil {
 				return err
+			}
+		}
+		if runErr == nil && !planned && !out.Composed && out.gapReason == "" && out.Next != nil {
+			traceMu.Lock()
+			for _, stage := range []string{"history_search", "history_read", "source_verify", "retrieval"} {
+				switch checked[stage] {
+				case "unavailable", "login_required", "error":
+					out.gapReason = "source_unavailable"
+				}
+			}
+			traceMu.Unlock()
+		}
+		if out.gapReason != "" && runErr == nil && !planned {
+			traceMu.Lock()
+			gapErr := s.recordGap(tx, t, out, view, checked)
+			traceMu.Unlock()
+			if gapErr != nil {
+				return gapErr
 			}
 		}
 		if planned {

@@ -17,6 +17,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/aftersales/roster"
+	"github.com/Tencent/WeKnora/internal/aftersales/semantic"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/im/dingtalk"
 	"github.com/Tencent/WeKnora/internal/ratelimit"
@@ -75,6 +76,12 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 	}
 	defer closeSources()
 	cfg.DB, cfg.ProductDB, cfg.Binding, cfg.CorpID, cfg.Key, cfg.TrialGroup = db, db, b, o.corp, o.key, "D"
+	var nativeSemantic semantic.Cache
+	if db.Dialector.Name() == "sqlite" {
+		cfg.SemanticKnowledge = func(ctx context.Context, id string, e *retrieval.Engine) *retrieval.Engine {
+			return nativeSemantic.Load(ctx, db, b.TenantID, id, e)
+		}
+	}
 	cfg.ArchiveKey = aftersales.TicketArchiveKey()
 	if len(cfg.ArchiveKey) == 0 {
 		cfg.ArchiveKey = o.key

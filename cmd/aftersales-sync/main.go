@@ -39,20 +39,26 @@ const indexPath = ".agents/skills/nsag-version-capability-verification/reference
 var fullCommit = regexp.MustCompile("^[0-9a-f]{40}$")
 
 type options struct {
-	path, root, kb, template   string
-	expectedCommit             string
-	restoreCommit, approvePlan string
-	resumeMain                 bool
-	out                        io.Writer
-	tenant                     uint64
-	publishFull                bool
-	refreshLinks               bool
-	bindIssues                 bool
-	listSources                bool
-	listVersions               bool
-	pullOnline                 bool
-	onlineHosts                string
-	refresh                    []string
+	listGaps                                  bool
+	resolveGap, resolutionPath, evaluationRef string
+	path, root, kb, template                  string
+	expectedCommit                            string
+	restoreCommit, approvePlan                string
+	resumeMain                                bool
+	out                                       io.Writer
+	tenant                                    uint64
+	publishFull                               bool
+	refreshLinks                              bool
+	bindIssues                                bool
+	listSources                               bool
+	listVersions                              bool
+	pullOnline                                bool
+	onlineHosts                               string
+	indexVectors, enableWorkflowIndexes       bool
+	vectorLimit                               int
+	buildWiki                                 bool
+	wikiLimit                                 int
+	refresh                                   []string
 }
 
 func main() {
@@ -96,12 +102,26 @@ func main() {
 	flag.BoolVar(&o.listVersions, "list-source-versions", false, "Print the in-scope incoming versions per local mirror as JSON (requires -db, -tenant, -root and -expected-commit)")
 	flag.BoolVar(&o.pullOnline, "pull-configured-sources", false, "Refresh enabled product repositories with a configured Git URL")
 	flag.StringVar(&o.onlineHosts, "source-hosts", "", "Comma-separated allowed online source Git hosts")
+	flag.BoolVar(&o.indexVectors, "index-vectors", false, "Incrementally populate native embeddings for an approved product knowledge base")
+	flag.BoolVar(&o.buildWiki, "build-wiki", false, "Generate approved-source navigation Wiki topics with the configured summary model")
+	flag.IntVar(&o.wikiLimit, "wiki-limit", 0, "Maximum new Wiki topics per invocation (0 = all)")
+	flag.IntVar(&o.vectorLimit, "vector-limit", 0, "Maximum number of new native vectors to index in one invocation (0 = all)")
+	flag.BoolVar(&o.enableWorkflowIndexes, "enable-workflow-indexes", false, "Enable native vector and Wiki strategy for the selected bound knowledge base")
+	flag.BoolVar(&o.listGaps, "list-gaps", false, "Export open after-sales knowledge maintenance candidates")
+	flag.StringVar(&o.resolveGap, "resolve-gap", "", "Close a reviewed gap with a published original and passing evaluation")
+	flag.StringVar(&o.resolutionPath, "resolution-path", "", "Git document path of the current reviewed source")
+	flag.StringVar(&o.evaluationRef, "evaluation-ref", "", "Reference of the independent passing evaluation")
 	flag.Parse()
+	o.out = os.Stdout
 	if flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	timeout := 10 * time.Minute
+	if o.indexVectors || o.buildWiki {
+		timeout = 90 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	if err := run(ctx, o); err != nil {
 		fmt.Fprintln(os.Stderr, "NSAG 同步失败:", err)
@@ -168,6 +188,15 @@ func listSourceModules(ctx context.Context, o options, out io.Writer) error {
 }
 
 func run(ctx context.Context, o options) error {
+	if o.listGaps || o.resolveGap != "" {
+		if o.listGaps && o.resolveGap != "" || o.indexVectors || o.buildWiki || o.publishFull || o.pullOnline || o.controlled() {
+			return errors.New("知识缺口维护命令须单独使用")
+		}
+		if o.out == nil {
+			o.out = os.Stdout
+		}
+		return maintainGaps(ctx, o)
+	}
 	if err := o.validateRestore(); err != nil {
 		return err
 	}
@@ -179,6 +208,21 @@ func run(ctx context.Context, o options) error {
 	}
 	if len(o.refresh) > 0 && (!o.publishFull || o.template != "" || o.listSources || o.bindIssues) {
 		return errors.New("重新处理指定对象需要已有知识库和 -publish-full")
+	}
+	if o.buildWiki {
+		if o.listSources || o.listVersions || o.publishFull || o.pullOnline || o.indexVectors || o.controlled() {
+			return errors.New("-build-wiki 须单独使用")
+		}
+		return buildWiki(ctx, o, os.Stdout)
+	}
+	if o.indexVectors {
+		if o.listSources || o.listVersions || o.publishFull || o.pullOnline || o.refreshLinks || o.controlled() {
+			return errors.New("-index-vectors 须单独使用")
+		}
+		return vectorIndex(ctx, o, os.Stdout)
+	}
+	if o.enableWorkflowIndexes {
+		return errors.New("-enable-workflow-indexes 须配合 -index-vectors")
 	}
 	if o.pullOnline {
 		if o.listSources || o.listVersions || o.publishFull || o.refreshLinks || len(o.refresh) != 0 || o.bindIssues || o.template != "" || o.controlled() {
