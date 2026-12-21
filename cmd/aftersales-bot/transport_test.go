@@ -160,6 +160,19 @@ func TestComposedMarkdownNeedsOneVerifiedSource(t *testing.T) {
 	require.Equal(t, "\\*\\*普通文字\\*\\*\n\n\\`参数\\`", got)
 }
 
+func TestMissingReleaseSourceStatusIsDeliverable(t *testing.T) {
+	const body = "**NSAG 7.0.28.4 已确认版本，但该版本尚未配置对应的已核实源码快照。**\n\n无法给出该安装版本的准确源码文件和行号。可按该版本已发布的资料核对功能入口，或补齐实际安装构建对应的源码提交后再查证。〔nsag · 产品中心版本及源码绑定〕"
+	o := options{maxBytes: 4096, maxMentions: 3}
+	d := aftersales.Delivery{Composed: true, Text: body}
+	require.NoError(t, o.validateDelivery(d))
+	require.Contains(t, o.request(d).Text, "尚未配置对应的已核实源码快照")
+	require.Contains(t, o.request(d).Text, "**来源** NSAG · 产品中心版本及源码绑定")
+	require.Empty(t, o.request(d).AtUserIDs)
+	withoutSource := d
+	withoutSource.Text = strings.Split(body, "〔")[0]
+	require.Error(t, o.validateDelivery(withoutSource))
+}
+
 func TestComposedIndependentProductsDelivery(t *testing.T) {
 	const retry = "有一条回复的投递状态未知，以下是上次确认已送达的步骤。"
 	const nsag = "**NSAG 登录超时。**请核对响应时间。\n\n1. 记录 `状态码`。"

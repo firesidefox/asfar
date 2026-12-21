@@ -260,7 +260,7 @@ func (tools *turnTools) missingReleaseSource(p modelInput) string {
 		return ""
 	}
 	tools.activity("release_source", "not_configured")
-	return "**" + product.Code + " " + v.Version + " 已确认版本，但该版本尚未配置对应的已核实源码快照。**\n\n无法给出该安装版本的准确源码文件和行号。可按该版本已发布的资料核对功能入口，或补齐实际安装构建对应的源码提交后再查证。"
+	return "**" + product.Code + " " + v.Version + " 已确认版本，但该版本尚未配置对应的已核实源码快照。**\n\n无法给出该安装版本的准确源码文件和行号。可按该版本已发布的资料核对功能入口，或补齐实际安装构建对应的源码提交后再查证。〔" + product.ID + " · 产品中心版本及源码绑定〕"
 }
 
 // Keep the other selectors on a positive request, e.g. "只查备机的 admin

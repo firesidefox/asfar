@@ -63,6 +63,7 @@ func TestPublishedNSAGVersionSourceStaysWithConfirmedDevice(t *testing.T) {
 		require.Contains(t, d.Text, "7.0.28.4")
 		if i == 1 {
 			require.Contains(t, d.Text, "尚未配置对应的已核实源码快照")
+			require.Contains(t, d.Text, "〔nsag · 产品中心版本及源码绑定〕")
 		}
 	}
 	require.True(t, sourceUnavailable)
