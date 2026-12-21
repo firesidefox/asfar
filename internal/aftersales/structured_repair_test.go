@@ -7,6 +7,7 @@ import (
 	"time"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
@@ -174,5 +175,70 @@ func TestRecoverMalformedPublishedAnswer(t *testing.T) {
 				require.Equal(t, []string{"duplicate", "invalid_citations"}, phases)
 			}
 		}
+	}
+}
+
+func TestReadOnlyTimeoutFinishesFromOpenedOriginal(t *testing.T) {
+	for _, opened := range []bool{true, false} {
+		t.Run(map[bool]string{true: "opened_original", false: "search_only"}[opened], func(t *testing.T) {
+			c := setup(t)
+			c.ComposeGuidance = true
+			c.Timeout = 120 * time.Second
+			all := retrieval.Scope{All: true}
+			c.Products = []catalog.Product{{Code: "NSAG", Name: "网关", Enabled: true, Resources: []catalog.Resource{{Kind: "document", Ref: "docs", Purpose: "answer", Scope: all}}}}
+			const excerpt = "远程维护前先核对管理通道与实际授权范围。"
+			var err error
+			c.Knowledge, err = retrieval.New([]retrieval.Product{{ID: "nsag", Name: "网关", Enabled: true,
+				Bindings: []retrieval.Binding{{KBID: "docs", Scope: all, Items: []retrieval.Item{{
+					ID: "a", Title: "运维", Content: excerpt, Original: excerpt, DocumentID: "d", GitPath: "ops.md", GitPart: 1, Revision: "1", Approved: true, Scope: all,
+				}}}}}})
+			require.NoError(t, err)
+			calls := 0
+			var recovery string
+			c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "timeout_recovery" {
+					recovery = d.Outcome
+				}
+			}
+			c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
+				calls++
+				deadline, ok := ctx.Deadline()
+				require.True(t, ok)
+				if !in.Repair {
+					require.LessOrEqual(t, time.Until(deadline), 96*time.Second)
+					require.Greater(t, time.Until(deadline), 75*time.Second)
+					toolResult(t, in, "search_product_knowledge", map[string]any{"product_id": "nsag", "query": "远程维护"})
+					if opened {
+						raw := toolResult(t, in, "read_document", map[string]any{"product_id": "nsag", "document_id": "d"})
+						require.Contains(t, raw, excerpt)
+					}
+					return codex.Result{}, context.DeadlineExceeded
+				}
+				require.Nil(t, in.MCP)
+				require.Empty(t, in.ThreadID)
+				require.LessOrEqual(t, time.Until(deadline), 20*time.Second)
+				require.Contains(t, in.Prompt, excerpt)
+				res := guide("ev_1")
+				res.AnswerItems[0].Text = "**" + excerpt + "**"
+				return res, nil
+			})
+			s := open(t, c)
+			receive(t, s, message("timeout", "person", "NSAG 远程维护如何准备？", 100))
+			taken, err := s.Process(t.Context())
+			require.True(t, taken)
+			if opened {
+				require.NoError(t, err)
+				require.Equal(t, 2, calls)
+				require.Equal(t, "valid_structure", recovery)
+				d := deliver(t, s, "sent")
+				require.True(t, d.Composed)
+				require.Contains(t, d.Text, excerpt)
+			} else {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Equal(t, 1, calls)
+				require.Equal(t, "no_eligible_passages", recovery)
+				require.NotContains(t, deliver(t, s, "sent").Text, excerpt)
+			}
+		})
 	}
 }

@@ -286,7 +286,7 @@ export class Codex {
         if (Object.hasOwn(providers, prompt)) {
           const [name, model, envKey, baseURL] = providers[prompt]
           const config = this.options.config
-          if (name === "MiniMax") assert.equal(config.model_reasoning_effort, "low")
+          if (name === "MiniMax" || name === "DeepSeek") assert.equal(config.model_reasoning_effort, "low")
           assert.equal(opts.model, model)
           assert.equal(opts.webSearchMode, "disabled")
           assert.equal(opts.networkAccessEnabled, false)

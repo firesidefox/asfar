@@ -16,16 +16,19 @@ import (
 // Diagnostic records bounded stage outcomes. Never include chat text, raw
 // document names, model output, remote error strings or tool arguments.
 type Diagnostic struct {
-	Turn       string   `json:"turn"`
-	Stage      string   `json:"stage"`
-	Outcome    string   `json:"outcome"`
-	Origin     string   `json:"origin,omitempty"` // host lookup or explicit MCP operation, absent on legacy events
-	Sources    []string `json:"sources,omitempty"`
-	Evidence   int      `json:"evidence,omitempty"`
-	Leads      int      `json:"leads,omitempty"`
-	Omitted    int      `json:"off_target,omitempty"`
-	ImageCount int      `json:"image_count,omitempty"`
-	ElapsedMS  int64    `json:"elapsed_ms"`
+	Turn              string   `json:"turn"`
+	Stage             string   `json:"stage"`
+	Outcome           string   `json:"outcome"`
+	Origin            string   `json:"origin,omitempty"` // host lookup or explicit MCP operation, absent on legacy events
+	Sources           []string `json:"sources,omitempty"`
+	Evidence          int      `json:"evidence,omitempty"`
+	Leads             int      `json:"leads,omitempty"`
+	Omitted           int      `json:"off_target,omitempty"`
+	ImageCount        int      `json:"image_count,omitempty"`
+	ElapsedMS         int64    `json:"elapsed_ms"`
+	InputTokens       int64    `json:"input_tokens,omitempty"`
+	CachedInputTokens int64    `json:"cached_input_tokens,omitempty"`
+	OutputTokens      int64    `json:"output_tokens,omitempty"`
 }
 
 func (s *Service) observe(t turn, start time.Time, d Diagnostic) {
@@ -37,6 +40,17 @@ func (s *Service) observe(t turn, start time.Time, d Diagnostic) {
 		d.ElapsedMS = time.Since(start).Milliseconds()
 	}
 	s.cfg.Observe(d)
+}
+
+// Model use is reported only as aggregate counters, never prompts, output
+// or provider error bodies. An incomplete turn may have no usage report.
+func (s *Service) observeModel(t turn, stage string, start time.Time, usage codex.Usage, err error) {
+	outcome := "ok"
+	if err != nil {
+		outcome = "failed"
+	}
+	s.observe(t, start, Diagnostic{Stage: stage, Outcome: outcome, InputTokens: usage.InputTokens,
+		CachedInputTokens: usage.CachedInputTokens, OutputTokens: usage.OutputTokens})
 }
 
 func (s *Service) observePhase(t turn, stage string, start time.Time, err error) {

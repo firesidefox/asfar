@@ -46,11 +46,19 @@ func TestResponsesProviderSDKUsesResponsesWithoutStorage(t *testing.T) {
 					Stream, Store bool
 					Input         json.RawMessage
 					Text          struct{ Format map[string]any }
+					Reasoning     struct{ Effort string }
 				}
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 				assert.Equal(t, tc.model, body.Model)
 				assert.True(t, body.Stream)
 				assert.False(t, body.Store)
+				if tc.provider == "deepseek" {
+					want := "low"
+					if n > 1 {
+						want = "none"
+					}
+					assert.Equal(t, want, body.Reasoning.Effort)
+				}
 				assert.NotContains(t, string(body.Input), cfg.APIKey)
 				assert.Contains(t, string(body.Input), "你是企业售后助手")
 				if tc.provider == "minimax" && n == 1 {

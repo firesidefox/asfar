@@ -825,7 +825,7 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	defer cancel()
 	start := time.Now()
 	res, err := tools.service.runModel(retry, req)
-	tools.service.observePhase(tools.turn, "repair_runtime", start, err)
+	tools.service.observeModel(tools.turn, "repair_runtime", start, res.Usage, err)
 	// Some SDK errors mask the child context's deadline. Report the
 	// failure class without logging the model response or raw error.
 	if err != nil {

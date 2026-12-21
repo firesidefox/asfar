@@ -804,7 +804,22 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	start := time.Now()
 	traceRuntime := s.cfg.ProductDB != nil || request.ComposeGuidance && !request.Handbook
-	res, err := s.runModel(ctx, request)
+	modelCtx := ctx
+	cancelModel := func() {}
+	reserved := false
+	// A text-only evidence lookup can be finished from its own opened
+	// originals if generation stalls. Reserve the existing repair window
+	// within the turn deadline; never rerun a tool or a pending handoff.
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) >= 90*time.Second &&
+		request.ComposeGuidance && !request.Handbook && !request.Repair && !noTools &&
+		!m.Quoted && len(request.Images)+len(m.Images)+len(m.QuotedImages) == 0 &&
+		request.ThreadID == "" && !p.ProbeBrief && !p.ScreenBrief && p.ScreenTask == "" &&
+		p.HandoffHint == "" && !requestsHandoff(m) && !tools.skipRecovery(p) {
+		modelCtx, cancelModel = context.WithDeadline(ctx, deadline.Add(-25*time.Second))
+		reserved = true
+	}
+	res, err := s.runModel(modelCtx, request)
+	cancelModel()
 	closeTools() // A correction must not reopen retrieval or register another matter.
 	if request.ComposeGuidance && !request.Handbook && request.ThreadID == "" && len(res.Escalations)+len(res.Images) == 0 {
 		check := next.screenQuestion(m, &p, t.Seq, s.now())
@@ -861,10 +876,17 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		err = res.Validate()
 	}
 	if traceRuntime {
-		s.observePhase(t, "runtime", start, err)
+		s.observeModel(t, "runtime", start, res.Usage, err)
 	}
 	if reason := codex.ResultFailureReason(err); reason != "" {
 		tools.activity("model_result", reason)
+	}
+	if reserved && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil &&
+		len(res.AnswerItems)+len(res.Escalations)+len(res.Images) == 0 {
+		fixed, failure := tools.recoverTimedOutAnswer(ctx, p, request)
+		if failure == "" {
+			res, err, request.Repair = fixed, nil, true
+		}
 	}
 	// A prose repair cannot recover missing pixels. Keep the original failure
 	// and ask for the three columns without reusing any model output.

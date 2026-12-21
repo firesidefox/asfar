@@ -221,6 +221,20 @@ func (tools *turnTools) recoverStructure(ctx context.Context, p modelInput, req 
 	return tools.rebuildAnswer(ctx, p, req, false)
 }
 
+// An incomplete model turn may leave independently read originals. Finish
+// only from those passages, with a fresh tool-free request and citation IDs.
+func (tools *turnTools) recoverTimedOutAnswer(ctx context.Context, p modelInput, req codex.Input) (codex.Result, string) {
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	res, failure := tools.rebuildAnswer(ctx, p, req, true)
+	outcome := failure
+	if outcome == "" {
+		outcome = "valid_structure"
+	}
+	tools.activity("timeout_recovery", outcome)
+	return res, failure
+}
+
 func (tools *turnTools) skipRecovery(p modelInput) bool {
 	text := tools.question + "\n" + tools.message
 	return len(p.Matters) > 0 || len(p.Missing) > 0 || tools.renewRef != "" || tools.handoffSummary != "" ||
