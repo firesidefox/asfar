@@ -5,6 +5,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
@@ -53,6 +54,25 @@ func TestSourceNodeRequiresAnObservedRole(t *testing.T) {
 	}
 	m.CreatedAt += 600000
 	require.False(t, in.continuesNodeSource(m, prev))
+}
+
+func TestExplicitSingleDeviceSourceContinuesConfirmedVersion(t *testing.T) {
+	p := catalog.Product{ID: "nsag", Code: "NSAG", Enabled: true}
+	site := catalog.Observe([]catalog.Product{p}, "NSAG 7.0.28.4 是正式发布版本吗？我们有台设备已经安装的就是 7.0.28.4。", "first", 100)
+	site.Annotate([]catalog.Product{p})
+	require.Len(t, site, 1)
+	require.Equal(t, "confirmed", site[0].VersionStatus)
+	prior := conversation{Site: site, AskedAt: 100, LastComposed: true}
+	in := modelInput{Products: []retrieval.ProductInfo{{ID: "nsag"}, {ID: "aisg", Name: "AISG"}}}
+	m := ingress.Message{CreatedAt: 200, Text: "能不能从这台设备安装版本的 Console 源码里核实网络诊断入口？请给出准确文件和行号。"}
+	require.True(t, in.continuesDeviceSource(m, prior))
+	for _, text := range []string{"请查 Console 源码", "这台 AISG 设备的 Console 源码怎么查？", "这台设备 7.0.29.2 的源码", "这台设备源码请转研发", "另一个问题，这台设备的 Console 源码"} {
+		other := m
+		other.Text = text
+		require.False(t, in.continuesDeviceSource(other, prior), text)
+	}
+	prior.LastComposed = false
+	require.False(t, in.continuesDeviceSource(m, prior))
 }
 
 func TestSourceRestrictionsIgnoreConfigurationExamples(t *testing.T) {

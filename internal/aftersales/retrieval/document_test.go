@@ -19,6 +19,33 @@ func gitPart(id, doc, path, original string) r.Item {
 	return item
 }
 
+func TestExactGitPathRetainsPublicationScope(t *testing.T) {
+	const path = "docs/version.md"
+	item := gitPart("item", "doc", path, "已审核的版本说明。")
+	item.GitPart = 1
+	item.Scope = r.Scope{Include: []string{"7.0.28.4"}}
+	e := catalog(t, []r.Item{item})
+	q := r.Query{ProductID: "nsag", Purpose: "answer", Version: "7.0.28.4"}
+	page, err := e.ReadGitDocumentByPath(t.Context(), q, path, 1)
+	require.NoError(t, err)
+	require.Len(t, page.Passages, 1)
+	require.Equal(t, item.Original, page.Passages[0].Excerpt)
+	for _, bad := range []r.Query{
+		{ProductID: "nsag", Purpose: "answer", Version: "7.0.30.1"},
+		{ProductID: "nsag", Purpose: "answer", Version: "7.0.28.4", AllowedKBs: []string{"other"}},
+		{ProductID: "nsag", Purpose: "identify", Version: "7.0.28.4"},
+	} {
+		_, err := e.ReadGitDocumentByPath(t.Context(), bad, path, 1)
+		require.Error(t, err)
+	}
+	_, err = e.ReadGitDocumentByPath(t.Context(), q, "other/../"+path, 1)
+	require.Error(t, err)
+	other := gitPart("item2", "doc2", path, "另一个同名路径。")
+	other.GitPart, other.Scope = 1, item.Scope
+	_, err = catalog(t, []r.Item{item, other}).ReadGitDocumentByPath(t.Context(), q, path, 1)
+	require.Error(t, err)
+}
+
 func TestGitIndexTitlesFollowTheApprovedFirstPart(t *testing.T) {
 	q := r.Query{ProductID: "nsag", Purpose: "answer", Version: "7.0.29.2", VersionRole: "current", Query: "探测出口差异"}
 	root := gitPart("r", "root", "start.md", "[探测](net/_INDEX.md) [管理](sys/_INDEX.md)")

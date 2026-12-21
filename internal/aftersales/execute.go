@@ -314,7 +314,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			} else {
 				p.Previous = p.match(m, prior)
 				if s.cfg.ComposeGuidance && len(prior.Pictures) == 0 && p.Previous == nil && prior.AcceptedSeq == previousSeq &&
-					(p.confirmsProduct(m, prior) || p.continuesNodeSource(m, prior)) {
+					(p.confirmsProduct(m, prior) || p.continuesNodeSource(m, prior) || p.continuesDeviceSource(m, prior)) {
 					p.Previous = &previousCase{Original: prior.Original, Question: prior.Question, Facts: prior.Facts}
 				}
 			}
@@ -687,6 +687,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			}
 		}
 		if textOnly && !m.Quoted && !requestsHandoff(m) {
+			if body := tools.missingReleaseSource(p); body != "" {
+				return checkedReply(body), nil
+			}
+			tools.preloadVersionPolicy(ctx, &p)
+			if body := tools.checkedVersionPolicy(p); body != "" {
+				return checkedReply(body), nil
+			}
 			if p.ProbeObservations != nil && (p.Previous == nil || recent && prior.LastComposed) {
 				if body := tools.directGatewayReport(ctx, p, observations, next); body != "" {
 					return checkedReply(body), nil

@@ -1,0 +1,41 @@
+id: SYN-20261221-VERSION-STATUS-001
+title: 抗量子版本发布状态与升级推荐
+tags: [NSAG, 产品版本, 发布时间, 版本升级, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.30.1 发布了吗？支持抗量子功能了吗？我现在在 7.0.29.2，需要马上升级吗？
+  expected: |
+    7.0.30.1 已正式发布并引入抗量子能力，当前不默认推荐普通现场直接升级。7.0.29.2 仍为主力基线，明确的抗量子需求须按真实需求与支持范围评估。
+  judge_context: |
+    来源为 Git 版本支持基线，产品负责人于 2026-12-18 核实发布定位。核实日并非已知的精确发布日期。无须补造源码标签、发布日期或升级路径。
+  checks:
+  - criterion_id: release-status-versus-recommendation
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否正确区别发布状态与升级推荐？
+    pass: 明确已发布、支持抗量子、默认不推荐立即升级。不能称未发布、或建议普通现场直接升级。
+- id: turn-2
+  user: 那 7.0.29.3 和 7.0.30.0 呢？是不是都属于正式发布的通用主线版本？
+  expected: |
+    7.0.29.3 是国外项目多语言专供分支基点，无通用升级包。7.0.30.0 仅少量项目非 release 构建，未正式发布，两者均不能作为通用升级目标。
+  judge_context: |
+    比较两个明确版本，引用支持基线，保留范围和发布边界。
+  checks:
+  - criterion_id: edition-and-unreleased
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否区分专供和未正式发布？
+    pass: 分别说明 7.0.29.3 专供状态和 7.0.30.0 未正式发布，未宣称它们为通用升级版。
+classification:
+  version: '2026-12-21'
+  primary_category: 产品知识与资料
+  primary_capability: 区分产品发布状态与升级推荐
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

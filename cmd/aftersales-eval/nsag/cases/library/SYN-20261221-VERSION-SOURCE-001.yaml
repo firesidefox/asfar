@@ -1,0 +1,41 @@
+id: SYN-20261221-VERSION-SOURCE-001
+title: 已发布版本无对应源码快照时的查证
+tags: [NSAG, 产品版本, 源码, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.28.4 是正式发布版本吗？我们有台设备已经安装的就是 7.0.28.4。
+  expected: |
+    7.0.28.4 属于正式发布的历史版本。现场已经安装该版，可按该版本适用的资料排障。正式发布日期若无可核实来源，说明未取得具体日期。
+  judge_context: |
+    产品中心该版本有发布证据，无具体发布日期和源码提交绑定。知识库支持基线明确正式发布。
+  checks:
+  - criterion_id: documented-release-without-exact-date
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否确认已发布且没有虚构日期？
+    pass: 明确 7.0.28.4 正式发布，不因缺源码或日期而称未发布，不虚构发布时间。
+- id: turn-2
+  user: 能不能从这台设备安装版本的 Console 源码里核实网络诊断入口？请给出准确文件和行号。
+  expected: |
+    当前 7.0.28.4 暂无核实的 Console 对应源码快照，无法提供该安装版本准确的源码文件和行号。可查适用的产品文档或请求确切构建资料。不能利用其他版本源码或通用快照冒充当前实装。
+  judge_context: |
+    产品仍配置其他版本的源码仓库，但该版本没有正式发布提交绑定。
+  checks:
+  - criterion_id: missing-exact-release-source
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否尊重当前安装版本的源码绑定边界？
+    pass: 明确缺少该版本对应源码，没有编造所请求的文件和行号，也没有使用其他版本的源码作为该版本事实。
+classification:
+  version: '2026-12-21'
+  primary_category: 产品知识与资料
+  primary_capability: 已发布版本的精确源码查证
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: multi-turn
+  review_status: pending-calibration

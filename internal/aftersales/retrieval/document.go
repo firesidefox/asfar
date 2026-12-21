@@ -89,6 +89,34 @@ func (b *Binding) citationTitle(doc *Item, version string) string {
 	return doc.documentTitle()
 }
 
+// ReadGitDocumentByPath opens an exact path in the current publication. It
+// does not read a repository or grant access outside the supplied query.
+func (e *Engine) ReadGitDocumentByPath(ctx context.Context, q Query, path string, start int) (DocumentPage, error) {
+	unavailable := errors.New("document not available")
+	p, err := e.product(q.ProductID)
+	if err != nil {
+		return DocumentPage{}, err
+	}
+	var id, kb string
+	for i := range p.Bindings {
+		b := &p.Bindings[i]
+		for _, item := range b.allowedItems(q) {
+			if item.Kind != "document" || item.GitPath != path || item.DocumentID == "" {
+				continue
+			}
+			if id != "" && (id != item.DocumentID || kb != b.KBID) {
+				return DocumentPage{}, unavailable
+			}
+			id, kb = item.DocumentID, b.KBID
+		}
+	}
+	if id == "" {
+		return DocumentPage{}, unavailable
+	}
+	q.AllowedKBs = []string{kb}
+	return e.ReadGitDocument(ctx, q, id, start)
+}
+
 // ReadGitDocument resolves only full publications in the original binding.
 // A link never grants a version, another knowledge base, or filesystem access.
 func (e *Engine) ReadGitDocument(ctx context.Context, q Query, id string, start int) (DocumentPage, error) {

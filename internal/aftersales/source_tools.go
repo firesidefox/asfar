@@ -223,6 +223,46 @@ func (p *modelInput) continuesNodeSource(m ingress.Message, prior conversation) 
 	return limited && node != "" && current.sourceRequested()
 }
 
+var sameDeviceSource = regexp.MustCompile(`(?:这台|该台|该设备|该网关|刚才的设备|刚才的网关)`)
+var exactSourceLocation = regexp.MustCompile(`文件|行号|源码位置|代码位置`)
+
+// An explicit reference to the single previously confirmed device can carry
+// its version into a new source lookup, without carrying any source evidence.
+func (p *modelInput) continuesDeviceSource(m ingress.Message, prior conversation) bool {
+	if !prior.recentReply(m) || !prior.LastComposed || len(prior.Facts) >= 8 || len(prior.Site) != 1 ||
+		len(p.Site)+len(m.Images)+len(m.QuotedImages) > 0 || requestsHandoff(m) ||
+		newTopic.MatchString(m.Text) || ticketMention.MatchString(m.Text) || sourceVersion.MatchString(m.Text) || !sameDeviceSource.MatchString(m.Text) {
+		return false
+	}
+	o := prior.Site[0]
+	if o.Role != "current" || o.VersionStatus != "confirmed" || o.Version == "" || o.Source == "" || o.ObjectRef == "" ||
+		strings.HasSuffix(o.Version, ".x") || !p.onlyProduct(o.ProductID, m.Text) {
+		return false
+	}
+	current := turnTools{question: m.Text}
+	return current.sourceRequested() && current.releaseAllowed(o.Version)
+}
+
+// A configured product can have a confirmed release without a matching
+// source snapshot. Report this independently of any other release's pins.
+func (tools *turnTools) missingReleaseSource(p modelInput) string {
+	if len(p.Site) != 1 || !exactSourceLocation.MatchString(tools.message) || !tools.sourceRequested() ||
+		tools.snapshotAllowed(true) || tools.skipRecovery(p) {
+		return ""
+	}
+	o := p.Site[0]
+	product, ok := catalog.Find(tools.service.cfg.Products, o.ProductID)
+	if !ok || o.VersionStatus != "confirmed" || o.Role != "current" {
+		return ""
+	}
+	v, ok := o.Release(product)
+	if !ok || len(v.Modules) != 0 {
+		return ""
+	}
+	tools.activity("release_source", "not_configured")
+	return "**" + product.Code + " " + v.Version + " 已确认版本，但该版本尚未配置对应的已核实源码快照。**\n\n无法给出该安装版本的准确源码文件和行号。可按该版本已发布的资料核对功能入口，或补齐实际安装构建对应的源码提交后再查证。"
+}
+
 // Keep the other selectors on a positive request, e.g. "只查备机的 admin
 // 源码". Excluding one node cannot initiate a new lookup on its own.
 func withoutSourceNode(text string) string {
