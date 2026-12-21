@@ -1552,11 +1552,11 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if out.gapReason == "" && request.ComposeGuidance && !out.Composed && !compatibility && !ticketStatus && !located && !awaitingScope &&
 		len(p.Missing) == 0 && len(res.Escalations) == 0 && !requestsHandoff(m) &&
-		(withheld || gap != "" || next.Question == nil && len(tools.searchOK) > 0 && len(used) == 0) {
+		(withheld || gap != "" || next.Question == nil && tools.knowledgeChecked && len(used) == 0) {
 		switch {
 		case gap != "" || len(tools.failedProducts()) > 0:
 			out.gapReason = "source_unavailable"
-		case len(used) == 0 && len(tools.searchOK) > 0:
+		case len(used) == 0 && tools.knowledgeChecked:
 			out.gapReason = "knowledge_gap"
 		case withheld:
 			out.gapReason = "answer_quality"

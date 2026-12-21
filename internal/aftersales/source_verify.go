@@ -137,11 +137,7 @@ func (tools *turnTools) rememberSourceMiss(term string) {
 }
 
 func (tools *turnTools) unresolvedSourceTerm() string {
-	completed := false
-	for _, ok := range tools.searchOK {
-		completed = completed || ok
-	}
-	if !completed {
+	if !tools.knowledgeChecked {
 		return ""
 	}
 	for _, term := range tools.sourceMissTerms {

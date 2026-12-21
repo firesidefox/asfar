@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/aftersales/source"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
@@ -51,7 +52,8 @@ func TestProactiveSourceVerificationUsesObservedRelease(t *testing.T) {
 }
 
 func TestMissingSourceTermIsCandidateUntilOriginalConfirms(t *testing.T) {
-	tools := turnTools{question: "是否支持 X-Probe-742？", searchOK: map[searchTarget]bool{{product: "nsag", object: "one"}: true}}
+	tools := turnTools{question: "是否支持 X-Probe-742？"}
+	tools.recordProductSearch(retrieval.Query{ProductID: "nsag", VersionRole: "current", Purpose: "answer"}, true)
 	tools.rememberSourceMiss("X-Probe-742")
 	require.Equal(t, "X-Probe-742", tools.unresolvedSourceTerm())
 	require.True(t, unverifiedAbsence.MatchString("正式资料中没有名为 X-Probe-742 的字段。因此不存在此开关。"))

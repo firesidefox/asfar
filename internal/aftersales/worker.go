@@ -164,9 +164,12 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			observe := view.cfg.Observe
 			view.cfg.Observe = func(d Diagnostic) {
 				switch d.Stage {
-				case "retrieval", "retrieval_vector", "retrieval_keyword", "retrieval_wiki", "wiki_search", "wiki_read_page", "source_verify", "history_search", "history_read", "guidance":
+				case "retrieval", "retrieval_vector", "retrieval_keyword", "retrieval_wiki", "wiki_search", "wiki_read_page", "source_verify", "history_search", "history_read", "guidance", "read_document":
 					traceMu.Lock()
 					checked[d.Stage] = d.Outcome
+					if d.Stage == "read_document" && len(d.Sources) > 0 {
+						checked["read_document_refs"] = strings.Join(d.Sources, ",")
+					}
 					traceMu.Unlock()
 				}
 				if observe != nil {

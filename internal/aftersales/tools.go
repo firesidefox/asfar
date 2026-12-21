@@ -65,6 +65,7 @@ type turnTools struct {
 	issueDefault       bool            // standalone ticket lookup in a dedicated NSAG group
 	issueReply         string          // latest scoped lookup, including a miss without a citation handle
 	evidence           map[string]citation
+	knowledgeChecked   bool                  // a completed current-product knowledge lookup for this turn
 	searchOK           map[searchTarget]bool // explicit current products only; absence means no completed search
 	evidenceRefs       map[string]string
 	accessSteps        [2]string         // route and verification from a single scoped chapter
@@ -207,7 +208,11 @@ type searchTarget struct{ product, object string }
 // Called under tools.mu. A successful search, even with no hits, rules out
 // reporting that the product's knowledge service was unavailable this turn.
 func (tools *turnTools) recordProductSearch(q retrieval.Query, ok bool) {
-	if tools.closed || len(tools.site) < 2 || q.Purpose != "answer" || q.VersionRole != "current" {
+	if tools.closed || q.Purpose != "answer" || q.VersionRole != "current" {
+		return
+	}
+	tools.knowledgeChecked = tools.knowledgeChecked || ok
+	if len(tools.site) < 2 {
 		return
 	}
 	for _, o := range tools.site {
