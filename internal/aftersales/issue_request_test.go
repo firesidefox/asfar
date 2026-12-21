@@ -104,6 +104,22 @@ func TestReadTicketOnlyForThisMessageAndOneNamedFile(t *testing.T) {
 	}
 }
 
+func TestIssueQueryIncludesEnumeratedBodyAndAttachment(t *testing.T) {
+	q := IssueQuery{ID: "18849"}
+	q.request("请查询 NSAG Redmine 工单 #18849 的实时状态、正文和公开处理记录。如果当前无法读取，请明确说明失败原因。")
+	require.True(t, q.Explicit)
+	require.True(t, q.ReadBody)
+	require.Empty(t, q.Attachment)
+	q.request("请查询 NSAG 工单 #18849 的状态、正文和附件 agent.log。")
+	require.True(t, q.Explicit)
+	require.True(t, q.ReadBody)
+	require.Equal(t, "agent.log", q.Attachment)
+	q.request("请查询 NSAG 工单 #18849 的状态，正文和附件暂时不要查。")
+	require.True(t, q.Explicit)
+	require.False(t, q.ReadBody)
+	require.Empty(t, q.Attachment)
+}
+
 func TestAdjacentTicketMentionsNeverOpenLiveAccess(t *testing.T) {
 	for _, text := range []string{"#12#34", "#12＃34", "＃12工单号34", "#12#12", "/issues/12#34"} {
 		for _, id := range []string{"12", "34"} {

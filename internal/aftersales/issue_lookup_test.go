@@ -1053,6 +1053,7 @@ func TestNSAGIssueDiagnosticsRespectRequestedScope(t *testing.T) {
 		{"只查状态，不要读这张工单的附件 a.log。", "read", "private", "private", []string{"issue_status/read"}},
 		{"读取正文和附件 a.log", "read", "read", "unverified", []string{"issue_status/read", "issue_body/read", "issue_attachment/unverified"}},
 		{"查看处理记录", "forbidden", "forbidden", "", []string{"issue_status/forbidden", "issue_body/forbidden"}},
+		{"请查询实时状态、正文和公开处理记录。如果当前无法读取，请明确说明失败原因。", "login_required", "login_required", "", []string{"issue_status/login_required", "issue_body/login_required"}},
 		{"只查状态", "unavailable", "", "", []string{"issue_status/unavailable"}},
 		{"读取附件 a.log", "read", "", "unavailable", []string{"issue_status/read", "issue_attachment/unavailable"}},
 		{"读取正文和附件 a.log", "read", "", "", []string{"issue_status/read", "issue_body/not_read", "issue_attachment/not_read"}},

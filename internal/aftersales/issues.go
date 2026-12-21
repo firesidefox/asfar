@@ -171,8 +171,8 @@ var (
 		`(?:请|先|暂时)?` + issueDecline + issueLookup + issueRef + `的?\s*` + issueDetails +
 		`)\s*(?:[，,。？！?!；;]|$)`)
 	doNotRead   = regexp.MustCompile(`不用|不要|不必|不许|不需|不能|勿|禁止|无需|无须|(?:不|别)\s*(?:再|去)?(?:看|读|查|下载|访问|分析|核对|打开)|(?:只|仅)` + sameClause + `(?:状态|进度)|(?:状态|进度)(?:即可|就行|就好)`)
-	bodyRequest = regexp.MustCompile(`(?:查看|读|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `(?:正文|处理记录|工单内容|处理经过|工单详情|公开备注)`)
-	fileRequest = regexp.MustCompile(`(?:查看|读取|查阅|分析|核对|看下|看看|看一看|查一下)` + sameClause + `附件[\s：:「“]*([a-zA-Z0-9\p{Han}][a-zA-Z0-9\p{Han}_.-]{0,75}\.(?i:log|txt))(?:[\s」”，。？！、,?!]|$)`)
+	bodyRequest = regexp.MustCompile(`(?:` + issueLookup + `|分析|看一看)` + sameClause + `(?:正文|处理记录|工单内容|处理经过|工单详情|公开备注)`)
+	fileRequest = regexp.MustCompile(`(?:` + issueLookup + `|分析|看一看)` + sameClause + `附件[\s：:「“]*([a-zA-Z0-9\p{Han}][a-zA-Z0-9\p{Han}_.-]{0,75}\.(?i:log|txt))(?:[\s」”，。？！、,?!]|$)`)
 	textFiles   = regexp.MustCompile(`(?i)\.(?:log|txt)\b`)
 	// A clarification may ask about the site, but it has no citation with
 	// which to report a lookup, the contents of a file or a ticket status.
