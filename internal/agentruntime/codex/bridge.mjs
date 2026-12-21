@@ -414,14 +414,21 @@ if (pictures?.numbers.some((n, i) => n !== i+1)) {
   instructions.push(order + "。描述设备和填写 image_no 时使用原图编号。")
 }
 const remoteProvider = req.responses_provider
-// The provider can ignore a JSON schema. Give the normal isolated repair
-// valid, current-turn positional labels instead of a placeholder example.
-if (remoteProvider?.name === "DeepSeek" && instructions === repairInstructions) {
+// Constrained DeepSeek rewrites select current-turn passages by explicit
+// boolean fields. The host maps true keys to the exact ordered IDs; it
+// never guesses a passage from a misspelled model-supplied string.
+let repairLabels
+if (remoteProvider?.name === "DeepSeek" && req.repair && req.compose_guidance && !req.library && !req.handbook) {
   const manual = JSON.parse(req.prompt).manual
   if (!Array.isArray(manual) || !manual.length || manual.some((p, i) => p?.evidence_id !== "ev_" + (i + 1))) process.exit(1)
-  const labels = manual.map(p => p.evidence_id)
-  instructions.push("本轮允许的 evidence_ids 精确值为 " + JSON.stringify(labels) + "。仅从该列表按原顺序选直接支撑正文的编号，不填文档标题、用户原问里的编号或其它形式。")
-  instructions.push("例如只引用第一段时：" + JSON.stringify({answer_items:[{kind:"guidance",evidence_ids:[labels[0]],text:"**有依据的现场结论。**"}],escalations:[]}) + "。按实际原文替换正文和所选编号。")
+  repairLabels = manual.map(p => p.evidence_id)
+  const example = Object.fromEntries(repairLabels.map((id, i) => [id, i === 0]))
+  if (instructions === repairInstructions) {
+    instructions[1] = "manual 是唯一的产品依据。text 只写直接有据的答复。用 evidence_selection 对每一条 manual 原文独立标记是否实际引用。章节序号、段落中的文字和用户提供的编号都不能当作引用键。text 按需保留操作章节的原名和序号，不抄内部文档名、证据编号或来源标签。以下正文排版要求只适用于 JSON 的 text 字符串。"
+    instructions.pop()
+  }
+  instructions.push("本轮引用字段以 evidence_selection 为准，不输出 evidence_ids。每个键必须是下面列出的原文编号，值必须为 true 或 false。实际支撑正文的原文标记 true，其余为 false；至少一个 true。")
+  instructions.push("格式示意 " + JSON.stringify({answer_items:[{kind:"guidance",evidence_selection:example,text:"**有依据的现场结论。**"}],escalations:[]}) + "。根据实际使用的原文更改布尔值和正文。")
 }
 writeFileSync(instructionPath, instructions.join("\n"), { mode: 0o600, flag: "wx" })
 const sdk = new Codex({
@@ -514,17 +521,14 @@ for (const [i, source] of (req.images ?? []).entries()) {
 // clarify, attach pictures or escalate. Go still checks scope and ordering
 // even when the provider ignores its output schema.
 function repairOptions() {
-  if (!req.repair || !req.compose_guidance || req.library || req.handbook || remoteProvider?.name !== "DeepSeek") return
-  const { manual } = JSON.parse(req.prompt)
-  if (!Array.isArray(manual) || !manual.length ||
-      manual.some((p, i) => p?.evidence_id !== "ev_" + (i + 1))) process.exit(1)
-  const labels = manual.map(p => p.evidence_id)
+  if (!repairLabels) return
   const item = {
-    type: "object", additionalProperties: false, required: ["kind", "evidence_ids", "text"],
+    type: "object", additionalProperties: false, required: ["kind", "evidence_selection", "text"],
     properties: {
       kind: { type: "string", enum: ["guidance"] },
-      evidence_ids: {
-        type: "array", minItems: 1, maxItems: labels.length, items: { type: "string", enum: labels },
+      evidence_selection: {
+        type: "object", additionalProperties: false, required: repairLabels,
+        properties: Object.fromEntries(repairLabels.map(id => [id, {type: "boolean"}])),
       },
       text: { type: "string" },
     },
@@ -610,6 +614,20 @@ function bindPictureOptions(body) {
 if (req.compose_guidance) {
   let body
   try { body = JSON.parse(answer) } catch { /* Go rejects malformed JSON. */ }
+  if (repairLabels && body?.answer_items?.length === 1) {
+    const item = body.answer_items[0]
+    const selection = item?.evidence_selection
+    if (selection && !Array.isArray(selection) && typeof selection === "object" &&
+        !Object.hasOwn(item, "evidence_ids") && Object.keys(selection).length === repairLabels.length &&
+        repairLabels.every(id => Object.hasOwn(selection, id) && typeof selection[id] === "boolean")) {
+      const selected = repairLabels.filter(id => selection[id])
+      if (selected.length) {
+        item.evidence_ids = selected
+        delete item.evidence_selection
+        answer = JSON.stringify(body)
+      }
+    }
+  }
   // These read-only projections cannot return advice, actions or recipients.
   // Keep the rows unmodified for strict validation by the service.
   if (monitors) {

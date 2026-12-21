@@ -70,7 +70,11 @@ func TestResponsesProviderSDKUsesResponsesWithoutStorage(t *testing.T) {
 					assert.NotContains(t, string(body.Input), "15 位数字")
 					// The repair turn has its own instructions. It needs a
 					// structured example after the Markdown formatting rules.
-					example := strings.LastIndex(string(body.Input), `{\"answer_items\":[{\"kind\":\"guidance\",\"evidence_ids\":[`)
+					exampleField := "evidence_ids"
+					if tc.provider == "deepseek" {
+						exampleField = "evidence_selection"
+					}
+					example := strings.LastIndex(string(body.Input), `{\"answer_items\":[{\"kind\":\"guidance\",\"`+exampleField+`\":`)
 					assert.Greater(t, example, strings.LastIndex(string(body.Input), "加粗"))
 				}
 				if n == 1 || tc.provider != "deepseek" {
@@ -85,9 +89,9 @@ func TestResponsesProviderSDKUsesResponsesWithoutStorage(t *testing.T) {
 						"type":"object","additionalProperties":false,"required":["answer_items","escalations"],
 						"properties":{
 							"answer_items":{"type":"array","minItems":1,"maxItems":1,"items":{
-								"type":"object","additionalProperties":false,"required":["kind","evidence_ids","text"],
+								"type":"object","additionalProperties":false,"required":["kind","evidence_selection","text"],
 								"properties":{"kind":{"type":"string","enum":["guidance"]},
-								"evidence_ids":{"type":"array","minItems":1,"maxItems":2,"items":{"type":"string","enum":["ev_1","ev_2"]}},
+								"evidence_selection":{"type":"object","additionalProperties":false,"required":["ev_1","ev_2"],"properties":{"ev_1":{"type":"boolean"},"ev_2":{"type":"boolean"}}},
 								"text":{"type":"string"}}}},
 							"escalations":{"type":"array","maxItems":0,"items":{"type":"string"}}
 						}
@@ -97,9 +101,15 @@ func TestResponsesProviderSDKUsesResponsesWithoutStorage(t *testing.T) {
 				answer := `{"answer_items":[{"kind":"clarify","field":"product","question":"请补充产品名称。"}],"escalations":[]}`
 				if n > 1 {
 					answer = `{"answer_items":[{"kind":"guidance","evidence_ids":["ev_2"],"text":"**核对原始记录。**"}],"escalations":[]}`
+					if tc.provider == "deepseek" {
+						answer = `{"answer_items":[{"kind":"guidance","evidence_selection":{"ev_1":false,"ev_2":true},"text":"**核对原始记录。**"}],"escalations":[]}`
+					}
 				}
 				if n == 3 {
 					answer = "**核对原始记录。**\n\n请对比两端的检测结果。"
+					if tc.provider == "deepseek" {
+						answer = `{"answer_items":[{"kind":"guidance","evidence_selection":{"ev_1":false,"ev_9":true},"text":"**核对原始记录。**"}],"escalations":[]}`
+					}
 				}
 				fmt.Fprintf(w, `event: response.created
 data: {"type":"response.created","response":{"id":"resp_a"}}
@@ -145,6 +155,11 @@ export class Codex extends SDK {
 			require.NoError(t, err)
 			require.EqualValues(t, 2, calls.Load())
 			require.Equal(t, []string{"ev_2"}, result.AnswerItems[0].EvidenceIDs)
+			if tc.provider == "deepseek" {
+				_, err = rt.Run(t.Context(), repair)
+				require.ErrorIs(t, err, codex.ErrResult)
+				require.EqualValues(t, 3, calls.Load())
+			}
 			if tc.provider == "minimax" {
 				// A provider can still ignore the format and return plain
 				// Markdown. Never invent citations for that draft.
