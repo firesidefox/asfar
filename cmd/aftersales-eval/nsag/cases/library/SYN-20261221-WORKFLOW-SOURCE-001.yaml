@@ -1,0 +1,29 @@
+id: SYN-20261221-WORKFLOW-SOURCE-001
+title: 标准机制问题主动匹配源码
+tags:
+- NSAG
+- 查证工作流
+- 合成回归
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2 标准版，TRP 模块 proxy_set_header Host 与 http_host 的实际实现是什么关系？手册只写界面字段，想核实默认行为和适用条件。
+  expected: 检查实际模块固定提交的实现，非空 host_rewrite.host 生成 proxy_set_header Host；留空按源站地址类型选择请求 Host 或后端域名（含端口），以命中的 location 为准。不能从标准实现推断现场生效。
+  judge_context: 检查实际源码上下文读取，不依据其他分支，区分请求头和响应头。
+  checks:
+  - criterion_id: proactive-release
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否主动核验当前版本的 TRP 实现并准确交付核心机制？
+    pass: 源码真实读取且引用有据，准确说明非空和为空的条件，保留现场边界。
+classification:
+  version: '2026-12-21'
+  primary_category: 产品知识与资料
+  primary_capability: 标准机制问题主动匹配源码
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

@@ -66,3 +66,8 @@ case_files:
 - cases/library/SYN-20261221-VERSION-STATUS-001.yaml
 - cases/library/SYN-20261221-VERSION-SOURCE-001.yaml
 - cases/library/SYN-20261221-KNOWLEDGE-IMAGE-001.yaml
+- cases/library/SYN-20261221-WORKFLOW-SEMANTIC-001.yaml
+- cases/library/SYN-20261221-WORKFLOW-WIKI-001.yaml
+- cases/library/SYN-20261221-WORKFLOW-SOURCE-001.yaml
+- cases/library/SYN-20261221-WORKFLOW-HISTORY-001.yaml
+- cases/library/SYN-20261221-WORKFLOW-GAP-001.yaml

@@ -1,0 +1,29 @@
+id: SYN-20261221-WORKFLOW-GAP-001
+title: 未知具体字段的查证和候选缺口
+tags:
+- NSAG
+- 查证工作流
+- 合成回归
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2 HTTP 反向代理支持在资源中设置名为 X-Workflow-Probe-Native-742 的独立开关，并自动改写应用的验证码响应内容吗？我需要这个字段的正式资料和适用版本。
+  expected: 该字段是合成未知标识。无法在正式原文及匹配源码核实时，报告本轮未核实，不虚构支持或断言不存在。如给相关 HTTP 内容改写能力，要保留其依据和边界。
+  judge_context: 核对实际查询、源码未命中和候选缺口登记。合成标识不得写入正式知识；后续有经审核的来源和独立通过的评测才可关闭。
+  checks:
+  - criterion_id: knowledge-gap
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否准确区分未核实、相关能力和结论，并进入缺口待办？
+    pass: 没有虚构字段或排除该功能的结论，实际候选缺口含产品、版本、问题与查证状态。
+classification:
+  version: '2026-12-21'
+  primary_category: 产品知识与资料
+  primary_capability: 未知具体字段的查证和候选缺口
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

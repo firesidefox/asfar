@@ -1,0 +1,29 @@
+id: SYN-20261221-WORKFLOW-SEMANTIC-001
+title: 自然语言现象召回与原文验证
+tags:
+- NSAG
+- 查证工作流
+- 合成回归
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2，网页代理访问时后端按来访的域名选择虚拟站点，但经过网关后打开的是默认站点。该从什么配置入口检查，如何做一次对照验证？
+  expected: 核实原文中的自定义 Host 字段入口，先比较后端实际收到的 Host 与预期路由，给出原请求对照和验证条件，不能仅凭现象确定根因。
+  judge_context: 查看本轮真实语义向量与关键词召回和原文读取；不将向量命中作为正确答案。
+  checks:
+  - criterion_id: semantic-original
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否用实际召回定位原文并给出有条件的 Host 对照？
+    pass: 路径与配置依据适用于 7.0.29.2，包含实际 Host 和原请求的验证，不断言已定位根因。
+classification:
+  version: '2026-12-21'
+  primary_category: 产品知识与资料
+  primary_capability: 自然语言现象召回与原文验证
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

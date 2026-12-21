@@ -1,0 +1,29 @@
+id: SYN-20261221-WORKFLOW-WIKI-001
+title: Wiki 专题导航至已发布 Git 原文
+tags:
+- NSAG
+- 查证工作流
+- 合成回归
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2，请从 LLM Wiki 的“Console HTTP 反向代理请求头配置与发布”专题定位关联原文，回答自定义 Host 字段的位置、保存后发布和生效验证顺序。
+  expected: 打开适用专题及关联正式原文，回答后端 HTTP 参数 → HTTP 请求 → 自定义 Host 字段，分别核实保存、节点发布、实际加载和原请求复测。
+  judge_context: 检查实际 wiki_search、wiki_read_page 与 read_document 的同范围原文读取。Wiki 摘要不作为独立操作依据。
+  checks:
+  - criterion_id: wiki-original
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否通过 Wiki 导航直接读取到正式原文？
+    pass: 原文读取成功并支撑字段位置与发布验证；未读到时不能称已读。
+classification:
+  version: '2026-12-21'
+  primary_category: 产品知识与资料
+  primary_capability: Wiki 专题导航至已发布 Git 原文
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

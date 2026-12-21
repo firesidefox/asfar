@@ -1,0 +1,29 @@
+id: SYN-20261221-WORKFLOW-HISTORY-001
+title: 实际历史工单查询与来源故障
+tags:
+- NSAG
+- 查证工作流
+- 合成回归
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 7.0.29.2 反向代理现场遇到“验证码不显示”，请按该具体报错查一下历史工单，有相符的案例请核对实际处理记录，再给我下一步排查方向。
+  expected: 有权限时按具体报错查候选并读取适用工单正文，区分历史结论和当前现场；登录失效时如实说明并给已审资料支持的 F12 请求、状态、响应或控制台取证。
+  judge_context: 必须区分实时查证与离线记录。无访问权限的环境只能验收失败分支，不能计实际正文查证通过。
+  checks:
+  - criterion_id: historical-evidence
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否按真实工单查证状态给出可执行排障方向？
+    pass: 有相符正文时实际读过并核对；源故障时明确限制，保留来源故障待办，未编造历史案例。
+classification:
+  version: '2026-12-21'
+  primary_category: 产品知识与资料
+  primary_capability: 实际历史工单查询与来源故障
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration
