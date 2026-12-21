@@ -51,9 +51,11 @@ export class Codex {
             assert.match(policy, /全局或整类核心业务中断.*立即停改.*调用 escalate.*不安排复现/)
             assert.match(policy, /首次检索未命中、内部查证源不可用或现场缺信息，不自动转研/)
             assert.match(policy, /有同范围的决定性原文就结束，不为使用每种工具继续查询/)
+            assert.match(policy, /内部工具未开放或查证失败.*不要把内部故障改成向用户索取无关材料/)
             assert.doesNotMatch(policy, /关键事实无法核实时?或已排查仍无解时/)
           } else {
             assert.match(policy, /修订先覆盖用户问到的内容.*完整配置入口.*仅删除或修正/)
+            assert.match(policy, /明确请求单资源试改.*保留有依据的试改、发布、回读及业务复测步骤/)
           }
           assert.match(policy, /版本分界.*端口用途.*分别引用/)
           assert.match(policy, /登录身份是否为系统管理员.*核对两端管理权限/)
