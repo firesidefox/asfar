@@ -49,3 +49,11 @@ func TestProactiveSourceVerificationUsesObservedRelease(t *testing.T) {
 	require.True(t, res.IsError)
 	require.Equal(t, 1, calls)
 }
+
+func TestMissingSourceTermIsCandidateUntilOriginalConfirms(t *testing.T) {
+	tools := turnTools{question: "是否支持 X-Probe-742？", searchOK: map[searchTarget]bool{{product: "nsag", object: "one"}: true}}
+	tools.rememberSourceMiss("X-Probe-742")
+	require.Equal(t, "X-Probe-742", tools.unresolvedSourceTerm())
+	require.True(t, unverifiedAbsence.MatchString("正式资料中没有名为 X-Probe-742 的字段。因此不存在此开关。"))
+	require.False(t, unverifiedAbsence.MatchString("本轮没有核实 X-Probe-742 的适用范围。"))
+}

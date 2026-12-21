@@ -244,6 +244,32 @@ python3 -B cmd/aftersales-sync/refresh_snapshots.py --root "$ROOT" \
 
 管理服务设置 `WEKNORA_SUPPORT_SNAPSHOT_ROOT`、`WEKNORA_SUPPORT_SNAPSHOT_TENANT` 和 `WEKNORA_SUPPORT_SNAPSHOT_CHANNEL` 后，匹配频道的管理员可在「售后中心 → 发布与来源」查看快照刷新与重载记录。未绑定时不读私有状态。确认记录不代表实时在线。
 
+## 售后多路检索和知识缺口
+
+SQLite 售后试点可复用已绑定文档库的本地 Ollama embedding 与摘要模型，正式原文先独立发布。首次启用时使用已有文档库 ID，并确认已配置的模型可用。
+
+```sh
+"$DATA/bin/aftersales-sync" -db "$DB" -tenant "$TENANT" -kb "$KB" \
+  -index-vectors -enable-workflow-indexes
+"$DATA/bin/aftersales-sync" -db "$DB" -tenant "$TENANT" -kb "$KB" \
+  -build-wiki -wiki-limit 8
+```
+
+`-index-vectors` 按已审核分块修订和 embedding 模型修订增量索引。`-vector-limit` 可限制单次新索引数量。没有新分块时不会重新生成向量。`-build-wiki` 用摘要模型从同一适用范围的已发布原文生成专题与导航，保留原文修订；正式答复仍读取原文。定时脚本可加 `--workflow-indexes`，在 Git 同步完成后分批更新语义索引与 Wiki，单独记录派生索引状态。不要在批量 Wiki 发布期间同时进行要求固定发布快照的群测。
+
+按需源码查证只读取已确认发布版的固定提交。具体错误或修复经验需要历史工单时，先按错误词查询，再读取匹配范围内的工单。KWS 返回需登录或访问失败时保留实际状态，历史案例不直接证明当前现场根因。
+
+维护人员可按以下方式取得待办。记录包括原问题、产品/版本、查证状态、缺口原因、当前发布版本、出现次数和预期验收依据。需补知识的事项沿原有 Git 审核流程更新，检索或源访问问题先修复对应能力。
+
+```sh
+"$DATA/bin/aftersales-sync" -db "$DB" -tenant "$TENANT" -list-gaps
+# 已独立核实、原文已发布且原问题通过回归后
+"$DATA/bin/aftersales-sync" -db "$DB" -tenant "$TENANT" \
+  -resolve-gap "$GAP_ID" -resolution-path "$GIT_DOCUMENT_PATH" -evaluation-ref "$PASSING_CASE_ID"
+```
+
+关闭时校验对应产品和版本的正式 Git 原文可读，并保存通过的评测编号。维护人员负责确认评测确已通过。此命令不会自行新增或修改正式知识；同一问题再次出现时重新进入待办。
+
 ## 查证失败定位
 
 按机器人日志中 `support_trace` 的 `turn` 关联同轮事件。只记录阶段、结果、计数、耗时及段落摘要标识。不要把原始问题、凭据或全文放进日志。按以下顺序排查。

@@ -74,6 +74,7 @@ type turnTools struct {
 	manualRefs         map[string]manualSection
 	sources            map[string]sourceEvidence
 	sourceCalls        int
+	sourceMissTerms    []string
 	// Count the whole turn, including rejected and unfinished requests.
 	dispatches          int
 	emptyClientSearches int

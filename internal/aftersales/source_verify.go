@@ -101,6 +101,9 @@ func (tools *turnTools) verifySource(ctx context.Context, req mcp.CallToolReques
 		return mcp.NewToolResultError("源码查证暂不可用，不能由此判断功能不存在"), nil
 	}
 	if len(hits) == 0 {
+		tools.mu.Lock()
+		tools.rememberSourceMiss(query)
+		tools.mu.Unlock()
 		tools.activity("source_verify", "no_match")
 		return toolJSON(map[string]any{"status": "no_match", "scope": "仅当前版本、模块和关键词；不能据此判断功能不存在"})
 	}
@@ -117,9 +120,41 @@ func (tools *turnTools) verifySource(ctx context.Context, req mcp.CallToolReques
 		result = append(result, ev)
 	}
 	if len(result) == 0 {
+		tools.rememberSourceMiss(query)
 		tools.activity("source_verify", "no_match")
 		return toolJSON(map[string]any{"status": "no_match", "scope": "当前版本和模块未取得可用源码上下文"})
 	}
 	tools.activity("source_verify", "read")
 	return toolJSON(map[string]any{"status": "read", "evidence": result, "scope": "仅证明本版本标准实现；不证明现场安装、运行状态或根因；依据需与正式资料及现场证据核对"})
+}
+
+// Only unresolved terms supplied by the user are maintenance candidates.
+// A miss in an implementation search is not a negative capability proof.
+func (tools *turnTools) rememberSourceMiss(term string) {
+	if len([]rune(term)) >= 4 && strings.Contains(tools.question, term) {
+		tools.sourceMissTerms = append(tools.sourceMissTerms, term)
+	}
+}
+
+func (tools *turnTools) unresolvedSourceTerm() string {
+	completed := false
+	for _, ok := range tools.searchOK {
+		completed = completed || ok
+	}
+	if !completed {
+		return ""
+	}
+	for _, term := range tools.sourceMissTerms {
+		matched := false
+		for _, c := range tools.evidence {
+			if strings.Contains(c.item.Excerpt, term) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return term
+		}
+	}
+	return ""
 }

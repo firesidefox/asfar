@@ -1509,6 +1509,15 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		out.Images = append(out.Images, im)
 	}
+	if term := tools.unresolvedSourceTerm(); term != "" && request.ComposeGuidance && !located && !ticketStatus &&
+		!compatibility && len(p.Missing) == 0 && len(res.Escalations) == 0 && !requestsHandoff(m) {
+		out.gapReason = "knowledge_gap"
+		if strings.Contains(out.Body, term) && unverifiedAbsence.MatchString(out.Body) {
+			out.Body = "本轮已查阅相关正式资料并查证匹配版本源码，尚未核实「" + term + "」的字段定义和适用范围。该项需要进一步查证。若有该字段的原始文档或交付版本，请提供出处以便继续核对。"
+			out.Composed, out.LinkIndex, out.Images = false, 0, nil
+			next.Question, next.ThreadID = nil, ""
+		}
+	}
 	// A repair can drop the requested illustration. Save exactly the text
 	// and images that survived review so a repeat sends the same answer.
 	if out.Composed && len(out.Images)+len(p.Images)+len(m.QuotedImages) == 0 {
@@ -1541,7 +1550,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if ticketStatus {
 		tools.activity("issue_reply", "notice")
 	}
-	if request.ComposeGuidance && !out.Composed && !compatibility && !ticketStatus && !located && !awaitingScope &&
+	if out.gapReason == "" && request.ComposeGuidance && !out.Composed && !compatibility && !ticketStatus && !located && !awaitingScope &&
 		len(p.Missing) == 0 && len(res.Escalations) == 0 && !requestsHandoff(m) &&
 		(withheld || gap != "" || next.Question == nil && len(tools.searchOK) > 0 && len(used) == 0) {
 		switch {
@@ -1567,8 +1576,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 const symptom = `(?:无法登录|服务不可用)`
 
 var (
-	pageFailure = regexp.MustCompile(`(?:页面|界面|管理台|菜单).{0,24}(?:没有选项|报错|失败|没有权限|卡住|点不了|无法保存)`)
-	wiringPlan  = regexp.MustCompile(`(?:进场前|还没(?:有)?(?:接线|开始配置)|尚未(?:接线|配置)|首次组建|(?:首次|第一次)(?:组|做|部署|搭建)(?:双机)?热备)[^\n]{0,100}(?:连线|接线|接口|地址|网段)|(?:还没|尚未)接线`)
+	unverifiedAbsence = regexp.MustCompile(`没有名为|不存在名为|没有(?:该|此)字段|不存在(?:该|此)字段|因此不存在|因此不支持|不支持该字段`)
+	pageFailure       = regexp.MustCompile(`(?:页面|界面|管理台|菜单).{0,24}(?:没有选项|报错|失败|没有权限|卡住|点不了|无法保存)`)
+	wiringPlan        = regexp.MustCompile(`(?:进场前|还没(?:有)?(?:接线|开始配置)|尚未(?:接线|配置)|首次组建|(?:首次|第一次)(?:组|做|部署|搭建)(?:双机)?热备)[^\n]{0,100}(?:连线|接线|接口|地址|网段)|(?:还没|尚未)接线`)
 	// Match the command and its error together. A later observation such
 	// as a missing menu option may concern a different operation.
 	commandFailure = regexp.MustCompile(`(?i)(?:命令|\b(?:docker|podman|kubectl|systemctl)[ \t]+[\w-]+)[^。！？；;，,\n]{0,80}[，,：:\s]*` +
