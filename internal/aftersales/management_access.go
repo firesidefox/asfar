@@ -432,7 +432,11 @@ func (tools *turnTools) accessDirection(selected []string, lastReply string) (co
 		if localKeyLogin.MatchString(inputs) && !loginDenied.MatchString(inputs) && !passwordMethod.MatchString(inputs) {
 			login = "用原 UKey 实测管理员登录"
 		}
-		text := "**" + target + "优先评估 L3VPN 等受控管理通道。**\n\n限定访问来源、目标和维护时段，保留独立管理通道，避免公网暴露。先核对实际管理地址和端口的连通与回程，再" + login + "，做一次只读查询。维护结束后收回临时权限。"
+		text := "**" + target + "优先评估 L3VPN 等受控管理通道。**\n\n限定访问来源、目标和维护时段，保留独立管理通道，避免公网暴露。"
+		if strings.Contains(inputs, "临时") {
+			text += "如使用临时运维账号，只授予本次维护所需权限，并将访问范围限制在必要的管理地址和端口。"
+		}
+		text += "\n\n先核对实际管理地址和端口的连通与回程，再" + login + "，做一次只读查询。维护结束后收回临时权限。"
 		if sameManagementTarget(tools.question, lastReply, tools.message) && remoteMaintenance.MatchString(tools.message) &&
 			!strings.Contains(strings.ToLower(inputs), "ukey") && !accessAcceptance.MatchString(tools.message) {
 			local := "内网终端请先验证原管理入口的登录和只读查询，再明确反代需要解决的问题。"
@@ -459,10 +463,13 @@ func (tools *turnTools) accessDirection(selected []string, lastReply string) (co
 			}
 			switch stage := lastKeyStage(inputs); {
 			case stage == "":
-				text += "\n\n" + keyStageAsk
 				// For a choice of routes, clarify UKey timing before asking for a release.
-				compareOnly := keyAccessComparison(tools.message) && !accessProcedure.MatchString(inputs)
-				if (accessScopeAnswer(tools.message) || compareOnly) && !accessAcceptance.MatchString(inputs) {
+				compareOnly := keyAccessComparison(tools.message) && !accessProcedure.MatchString(inputs) && !accessAcceptance.MatchString(inputs)
+				if compareOnly {
+					text += "\n\n实施前按目标设备的实际版本核对接入方案和管理端口。"
+				}
+				text += "\n\n" + keyStageAsk
+				if compareOnly || accessScopeAnswer(tools.message) && !accessAcceptance.MatchString(inputs) {
 					return codex.AnswerItem{Kind: "guidance", Text: text, EvidenceIDs: ids}, true
 				}
 			case handshakeStage.MatchString(stage):

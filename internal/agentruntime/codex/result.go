@@ -6,6 +6,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 type resultFailure string
@@ -78,6 +79,12 @@ func (r Result) Validate() error {
 		return resultFailure("empty_answer")
 	}
 	for _, item := range r.AnswerItems {
+		if item.NetworkPanel != nil || item.Kind == "network_panel" {
+			if item.Kind != "network_panel" || len(r.AnswerItems) != 1 || len(r.Escalations)+len(r.Images) != 0 ||
+				item.ImageVersionHint != nil || len(item.MonitorRows) != 0 {
+				return resultFailure("invalid_network_panel")
+			}
+		}
 		if len(item.MonitorRows) != 0 && (len(item.MonitorRows) != 2 ||
 			len(r.AnswerItems) != 1 || len(r.Escalations)+len(r.Images)+len(item.Options) != 0 ||
 			item.Kind != "clarify" || item.Field != "affected_object") {
@@ -113,11 +120,33 @@ func (r Result) Validate() error {
 	return nil
 }
 
+func (panel *NetworkPanel) valid() bool {
+	if panel == nil || panel.ImageNo < 1 || panel.ImageNo > 4 || len(panel.Rows) == 0 || len(panel.Rows) > 32 {
+		return false
+	}
+	// One field must never introduce a second row or a different column.
+	validCell := func(s string, limit int) bool {
+		return len(s) > 0 && len(s) <= limit && strings.IndexFunc(s, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+		}) < 0
+	}
+	for _, row := range panel.Rows {
+		if row.Status < 100 || row.Status > 599 || !validCell(row.Name, 512) || !validCell(row.Type, 64) {
+			return false
+		}
+	}
+	return true
+}
+
 func (item AnswerItem) validate() error {
 	hasClarification := item.Field != "" || item.Question != "" || len(item.Options) > 0
 	hasGuidance := item.Text != "" || len(item.EvidenceIDs) > 0
 	hasFact := item.VerificationRef != "" || item.Outcome != "" || item.Result != "" || len(item.Conditions) > 0
 	switch item.Kind {
+	case "network_panel":
+		if hasClarification || hasFact || hasGuidance || !item.NetworkPanel.valid() {
+			return resultFailure("invalid_network_panel")
+		}
 	case "guidance":
 		if hasClarification || hasFact {
 			return resultFailure("guidance_mixed_fields")

@@ -276,7 +276,8 @@ func TestHandoffStatusAndRestatement(t *testing.T) {
 				d := send(text, "sent")
 				require.Empty(t, d.AtUserIDs, text)
 				require.Contains(t, d.Text, events[0], text)
-				require.Contains(t, d.Text, want, text)
+				require.Contains(t, d.Text, "NSAG · "+want, text)
+				require.NotContains(t, d.Text, "nsag-1", text)
 				none(t, s)
 			}
 			require.Len(t, events, 1)

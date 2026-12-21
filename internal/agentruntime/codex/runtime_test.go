@@ -116,9 +116,19 @@ func TestSDKScreenWorkflow(t *testing.T) {
 		for i := 0; i < tc.n; i++ {
 			in.Images = append(in.Images, file.Name())
 		}
-		_, err = rt.Run(t.Context(), in)
+		result, err := rt.Run(t.Context(), in)
 		require.NoError(t, err, tc.task)
+		if tc.task == "compare_monitor" {
+			require.Len(t, result.AnswerItems, 1)
+			require.Len(t, result.AnswerItems[0].MonitorRows, 2)
+			require.Equal(t, "affected_object", result.AnswerItems[0].Field)
+			require.Empty(t, result.AnswerItems[0].Options)
+		}
 	}
+	result, err := rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Images: []string{file.Name()},
+		Prompt: `{"screen_brief":true,"screen_review_only":true,"previous_case":{"pending_question":{"field":"screenshot"}},"screen_focus":"private-instruction","images":[{"image_no":1}],"manual":[{"evidence_id":"ev_123456789012345","passage":"private-material"},{"evidence_id":"ev_223456789012345","passage":"private-material"}]}`})
+	require.NoError(t, err)
+	require.NotNil(t, result.AnswerItems[0].NetworkPanel)
 }
 
 func TestSDKVerifiedScreenInstructions(t *testing.T) {

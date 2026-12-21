@@ -501,10 +501,40 @@ func TestT69RenewalCannotCreateMatterForAnotherProduct(t *testing.T) {
 	none(t, s)
 }
 
+func TestHandoffProgressWithoutVerifiedRoles(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}})
+	var event string
+	p.c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		require.Empty(t, event)
+		one := register(t, in, "nsag", "nsag-1")
+		two := register(t, in, "nsag", "nsag-2")
+		event = one.EventID
+		d := decision(one)
+		d.ConfirmRefs = append(d.ConfirmRefs, two.MatterRef)
+		d.Details[two.MatterRef] = decision(two).Details[two.MatterRef]
+		return final(t, d), nil
+	})
+	s := open(t, p.c)
+	receive(t, s, message("initial", "me", "NSAG 登录异常，NSAG 备机也登录失败，请转研发。", 100))
+	process(t, s)
+	require.Equal(t, []string{"a"}, deliver(t, s, "sent").AtUserIDs)
+	receive(t, s, message("query", "me", "NSAG 转研进度？", 200))
+	process(t, s)
+	status := deliver(t, s, "sent")
+	require.Empty(t, status.AtUserIDs)
+	require.NotContains(t, status.Text, "主机")
+	require.NotContains(t, status.Text, "nsag-")
+	require.Contains(t, status.Text, "NSAG 事项 1 · 钉钉已受理，尚未登记解决〔"+event+"〕")
+	require.Contains(t, status.Text, "NSAG 事项 2 · 钉钉已受理，尚未登记解决〔"+event+"〕")
+	none(t, s)
+}
+
 func TestT69OnlyReplaceConfirmedMatter(t *testing.T) {
 	p := newPilot(t)
 	p.roster(t, map[string][]string{"nsag": {"a", "b"}})
 	var old, spare duty.Registration
+	var renewed string
 	runs := 0
 	p.c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
 		runs++
@@ -530,6 +560,7 @@ func TestT69OnlyReplaceConfirmedMatter(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(raw), &next), raw)
 		require.NotEqual(t, old.EventID, next.EventID)
 		require.Equal(t, spare.ObjectRef, next.ObjectRef)
+		renewed = next.EventID
 		return final(t, decision(next)), nil
 	})
 	s := open(t, p.c)
@@ -542,6 +573,9 @@ func TestT69OnlyReplaceConfirmedMatter(t *testing.T) {
 	msg := deliver(t, s, "sent")
 	require.Empty(t, msg.AtUserIDs)
 	require.Contains(t, msg.Text, old.EventID)
+	require.Contains(t, msg.Text, "NSAG 主机 · 发送失败")
+	require.Contains(t, msg.Text, "NSAG 备机 · 发送失败")
+	require.NotContains(t, msg.Text, "nsag-")
 	require.Equal(t, 1, runs)
 	receive(t, s, message("ambiguous", "me", "请再次转研", 250))
 	process(t, s)
@@ -555,6 +589,14 @@ func TestT69OnlyReplaceConfirmedMatter(t *testing.T) {
 	notified := deliver(t, s, "sent")
 	require.Contains(t, notified.Text, "nsag-2")
 	require.NotContains(t, notified.Text, "nsag-1")
+	receive(t, s, message("after-repeat", "me", "NSAG 转研进度？", 301))
+	process(t, s)
+	status := deliver(t, s, "sent")
+	require.Empty(t, status.AtUserIDs)
+	require.Contains(t, status.Text, "NSAG 主机 · 发送失败，需管理员核实后批准补发〔"+old.EventID+"〕")
+	require.Contains(t, status.Text, "NSAG 备机 · 钉钉已受理，尚未登记解决〔"+renewed+"〕")
+	require.NotContains(t, status.Text, "nsag-")
+	require.Equal(t, 2, runs)
 	p.call(t, "POST", "/deliveries/"+old.EventID+"/action", map[string]any{"channel_id": "channel", "attempt_no": 1, "action": "retry", "reason": "核实失败后补发主机事项"}, 200)
 	retry := deliver(t, s, "sent")
 	require.Contains(t, retry.Text, "nsag-1")

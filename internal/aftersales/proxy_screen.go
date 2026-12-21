@@ -20,6 +20,9 @@ var (
 	extendedScreen    = regexp.MustCompile(`(?i)中断|阻断|瘫痪|不可用|无法访问|崩溃|重启|切换|回滚|回退|补丁|工单|版本差异|命令|客户端|证书|授权|登录|缺陷|漏洞|附件|源[代]?码|其他产品|VPN|UKey`)
 	panelVersion      = regexp.MustCompile(`(?i)(?:NSAG|版本|version)\s*[:：]?\s*v?(\d+(?:\.\d+){3}[a-z0-9_-]*)`)
 	panelConfirmation = regexp.MustCompile(`(?i)^(?:是\s*)?(?:NSAG\s*)?(?:版本\s*[:：]?\s*)?v?(\d+(?:\.\d+){3})(?:[，, ]+刚才的(?:截图|图)(?:就)?是这台设备的?)?[。.!！]?$`)
+	panelCheckOnly    = regexp.MustCompile(`(?:如何|怎么|怎样)(?:排查|检查|定位|查|核对)[。！？?! ]*$`)
+	panelOtherRequest = regexp.MustCompile(`配置|发布|手册|操作|修改|切换|重启|恢复|调整|转研|研发|客户端|源[代]?码|工单|另[一外]|顺便|同时|是否|能否`)
+	requestURLPath    = regexp.MustCompile(`^https?://[^/?#@\s]+(/[^?#\s]+)$`)
 	assetName         = regexp.MustCompile(`^/?(?:[a-zA-Z0-9_-]{1,48}/){0,8}([a-zA-Z0-9][a-zA-Z0-9._-]{0,47}\.(?:css|m?js))$`)
 	assetStatus       = regexp.MustCompile(`(?:^|[^/A-Za-z0-9_.-])([/A-Za-z0-9_.-]+\.(?:css|m?js))[ \t]*(?:(?:返回|状态码|状态|为|是|HTTP|[:：→()（）|，,])[ \t]*){0,6}([1-5]\d\d)\b`)
 	browserUpstream   = regexp.MustCompile(`(?i)(?:F12|浏览器|网络面板)[^。；\n]{0,38}upstream_status`)
@@ -65,14 +68,25 @@ func (tools *turnTools) focusScreen(p modelInput) bool {
 	return false
 }
 
-// Called only after focusScreen has verified both passages. A new symptom
-// or a question accompanying a confirmation still needs the product tools.
+// Called only after focusScreen has verified both passages. Keep the tools
+// available for a change of subject or any additional request.
 func (p modelInput) panelSupplement(m ingress.Message) bool {
-	if p.Previous == nil || p.Previous.Question == nil || !proxyPanelQuestion(p.Previous.Original) ||
+	if p.Previous == nil || p.Previous.Question == nil ||
 		len(p.Images) != 1 || len(p.Manual) != 2 || len(p.Site) != 1 || len(p.History) != 0 {
 		return false
 	}
 	text := strings.TrimSpace(m.Text)
+	if p.Previous.Original == "" {
+		// The first caption can identify a previously anonymous raw image.
+		// Require a new, explicit product/version bound to that same picture.
+		pic, o := p.Images[0], p.Site[0]
+		return len(m.Images) == 0 && pic.OCR == "" && pic.MessageRef != p.MessageRef &&
+			o.Source == p.MessageRef && o.ProductID == "nsag" && o.Version != "" && o.ObjectRef != "" && o.ObjectRef == pic.ObjectRef &&
+			proxyPanelQuestion(text) && panelCheckOnly.MatchString(text) && !panelOtherRequest.MatchString(text)
+	}
+	if !proxyPanelQuestion(p.Previous.Original) {
+		return false
+	}
 	if len(m.Images) == 1 {
 		return confirmsScreenCaption(text) || linkedImage.MatchString(text)
 	}
@@ -80,7 +94,43 @@ func (p modelInput) panelSupplement(m ingress.Message) bool {
 	return len(m.Images) == 0 && version != nil && version[1] == p.Site[0].Version
 }
 
-// Require an actual row from the local OCR reader. The Name column and
+// Vision sometimes inserts a gap after the dot in a file extension. Correct
+// only this artifact if the full, case-sensitive path is independently visible
+// in the same row. Never copy a URL, a query string or a different basename.
+func confirmPanelExtensions(text string) string {
+	const header = "Name\tStatus\tType\tHost / Request URL"
+	if !strings.Contains(text, header) {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	found := false
+	for i, line := range lines {
+		if !found {
+			found = line == header
+			continue
+		}
+		cols := strings.Split(line, "\t")
+		if len(cols) != 4 {
+			return text
+		}
+		ext := path.Ext(cols[0])
+		if !strings.HasPrefix(ext, ". ") {
+			continue
+		}
+		suffix := strings.ToLower(strings.TrimSpace(ext[1:]))
+		if !(cols[2] == "stylesheet" && suffix == "css" || cols[2] == "script" && (suffix == "js" || suffix == "mjs")) {
+			continue
+		}
+		name := strings.TrimSuffix(cols[0], ext) + "." + suffix
+		if match := requestURLPath.FindStringSubmatch(cols[3]); match != nil && match[1] == name && assetName.MatchString(name) {
+			cols[0] = name
+			lines[i] = strings.Join(cols, "\t")
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Require an actual row from the panel transcription. The Name column and
 // Status column alone, or a list of URLs, do not establish correspondence.
 // Only a bounded static filename can be used in a host response.
 func networkRows(text string) []assetFailure {
@@ -190,9 +240,36 @@ func (p modelInput) coversNetworkRows(text string) bool {
 	return true
 }
 
-// Construct a read-only comparison only after the two checks were opened
-// on one current publication page. No model text or IDs are copied.
 func (tools *turnTools) checkedNetworkRows(p modelInput) string {
+	return tools.renderNetworkRows(p, p.staticFailures(), false)
+}
+
+const missingPanelRows = "请补充失败请求的文件名、状态码和类型，每条一行，去掉查询参数。"
+
+func (tools *turnTools) directPanel(p modelInput, pics []picture) bool {
+	return p.ScreenReviewOnly && p.ScreenBrief && len(p.Images) == 1 && len(pics) == 1 &&
+		tools.service.cfg.ImageOCR == nil && len(pics[0].Data) > 0 && pics[0].Expires > tools.service.now() &&
+		pics[0].imageRef == p.Images[0] && p.Images[0].OCR == ""
+}
+
+// A transcription is a candidate observation, never a document or a diagnosis.
+// Bind it to the exact original supplied on this turn. Result.Validate has
+// checked field delimiters before we reuse the same parser as local OCR.
+func (tools *turnTools) transcribedPanel(p modelInput, pics []picture, panel *codex.NetworkPanel) string {
+	if panel == nil || !tools.directPanel(p, pics) || panel.ImageNo != pics[0].Number {
+		return ""
+	}
+	var table strings.Builder
+	table.WriteString("Name\tStatus\tType")
+	for _, row := range panel.Rows {
+		fmt.Fprintf(&table, "\n%s\t%d\t%s", row.Name, row.Status, row.Type)
+	}
+	return tools.renderNetworkRows(p, networkRows(table.String()), true)
+}
+
+// Construct a read-only comparison only after both checks were opened
+// on one current publication page. Never reuse model-supplied instructions.
+func (tools *turnTools) renderNetworkRows(p modelInput, rows []assetFailure, transcribed bool) string {
 	if p.ScreenFocus == "" {
 		return ""
 	}
@@ -203,7 +280,6 @@ func (tools *turnTools) checkedNetworkRows(p modelInput) string {
 		return ""
 	}
 	o, ok := probeDevice(p.Site)
-	rows := p.staticFailures()
 	if !ok || len(rows) == 0 {
 		tools.activity("proxy_screen_check", "no_rows")
 		return ""
@@ -225,6 +301,9 @@ func (tools *turnTools) checkedNetworkRows(p modelInput) string {
 		return ""
 	}
 	lines := []string{"**按失败请求逐条核对，先保留当前配置。**"}
+	if transcribed {
+		lines[0] = "**根据截图初步识别，请先核对下列文件名和状态码，保留当前配置。**"
+	}
 	for i, r := range rows {
 		check := "请核对该请求匹配的子路径和转发路径，再对照后端实际收到的 URI 与 Host。"
 		if r.code == "403" {

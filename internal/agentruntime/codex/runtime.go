@@ -205,6 +205,8 @@ func (r *Runtime) Run(ctx context.Context, in Input) (Result, error) {
 				return Result{}, ErrProviderQuota
 			case 78:
 				return Result{}, ErrProviderHTTP503
+			case 79:
+				return Result{}, resultFailure("screen_shape")
 			}
 		}
 		return Result{}, ErrTurn

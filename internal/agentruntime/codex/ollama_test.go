@@ -74,9 +74,9 @@ func TestOllamaSDKForwardsOnlyTheSelectedScreensInOrder(t *testing.T) {
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		assert.Equal(t, "qwen3-vl:2b", req.Model)
 		assert.Equal(t, "none", req.Reasoning.Effort)
-		if assert.NotNil(t, req.Temperature) {
-			assert.Zero(t, *req.Temperature)
-		}
+		// A forced greedy decode can exhaust the turn before the first
+		// answer token on a thinking vision model. Use the model's sampler.
+		assert.Nil(t, req.Temperature)
 		var pixels []uint8
 		n := calls.Add(1)
 		var markers int
@@ -141,6 +141,45 @@ func TestOllamaSDKForwardsOnlyTheSelectedScreensInOrder(t *testing.T) {
 		require.Equal(t, "version", res.AnswerItems[0].Field)
 	}
 	require.EqualValues(t, 2, calls.Load())
+}
+
+func TestOllamaSDKRejectsUnexpectedScreenDecisions(t *testing.T) {
+	cfg := ollamaFixture(t)
+	cfg.Model = "qwen3-vl:2b"
+	file, err := os.Create(filepath.Join(t.TempDir(), "tmp-20261221-screen.png"))
+	require.NoError(t, err)
+	require.NoError(t, png.Encode(file, image.NewGray(image.Rect(0, 0, 16, 16))))
+	require.NoError(t, file.Close())
+	for _, tc := range []struct {
+		name, prompt, answer string
+		count                int
+	}{
+		{"unexpected_advice",
+			`{"screen_brief":true,"screen_review_only":true,"previous_case":{"pending_question":{"field":"screenshot"}},"screen_focus":"private-issue","images":[{"image_no":1}],"manual":[{"evidence_id":"ev_123456789012345","passage":"private-material"},{"evidence_id":"ev_223456789012345"}]}`,
+			`{"answer_items":[{"kind":"guidance","text":"未经核实的指令","evidence_ids":["ev_123456789012345"]}],"escalations":[]}`, 1},
+		{"mixed_action",
+			`{"screen_task":"compare_monitor","message":"private-issue","previous_case":{},"images":[{"image_no":1},{"image_no":2}]}`,
+			`{"monitor_rows":[],"escalations":[{"event_id":"untrusted"}]}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var body struct{ Input json.RawMessage }
+				assert.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+				for _, term := range []string{"private-issue", "private-material", "ev_123456789012345"} {
+					assert.False(t, bytes.Contains(body.Input, []byte(term)))
+				}
+				sendOllamaItem(w, 1, map[string]any{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+					"content": []any{map[string]string{"type": "output_text", "text": tc.answer}}})
+			}))
+			defer backend.Close()
+			cfg.OllamaURL = backend.URL + "/v1"
+			rt, err := codex.New(cfg)
+			require.NoError(t, err)
+			_, err = rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: tc.prompt, Images: []string{file.Name(), file.Name()}[:tc.count]})
+			require.ErrorIs(t, err, codex.ErrResult)
+			require.Equal(t, "screen_shape", codex.ResultFailureReason(err))
+		})
+	}
 }
 
 // Exercise the pinned SDK's real namespace and tool output encoding against

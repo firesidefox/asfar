@@ -60,6 +60,7 @@ type AnswerItem struct {
 	Question         string            `json:"question,omitempty"`
 	ImageVersionHint *ImageVersionHint `json:"image_version_hint,omitempty"`
 	MonitorRows      []MonitorRow      `json:"monitor_rows,omitempty"`
+	NetworkPanel     *NetworkPanel     `json:"network_panel,omitempty"`
 	Text             string            `json:"text,omitempty"`
 	VerificationRef  string            `json:"verification_ref,omitempty"`
 	Outcome          string            `json:"outcome,omitempty"`
@@ -82,6 +83,19 @@ type MonitorRow struct {
 	ImageNo int      `json:"image_no"`
 	Role    string   `json:"role"`
 	Tabs    []string `json:"tabs"`
+}
+
+// NetworkPanel is a candidate transcription. The host checks its image
+// binding and request rows before deriving any diagnostic guidance.
+type NetworkPanel struct {
+	ImageNo int          `json:"image_no"`
+	Rows    []NetworkRow `json:"rows"`
+}
+
+type NetworkRow struct {
+	Name   string `json:"name"`
+	Status int    `json:"status"`
+	Type   string `json:"type"`
 }
 
 type Option struct {

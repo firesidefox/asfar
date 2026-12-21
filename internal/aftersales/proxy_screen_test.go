@@ -15,6 +15,99 @@ import (
 
 const requestList = "Network\nName\tStatus\tType\nindex.html\t200\tdocument\n/icons/base.css\t404\tstylesheet\n/v2/app-7.js\t403\tscript"
 
+func TestPublishedNSAGTranscribedPanel(t *testing.T) {
+	pilot := publishedPilot(t)
+	const panel = `[{"kind":"network_panel","network_panel":{"image_no":1,"rows":[{"name":"index.html","status":200,"type":"document"},{"name":"main-1.js","status":403,"type":"script"},{"name":"style-a.css","status":404,"type":"stylesheet"}]}}]`
+	for _, tc := range []struct{ name, payload string }{
+		{"verified", panel},
+		{"shape_failure", ""},
+		{"transcription_timeout", ""},
+		{"unclear", `[{"kind":"clarify","field":"screenshot","question":"已确认反代路径错误。请提供本页截图。"}]`},
+		{"wrong_image", strings.Replace(panel, `"image_no":1`, `"image_no":2`, 1)},
+		{"duplicate", strings.Replace(panel, "index.html", "main-1.js", 1)},
+		{"query", strings.Replace(panel, "style-a.css", "style-a.css?key=value", 1)},
+		{"wrong_type", strings.Replace(panel, "script", "stylesheet", 1)},
+		{"unrelated", panel},
+		{"ocr_only", panel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := pilot(t)
+			c.Image = func(_ context.Context, id string) ([]byte, error) { return pngData(t, id[0]), nil }
+			if tc.name == "ocr_only" {
+				c.ImageOCR = func(context.Context, []byte) (string, error) { return requestList, nil }
+			}
+			var checked []string
+			c.Observe = func(d a.Diagnostic) {
+				if d.Stage == "proxy_screen_check" {
+					checked = append(checked, d.Outcome)
+				}
+			}
+			c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+				if tc.payload == "" {
+					require.False(t, in.Repair, "a generic answer repair cannot verify a missing transcription")
+					require.Nil(t, in.MCP)
+					if tc.name == "transcription_timeout" {
+						return codex.Result{}, context.DeadlineExceeded
+					}
+					return codex.Result{}, codex.ErrResult
+				}
+				if tc.name != "unrelated" {
+					require.True(t, strings.Contains(in.Prompt, `"screen_review_only":true`))
+					require.True(t, strings.Contains(in.Prompt, "upstream_status"))
+					require.Nil(t, in.MCP)
+				}
+				r := ask("product", "unused")
+				r.AnswerItems = nil
+				require.NoError(t, json.Unmarshal([]byte(tc.payload), &r.AnswerItems))
+				return r, nil
+			})
+			s := open(t, c)
+			caption := "NSAG 7.0.29.2 反代静态资源缺失，F12 如图，如何排查？"
+			if tc.name != "unrelated" {
+				receive(t, s, message("first", "alice", "NSAG 7.0.29.2 反向代理页面样式和脚本加载不出来，F12 里要截什么给你看？", c.Clock().UnixMilli()+1))
+				process(t, s)
+				require.Contains(t, deliver(t, s, "sent").Text, "状态码")
+				caption = "同一台设备，补发截图。"
+			}
+			m := message("panel", "alice", caption, c.Clock().UnixMilli()+1)
+			m.Images = []ingress.Image{{Code: "a", Number: 1}}
+			receive(t, s, m)
+			ok, err := s.Process(context.Background())
+			require.True(t, ok)
+			d := deliver(t, s, "sent")
+			require.Empty(t, d.AtUserIDs)
+			if tc.name == "unclear" || tc.payload == "" {
+				switch tc.name {
+				case "transcription_timeout":
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				case "shape_failure":
+					require.ErrorIs(t, err, codex.ErrResult)
+				default:
+					require.NoError(t, err)
+				}
+				require.NotContains(t, d.Text, "已确认")
+				require.NotContains(t, d.Text, "稍后重试")
+				require.Contains(t, d.Text, "文件名、状态码和类型")
+				require.Contains(t, d.Text, "去掉查询参数")
+				require.Empty(t, checked)
+				return
+			}
+			if tc.name != "verified" {
+				require.Error(t, err)
+				require.NotContains(t, checked, "accepted")
+				require.NotContains(t, d.Text, "main-1.js")
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, d.Composed, d.Text)
+			require.Equal(t, []string{"accepted"}, checked)
+			for _, term := range []string{"初步识别", "main-1.js 返回 403", "单看状态码还不能确定", "style-a.css 返回 404", "URI 与 Host", "upstream_status"} {
+				require.Contains(t, d.Text, term)
+			}
+		})
+	}
+}
+
 func TestProxyScreenBarePanelNeedsAnOwner(t *testing.T) {
 	for _, tc := range []struct {
 		name, ocr, caption string

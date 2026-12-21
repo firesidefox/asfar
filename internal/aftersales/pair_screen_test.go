@@ -176,6 +176,9 @@ func TestPairScreenVersionAfterDirectTimeout(t *testing.T) {
 		require.Len(t, in.Images, 1)
 		require.Equal(t, []codex.Option{selected}, p.Images)
 		if calls == 2 {
+			require.True(t, strings.Contains(in.Prompt, `"screen_task":"verify_monitor"`))
+			require.Nil(t, in.MCP)
+			require.NotContains(t, in.Prompt, "未读到")
 			return codex.Result{}, context.DeadlineExceeded
 		}
 		require.Contains(t, in.Prompt, turns[0])

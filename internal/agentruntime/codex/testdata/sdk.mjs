@@ -141,11 +141,13 @@ export class Codex {
           assert.equal(this.options.config.mcp_servers, undefined)
           assert.ok(policy.length < 1000)
           assert.doesNotMatch(policy, /private-incident/)
-          assert.match(policy, /"kind":"clarify"/)
           const task = JSON.parse(prompt).screen_task
           if (task === "compare_monitor") {
             assert.match(policy, /monitor_rows/)
             assert.doesNotMatch(policy, /移动接入VPN/)
+            assert.deepEqual(JSON.parse(prompt), {screen_task:task, image_numbers:[1,2]})
+          } else {
+            assert.match(policy, /"kind":"clarify"/)
           }
           if (task === "verify_monitor") assert.match(policy, /Image #1 对应原图 2/)
           if (task === "identify_image") assert.match(policy, /image_version_hint/)
@@ -156,9 +158,18 @@ export class Codex {
           assert.doesNotMatch(policy, /untrusted-value/)
           assert.match(policy, /"field":"product".*产品名称.*完整安装版本.*无需重发/)
         }
+        if (prompt.startsWith('{"transcribe_network":')) {
+          const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
+          assert.equal(input.length, 2)
+          assert.equal(this.options.config.mcp_servers, undefined)
+          assert.equal(prompt, '{"transcribe_network":1}')
+          assert.match(policy, /"kind":"network_panel".*"image_no":1.*"rows"/)
+          assert.doesNotMatch(policy, /private-material|private-instruction|ev_|upstream_status/)
+        }
         if (prompt.startsWith('{"screen_brief":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
           if (JSON.parse(prompt).screen_review_only) {
+            assert.equal(input.length, 1)
             assert.match(policy, /不调用工具/)
             assert.doesNotMatch(policy, /search_product_knowledge|escalate/)
           }
@@ -349,6 +360,17 @@ export class Codex {
           "local-file": {answer_items: [answer], escalations: [], images:["/etc/passwd"]},
         }
         let text = JSON.stringify(canned[prompt] ?? {answer_items: [answer], escalations: []})
+        if (prompt.startsWith('{"screen_task":"compare_monitor"')) {
+          text = JSON.stringify({monitor_rows:[
+            {image_no:1, role:"备机", tabs:["策略服务","代理服务"]},
+            {image_no:2, role:"主机", tabs:["策略服务","认证服务","代理服务"]},
+          ]})
+        }
+        if (prompt.startsWith('{"transcribe_network":')) {
+          text = JSON.stringify({answer_items:[{kind:"network_panel",network_panel:{
+            image_no:1,rows:[{name:"script.mjs",status:403,type:"script"}],
+          }}],escalations:[]})
+        }
         if (prompt.startsWith('{"manual":')) {
           const policy = readFileSync(this.options.config.model_instructions_file, "utf8")
           assert.match(policy, /本轮仅校订/)

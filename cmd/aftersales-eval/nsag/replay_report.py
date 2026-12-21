@@ -29,7 +29,7 @@ MODEL_RESULTS = frozenset("""
     answer_item_kind guidance_mixed_fields guidance_empty_text guidance_missing_evidence guidance_blank_evidence
     clarify_mixed_fields clarify_empty_field clarify_empty_question clarify_invalid_option clarify_invalid_image_version clarify_invalid_monitor
     fact_mixed_fields fact_missing_ref fact_invalid_outcome fact_invalid_result
-    image_ref escalation unknown
+    image_ref escalation invalid_network_panel screen_shape unknown
 """.split())
 REPAIR_ERRORS = {"invalid_result", "invalid_citations", "runtime_error", "timeout", "canceled"}
 VALIDATION = {
@@ -45,7 +45,7 @@ VALIDATION = {
         escalation_unavailable image_limit unknown_fact fact_mismatch manual_release manual_restricted manual_citation
         document_as_evidence fact_as_evidence unknown_evidence evidence_format empty_evidence unsupported_item
         duplicate_clarification clarification_options clarification_restricted clarification_citation
-        unsupported_notice unapproved_image snapshot_not_current invalid_decision
+        unsupported_notice unapproved_image snapshot_not_current invalid_decision invalid_network_panel
     """.split()),
     "clarification": {"already_given", "instruction", "probe_progress", "unrelated_page", "source_claim",
                       "menu_inference", "incident_detail", "missing_image"},

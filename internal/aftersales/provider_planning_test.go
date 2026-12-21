@@ -76,11 +76,11 @@ func TestPublishedNSAGPlanningDuringProviderFailure(t *testing.T) {
 	}{
 		{"HA-SETUP", "deployment_check", [][]string{
 			{"7.0.29.2", "一台承载业务", "高可用集群", "实际访问业务", "接管", "回退"},
-			{"管理口", "业务口", "心跳", "实地址", "业务 VIP", "同步方向", "备份", "回退"},
+			{"管理口", "业务口", "心跳", "实地址", "业务 VIP", "同步方向", "备份", "回退", "路由冲突", "VIP 归属", "实际访问业务", "接管后"},
 		}},
 		{"MGMT-UKEY", "access_intake", [][]string{
 			{"公网", "本机", "UKey", "L3VPN", "内网"},
-			{"本机", "L3VPN", "UKey", "内网", "另一台", "TLS", "回程"},
+			{"本机", "L3VPN", "UKey", "内网", "另一台", "TLS", "回程", "如使用临时运维账号", "必要的管理地址和端口", "按目标设备的实际版本", "登录页出现前"},
 		}},
 	} {
 		t.Run(tc.topic, func(t *testing.T) {
@@ -133,6 +133,9 @@ func TestPublishedNSAGPlanningDuringProviderFailure(t *testing.T) {
 					require.Len(t, citations, i+1)
 					if i == 1 {
 						require.Equal(t, "continued", scope)
+						require.NotContains(t, d.Text, "60443")
+						require.NotContains(t, d.Text, "7.0.29.2")
+						require.NotContains(t, d.Text, "完整版本号", "ask about UKey timing first")
 					}
 				} else if i == 1 {
 					require.NotContains(t, d.Text, "进入「")
@@ -201,7 +204,7 @@ func TestPublishedNSAGPlanningDuringProviderFailure(t *testing.T) {
 			require.Equal(t, []string{"independent", "continued", "continued"}[i], scope)
 			for _, term := range [][]string{
 				{"本机还是另一台", "UKey", "口令", "公网"},
-				{"本机", "L3VPN", "收回临时权限", "登录页出现前"},
+				{"本机", "L3VPN", "如使用临时运维账号", "必要的管理地址和端口", "收回临时权限", "登录页出现前"},
 				{"登录页才使用 UKey", "不能据此推断 TLS", "只读查询", "完整版本号"},
 			}[i] {
 				require.Contains(t, d.Text, term)

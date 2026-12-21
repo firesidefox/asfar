@@ -133,7 +133,7 @@ func (s *Service) pictures(ctx context.Context, t turn, in input, p *modelInput)
 			text, err := s.cfg.ImageOCR(ctx, data)
 			// Redact the complete input before truncating. A cutoff must not
 			// separate a credential prefix from the value it protects.
-			text = strings.TrimSpace(privacy.ScreenText(text))
+			text = strings.TrimSpace(privacy.ScreenText(confirmPanelExtensions(text)))
 			if err != nil || strings.TrimSpace(strings.ReplaceAll(text, types.RedactedMemoryPlaceholder, "")) == "" {
 				s.observe(t, start, Diagnostic{Stage: "image_ocr", Outcome: "unreadable"})
 				p.Missing = append(p.Missing, im.Number)

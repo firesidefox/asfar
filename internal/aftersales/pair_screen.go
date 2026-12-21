@@ -17,7 +17,7 @@ import (
 // Compare only a delimited row on each service monitor. Never echo free
 // text from either image or use display values as installed versions.
 var (
-	monitorHeading  = regexp.MustCompile(`(?i)^NSAG\b[^\n]{0,48}服务监控\s*[（(](主机|备机)(?:节点)?[A-Za-z0-9_-]{0,12}[）)]\s*$`)
+	monitorHeading  = regexp.MustCompile(`(?i)^NSAG\b[^\n]{0,48}服务监控\s*[（(](主机|备机)(?:节点 *)?[A-Za-z0-9_-]{0,12}[）)]\s*$`)
 	monitorTab      = regexp.MustCompile(`^(?:移动接入VPN|接入VPN|(?:认证|代理|策略|日志|IPSec)服务)$`)
 	monitorBrackets = strings.NewReplacer("【", "[", "［", "[", "】", "]", "］", "]", " ", "")
 )
@@ -25,7 +25,10 @@ var (
 func monitorRow(text string) (string, []string) {
 	heading, body, _ := strings.Cut(strings.TrimSpace(text), "\n")
 	match := monitorHeading.FindStringSubmatch(heading)
-	if match == nil || !strings.Contains(body, "服务监控页签列表") {
+	// Vision can misread 签 as 笠. Accept that variant only as the
+	// complete heading, with a separate, validated row of bracketed tabs.
+	if match == nil || !strings.Contains(body, "服务监控页签列表") &&
+		!strings.Contains("\n"+body+"\n", "\n服务监控页笠列表\n") {
 		return "", nil
 	}
 	var tabs []string
@@ -217,11 +220,14 @@ func (tools *turnTools) screenTask(m ingress.Message, p *modelInput, prior, next
 		if i < 0 {
 			return "compare_monitor"
 		}
-		if d.tab != "" && p.Previous.Question != nil {
+		if p.Previous.Question != nil && (d.tab != "" || len(next.Pictures) == 1 && len(next.Pictures[0].Data) > 0) {
 			// The previous question describes both images. Carry forward only
 			// the selected candidate, and ask the model to re-read that image.
 			q := *p.Previous.Question
-			q.Question, q.Options = d.device(i)+"的服务监控页签列表中"+d.observation(i)+"，请核对。", nil
+			q.Question, q.Options = "请核对"+d.device(i)+"的服务监控页签列表。", nil
+			if d.tab != "" {
+				q.Question = d.device(i) + "的服务监控页签列表中" + d.observation(i) + "，请核对。"
+			}
 			p.Previous.Question = &q
 			return "verify_monitor"
 		}
@@ -297,7 +303,7 @@ func (c *conversation) refinePairQuestion(m ingress.Message, p *modelInput, prio
 		named.ObjectRef = p.Images[0].ObjectRef
 		c.Site = catalog.Observations{named}
 	}
-	if d.tab == "" && item.Question != "" {
+	if d.tab == "" && item.Question != "" && p.ScreenTask != "verify_monitor" {
 		return
 	}
 	item.Question = "本轮只查" + d.device(i) + "。"

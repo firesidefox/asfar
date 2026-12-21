@@ -113,8 +113,9 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 			return ask("product", "请确认产品及版本。"), nil
 		case 2, 9:
 			require.Empty(t, in.ThreadID)
-			if turn == 9 {
-				// The first caption after a bare upload asks a new question.
+			if turn == 9 && !*nsagDirect {
+				// The OCR path can search from the first caption. With a
+				// confirmed raw panel, the host has opened both checks.
 				require.NotNil(t, in.MCP)
 			}
 			require.NotNil(t, p.Previous)
@@ -130,7 +131,7 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 					require.True(t, strings.Contains(in.Prompt, term), "missing F12 marker %s", term)
 				}
 			}
-			return visualProxyCheck(t, in, o.ObjectRef, turn == 2), nil
+			return visualProxyCheck(t, in, o.ObjectRef, turn == 2 || *nsagDirect), nil
 		case 4:
 			require.NotNil(t, p.Previous)
 			require.Equal(t, turns[2].User, p.Previous.Original)
@@ -167,6 +168,14 @@ func TestPublishedNSAGVisualFollowups(t *testing.T) {
 	require.Equal(t, 1, strings.Count(string(data), `"stage":"screen_capture","outcome":"pair"`))
 	require.Equal(t, 1, strings.Count(string(data), `"stage":"screen_capture","outcome":"network"`))
 	require.Contains(t, string(data), "保留完整页签列表")
+	// The raw-image stub supplies selection options only. Never infer
+	// missing tabs from a file name. The OCR arm has the actual tab rows.
+	if *nsagDirect {
+		require.NotContains(t, string(data), "移动接入VPN")
+	} else {
+		require.Contains(t, string(data), "第一张（主机）可见「移动接入VPN」")
+		require.Contains(t, string(data), "第二张（备机）未读到「移动接入VPN」")
+	}
 	require.Contains(t, string(data), "保留请求路径、状态码和响应类型")
 	require.True(t, strings.Contains(string(data), `"stage":"guidance","outcome":"menu_inference"`))
 	require.True(t, strings.Contains(string(data), `"stage":"repair","outcome":"accepted"`))

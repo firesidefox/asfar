@@ -178,7 +178,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 							return !strings.EqualFold(r.ProductID, product)
 						})
 					}
-					body := progress(regs)
+					body := prior.progress(regs)
 					if refused && len(regs) == 0 {
 						body = declined
 					}
@@ -186,7 +186,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				}
 				if renew != nil {
 					if prior.Snapshot != s.cfg.Snapshot {
-						return output{Body: progress(regs), Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
+						return output{Body: prior.progress(regs), Snapshot: s.cfg.Snapshot, TicketCaseID: prior.CaseID}, nil
 					}
 					targets, notice := renewalTarget(s.cfg.Products, regs, original, renew[1], renew[2])
 					if notice != "" {
@@ -852,6 +852,17 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if reason := codex.ResultFailureReason(err); reason != "" {
 		tools.activity("model_result", reason)
 	}
+	// A prose repair cannot recover missing pixels. Keep the original failure
+	// and ask for the three columns without reusing any model output.
+	if (errors.Is(err, codex.ErrResult) || errors.Is(err, context.DeadlineExceeded)) &&
+		request.ComposeGuidance && !request.Handbook && !request.Repair && request.ThreadID == "" &&
+		len(request.Images) == 1 && len(res.AnswerItems)+len(res.Escalations)+len(res.Images) == 0 &&
+		imageNotice == "" && !m.Quoted && len(m.QuotedImages) == 0 && !requestsHandoff(m) && tools.directPanel(p, next.Pictures) {
+		check := &conversation{CaseID: next.CaseID, Revision: next.Revision, Original: next.Original,
+			Instance: next.Instance, Snapshot: next.Snapshot, Site: next.Site, Facts: next.Facts, AcceptedSeq: t.Seq,
+			Question: &codex.AnswerItem{Kind: "clarify", Field: "screenshot", Question: missingPanelRows}}
+		return output{Next: check, Snapshot: check.Snapshot, verifiedStage: "screen_request"}, err
+	}
 	if request.ComposeGuidance && !request.Handbook && !request.Repair && len(m.Images) == 1 && ctx.Err() == nil {
 		tools.mu.Lock()
 		needsOwner := tools.needsScreenOwner(res, err)
@@ -1045,6 +1056,24 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	var followUps []versionQuestion
 	var excerpts []string
 	for _, item := range res.AnswerItems {
+		if p.ScreenReviewOnly && item.Kind == "clarify" && item.Field == "screenshot" {
+			// An unreadable panel cannot justify a diagnosis embedded in a
+			// question. Keep only the request for the missing observations.
+			item.Question = missingPanelRows
+			res.ThreadID = ""
+		}
+		if item.Kind == "network_panel" {
+			if !request.ComposeGuidance || request.Handbook || request.Repair || len(request.Images) != 1 ||
+				imageNotice != "" || m.Quoted || len(m.QuotedImages) != 0 || requestsHandoff(m) {
+				return tools.rejectOutput("invalid_network_panel", ErrUnverified)
+			}
+			body := tools.transcribedPanel(p, next.Pictures, item.NetworkPanel)
+			if body == "" {
+				return tools.rejectOutput("invalid_network_panel", ErrUnverified)
+			}
+			next.LastGuidance, next.LastComposed, next.AcceptedSeq = body, true, t.Seq
+			return output{Body: body, Composed: true, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+		}
 		if item.Kind == "fact" || item.Kind == "" {
 			line, err := tools.renderFact(item)
 			if err != nil {

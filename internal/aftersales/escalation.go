@@ -484,9 +484,18 @@ func renewalTarget(products []catalog.Product, regs []duty.Registration, origina
 const handoffFailure = "本轮未完成转研，未发出研发通知。请稍后重发问题和转研请求。"
 
 func progress(regs []duty.Registration) string {
+	return conversation{}.progress(regs)
+}
+
+func (c conversation) progress(regs []duty.Registration) string {
 	if len(regs) == 0 {
 		return "当前问题没有可查询的转研记录。"
 	}
+	counts := make(map[string]int)
+	for _, m := range regs {
+		counts[m.ProductID]++
+	}
+	positions := make(map[string]int)
 	var result []string
 	states := map[string]string{"pending": "等待发送", "sending": "发送中", "failed": "发送失败，需管理员核实后批准补发", "unknown": "渠道回执未知，正在等待核查", "sent": "钉钉已受理，尚未登记解决", "resolved": "已登记解决", "blocked": "未完成通知，需管理员核查", "cancelled": "已取消", "registered": "已登记，尚未发送"}
 	for _, m := range regs {
@@ -500,7 +509,21 @@ func progress(regs []duty.Registration) string {
 		if state == "" {
 			state = "待核查"
 		}
-		result = append(result, fmt.Sprintf("%s %s · %s〔%s〕", strings.ToUpper(m.ProductID), m.ObjectRef, state, m.EventID))
+		positions[m.ProductID]++
+		var label string
+		// A default object and an explicit primary can share the same
+		// reference. Only display a role recorded for this case and device.
+		if c.CaseID != "" && c.CaseID == m.CaseID && m.ObjectRef != "" {
+			o, err := c.Site.Resolve(catalog.Selection{ProductID: m.ProductID, ObjectRef: m.ObjectRef})
+			if err == nil && o.Source != "" && (o.Node == "主机" || o.Node == "备机") {
+				label = " " + o.Node
+			}
+		}
+		if label == "" && counts[m.ProductID] > 1 {
+			// Number the displayed matters, never the devices or upload order.
+			label = fmt.Sprintf(" 事项 %d", positions[m.ProductID])
+		}
+		result = append(result, fmt.Sprintf("%s%s · %s〔%s〕", strings.ToUpper(m.ProductID), label, state, m.EventID))
 	}
 	if len(regs) == 1 && regs[0].Status == "unnotified" {
 		result = append(result, "原登记已不能重开。/clear 会清空你在本群的上下文并取消你在本群尚未发送的任务。仅在管理员确认未通知研发、没有其他待办且仍需转研时，才可清空后重新提交完整问题和转研请求。")
