@@ -22,17 +22,37 @@ func TestProductPublication(t *testing.T) {
 	require.NotEmpty(t, p.Versions[0].ID)
 	require.Equal(t, "answer", p.Resources[0].Purpose)
 	for name, change := range map[string]func(*c.Product){
-		"wrong series":        func(p *c.Product) { p.Versions[0].Series = "5.x" },
-		"mutable source":      func(p *c.Product) { p.Versions[0].Modules[0].CommitSHA = "main" },
-		"no repository":       func(p *c.Product) { p.Resources = nil },
-		"no release evidence": func(p *c.Product) { p.Versions[0].EvidenceRef = "" },
-		"no release date":     func(p *c.Product) { p.Versions[0].ReleasedAt = "" },
-		"duplicate release":   func(p *c.Product) { p.Versions = append(p.Versions, p.Versions[0]) },
-		"raw URL":             func(p *c.Product) { p.Resources[0].Ref = "https://example.test/" },
-		"secret":              func(p *c.Product) { p.Description = "密码=private-demo" },
+		"wrong series":         func(p *c.Product) { p.Versions[0].Series = "5.x" },
+		"mutable source":       func(p *c.Product) { p.Versions[0].Modules[0].CommitSHA = "main" },
+		"no repository":        func(p *c.Product) { p.Resources = nil },
+		"no release evidence":  func(p *c.Product) { p.Versions[0].EvidenceRef = "" },
+		"invalid release date": func(p *c.Product) { p.Versions[0].ReleasedAt = "unknown" },
+		"duplicate release":    func(p *c.Product) { p.Versions = append(p.Versions, p.Versions[0]) },
+		"raw URL":              func(p *c.Product) { p.Resources[0].Ref = "https://example.test/" },
+		"secret":               func(p *c.Product) { p.Description = "密码=private-demo" },
 	} {
 		t.Run(name, func(t *testing.T) { p := gateway(); change(&p); require.Error(t, c.Normalize(&p)) })
 	}
+}
+
+func TestConfirmedReleaseWithoutSourceOrExactDate(t *testing.T) {
+	p := c.Product{Code: "NSAG", Name: "网关", Enabled: true, Versions: []c.Version{
+		{Version: "7.0.30.1", Series: "7.0.x", Status: "active", EvidenceRef: "git:version-support-baseline:7.0.30.1"},
+		{Version: "7.0.30.0", Series: "7.0.x", Status: "draft", EvidenceRef: "git:version-support-baseline:7.0.30.0"},
+	}}
+	require.NoError(t, c.Normalize(&p))
+	require.Empty(t, p.Versions[0].ReleasedAt)
+	require.Empty(t, p.Versions[0].Modules)
+	site := c.Observations{{ProductID: p.ID, ObjectRef: "gateway", Role: "current", Source: "message", Version: "7.0.30.1"}}
+	site.Annotate([]c.Product{p})
+	require.Equal(t, p.Versions[0].ID, site[0].ResolvedVersionID)
+	_, err := site.Source(p, c.Selection{ProductID: p.ID, ObjectRef: "gateway", Role: "current"}, "console")
+	require.ErrorIs(t, err, c.ErrSource)
+	site[0].Version = "7.0.30.0"
+	site.Annotate([]c.Product{p})
+	require.Empty(t, site[0].ResolvedVersionID)
+	p.Versions[0].EvidenceRef = ""
+	require.Error(t, c.Normalize(&p))
 }
 
 func TestReleaseIndexEvidenceIsBoundToExactStandardNSAGVersion(t *testing.T) {

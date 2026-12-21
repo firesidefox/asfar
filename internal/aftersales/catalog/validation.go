@@ -159,15 +159,14 @@ func validateVersion(v *Version, repos map[string]Scope, productID string) error
 			return errors.New("系列与版本不匹配")
 		}
 	}
-	// The NSAG release index can attest distribution without a date or a source binding.
-	// Git commit and tag timestamps are not release dates.
+	// Release evidence can confirm distribution even when the exact date or
+	// matching source tag is unavailable. The reserved index reference must
+	// still identify the standard release it actually describes.
 	indexed := productID == "nsag" && v.Model == "" && v.Branch == "" && v.Build == "" &&
 		v.EvidenceRef != "" && v.EvidenceRef == NSAGIndexRef(v.Version)
-	pinnedDeployment := slices.ContainsFunc(v.Modules, func(m Module) bool {
-		return m.ModuleID == productID && m.RepositoryRef == productID && m.Ref == "refs/tags/"+v.Version
-	})
-	needsDate := v.ReleasedAt != "" || v.Status != "draft" && !pinnedDeployment && !indexed
-	if needsDate && !dateOK(v.ReleasedAt) || (v.Status != "draft" || v.EvidenceRef != "") && !refPattern.MatchString(v.EvidenceRef) {
+	if v.ReleasedAt != "" && !dateOK(v.ReleasedAt) ||
+		strings.HasPrefix(v.EvidenceRef, "git:release-component-index:") && !indexed ||
+		(v.Status != "draft" || v.EvidenceRef != "") && !refPattern.MatchString(v.EvidenceRef) {
 		return errors.New("发布日期或依据标识无效")
 	}
 	seen := map[string]bool{}

@@ -174,7 +174,8 @@ const version = reactive<Version>(draft.versions[row] ?? {
 })
 const locked = props.section === 'versions' && !!version.id && version.status !== 'draft'
 const pinnedCount = locked ? version.modules.length : 0
-// Only a release already imported by the server may keep an unknown date.
+// The imported index has its own publication rules. Other release evidence
+// can establish a release when its exact date is unknown.
 const prior = props.product?.versions[row]
 const indexPrefix = 'git:release-component-index:'
 const indexedRelease = locked && draft.id === 'nsag' && !version.branch && !version.model && !version.build
@@ -183,7 +184,7 @@ const indexedRelease = locked && draft.id === 'nsag' && !version.branch && !vers
 const dateRequired = computed(() => {
   if (version.status === 'draft') return false
   if (version.evidence_ref?.startsWith(indexPrefix)) return !indexedRelease || !!prior?.released_at
-  return !version.modules.some(m => m.module_id === draft.id && m.repository_ref === draft.id && m.ref === 'refs/tags/' + version.version)
+  return false
 })
 const resource = reactive<Resource>(draft.resources[row] ?? {
   kind: props.section === 'knowledge' ? 'document' : 'repository', ref: '', purpose: 'answer', scope: { all: true },

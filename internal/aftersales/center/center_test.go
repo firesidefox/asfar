@@ -165,6 +165,18 @@ func TestCompatibilityRequiresLocalCounterpart(t *testing.T) {
 	a.call(t, "PUT", "/nsag", withdrawn, 200)
 }
 
+func TestManualReleaseWithDocumentedStatusAndUnknownDate(t *testing.T) {
+	db := testDB(t)
+	c := api(db, 1)
+	const body = `{"code":"NSAG","name":"网关","enabled":true,"versions":[{"version":"7.0.30.1","series":"7.0.x","status":"active","evidence_ref":"git:version-support-baseline:7.0.30.1","changes":"已发布抗量子版，默认不推荐升级"},{"version":"7.0.30.0","series":"7.0.x","status":"draft","evidence_ref":"git:version-support-baseline:7.0.30.0"}]}`
+	created := c.call(t, "POST", "", body, 200)
+	require.Contains(t, created, `"released_at":""`)
+	require.Contains(t, created, `"modules":[]`)
+	updated := c.call(t, "PUT", "/nsag", strings.Replace(created, "默认不推荐升级", "现场已安装时按实际版本支持", 1), 200)
+	require.Contains(t, updated, "现场已安装时按实际版本支持")
+	c.call(t, "PUT", "/nsag", strings.Replace(updated, `"evidence_ref":"git:version-support-baseline:7.0.30.1"`, `"evidence_ref":""`, 1), 400)
+}
+
 func TestOnlySyncCanEstablishUndatedIndexRelease(t *testing.T) {
 	db := testDB(t)
 	c := api(db, 1)

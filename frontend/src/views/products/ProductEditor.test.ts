@@ -73,6 +73,19 @@ test('the saved NSAG release index permits an undated release without repository
   assert.equal(save.mock.callCount(), 1)
 })
 
+test('a documented manual release can keep its unknown date and optional source', async t => {
+  const save = t.mock.fn(async (p: Product) => p)
+  const { vm } = editor(t, save)
+  Object.assign(vm.version, { status: 'active', version: '7.0.30.1', series: '7.0.x', evidence_ref: 'git:version-support-baseline:7.0.30.1' })
+  assert.equal(vm.dateRequired, false)
+  await vm.submit()
+  assert.equal(save.mock.callCount(), 1)
+  const saved = save.mock.calls[0].arguments[0].versions[0]
+  assert.equal(saved.released_at, '')
+  assert.equal(saved.modules.length, 0)
+  assert.equal(saved.evidence_ref, 'git:version-support-baseline:7.0.30.1')
+})
+
 test('typing a release index cannot waive a manual release date', async t => {
   const save = t.mock.fn(async (p: Product) => p)
   const { vm } = editor(t, save)
