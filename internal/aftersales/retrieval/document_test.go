@@ -486,3 +486,21 @@ func TestRelatedDocumentOmitsStartForMissingOrAbsentAnchor(t *testing.T) {
 	require.JSONEq(t, `[{"document_id":"overview","title":"overview.md"},
 		{"document_id":"check","title":"check.md"}]`, string(links))
 }
+
+func TestWikiNavigationOpensPublishedGitOriginal(t *testing.T) {
+	doc := gitPart("chunk", "original", "docs/host.md", "已审核的 Host 字段操作说明。")
+	doc.GitPart = 1
+	wiki := r.Item{ID: "wiki", Kind: "wiki", Title: "Host 专题", Content: "查询关联原文。", Scope: all, Revision: "w1", Approved: true,
+		Sources: []r.Source{{ID: doc.ID, Revision: doc.Revision}}}
+	engine := catalog(t, []r.Item{doc, wiki})
+	q := r.Query{ProductID: "nsag", Purpose: "answer", Version: "7.0.29.2"}
+	entries, err := engine.Browse(t.Context(), q, "wiki", "manual/wiki")
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Len(t, entries[0].Documents, 1)
+	link := entries[0].Documents[0]
+	page, err := engine.ReadGitDocument(t.Context(), q, link.DocumentID, link.Start)
+	require.NoError(t, err)
+	require.Len(t, page.Passages, 1)
+	require.Equal(t, doc.Original, page.Passages[0].Excerpt)
+}

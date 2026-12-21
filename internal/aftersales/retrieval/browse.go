@@ -74,7 +74,7 @@ func (e *Engine) Browse(ctx context.Context, q Query, kind, id string) ([]Entry,
 					for _, src := range item.Sources {
 						if part := allowed[src.ID]; part != nil && part.GitPath != "" && part.DocumentID != "" && !seenDocs[part.DocumentID] {
 							seenDocs[part.DocumentID] = true
-							entry.Documents = append(entry.Documents, RelatedDocument{Title: part.documentTitle(), DocumentID: b.ref(part.DocumentID), Start: 1})
+							entry.Documents = append(entry.Documents, RelatedDocument{Title: part.documentTitle(), DocumentID: part.DocumentID, Start: 1})
 						}
 					}
 					for i := range entry.Sources {
