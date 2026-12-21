@@ -28,3 +28,9 @@ func TestKnowledgeGapDeduplicatesAndReopens(t *testing.T) {
 	require.Equal(t, "p2", actual.Publication)
 	require.Empty(t, actual.EvaluationRef)
 }
+
+func TestKnowledgeLimitationDoesNotTreatSiteUncertaintyAsMissingKnowledge(t *testing.T) {
+	require.True(t, knowledgeLimitation.MatchString("现有正式资料中，未见名为 X-Probe 的独立字段。"))
+	require.True(t, knowledgeLimitation.MatchString("手册未记载该配置。"))
+	require.False(t, knowledgeLimitation.MatchString("现场日志无法确认当前根因，需要补充后端实际响应。"))
+}

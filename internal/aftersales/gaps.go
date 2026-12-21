@@ -65,6 +65,12 @@ func (s *Service) recordGap(tx *gorm.DB, t turn, out output, view *Service, chec
 		return nil
 	}
 	for _, stage := range []string{"history_search", "history_read", "source_verify", "retrieval"} {
+		// Optional history may fail while the requested product knowledge is
+		// independently unverified. Keep the candidate's reason and the trace.
+		if out.gapReason == "knowledge_gap" && strings.HasPrefix(stage, "history_") &&
+			!strings.Contains(out.Next.Original, "工单") && !strings.Contains(out.Next.Original, "历史") {
+			continue
+		}
 		switch checked[stage] {
 		case "unavailable", "login_required", "error":
 			out.gapReason = "source_unavailable"

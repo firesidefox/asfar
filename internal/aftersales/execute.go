@@ -1550,6 +1550,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if ticketStatus {
 		tools.activity("issue_reply", "notice")
 	}
+	if out.gapReason == "" && tools.knowledgeChecked && request.ComposeGuidance && !compatibility && !ticketStatus && !located && !awaitingScope &&
+		len(p.Missing) == 0 && len(res.Escalations) == 0 && !requestsHandoff(m) && knowledgeLimitation.MatchString(out.Body) {
+		out.gapReason = "knowledge_gap"
+	}
 	if out.gapReason == "" && request.ComposeGuidance && !out.Composed && !compatibility && !ticketStatus && !located && !awaitingScope &&
 		len(p.Missing) == 0 && len(res.Escalations) == 0 && !requestsHandoff(m) &&
 		(withheld || gap != "" || next.Question == nil && tools.knowledgeChecked && len(used) == 0) {
@@ -1576,9 +1580,10 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 const symptom = `(?:无法登录|服务不可用)`
 
 var (
-	unverifiedAbsence = regexp.MustCompile(`没有名为|不存在名为|没有(?:该|此)字段|不存在(?:该|此)字段|因此不存在|因此不支持|不支持该字段`)
-	pageFailure       = regexp.MustCompile(`(?:页面|界面|管理台|菜单).{0,24}(?:没有选项|报错|失败|没有权限|卡住|点不了|无法保存)`)
-	wiringPlan        = regexp.MustCompile(`(?:进场前|还没(?:有)?(?:接线|开始配置)|尚未(?:接线|配置)|首次组建|(?:首次|第一次)(?:组|做|部署|搭建)(?:双机)?热备)[^\n]{0,100}(?:连线|接线|接口|地址|网段)|(?:还没|尚未)接线`)
+	knowledgeLimitation = regexp.MustCompile(`(?:资料|文档|手册|源码)(?:中|里)?[，、, ]*(?:尚)?(?:未见|未记载|没有记载|未覆盖|未找到|未查到|没有关于|未能核实|无法核实|无法确认|不足以确认)`)
+	unverifiedAbsence   = regexp.MustCompile(`没有名为|不存在名为|没有(?:该|此)字段|不存在(?:该|此)字段|因此不存在|因此不支持|不支持该字段`)
+	pageFailure         = regexp.MustCompile(`(?:页面|界面|管理台|菜单).{0,24}(?:没有选项|报错|失败|没有权限|卡住|点不了|无法保存)`)
+	wiringPlan          = regexp.MustCompile(`(?:进场前|还没(?:有)?(?:接线|开始配置)|尚未(?:接线|配置)|首次组建|(?:首次|第一次)(?:组|做|部署|搭建)(?:双机)?热备)[^\n]{0,100}(?:连线|接线|接口|地址|网段)|(?:还没|尚未)接线`)
 	// Match the command and its error together. A later observation such
 	// as a missing menu option may concern a different operation.
 	commandFailure = regexp.MustCompile(`(?i)(?:命令|\b(?:docker|podman|kubectl|systemctl)[ \t]+[\w-]+)[^。！？；;，,\n]{0,80}[，,：:\s]*` +
