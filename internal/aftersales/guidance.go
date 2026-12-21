@@ -818,7 +818,7 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 			}
 		}
 	}
-	p.RepairHint += "本次 evidence_ids 只从 " + strings.Join(labels, "、") + " 中按原顺序选择实际引用的段落。"
+	p.RepairHint += "本次引用只从 " + strings.Join(labels, "、") + " 中按原顺序选择实际引用的段落。"
 	p.Guide, p.Skills, p.IssueLookup = "", nil, false
 	prompt, err := json.Marshal(p)
 	if err != nil {
