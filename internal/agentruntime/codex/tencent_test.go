@@ -53,11 +53,7 @@ func TestResponsesProviderSDKUsesResponsesWithoutStorage(t *testing.T) {
 				assert.True(t, body.Stream)
 				assert.False(t, body.Store)
 				if tc.provider == "deepseek" {
-					want := "low"
-					if n > 1 {
-						want = "none"
-					}
-					assert.Equal(t, want, body.Reasoning.Effort)
+					assert.Equal(t, "low", body.Reasoning.Effort)
 				}
 				assert.NotContains(t, string(body.Input), cfg.APIKey)
 				assert.Contains(t, string(body.Input), "你是企业售后助手")

@@ -739,8 +739,13 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	if req.Repair || len(ids) == 0 || ctx.Err() != nil {
 		return codex.Result{}, "skipped"
 	}
-	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 20*time.Second {
-		return codex.Result{}, "skipped"
+	budget := 30 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining < 20*time.Second {
+			return codex.Result{}, "skipped"
+		}
+		budget = min(budget, remaining-5*time.Second)
 	}
 	if tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
 		return codex.Result{}, "skipped"
@@ -821,7 +826,7 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	}
 	req.Prompt, req.ThreadID, req.MCP, req.Repair = string(prompt), "", nil, true
 	tools.citations("repair_passages", "selected", time.Time{}, ids)
-	retry, cancel := context.WithTimeout(ctx, 20*time.Second)
+	retry, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	start := time.Now()
 	res, err := tools.service.runModel(retry, req)

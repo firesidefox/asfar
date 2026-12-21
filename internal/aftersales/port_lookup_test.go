@@ -333,8 +333,13 @@ func TestCommandPortLookupOpensAdjacentManagementListener(t *testing.T) {
 		require.Len(t, hits.Evidence, 2)
 		require.Equal(t, local.Content, hits.Evidence[0].Excerpt)
 		require.Equal(t, component.Content, hits.Evidence[1].Excerpt)
-		require.NotContains(t, raw, "54345")
+		// Opaque random evidence IDs can coincidentally include these digits.
+		// Only returned source text can disclose an unrelated business port.
+		for _, hit := range append(hits.Evidence, hits.Leads...) {
+			require.NotContains(t, hit.Excerpt, "54345")
+		}
 		require.NotNil(t, hits.Listener)
+		require.NotContains(t, hits.Listener.Excerpt, "54345")
 		require.Equal(t, next.Original, hits.Listener.Excerpt)
 		require.Equal(t, hits.Evidence[0].DocumentID, hits.Listener.DocumentID)
 		require.NotEmpty(t, hits.Listener.ID)

@@ -216,7 +216,7 @@ func TestReadOnlyTimeoutFinishesFromOpenedOriginal(t *testing.T) {
 				}
 				require.Nil(t, in.MCP)
 				require.Empty(t, in.ThreadID)
-				require.LessOrEqual(t, time.Until(deadline), 20*time.Second)
+				require.LessOrEqual(t, time.Until(deadline), 30*time.Second)
 				require.Contains(t, in.Prompt, excerpt)
 				res := guide("ev_1")
 				res.AnswerItems[0].Text = "**" + excerpt + "**"
