@@ -55,6 +55,11 @@ func Load(ctx context.Context, db *gorm.DB, tenant uint64, group string) (Snapsh
 						return err
 					}
 					if tx.Dialector.Name() == "sqlite" {
+						release, err := ReadGitRelease(tx, tenant, r.Ref, "")
+						if err != nil {
+							return err
+						}
+						s.binding.GitCommit = release.CommitSHA
 						s.binding.GitReferences, err = gitknowledge.ReadReferences(ctx, tx, tenant, r.Ref)
 						if err != nil {
 							return err

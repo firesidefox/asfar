@@ -33,6 +33,14 @@ func (o options) supplements() (aftersales.Config, func(), error) {
 			c.Snapshot += "/images/" + revision
 		}
 	}
+	if o.gitImageRepo != "" {
+		g, revision, err := newGitImages(o.gitImageRepo, o.gitImageApprovals)
+		if err != nil {
+			return c, nil, fmt.Errorf("无法加载 Git 配图审核清单（%w）", err)
+		}
+		c.GitReplyImages = g.load
+		c.Snapshot += "/git-images/" + revision
+	}
 	if o.imageOCR != "" {
 		read, err := screenocr.New(o.imageOCR)
 		if err != nil {

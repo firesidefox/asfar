@@ -155,11 +155,13 @@ func inputKey(tx *gorm.DB, tenant uint64, group string, products []catalog.Produ
 		 FROM wiki_pages WHERE tenant_id=? AND knowledge_base_id IN ? AND deleted_at IS NULL ORDER BY id`,
 	}
 	var tables []string
-	if err := tx.Raw("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('support_git_documents','support_git_references') ORDER BY name").Scan(&tables).Error; err != nil {
+	if err := tx.Raw("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('support_git_documents','support_git_references','support_git_publications') ORDER BY name").Scan(&tables).Error; err != nil {
 		return "", err
 	}
 	for _, table := range tables {
 		switch table {
+		case "support_git_publications":
+			queries = append(queries, `SELECT json_array(kb_id,commit_sha,revision,pinned) FROM support_git_publications WHERE tenant_id=? AND kb_id IN ? ORDER BY kb_id,id`)
 		case "support_git_documents":
 			queries = append(queries, `SELECT json_array(g.kb_id,g.path,g.knowledge_id,CAST(k.metadata AS TEXT),CAST(k.custom_metadata AS TEXT))
 		 FROM support_git_documents g LEFT JOIN knowledges k

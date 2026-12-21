@@ -42,7 +42,7 @@ func (tools *turnTools) issueReads(q IssueQuery, item *Issue) {
 		return
 	}
 	switch item.StatusState {
-	case "read", "forbidden", "unavailable", "index_only":
+	case "read", "forbidden", "unavailable", "login_required", "index_only":
 	default:
 		item.StatusState = "index_only"
 	}
@@ -52,7 +52,7 @@ func (tools *turnTools) issueReads(q IssueQuery, item *Issue) {
 			return ""
 		}
 		switch state {
-		case "read", "unverified", "forbidden", "unavailable", "not_read":
+		case "read", "unverified", "forbidden", "unavailable", "login_required", "not_read":
 		default:
 			state = "not_read"
 		}

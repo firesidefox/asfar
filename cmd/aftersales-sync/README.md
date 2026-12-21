@@ -28,7 +28,7 @@ test ! -e "$DATA/git-kb" && python3 -c 'import uuid; print(uuid.uuid4())' > "$DA
 在「产品中心 → NSAG → 工单与源码」添加或编辑源码仓库。适用版本由产品中心维护，同步不会扩大范围。若要持续覆盖未来的 7.0 版本，请选择 `7.0.x` 系列。关闭源码查询会停止导入该仓库的新快照，并保留历史映射。
 
 - 使用本地镜像时，Git 地址留空。先用以下命令查看参与定时拉取的仓库标识，再为每个标识传一次 `--module`。脚本只接受固定清单中的仓库。
-- 填写 Git 地址后，使用产品中心的「在线拉取」更新该仓库。版本清单只登记适用版本的标签和预期提交。需要在线拉取并验证新提交后，才能按版本查询。定时脚本不会再拉取同名本地仓库。
+- 填写 Git 地址后，使用产品中心的「在线拉取」更新该仓库。版本清单只登记适用版本的标签和预期提交。需要在线拉取并验证新提交后，才能按版本查询。定时脚本不会再拉取同名本地仓库。启用下述在线源码调度后，已配置地址的仓库独立刷新。
 
 ```sh
 "$DATA/bin/aftersales-sync" -db "$DB" -tenant "$TENANT" -list-source-modules
@@ -36,11 +36,17 @@ test ! -e "$DATA/git-kb" && python3 -c 'import uuid; print(uuid.uuid4())' > "$DA
 python3 -B cmd/aftersales-sync/fetch_nsag.py "$DATA/git" --module console --module nsag
 ```
 
+## Git 文档配图
+
+机器人可同时配置 `-git-image-repo`（知识库 bare 镜像绝对路径）和 `-git-image-approvals`（审核清单绝对路径）。清单为 JSON 对象，键为 Git 仓库内的相对图片路径，值为该 Git blob 的完整 SHA-256。只关联当前已审核原文中的本地 Markdown 或 HTML 图片链接，支持 PNG、JPEG。未经审核、内容变化、链接删除或原文撤回时，对应图片不会进入回复。`aftersales-bot -mode check` 返回链接、通过审核和不可用数量以及当前原文绑定结果。更新审核清单后重启机器人；已有审核哈希的配图随发布提交自动更新对应原文。输入截图是否发送给模型仍由智能体模型的图文配置决定。
+
 ## 试点服务的定时全文发布
 
 已启用 NSAG 全文发布的试点服务通过 macOS 用户 LaunchAgent 每小时运行一次 `service.py sync`，调用仓库中的 `scheduled_nsag.py`。定时任务共用服务的数据目录，使用其中的 `bin/aftersales-sync`、`state/weknora.sqlite` 和 `git/`。仍使用摘录审核时沿用下方流程。
 
 升级时先更新 `bin/aftersales-sync`，再启用配套调度脚本。脚本把本次拉取的完整提交号作为 `-expected-commit` 传给发布程序。程序在读取、进入事务和结束事务前核对本地 `main`，即使没有增量也会核对。检查发现分支移动时本次发布失败，待下次重新拉取。手动发布可以同样指定已核实的 40 位提交号。
+
+可在调用 `scheduled_nsag.py` 时增加 `--online-source-hosts git.example.com`（按实际允许的主机填写）。调度在知识发布尝试后单独读取所有启用产品的在线 Git 配置，调用与产品中心相同的拉取及版本固定提交校验。每个配置的仓库分别记录 `ready` 或 `failed`，无在线配置的产品记录 `not_configured`，结果写入私有 `state/git-sync/online-sources.json`。知识同步失败时仍会尝试更新已配置源码；失败不替换原已验证快照。无在线配置无需创建镜像。
 
 定时任务先按产品配置列出启用的本地源码仓库，拉取知识后，再用该次知识提交的版本索引和产品中心的适用范围筛选各仓库需要的版本。仅拉取范围内已解析且本地缺少的标签。空列表跳过该仓库，未知仓库、无效版本或配置清单不一致会终止本轮。在线仓库使用产品中心的拉取入口。
 

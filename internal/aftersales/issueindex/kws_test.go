@@ -82,6 +82,8 @@ func TestKWSFailureKeepsSnapshot(t *testing.T) {
 	for _, tc := range []struct{ cmd, state string }{
 		{`echo '{"error":{"status_code":403,"message":"private"}}' >&2; exit 4`, "forbidden"},
 		{`echo '{"error":{"status_code":401,"message":"private"}}' >&2; exit 4`, "forbidden"},
+		{`echo '{"error":{"type":"http_error","message":"HTTP 403: private"}}' >&2; exit 4`, "forbidden"},
+		{`echo '{"error":{"type":"http_error","message":"公共 SSO 已失效且自动恢复未成功，请执行 redmine auth warmup --instance dev；证书不可用时再扫码"}}' >&2; exit 4`, "login_required"},
 		{start + `"id":12,"project":{"id":19},"is_private":true}}'`, "forbidden"},
 		{"echo forbidden >&2; exit 4", "unavailable"},
 		{"echo malformed", "unavailable"},

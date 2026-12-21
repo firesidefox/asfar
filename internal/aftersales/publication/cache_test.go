@@ -233,3 +233,23 @@ func TestCacheRechecksGitPathAndChunkLayout(t *testing.T) {
 		prior = next
 	}
 }
+
+func TestGitPublicationCacheChangesOnImageOnlyCommit(t *testing.T) {
+	db, call := reviewAPI(t)
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "git", TenantID: 1, Name: "Git", Type: "document"}).Error)
+	call("POST", "", map[string]any{"code": "NSAG", "name": "NSAG", "enabled": true, "resources": []map[string]any{{"kind": "document", "ref": "git", "scope": map[string]bool{"all": true}}}}, 200)
+	var cache publication.Cache
+	load := func() publication.Snapshot {
+		snap, err := cache.Load(t.Context(), db, 1, "D")
+		require.NoError(t, err)
+		return snap
+	}
+	initial := load()
+	for _, commit := range []string{strings.Repeat("a", 40), strings.Repeat("b", 40)} {
+		require.NoError(t, publication.SaveGitRelease(db, publication.GitRelease{TenantID: 1, KBID: "git", CommitSHA: commit, Revision: 1}))
+		next := load()
+		require.NotEqual(t, initial.ID, next.ID)
+		require.Same(t, next.Engine, load().Engine)
+		initial = next
+	}
+}

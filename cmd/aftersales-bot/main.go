@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/aftersales/roster"
 	"github.com/Tencent/WeKnora/internal/database"
 	"github.com/Tencent/WeKnora/internal/im/dingtalk"
@@ -30,6 +31,7 @@ type options struct {
 	mode, path, bot, corp, agent, channel, chat, sdk, home, secret string
 	sourceRoot, gatewayRoot, imageOCR                              string
 	publishedLinks, publishedImages                                string
+	gitImageRepo, gitImageApprovals                                string
 	clientKB, clientSourceRoot, issueIndex, kws                    string
 	issueEvidence                                                  bool
 	pg, images, configuredGroupsOnly                               bool
@@ -53,6 +55,8 @@ func (o *options) parse(args []string) error {
 	flags.StringVar(&o.home, "home", "", "Absolute private runtime directory for this channel")
 	flags.StringVar(&o.sourceRoot, "source-root", "", "Optional absolute directory of approved local bare <repository_ref>.git mirrors")
 	flags.StringVar(&o.publishedLinks, "published-links", "", "Optional absolute path to the approved publication links manifest")
+	flags.StringVar(&o.gitImageRepo, "git-image-repo", "", "Local bare Git knowledge repository for reply images")
+	flags.StringVar(&o.gitImageApprovals, "git-image-approvals", "", "Reviewed Git image path to SHA256 manifest")
 	flags.StringVar(&o.publishedImages, "published-images", "", "Optional absolute path to the approved reply images manifest")
 	flags.StringVar(&o.clientKB, "nsag-client-kb", "", "Private client guidance SQLite snapshot")
 	flags.StringVar(&o.clientSourceRoot, "nsag-client-sources", "", "Pinned client repository directory")
@@ -101,6 +105,9 @@ func (o *options) parse(args []string) error {
 	}
 	if o.publishedLinks != "" && !filepath.IsAbs(o.publishedLinks) {
 		return errors.New("-published-links 需指定已核准资料入口清单的绝对路径")
+	}
+	if (o.gitImageRepo != "" || o.gitImageApprovals != "") && (!filepath.IsAbs(o.gitImageRepo) || !filepath.IsAbs(o.gitImageApprovals)) {
+		return errors.New("Git 配图需配置镜像和审核清单的绝对路径")
 	}
 	if o.publishedImages != "" && !filepath.IsAbs(o.publishedImages) {
 		return errors.New("-published-images 需指定已核准回复配图清单的绝对路径")
@@ -178,6 +185,19 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 			return err
 		}
 		closeSources()
+		if o.gitImageRepo != "" {
+			g, _, err := newGitImages(o.gitImageRepo, o.gitImageApprovals)
+			if err != nil {
+				return err
+			}
+			snap, err := publication.Load(ctx, db, b.TenantID, "D")
+			if err != nil {
+				return err
+			}
+			images := g.load(ctx, snap.ID, snap.Engine)
+			result["git_images"] = g.report
+			result["git_image_bindings"] = aftersales.CheckPublishedImages(ctx, db, b.TenantID, images)
+		}
 		if o.publishedImages != "" {
 			result["published_images"] = aftersales.CheckPublishedImages(ctx, db, b.TenantID, cfg.ReplyImages)
 		}

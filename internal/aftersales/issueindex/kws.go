@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
@@ -70,6 +72,9 @@ func (idx *Index) withKWS(path string, attachment attachmentReader) (func(contex
 			case state == "read" && status != "":
 				item.StatusState = "read"
 				item.Details = "本次核对到的 Redmine 工单状态为「" + status + "」。"
+			case state == "login_required":
+				item.StatusState = "login_required"
+				item.Details = "当前 KWS 单点登录会话失效，请管理员重新登录后再核验实时工单。"
 			case state == "forbidden":
 				item.StatusState = "forbidden"
 				item.Details = "当前查询身份没有核验实时工单状态的权限。"
@@ -128,11 +133,18 @@ func readIssue(ctx context.Context, path, home string, id, project int) (issueDa
 	if err != nil {
 		var failure struct {
 			Error struct {
-				Status int `json:"status_code"`
+				Status  int    `json:"status_code"`
+				Type    string `json:"type"`
+				Message string `json:"message"`
 			} `json:"error"`
 		}
-		if json.Unmarshal(stderr.buf.Bytes(), &failure) == nil && (failure.Error.Status == 401 || failure.Error.Status == 403) {
-			return issueData{}, "forbidden"
+		if json.Unmarshal(stderr.buf.Bytes(), &failure) == nil {
+			if failure.Error.Status == 401 || failure.Error.Status == 403 || failure.Error.Type == "http_error" && kwsHTTPAuth.MatchString(failure.Error.Message) {
+				return issueData{}, "forbidden"
+			}
+			if failure.Error.Type == "http_error" && strings.HasPrefix(failure.Error.Message, "公共 SSO 已失效且自动恢复未成功") && strings.Contains(failure.Error.Message, "redmine auth warmup --instance dev") {
+				return issueData{}, "login_required"
+			}
 		}
 		return issueData{}, "unavailable"
 	}
@@ -149,6 +161,8 @@ func readIssue(ctx context.Context, path, home string, id, project int) (issueDa
 	}
 	return reply.Data, "read"
 }
+
+var kwsHTTPAuth = regexp.MustCompile(`(?i)^HTTP[ :]+(?:401|403)(?: |:|$)`)
 
 func knownStatus(name string) string {
 	switch name {

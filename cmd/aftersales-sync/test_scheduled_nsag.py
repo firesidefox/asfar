@@ -77,6 +77,20 @@ class ScheduledNSAGTest(unittest.TestCase):
             self.assertTrue(self.sync())
             source.assert_not_called()
 
+    def test_online_source_attempt_is_independent_of_knowledge_failure(self):
+        self.fetch.side_effect = job.fetch_nsag.FetchError("connect_timeout")
+        def command(cmd, **kwargs):
+            if "-pull-configured-sources" in cmd:
+                self.assertEqual(cmd[cmd.index("-source-hosts")+1], "git.test")
+                return b'[{"product_id":"nsag","ref":"nsag","status":"ready"}]'
+            return self.command(cmd, **kwargs)
+        self.output.side_effect = command
+        self.assertFalse(job.run(self.home, "1", "test", self.kb, "git.test"))
+        self.assertEqual(self.read()["reason"], "connect_timeout")
+        online = json.loads((self.status.parent / "online-sources.json").read_text())
+        self.assertEqual(online["state"], "ready")
+        self.assertEqual(online["repositories"][0]["ref"], "nsag")
+
     def test_no_change_then_new_commit(self):
         for changed, sha in [(False, "a" * 40), (True, "b" * 40)]:
             self.fetch.return_value = self.report["commit"] = sha

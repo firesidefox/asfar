@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"golang.org/x/sys/unix"
 )
 
 type PullResult struct {
@@ -76,6 +77,17 @@ func (r *Reader) Pull(ctx context.Context, tenant uint64, p catalog.Product, b c
 		return result, errors.New("该仓库正在拉取")
 	}
 	defer pulling.Delete(repo)
+	// Scheduled pulls and admin requests may live in different processes.
+	// Lock the stable per-repository path before touching incoming refs.
+	fd, err := unix.Open(repo+".lock", unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return result, unavailable
+	}
+	defer unix.Close(fd)
+	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return result, errors.New("该仓库正在拉取")
+	}
+	defer unix.Flock(fd, unix.LOCK_UN)
 	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
 	git := func(args ...string) (string, error) { return r.remoteGit(ctx, repo, "", args...) }

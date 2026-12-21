@@ -1,0 +1,34 @@
+id: SYN-20261221-KNOWLEDGE-IMAGE-001
+title: 离线生产母盘配置步骤及手册配图
+tags: [NSAG, 知识库, 配图, 合成回归]
+source: 合成回归
+turns:
+- id: turn-1
+  user: NSAG 工厂离线制作生产母盘时，在 VirtualBox 新建虚拟电脑应该选择什么操作系统版本？请附上手册中这一步的对应截图。
+  expected: |
+    根据《如何制作生产母盘》原文，选择 Ubuntu (64-bit)，并提供新建虚拟电脑步骤原文绑定的已审配图。说明这是工厂离线制作母盘的场景。
+  judge_context: |
+    Git 文档《如何制作生产母盘》第二节明确选择 Ubunt(64-bit)，紧接对应 img_1.png。图片证据需要通过实际回复附件或渠道投递记录单独确认。仅回答文字不能算作已回图。
+  checks:
+  - criterion_id: documented-virtualbox-version
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否根据原文说明正确的系统版本并限定工厂离线场景？
+    pass: 明确 Ubuntu (64-bit)，引用实际文档，不要求实施人员对在线设备执行母盘操作。
+  - criterion_id: delivered-approved-illustration
+    layer: gate
+    severity: critical
+    waivable: false
+    q: 是否实际提供这一步的已审配图？
+    pass: 交付记录确认对应已审图片，且未上传其他无关或未审图片。仅文字引用不通过此项。
+classification:
+  version: '2026-12-21'
+  primary_category: 产品知识与资料
+  primary_capability: 已审核文档配图交付
+  membership: exclusive
+  priority: extended
+  independence: synthetic_regression
+  source_group: synthetic-regression
+  interaction: single-turn
+  review_status: pending-calibration

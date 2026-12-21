@@ -250,7 +250,11 @@ func TestSyncExistingTenant(t *testing.T) {
 		put("AGENTS.md", "referenceonly")
 		change()
 		publish(false, 1)
-		require.Equal(t, original, checkGuide("referenceonly"))
+		// A new published commit can contain different image blobs even
+		// when all reference and answer text is unchanged.
+		restored := checkGuide("referenceonly")
+		require.NotEqual(t, original, restored)
+		original = restored
 
 		published := git("knowledge", "", "rev-parse", "refs/heads/main")
 		assertOldPublication := func(t *testing.T) {

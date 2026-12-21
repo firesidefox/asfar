@@ -23,7 +23,7 @@ func (o options) request(d aftersales.Delivery) dingtalk.SupportDelivery {
 }
 
 func (o options) validateDelivery(d aftersales.Delivery) error {
-	if len(d.Images) != 0 && o.publishedImages == "" || len(d.MediaIDs) != 0 && len(d.MediaIDs) != len(d.Images) {
+	if len(d.Images) != 0 && o.publishedImages == "" && o.gitImageRepo == "" || len(d.MediaIDs) != 0 && len(d.MediaIDs) != len(d.Images) {
 		return aftersales.ErrImageUnsupported
 	}
 	if (len(d.AtUserIDs) > 0) != (d.ProductID != "") {

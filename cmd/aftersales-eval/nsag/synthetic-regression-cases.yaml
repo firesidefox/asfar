@@ -65,3 +65,4 @@ case_files:
 - cases/library/SYN-20261220-HA-SAME-RELEASE-001.yaml
 - cases/library/SYN-20261221-VERSION-STATUS-001.yaml
 - cases/library/SYN-20261221-VERSION-SOURCE-001.yaml
+- cases/library/SYN-20261221-KNOWLEDGE-IMAGE-001.yaml

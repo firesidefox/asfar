@@ -46,7 +46,7 @@ type Binding struct {
 
 // GuidanceRevision identifies the host's routing and conversation rules.
 // Replays and live service snapshots must invalidate old guidance together.
-const GuidanceRevision = "guidance-v179"
+const GuidanceRevision = "guidance-v180"
 
 type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)
@@ -117,6 +117,7 @@ type Config struct {
 	TrialGroup      string
 	Products        []catalog.Product
 	ReplyImages     []PublishedImage
+	GitReplyImages  func(context.Context, string, *retrieval.Engine) []PublishedImage
 	ReplyLinks      []PublishedLink
 	// Snapshot identifies the complete immutable catalog, model and policy.
 	// Changing it prevents reuse of queued results and previous SDK threads.
@@ -347,6 +348,9 @@ func (s *Service) WarmPublications(ctx context.Context) error {
 		return nil
 	}
 	bundle, err := s.loadPublications(ctx)
+	if err == nil && s.cfg.GitReplyImages != nil {
+		s.cfg.GitReplyImages(ctx, bundle.ID, bundle.Engine)
+	}
 	if err == nil && s.cfg.ObservePublication != nil {
 		s.cfg.ObservePublication(ctx, bundle.ID, bundle.Engine, s.cfg.PublicationModel)
 	}
@@ -370,6 +374,9 @@ func (s *Service) executionView(ctx context.Context) (*Service, error) {
 		return nil, err
 	}
 	c.Products, c.Knowledge = bundle.Products, bundle.Engine
+	if c.GitReplyImages != nil {
+		c.ReplyImages = append(append([]PublishedImage(nil), c.ReplyImages...), c.GitReplyImages(ctx, bundle.ID, bundle.Engine)...)
+	}
 	c.Snapshot += "/" + bundle.ID
 	return &Service{cfg: c, instance: s.instance, publicationID: bundle.ID, publications: s.publications}, nil
 }

@@ -113,6 +113,8 @@ func describeRead(state string, excerpts []string) string {
 		return "已读，记录摘录为「" + strings.Join(excerpts, "；") + "」。"
 	case "forbidden":
 		return "无读取权限。"
+	case "login_required":
+		return "登录会话失效，未取得内容。"
 	case "unavailable":
 		return "暂不可用，未取得内容。"
 	case "unverified":

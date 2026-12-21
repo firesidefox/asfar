@@ -131,7 +131,27 @@ def attempt(home, path, binding):
     return False
 
 
-def run(home, tenant, channel, kb):
+def refresh_online_sources(home, directory, tenant, hosts):
+    state = {"tenant_id": tenant, "attempted_at": timestamp(), "state": "started"}
+    path = directory / "online-sources.json"
+    save(path, state)
+    try:
+        output = subprocess.check_output([str(home / "bin/aftersales-sync"), "-db", str(home / "state/weknora.sqlite"),
+                                          "-tenant", tenant, "-root", str(home / "git"), "-pull-configured-sources",
+                                          "-source-hosts", hosts], timeout=620)
+        rows = json.loads(output)
+        if not isinstance(rows, list) or any(not isinstance(row, dict) or row.get("status") not in
+                                            ("ready", "failed", "not_configured") for row in rows):
+            raise ValueError()
+        state.update(state="failed" if any(row["status"] == "failed" for row in rows) else "ready", repositories=rows)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        state.update(state="failed", reason="unavailable")
+    save(path, dict(state, finished_at=timestamp()))
+    print(timestamp(), f"stage=online_sources state={state['state']}", flush=True)
+    return state["state"] == "ready"
+
+
+def run(home, tenant, channel, kb, online_hosts=""):
     root = home / "state/git-sync"
     root.mkdir(mode=0o700, exist_ok=True)
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -140,7 +160,9 @@ def run(home, tenant, channel, kb):
             raise ValueError("private directory required")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         binding = dict(tenant_id=tenant, channel_id=channel, product_id="nsag", kb_id=kb)
-        return attempt(home, root / "status.json", binding)
+        knowledge_ready = attempt(home, root / "status.json", binding)
+        sources_ready = refresh_online_sources(home, root, tenant, online_hosts) if online_hosts else True
+        return knowledge_ready and sources_ready
     finally:
         os.close(fd)
 
@@ -151,10 +173,11 @@ if __name__ == "__main__":
     parser.add_argument("--tenant", required=True)
     parser.add_argument("--channel", required=True)
     parser.add_argument("--kb", required=True)
+    parser.add_argument("--online-source-hosts", default="")
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        if not run(args.home, args.tenant, args.channel, args.kb):
+        if not run(args.home, args.tenant, args.channel, args.kb, args.online_source_hosts):
             sys.exit(1)
     except (OSError, ValueError, KeyError):
         print(timestamp(), "stage=git_sync_status reason=unavailable", file=sys.stderr, flush=True)

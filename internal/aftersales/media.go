@@ -78,8 +78,11 @@ func CheckPublishedImages(ctx context.Context, db *gorm.DB, tenant uint64, image
 // ValidData checks the same decoding and re-encoding limits as New, without
 // requiring an active channel or retaining a second copy of the image.
 func (im PublishedImage) ValidData() bool {
-	return len(cleanImage(im.Data)) > 0
+	return len(im.SanitizedData()) > 0
 }
+
+// SanitizedData applies the same decode limits and strips file metadata.
+func (im PublishedImage) SanitizedData() []byte { return cleanImage(im.Data) }
 
 // The resolver supplies already redacted screenshots. Re-encoding also strips
 // metadata. Never treat a download code or a model reply as a local path.

@@ -43,6 +43,7 @@ type Binding struct {
 	Items        []Item   `json:"items"`
 	// Sanitized, non-citable reference files from this Git publication only.
 	GitReferences map[string]string `json:"git_references,omitempty"`
+	GitCommit     string            `json:"git_commit,omitempty"`
 }
 
 func (b Binding) spaces() []string {

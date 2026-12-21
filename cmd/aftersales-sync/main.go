@@ -50,6 +50,8 @@ type options struct {
 	bindIssues                 bool
 	listSources                bool
 	listVersions               bool
+	pullOnline                 bool
+	onlineHosts                string
 	refresh                    []string
 }
 
@@ -92,6 +94,8 @@ func main() {
 	flag.BoolVar(&o.bindIssues, "bind-issue-index", false, "Bind the local nsag-redmine scope and patch index once")
 	flag.BoolVar(&o.listSources, "list-source-modules", false, "Print the enabled local NSAG mirror names as JSON and exit (requires -db and -tenant)")
 	flag.BoolVar(&o.listVersions, "list-source-versions", false, "Print the in-scope incoming versions per local mirror as JSON (requires -db, -tenant, -root and -expected-commit)")
+	flag.BoolVar(&o.pullOnline, "pull-configured-sources", false, "Refresh enabled product repositories with a configured Git URL")
+	flag.StringVar(&o.onlineHosts, "source-hosts", "", "Comma-separated allowed online source Git hosts")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
@@ -175,6 +179,12 @@ func run(ctx context.Context, o options) error {
 	}
 	if len(o.refresh) > 0 && (!o.publishFull || o.template != "" || o.listSources || o.bindIssues) {
 		return errors.New("重新处理指定对象需要已有知识库和 -publish-full")
+	}
+	if o.pullOnline {
+		if o.listSources || o.listVersions || o.publishFull || o.refreshLinks || len(o.refresh) != 0 || o.bindIssues || o.template != "" || o.controlled() {
+			return errors.New("-pull-configured-sources 须单独使用")
+		}
+		return pullConfiguredSources(ctx, o, os.Stdout)
 	}
 	if o.listSources || o.listVersions {
 		return listSourceModules(ctx, o, os.Stdout)
