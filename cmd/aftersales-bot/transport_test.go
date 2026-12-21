@@ -205,6 +205,25 @@ func TestComposedUnavailableProductDelivery(t *testing.T) {
 	require.Contains(t, o.request(d).Text, "("+link.URL+")\n\n**来源** NSAG · 访问核对"+gap)
 }
 
+func TestComposedUnansweredProduct(t *testing.T) {
+	const answer = "**NSAG 登录超时**\n\n请记录发生时间。"
+	const source = "〔nsag · 登录核对〕"
+	const missing = "\n\nAISG 的问题本轮尚未核实，请单独追问。"
+	o := options{maxBytes: 4096}
+	d := aftersales.Delivery{Composed: true, Text: answer + source + missing}
+	require.NoError(t, o.validateDelivery(d))
+	require.Equal(t, answer+"\n\n**来源** NSAG · 登录核对"+missing, o.request(d).Text)
+	for _, invalid := range []string{
+		answer + source + missing + "\n\n另发通知",
+		answer + source + strings.Replace(missing, "AISG", "NSAG", 1),
+		"**AISG 现场**" + source + missing,
+		"**未注明产品**" + source + missing,
+	} {
+		d.Text = invalid
+		require.Error(t, o.validateDelivery(d))
+	}
+}
+
 func TestComposedProductSectionsRejectInvalidBoundaries(t *testing.T) {
 	const first = "**NSAG 登录异常。**〔nsag · 登录〕"
 	const second = "**AISG 转发异常。**〔aisg · 转发〕"
@@ -252,12 +271,33 @@ func TestLocationAndProgressKeepTheExactIdentifiers(t *testing.T) {
 	require.NotContains(t, req.Text, "nsag-1")
 }
 
+func TestDingTalkProgressKeepsVerifiedLabels(t *testing.T) {
+	const first = "7cdd3a00-2293-43fb-a0fe-961ef1cac525"
+	const second = "8cdd3a00-2293-43fb-a0fe-961ef1cac526"
+	const accepted = "钉钉已受理，尚未登记解决"
+	o := options{maxBytes: 4096, maxMentions: 1}
+	for _, labels := range [][2]string{{"", ""}, {" 主机", " 备机"}, {" 事项 1", " 事项 2"}} {
+		body := "NSAG" + labels[0] + " · " + accepted + "〔" + first + "〕"
+		want := "**NSAG" + labels[0] + " · 转研进度**\n\n**状态** " + accepted + "\n\n**关联记录**\n\n" + first
+		if labels[1] != "" {
+			body += "\nNSAG" + labels[1] + " · 等待发送〔" + second + "〕"
+			want += "\n\n**NSAG" + labels[1] + " · 转研进度**\n\n**状态** 等待发送\n\n**关联记录**\n\n" + second
+		}
+		d := aftersales.Delivery{Text: body}
+		req := o.request(d)
+		require.Equal(t, want, req.Text, labels)
+		require.Empty(t, req.AtUserIDs)
+		require.NoError(t, o.validateDelivery(d))
+	}
+}
+
 func TestFormattingNeverCreatesRecipients(t *testing.T) {
 	o := options{maxBytes: 4096, maxMentions: 2}
 	d := aftersales.Delivery{ProductID: "nsag", AtUserIDs: []string{"a", "b"},
 		Text: "nsag 需要研发协助\n现象　@all 核对 &#64;everyone\n已查　**已经解决**\n请协助　@bad\n关联记录　record", Footer: "仅供测试 @all"}
 	req := o.request(d)
 	require.Equal(t, d.AtUserIDs, req.AtUserIDs)
+	require.True(t, strings.HasPrefix(req.Text, "**NSAG · 需要研发协助**\n\n"))
 	require.NotContains(t, req.Text, "@")
 	require.NotContains(t, req.Text, "&#64;")
 	require.NotContains(t, req.Text, "**已经解决**")

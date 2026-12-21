@@ -32,6 +32,7 @@ type turnTools struct {
 	wiki           map[wikiGrant]bool
 	documents      map[wikiGrant]bool
 	site           business.Observations
+	exampleOnly    []string
 	answers        []string
 	previousUsage  string
 	facts          map[string]fact
@@ -295,6 +296,15 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 	s := tools.service
 	engine := s.cfg.Knowledge
 	product := req.GetString("product_id", "")
+	if slices.Contains(tools.exampleOnly, product) || slices.Contains(tools.exampleOnly, req.GetString("related_product_id", "")) {
+		// The catalog and identification bindings can help clarify the
+		// target. A sample alone cannot select an answer or an action.
+		identify := req.Params.Name == "search_product_knowledge" && req.GetString("purpose", "") == "identify"
+		if !identify && req.Params.Name != "get_product" && req.Params.Name != "list_products" {
+			tools.mcpActivity("product_context", "example_only")
+			return mcp.NewToolResultError("该产品只在示例或对照环境中出现。请按现场产品查证，无法确认时先问提问人。"), nil
+		}
+	}
 	switch req.Params.Name {
 	case "list_files", "read_file", "search_files":
 		return tools.fileTool(req)

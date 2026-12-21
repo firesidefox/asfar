@@ -301,6 +301,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		}
 	}
 	draft := tools.draftGuidance
+	if tools.needsProductSplit(p) {
+		return "", 0, nil
+	}
 	if len(p.ProductQuestions) == 2 {
 		if len(tools.sources)+len(tools.issueNotices) != 0 || tools.clientLookup {
 			return "", 0, nil

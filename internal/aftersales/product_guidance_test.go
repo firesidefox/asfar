@@ -33,7 +33,10 @@ func TestIndependentProductOriginals(t *testing.T) {
 		{"wrong-code", question, ""},
 		{"unsupported-403", "请分别看看 NSAG 登录返回 403 和 AISG 转发 502。", ""},
 		{"question-403", question, ""},
-		{"partial", question, ""},
+		{"partial", question, a1 + "\n\nAISG 的问题本轮尚未核实，请单独追问。"},
+		{"second-only", question, a2 + "\n\nNSAG 的问题本轮尚未核实，请单独追问。"},
+		{"mislabelled", question, ""},
+		{"partial-shared", "请分别看看 NSAG 和 AISG 转发 502。", ""},
 		{"borrowed", question, ""},
 		{"label-only", question, ""},
 		{"wrong-version", "请分别看看 NSAG 7.0.29.2 登录超时和 AISG 转发 502。", ""},
@@ -73,7 +76,7 @@ func TestIndependentProductOriginals(t *testing.T) {
 					} `json:"product_questions"`
 				}
 				require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
-				if tc.name == "joint" || tc.name == "shared" {
+				if tc.name == "joint" || tc.name == "shared" || tc.name == "partial-shared" {
 					require.Empty(t, prompt.Questions)
 				} else {
 					require.Len(t, prompt.Questions, 2)
@@ -117,7 +120,13 @@ func TestIndependentProductOriginals(t *testing.T) {
 					x.Text += "HTTP 403 说明是后端接口拒绝。"
 				case "question-403":
 					return ask("time", "NSAG 的 HTTP 403 说明是后端接口拒绝。请补充发生时间。"), nil
-				case "partial":
+				case "partial", "partial-shared", "mislabelled", "second-only":
+					if tc.name == "second-only" {
+						x = y
+					}
+					if tc.name == "mislabelled" {
+						x.Text = aisg
+					}
 					return codex.Result{ThreadID: "thread", AnswerItems: []codex.AnswerItem{x}, Escalations: []json.RawMessage{}}, nil
 				case "borrowed":
 					y.Text += "同上。"
@@ -139,6 +148,10 @@ func TestIndependentProductOriginals(t *testing.T) {
 			d := send("input", tc.input, 100)
 			if tc.want == "" {
 				require.NotEmpty(t, d.Text)
+				if tc.name == "partial-shared" || tc.name == "shared" {
+					require.Contains(t, d.Text, "NSAG 和 AISG")
+					require.Contains(t, d.Text, "各自")
+				}
 				require.NotContains(t, d.Text, "后端接口拒绝")
 				if tc.name == "question-403" {
 					require.Contains(t, d.Text, "请求")
@@ -152,7 +165,8 @@ func TestIndependentProductOriginals(t *testing.T) {
 			require.True(t, d.Composed)
 			require.Nil(t, d.Link)
 			require.Len(t, accepted, 1)
-			require.Len(t, accepted[0], 2)
+			require.Len(t, accepted[0], strings.Count(tc.want, "〔"))
+			require.Empty(t, d.AtUserIDs)
 			require.Equal(t, tc.want, send("repeat", "再发一次", 1100).Text)
 			require.Equal(t, 1, calls)
 		})

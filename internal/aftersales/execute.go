@@ -533,6 +533,13 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	p.Site = next.Site
 	tools := turnTools{caseID: next.CaseID, renewRef: renewRef, imageText: imageText, site: next.Site, answers: next.Facts, previousUsage: p.PreviousUsage, facts: make(map[string]fact), service: s, turn: t, question: next.Original, evidence: make(map[string]citation)}
 	tools.message = m.Text
+	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil {
+		text := tools.message
+		if p.Previous != nil && tools.question != tools.message {
+			text = tools.question + "\n" + tools.message
+		}
+		tools.exampleOnly = catalog.ExampleOnly(s.cfg.Products, text, tools.site, p.Defaults)
+	}
 	tools.issueDefault = defaultIssue
 	if p.Previous != nil && p.LastReply != "" && prior.LastComposed &&
 		displayReply.MatchString(strings.TrimSpace(m.Text)) && len(m.Images)+len(m.QuotedImages) == 0 &&
@@ -1436,6 +1443,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				}
 			case commandFailure.MatchString(m.Text) && !commandImpact.MatchString(strings.TrimSpace(m.Text)) && !businessResult.MatchString(observations):
 				out.Body = commandCheck
+			case tools.needsProductSplit(p):
+				pair := strings.ToUpper(tools.site[0].ProductID) + " 和 " + strings.ToUpper(tools.site[1].ProductID)
+				out.Body = "请分别说明 " + pair + " 各自在哪一步报错，并附上脱敏后的完整提示，以便逐台核对。"
 			case wiring != "":
 				out.Body = wiring
 			case access != "":

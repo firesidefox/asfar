@@ -70,6 +70,13 @@ func (tools *turnTools) productQuestions(p modelInput) []productQuestion {
 	return questions
 }
 
+// Do not turn a shared symptom into two unrelated incidents, or silently
+// drop one of the products when no independent clauses could be identified.
+func (tools *turnTools) needsProductSplit(p modelInput) bool {
+	return len(p.ProductQuestions) == 0 && len(tools.site) == 2 && tools.site[0].ProductID != tools.site[1].ProductID &&
+		separateQuestions.MatchString(tools.message) && !tools.clientLookup && !tools.skipRecovery(p)
+}
+
 func (tools *turnTools) failedQuestion(p modelInput) *productQuestion {
 	if len(p.ProductQuestions) != 2 {
 		return nil
@@ -231,18 +238,24 @@ func (tools *turnTools) productDraft(item codex.AnswerItem) (string, string) {
 	return tools.draftGuidance(item)
 }
 
-// Never repair disjoint drafts together. Record both citation sets once,
-// only after both checks succeeded.
+// Never repair disjoint drafts together. A single labelled section may
+// stand alone if the other was omitted. Two submitted sections must both
+// pass their checks, including ownership of every citation.
 func (tools *turnTools) productGuidance(p modelInput, items []codex.AnswerItem) string {
-	if len(items) != 2 {
+	if len(items) != 1 && len(items) != 2 {
 		return ""
 	}
 	var bodies, ids []string
+	var omitted string
 	for _, q := range p.ProductQuestions {
 		i := slices.IndexFunc(items, func(item codex.AnswerItem) bool {
 			m := productOpening.FindStringSubmatch(strings.TrimSpace(item.Text))
 			return m != nil && strings.EqualFold(m[1], q.ID)
 		})
+		if i < 0 && len(items) == 1 && omitted == "" {
+			omitted = q.ID
+			continue
+		}
 		if i < 0 || len(ids)+len(items[i].EvidenceIDs) > maxRepairPassages {
 			return ""
 		}
@@ -259,9 +272,15 @@ func (tools *turnTools) productGuidance(p modelInput, items []codex.AnswerItem) 
 		ids = append(ids, item.EvidenceIDs...)
 		bodies = append(bodies, withoutImageHint(body))
 	}
+	if omitted != "" {
+		bodies = append(bodies, strings.ToUpper(omitted)+" 的问题本轮尚未核实，请单独追问。")
+	}
 	body := strings.Join(bodies, "\n\n")
 	if len(body) > 3000 {
 		return ""
+	}
+	if omitted != "" {
+		tools.activity("product_answer", "partial")
 	}
 	tools.citations("guidance", "accepted", time.Time{}, ids)
 	return body

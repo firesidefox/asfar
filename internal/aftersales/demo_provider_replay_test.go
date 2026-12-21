@@ -55,19 +55,34 @@ func TestDemoRouterProviderReplay(t *testing.T) {
 		"timeout":           {0, "", context.DeadlineExceeded, "timeout", "retry"},
 	}
 	seen := map[string]bool{}
+	sharedOutage := false
 	for _, c := range cases {
 		require.NotEmpty(t, c.Turns)
 		turn := c.Turns[0]
+		name := c.ID
+		shared := c.ID == "one-of-two-workers-unavailable"
 		fault, ok := faults[turn.Mode]
-		if !ok {
-			continue
+		if shared {
+			// Reuse only the question. In the demo just AISG fails. A shared
+			// provider outage happens before either product can be answered.
+			require.False(t, sharedOutage)
+			sharedOutage = true
+			require.Empty(t, turn.Mode)
+			require.ElementsMatch(t, []string{"aisg", "nsag"}, turn.Routes)
+			require.Equal(t, map[string]string{"aisg": "unavailable-error"}, turn.WorkerErrors)
+			fault = faults["unavailable-error"]
+			name = "two-products-shared-503"
+		} else {
+			if !ok {
+				continue
+			}
+			require.False(t, seen[turn.Mode], "duplicate mode %s", turn.Mode)
+			seen[turn.Mode] = true
 		}
-		require.False(t, seen[turn.Mode], "duplicate mode %s", turn.Mode)
-		seen[turn.Mode] = true
 		require.Len(t, c.Turns, 1)
 		require.NotEmpty(t, turn.Text)
 		require.NotEmpty(t, turn.ReplyPattern)
-		t.Run(c.ID, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			const token = "synthetic-replay-token"
 			const detail = "private-replay-error-detail"
 			const model = "MiniMax-M3.1-Flash"
@@ -129,6 +144,20 @@ export class Codex extends SDK {
 			runs := 0
 			cfg.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
 				runs++
+				if shared {
+					var prompt struct {
+						Questions []struct {
+							ID   string `json:"product_id"`
+							Text string `json:"question"`
+						} `json:"product_questions"`
+					}
+					require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+					require.Len(t, prompt.Questions, 2)
+					for i, id := range turn.Routes {
+						require.Equal(t, id, prompt.Questions[i].ID)
+						require.Equal(t, turn.Split[id], prompt.Questions[i].Text)
+					}
+				}
 				out, err := rt.Run(ctx, in)
 				assert.ErrorIs(t, err, fault.cause)
 				return out, err
@@ -141,7 +170,13 @@ export class Codex extends SDK {
 			require.Equal(t, fault.reply, d.FailureReply)
 			require.Zero(t, d.Registered)
 			require.Zero(t, d.Mentions)
-			require.Regexp(t, turn.ReplyPattern, d.body)
+			if shared {
+				require.Contains(t, d.body, "模型服务暂时不可用")
+				require.Contains(t, d.body, "未完成排查")
+				require.NotRegexp(t, `(?i)AISG|NSAG|〔|已答复|已完成|成功|转研|研发|受理|通知`, d.body)
+			} else {
+				require.Regexp(t, turn.ReplyPattern, d.body)
+			}
 			// The demo patterns also allow a bare status code. Group members
 			// need an actionable next step without the raw HTTP error.
 			if fault.cause == codex.ErrProviderAuth {
@@ -161,4 +196,5 @@ export class Codex extends SDK {
 		})
 	}
 	require.Len(t, seen, len(faults), "all five demo provider errors must be exercised")
+	require.True(t, sharedOutage, "missing dual-product shared provider outage")
 }

@@ -47,6 +47,37 @@ func WithoutConfigExamples(text string) string {
 	return mapConfigExamples(text, func(_, _ string) string { return "" })
 }
 
+// ExampleOnly returns products named solely in a structured sample or an
+// explicit log comparison. Keep the original message available for analysis.
+// An observed device takes precedence over a single group default.
+func ExampleOnly(products []Product, text string, site Observations, defaults []string) []string {
+	var samples []string
+	text = mapConfigExamples(text, func(_, value string) string {
+		samples = append(samples, value)
+		return ""
+	})
+	if strings.Contains(text, "对照") {
+		for _, clause := range logClause.FindAllString(text, -1) {
+			if m := logExample.FindStringSubmatch(strings.TrimSpace(clause)); m != nil {
+				samples = append(samples, m[1]+m[2])
+			}
+		}
+	}
+	if len(samples) == 0 {
+		return nil
+	}
+	var ids []string
+	for _, o := range observe(products, strings.Join(samples, "\n"), "", 0, true) {
+		if len(site) == 0 && len(defaults) == 1 && defaults[0] == o.ProductID ||
+			slices.ContainsFunc(site, func(s Observation) bool { return s.ProductID == o.ProductID }) ||
+			slices.Contains(ids, o.ProductID) {
+			continue
+		}
+		ids = append(ids, o.ProductID)
+	}
+	return ids
+}
+
 // RedactMessage keeps the boundary of a pasted example when redaction
 // removes the quotes or delimiters of a field. In that case retain the
 // visible text as a quoted sample. Redact the entire message as usual too.

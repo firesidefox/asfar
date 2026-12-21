@@ -24,12 +24,14 @@ var (
 	menuPath         = regexp.MustCompile("^在([^，。！？]+)中，进入([^，。！？]+)的“([^“”]+ → [^“”]+)”[。]?$")
 	operation        = regexp.MustCompile("(?:^|[，。；\\n])\\s*(?:请)?(?:首先|先|然后|再|接着|最后|随后)?(?:(?:在|从|通过|使用|以)[^，。；\\n]{0,80}?)?(?:点击|单击|打开|登录|进入|选择|勾选|导入|导出|查看|检查|核对|核实|下载|上传|填写|输入|保存|重启|执行|切换|修改|设置)")
 	location         = regexp.MustCompile("^([A-Z0-9_-]+ [0-9.]+ · [A-Za-z0-9_.:-]+) · 提交 ([a-fA-F0-9]{12}) · ([A-Za-z0-9_.-]+ 第 [1-9][0-9]* 行)$")
-	progressLine     = regexp.MustCompile("^([A-Z0-9_-]+) [^ ]+ · ([^〔〕]+)〔([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})〕$")
+	// Older receipts include an internal object ID. Only the service's
+	// role and matter labels should be visible alongside the product.
+	progressLine = regexp.MustCompile("^([A-Z0-9_-]+)(?:( 主机| 备机| 事项 [1-9][0-9]*)| [^ ]+)? · ([^〔〕]+)〔([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})〕$")
 )
 
 var (
 	productOpening = regexp.MustCompile(`^\*\*([A-Za-z0-9_-]+)[ ：][^*\n]+\*\*`)
-	productGap     = regexp.MustCompile(`^([A-Z0-9][A-Z0-9_-]{0,47}) 资料暂不可用，尚未核实对应问题。请稍后单独重试。$`)
+	productGap     = regexp.MustCompile(`^([A-Z0-9][A-Z0-9_-]{0,47}) (?:资料暂不可用，尚未核实对应问题。请稍后单独重试。|(的问题本轮尚未核实，请单独追问。))$`)
 	// Adjacent Chinese text can leave the closing emphasis markers literal
 	// when a bold conclusion ends in punctuation.
 	joinedConclusion = regexp.MustCompile(`^(\*\*[^*\n]+[。！？]\*\*)([\p{L}\p{N}])`)
@@ -121,10 +123,13 @@ func matchesProductOpening(body, product string) bool {
 
 // Keep the service's failure notice and optional clarification outside the
 // healthy product's source. No Markdown or additional citations are allowed.
-func unavailableProduct(tail, answered string) string {
+func unansweredProduct(tail, answered, body string) string {
 	notice, question, ask := strings.Cut(tail, "\n\n")
 	gap := productGap.FindStringSubmatch(notice)
 	if gap == nil || strings.EqualFold(gap[1], answered) {
+		return ""
+	}
+	if gap[2] != "" && (ask || !matchesProductOpening(strings.TrimPrefix(body, composedRetry+"\n"), answered)) {
 		return ""
 	}
 	if !ask {
@@ -160,7 +165,7 @@ func composedMarkdown(d aftersales.Delivery, compact bool) string {
 				return ""
 			}
 			blocks = append(blocks, composedSection(other, d, compact))
-		} else if gap := unavailableProduct(tail, match[2]); gap != "" {
+		} else if gap := unansweredProduct(tail, match[2], match[1]); gap != "" {
 			blocks = append(blocks, gap)
 		} else {
 			return ""
@@ -305,7 +310,7 @@ func groupMarkdown(d aftersales.Delivery) string {
 				blocks = append(blocks, "**源码定位** "+m[1], "**位置** "+m[3], "**提交** "+m[2])
 			case progressLine.MatchString(line):
 				m := progressLine.FindStringSubmatch(line)
-				blocks = append(blocks, "**"+m[1]+" · 转研进度**", "**状态** "+plainText.Replace(m[2]), "**关联记录**", m[3])
+				blocks = append(blocks, "**"+m[1]+m[2]+" · 转研进度**", "**状态** "+plainText.Replace(m[3]), "**关联记录**", m[4])
 			default:
 				blocks = append(blocks, plainText.Replace(line))
 			}
