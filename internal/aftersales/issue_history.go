@@ -42,8 +42,11 @@ func (tools *turnTools) historyTool(ctx context.Context, req mcp.CallToolRequest
 			tools.historyGrants = map[string]wikiGrant{}
 		}
 		tools.historySearchCalls++
-		calls := tools.historySearchCalls
+		calls, failed := tools.historySearchCalls, tools.historySearchState
 		tools.mu.Unlock()
+		if failed != "" {
+			return toolJSON(map[string]any{"status": failed, "note": "本轮工单查证源已报告访问故障，恢复后再查询"})
+		}
 		if calls > 2 {
 			return mcp.NewToolResultError("本轮历史查询已达两次，请继续其他证据路径"), nil
 		}
@@ -54,6 +57,9 @@ func (tools *turnTools) historyTool(ctx context.Context, req mcp.CallToolRequest
 			if strings.Contains(err.Error(), "history_search_login_required") {
 				status = "login_required"
 			}
+			tools.mu.Lock()
+			tools.historySearchState = status
+			tools.mu.Unlock()
 			tools.activity("history_search", status)
 			return toolJSON(map[string]any{"status": status, "note": "未取得历史工单记录"})
 		}

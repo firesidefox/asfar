@@ -420,7 +420,8 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 				return err
 			}
 		}
-		if runErr == nil && !planned && !out.Composed && out.gapReason == "" && out.Next != nil {
+		if runErr == nil && !planned && out.gapReason == "" && out.Next != nil &&
+			(!out.Composed || strings.Contains(in.Message.Text, "历史工单")) {
 			traceMu.Lock()
 			for _, stage := range []string{"history_search", "history_read", "source_verify", "retrieval"} {
 				switch checked[stage] {

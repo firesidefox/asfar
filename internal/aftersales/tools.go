@@ -59,6 +59,7 @@ type turnTools struct {
 	history            []Issue
 	historyGrants      map[string]wikiGrant
 	historySearchCalls int
+	historySearchState string
 	issueNotices       map[string]bool // handles for the single ticket named in this turn
 	issueIndexID       string          // a scoped, turn-local link beside the user's symptom
 	issueDefault       bool            // standalone ticket lookup in a dedicated NSAG group

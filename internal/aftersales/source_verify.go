@@ -116,6 +116,10 @@ func (tools *turnTools) verifySource(ctx context.Context, req mcp.CallToolReques
 		ev.SourceRef = ""
 		result = append(result, ev)
 	}
+	if len(result) == 0 {
+		tools.activity("source_verify", "no_match")
+		return toolJSON(map[string]any{"status": "no_match", "scope": "当前版本和模块未取得可用源码上下文"})
+	}
 	tools.activity("source_verify", "read")
 	return toolJSON(map[string]any{"status": "read", "evidence": result, "scope": "仅证明本版本标准实现；不证明现场安装、运行状态或根因；依据需与正式资料及现场证据核对"})
 }
