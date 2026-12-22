@@ -43,6 +43,8 @@ export default {
     addGroup: '新增服務群組',
     defaults: '預設產品',
     members: '可提及研發',
+    collaborators: '協作人員',
+    collaboratorHint: '協作人員同時提及機器人與一位會話方，即可沿用該會話方的上下文。',
     memberHint: '請逐一核實這些員工能在本群組收到釘釘提及。',
     footer: '訊息尾註',
     groupName: '群組名稱',

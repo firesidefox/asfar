@@ -102,6 +102,17 @@ func TestSupportReplyMentionsAndTitle(t *testing.T) {
 	require.JSONEq(t, `{"msgtype":"markdown","markdown":{"title":"结论","text":"@dev\n\n**结论**\n\n1. 核对端口。"},"at":{"atUserIds":["dev"],"isAtAll":false}}`, string(payload))
 }
 
+func TestSupportCollaborationMentions(t *testing.T) {
+	d := SupportDelivery{Text: "**继续排查。**", CollaborationTarget: "owner", CollaborationUsers: []string{"owner", "actor", "helper"}, MaxBytes: 4096, MaxMentions: 4}
+	payload, err := d.payload()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"msgtype":"markdown","markdown":{"title":"售后支持","text":"@owner（会话方） @actor @helper\n\n**继续排查。**"},"at":{"atUserIds":["owner","actor","helper"],"isAtAll":false}}`, string(payload))
+	d.AtUserIDs, d.MentionAfterText = []string{"actor", "dev"}, true
+	payload, err = d.payload()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"msgtype":"markdown","markdown":{"title":"售后支持","text":"@owner（会话方） @actor @helper\n\n**继续排查。**\n\n@dev"},"at":{"atUserIds":["owner","actor","helper","dev"],"isAtAll":false}}`, string(payload))
+}
+
 func TestSupportAcknowledgmentUsesOriginalMessage(t *testing.T) {
 	var calls int
 	_ = testSupportDelivery(t, func(r *http.Request) (*http.Response, error) {

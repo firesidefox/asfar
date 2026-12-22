@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,16 +21,18 @@ import (
 // The caller supplies the trusted reply target, the full verified roster (nil
 // for ordinary messages) and tested limits for the configured channel.
 type SupportDelivery struct {
-	Webhook          string `json:"-"`
-	WebhookExpiry    int64  // milliseconds since the Unix epoch
-	Text             string
-	Title            string
-	AtUserIDs        []string
-	ReplyToUserID    string   // Original asker when an R&D notice follows the reply.
-	MentionAfterText bool     // R&D notification mentions follow the business reply.
-	MediaIDs         []string `json:"-"` // ordered results from UploadSupportImages
-	MaxBytes         int      // encoded JSON, including title, mentions and footer
-	MaxMentions      int
+	Webhook             string `json:"-"`
+	WebhookExpiry       int64  // milliseconds since the Unix epoch
+	Text                string
+	Title               string
+	AtUserIDs           []string
+	ReplyToUserID       string // Original asker when an R&D notice follows the reply.
+	CollaborationTarget string
+	CollaborationUsers  []string
+	MentionAfterText    bool     // R&D notification mentions follow the business reply.
+	MediaIDs            []string `json:"-"` // ordered results from UploadSupportImages
+	MaxBytes            int      // encoded JSON, including title, mentions and footer
+	MaxMentions         int
 }
 
 // SupportReceipt reports channel acceptance only. Unknown outcomes need
@@ -75,12 +78,17 @@ func (d SupportDelivery) payload() ([]byte, error) {
 	if strings.TrimSpace(d.Text) == "" || !utf8.ValidString(d.Text) || d.MaxBytes <= 0 || d.MaxMentions < 0 {
 		return nil, errors.New("invalid support message or channel limits")
 	}
+	if d.CollaborationTarget != "" && (len(d.CollaborationUsers) < 2 || d.CollaborationUsers[0] != d.CollaborationTarget) {
+		return nil, errors.New("invalid collaboration recipients")
+	}
 	seen := make(map[string]bool)
 	var ids, mentions []string
-	recipients := d.AtUserIDs
-	if d.ReplyToUserID != "" {
-		recipients = append([]string{d.ReplyToUserID}, recipients...)
+	prefix := d.CollaborationUsers
+	if d.ReplyToUserID != "" && len(prefix) == 0 {
+		prefix = []string{d.ReplyToUserID}
 	}
+	recipients := append(append([]string{}, prefix...), d.AtUserIDs...)
+	prefixCount := 0
 	for _, id := range recipients {
 		if id == "" || strings.EqualFold(id, "all") || !utf8.ValidString(id) || strings.Contains(id, "@") ||
 			strings.IndexFunc(id, unicode.IsSpace) >= 0 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
@@ -89,7 +97,14 @@ func (d SupportDelivery) payload() ([]byte, error) {
 		if !seen[id] {
 			seen[id] = true
 			ids = append(ids, id)
-			mentions = append(mentions, "@"+id)
+			mention := "@" + id
+			if id == d.CollaborationTarget {
+				mention += "（会话方）"
+			}
+			mentions = append(mentions, mention)
+			if slices.Contains(prefix, id) {
+				prefixCount++
+			}
 		}
 	}
 	if len(ids) > d.MaxMentions {
@@ -108,9 +123,9 @@ func (d SupportDelivery) payload() ([]byte, error) {
 	body := map[string]any{"msgtype": "markdown"}
 	if len(ids) != 0 {
 		if d.MentionAfterText {
-			if d.ReplyToUserID != "" {
-				text = mentions[0] + "\n\n" + text
-				mentions = mentions[1:]
+			if prefixCount > 0 {
+				text = strings.Join(mentions[:prefixCount], " ") + "\n\n" + text
+				mentions = mentions[prefixCount:]
 			}
 			if len(mentions) != 0 {
 				text += "\n\n" + strings.Join(mentions, " ")

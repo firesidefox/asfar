@@ -8,6 +8,7 @@ export interface Group {
   enabled: boolean
   default_products: string[]
   staff_ids: string[]
+  collaborator_ids?: string[]
   footer?: string
 }
 export interface Shift { product_id: string; date: string; staff_id: string }

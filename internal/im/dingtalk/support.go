@@ -170,8 +170,28 @@ func (in *supportCallback) readMention(m *ingress.Message) {
 		if bot != "" && (user.StaffID == bot || user.DingtalkID == bot || user.UserID == bot) {
 			m.Mentioned = true
 			onlyBot = len(in.AtUsers) == 1
+			continue
 		}
+		if user.StaffID == in.SenderStaffId || in.SenderId != "" && (user.UserID == in.SenderId || user.DingtalkID == in.SenderId) {
+			continue
+		}
+		m.HumanMentions = append(m.HumanMentions, ingress.Mention{StaffID: user.StaffID, UserID: user.UserID, DingTalkID: user.DingtalkID})
 	}
+	// The Demo treats visually addressed but unidentified users as invalid
+	// collaboration targets. Keep the original text for normal questions.
+	addressed := strings.TrimSpace(m.Text)
+	leading := 0
+	for strings.HasPrefix(addressed, "@") {
+		i := strings.IndexFunc(addressed, unicode.IsSpace)
+		leading++
+		if i < 0 {
+			addressed = ""
+			break
+		}
+		addressed = strings.TrimSpace(addressed[i:])
+	}
+	m.AddressedText = addressed
+	m.UnresolvedMentions = max(0, leading-1) > len(m.HumanMentions) || len(m.HumanMentions) > 0 && bot == ""
 	if !onlyBot {
 		return
 	}

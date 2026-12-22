@@ -43,6 +43,8 @@ export default {
     addGroup: '그룹 추가',
     defaults: '기본 제품',
     members: '확인된 구성원',
+    collaborators: '협업 담당자',
+    collaboratorHint: '협업 담당자가 봇과 대화 소유자 한 명을 멘션하면 해당 대화를 이어갈 수 있습니다.',
     memberHint: '선택한 담당자가 모두 이 그룹에서 멘션을 받을 수 있는지 확인하세요.',
     footer: '메시지 바닥글',
     groupName: '그룹 이름',

@@ -119,6 +119,20 @@ func TestParseSupportMessageEnterpriseIdentity(t *testing.T) {
 	}
 }
 
+func TestParseSupportCollaborationMentions(t *testing.T) {
+	raw := supportRaw(`"isInAtList":true,"msgtype":"text","atUsers":[{"staffId":"bot"},{"staffId":"owner"},{"userId":"helper"}],"text":{"content":"@机器人 @会话方 @协作员 继续检查"}`)
+	m, err := ParseSupportMessage(raw, "org")
+	require.NoError(t, err)
+	require.True(t, m.Mentioned)
+	require.Equal(t, "继续检查", m.AddressedText)
+	require.False(t, m.UnresolvedMentions)
+	require.Equal(t, []ingress.Mention{{StaffID: "owner"}, {UserID: "helper"}}, m.HumanMentions)
+	raw = supportRaw(`"isInAtList":true,"msgtype":"text","atUsers":[{"staffId":"bot"}],"text":{"content":"@机器人 @无标识人 继续检查"}`)
+	m, err = ParseSupportMessage(raw, "org")
+	require.NoError(t, err)
+	require.True(t, m.UnresolvedMentions)
+}
+
 func TestUnsupportedMediaOnlyMarksCurrentMessage(t *testing.T) {
 	for _, tc := range []struct {
 		fields, text string

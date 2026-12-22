@@ -31,6 +31,7 @@ type Group struct {
 	Enabled         bool     `json:"enabled"`
 	DefaultProducts []string `json:"default_products"`
 	StaffIDs        []string `json:"staff_ids"`
+	CollaboratorIDs []string `json:"collaborator_ids,omitempty"`
 	Footer          string   `json:"footer"`
 }
 type Staff struct {
@@ -96,6 +97,7 @@ func (c *Calendar) validate(tx *gorm.DB, tenant uint64) error {
 		groups[g.ChatID] = true
 		g.DefaultProducts = unique(g.DefaultProducts)
 		g.StaffIDs = unique(g.StaffIDs)
+		g.CollaboratorIDs = unique(g.CollaboratorIDs)
 		for _, id := range g.DefaultProducts {
 			if !slices.Contains(products, id) {
 				return invalid("群默认产品不存在")
@@ -161,6 +163,21 @@ func (c *Calendar) snapshotStaff(tx *gorm.DB, tenant uint64, bot string, current
 	for _, group := range c.Groups {
 		for _, id := range group.StaffIDs {
 			if err := include(id, members[membership{group.ChatID, id}]); err != nil {
+				return err
+			}
+		}
+	}
+	// Collaboration is independent of the R&D roster and only configured
+	// directory members can be selected.
+	previousCollaborators := map[membership]bool{}
+	for _, group := range current.Groups {
+		for _, id := range group.CollaboratorIDs {
+			previousCollaborators[membership{group.ChatID, id}] = true
+		}
+	}
+	for _, group := range c.Groups {
+		for _, id := range group.CollaboratorIDs {
+			if err := include(id, previousCollaborators[membership{group.ChatID, id}]); err != nil {
 				return err
 			}
 		}

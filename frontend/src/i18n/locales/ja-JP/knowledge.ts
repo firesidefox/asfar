@@ -43,6 +43,8 @@ export default {
     addGroup: 'グループ追加',
     defaults: '既定の製品',
     members: '確認済み担当者',
+    collaborators: '共同対応者',
+    collaboratorHint: '共同対応者はボットと会話の所有者1人をメンションして、その会話を引き継げます。',
     memberHint: '選択した全員がこのグループでメンションを受け取れることを確認してください。',
     footer: 'フッター',
     groupName: 'グループ名',

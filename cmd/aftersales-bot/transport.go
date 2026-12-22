@@ -18,7 +18,9 @@ func (o options) request(d aftersales.Delivery) dingtalk.SupportDelivery {
 		AtUserIDs: d.AtUserIDs, MediaIDs: d.MediaIDs, MaxBytes: o.maxBytes, MaxMentions: o.maxMentions,
 		MentionAfterText: d.ProductID != "",
 	}
-	if d.ProductID == "" && d.ReplyToUserID != "" {
+	if d.CollaborationTarget != "" {
+		req.CollaborationTarget, req.CollaborationUsers = d.CollaborationTarget, d.CollaborationUsers
+	} else if d.ProductID == "" && d.ReplyToUserID != "" {
 		req.AtUserIDs = []string{d.ReplyToUserID}
 	} else if d.ReplyToUserID != "" && (len(req.AtUserIDs) < req.MaxMentions || slices.Contains(req.AtUserIDs, d.ReplyToUserID)) {
 		// A full verified roster takes precedence when the channel has no

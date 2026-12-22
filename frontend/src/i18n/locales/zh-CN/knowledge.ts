@@ -43,6 +43,8 @@ export default {
     addGroup: '添加服务群',
     defaults: '默认产品',
     members: '可提及研发',
+    collaborators: '协作人员',
+    collaboratorHint: '协作人员同时提及机器人和一位会话方，即可在该会话方的上下文中继续问答。',
     memberHint: '请逐一核实这些员工能在本群收到钉钉提及。',
     footer: '消息尾注',
     groupName: '群名称',

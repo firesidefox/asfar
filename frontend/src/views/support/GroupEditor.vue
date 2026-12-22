@@ -19,6 +19,7 @@
     <div class="detail"><span>{{ t('support.members') }}</span>{{ row.staff_ids.map(name).join(', ') || '—' }}
       <t-tag v-if="row.staff_ids.some(id => !members.get(id)?.enabled)" size="small" theme="warning" variant="light">{{ t('support.unavailable') }}</t-tag>
     </div>
+    <div class="detail"><span>{{ t('support.collaborators') }}</span>{{ (row.collaborator_ids ?? []).map(name).join(', ') || '—' }}</div>
     <div v-if="row.footer" class="detail"><span>{{ t('support.footer') }}</span>{{ row.footer }}</div>
   </article>
   <t-dialog v-if="draft" :visible="true" :header="t(index >= 0 ? 'common.edit' : 'support.addGroup')"
@@ -39,6 +40,11 @@
         <t-select v-model="draft.staff_ids" multiple filterable clearable :options="options" :filter="filterMember"
           :scroll="{ type: 'virtual' }" :placeholder="t('support.directorySearch')" />
         <small>{{ t('support.memberHint') }}</small>
+      </label>
+      <label>{{ t('support.collaborators') }}
+        <t-select v-model="draft.collaborator_ids" multiple filterable clearable :options="options" :filter="filterMember"
+          :scroll="{ type: 'virtual' }" :placeholder="t('support.directorySearch')" />
+        <small>{{ t('support.collaboratorHint') }}</small>
       </label>
       <div class="head"><t-switch v-model="draft.enabled" />{{ t(draft.enabled ? 'productCenter.enabled' : 'productCenter.disabled') }}</div>
       <t-alert v-if="error" theme="error" :message="error" />
@@ -62,13 +68,14 @@ const name = (id: string) => members.value.get(id)?.label ?? id
 const index = ref(-1)
 const draft = ref<Group>()
 const error = ref('')
-const options = computed(() => [...members.value.values()].filter(s => s.enabled || draft.value?.staff_ids.includes(s.value)))
+const options = computed(() => [...members.value.values()].filter(s => s.enabled || draft.value?.staff_ids.includes(s.value) || draft.value?.collaborator_ids?.includes(s.value)))
 
 function edit(i = -1) {
   index.value = i
   error.value = ''
   draft.value = i >= 0 ? JSON.parse(JSON.stringify(props.roster.groups[i]))
-    : { chat_id: '', name: '', enabled: true, default_products: [], staff_ids: [], footer: '' }
+    : { chat_id: '', name: '', enabled: true, default_products: [], staff_ids: [], collaborator_ids: [], footer: '' }
+  if (draft.value) draft.value.collaborator_ids ??= []
 }
 function apply() {
   const row = draft.value
@@ -84,7 +91,9 @@ function apply() {
     return
   }
   const current = props.roster.groups[index.value]?.staff_ids ?? []
-  if (row.staff_ids.some(id => !members.value.get(id)?.enabled && !current.includes(id))) {
+  const currentCollaborators = props.roster.groups[index.value]?.collaborator_ids ?? []
+  if (row.staff_ids.some(id => !members.value.get(id)?.enabled && !current.includes(id)) ||
+      (row.collaborator_ids ?? []).some(id => !members.value.get(id)?.enabled && !currentCollaborators.includes(id))) {
     error.value = t('support.unavailable')
     return
   }

@@ -144,10 +144,12 @@ test('editing group mentions uses directory choices independently of shifts', t 
   vm.edit(0)
   assert.equal(vm.options.some((o: { value: string }) => o.value === 'new'), true)
   vm.draft.staff_ids.push('new')
+  vm.draft.collaborator_ids.push('c')
   assert.equal(original.groups[0].staff_ids.length, 2)
   vm.apply()
   const changed = update.mock.calls[0].arguments[0]
   assert.deepEqual(Array.from(changed.groups[0].staff_ids), ['a', 'b', 'new'])
+  assert.deepEqual(Array.from(changed.groups[0].collaborator_ids ?? []), ['c'])
   assert.deepEqual(changed.shifts, original.shifts)
   assert.deepEqual(changed.staff, original.staff)
 })

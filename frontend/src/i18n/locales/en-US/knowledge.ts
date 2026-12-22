@@ -43,6 +43,8 @@ export default {
     addGroup: 'Add group',
     defaults: 'Default products',
     members: 'Verified members',
+    collaborators: 'Collaborators',
+    collaboratorHint: 'A collaborator can mention the bot and one conversation owner to continue that person’s conversation.',
     memberHint: 'Verify that each selected engineer can receive mentions in this group.',
     footer: 'Message footer',
     groupName: 'Group name',

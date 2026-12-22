@@ -72,50 +72,39 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 	if m.Command != "" && m.Command != "/new" && m.Command != "/clear" && m.Command != "/stop" {
 		return Receipt{}, ErrInput
 	}
-	mediaOnly := m.UnsupportedMedia && m.Text == "" && len(m.Images) == 0
-	if s.cfg.ComposeGuidance {
-		m.Text = passwordLoginMethod.ReplaceAllString(m.Text, "${1}${2}用口令。")
-	}
-	var indexID string
-	if s.canClarifyIssue(m) {
-		if match := issueLink.FindStringSubmatch(m.Text); match != nil {
-			m.Text = "工单 #" + match[1]
-		} else if match := symptomIssueLink.FindStringSubmatch(m.Text); match != nil && singleTicket(catalog.WithoutConfigExamples(m.Text)) == match[1] {
-			indexID = match[1]
-		}
-	}
-	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil {
-		m.Text = catalog.RedactMessage(m.Text, privacy.ProblemText)
-	} else {
-		m.Text = s.sanitizeMessage(m.Text)
-	}
-	m.QuotedText, m.QuotedImages = "", nil
-	in := input{Message: m, IssueIndexID: indexID, Webhook: m.Webhook, Expiry: m.WebhookExpiry}
-	if s.cfg.CorpID != "" && m.ReplyStaffID != "" && ingress.UserIdentity(s.cfg.CorpID, m.ReplyStaffID) == m.UserID {
-		in.ReplyStaffID = m.ReplyStaffID
-	}
-	for _, im := range m.Images {
-		in.Codes = append(in.Codes, im.Code)
-	}
-	cipher, err := s.seal(in)
-	if err != nil {
-		return Receipt{}, err
-	}
 	var receipt Receipt
 	var cancelID string
-	err = s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.check(tx, true); err != nil {
 			return err
 		}
+		sessionUser := m.UserID
+		var collaboration collaborationDecision
 		if s.cfg.CorpID != "" {
-			if _, err := s.group(tx, m.ChatID); err != nil {
+			group, err := s.group(tx, m.ChatID)
+			if err != nil {
 				if errors.Is(err, roster.ErrGroup) {
 					return ErrInput
 				}
 				return err
 			}
+			collaboration = s.collaboration(tx, group, m)
+			if collaboration.addressed {
+				m.Text = m.AddressedText
+			}
+			if collaboration.target != "" {
+				sessionUser = ingress.UserIdentity(s.cfg.CorpID, collaboration.target)
+			}
 		}
-		key := session{TenantID: b.TenantID, Platform: "dingtalk", ChannelID: b.ChannelID, ChatID: m.ChatID, UserID: m.UserID, AgentID: b.AgentID}
+		mediaOnly := m.UnsupportedMedia && m.Text == "" && len(m.Images) == 0
+		in := s.prepareInput(m)
+		in.CollaborationTarget, in.CollaborationUsers = collaboration.target, collaboration.users
+		m = in.Message
+		cipher, err := s.seal(in)
+		if err != nil {
+			return err
+		}
+		key := session{TenantID: b.TenantID, Platform: "dingtalk", ChannelID: b.ChannelID, ChatID: m.ChatID, UserID: sessionUser, AgentID: b.AgentID}
 		initial := key
 		initial.ID = uuid.NewString()
 		initial.SessionEpoch = 1
@@ -127,7 +116,7 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 			return err
 		}
 		var existing turn
-		err := tx.Where("tenant_id=? AND platform='dingtalk' AND channel_id=? AND chat_id=? AND source_message_id=?", b.TenantID, b.ChannelID, m.ChatID, m.ID).Take(&existing).Error
+		err = tx.Where("tenant_id=? AND platform='dingtalk' AND channel_id=? AND chat_id=? AND source_message_id=?", b.TenantID, b.ChannelID, m.ChatID, m.ID).Take(&existing).Error
 		if err == nil {
 			if existing.StateID != st.ID {
 				return ErrInput
@@ -146,6 +135,8 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 			Kind: "question", Status: "queued", InputCipher: cipher, CreatedMS: s.now()}
 		var notice string
 		switch {
+		case collaboration.notice != "":
+			notice = collaboration.notice
 		case st.ClearCutoff > 0 && m.CreatedAt < st.ClearCutoff && m.CreatedAt > 0:
 			t.Status = "ignored"
 			t.InputCipher = ""
@@ -225,6 +216,34 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 		fn.(*execution).cancel()
 	}
 	return receipt, nil
+}
+
+func (s *Service) prepareInput(m ingress.Message) input {
+	if s.cfg.ComposeGuidance {
+		m.Text = passwordLoginMethod.ReplaceAllString(m.Text, "${1}${2}用口令。")
+	}
+	var indexID string
+	if s.canClarifyIssue(m) {
+		if match := issueLink.FindStringSubmatch(m.Text); match != nil {
+			m.Text = "工单 #" + match[1]
+		} else if match := symptomIssueLink.FindStringSubmatch(m.Text); match != nil && singleTicket(catalog.WithoutConfigExamples(m.Text)) == match[1] {
+			indexID = match[1]
+		}
+	}
+	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil {
+		m.Text = catalog.RedactMessage(m.Text, privacy.ProblemText)
+	} else {
+		m.Text = s.sanitizeMessage(m.Text)
+	}
+	m.QuotedText, m.QuotedImages = "", nil
+	in := input{Message: m, IssueIndexID: indexID, Webhook: m.Webhook, Expiry: m.WebhookExpiry}
+	if s.cfg.CorpID != "" && m.ReplyStaffID != "" && ingress.UserIdentity(s.cfg.CorpID, m.ReplyStaffID) == m.UserID {
+		in.ReplyStaffID = m.ReplyStaffID
+	}
+	for _, im := range m.Images {
+		in.Codes = append(in.Codes, im.Code)
+	}
+	return in
 }
 
 func (s *Service) group(tx *gorm.DB, chatID string) (roster.Group, error) {

@@ -46,7 +46,7 @@ type Binding struct {
 
 // GuidanceRevision identifies the host's routing and conversation rules.
 // Replays and live service snapshots must invalidate old guidance together.
-const GuidanceRevision = "guidance-v198"
+const GuidanceRevision = "guidance-v199"
 
 type Runtime interface {
 	Run(context.Context, codex.Input) (codex.Result, error)
@@ -280,13 +280,15 @@ type task struct {
 func (task) TableName() string { return "support_delivery_tasks" }
 
 type input struct {
-	Message       ingress.Message
-	ReplyStaffID  string `json:",omitempty"` // Original asker, encrypted with the inbox.
-	IssueIndexID  string `json:",omitempty"` // extracted before URL redaction, never a live lookup grant
-	Codes         []string
-	Webhook       string
-	Expiry        int64
-	archiveImages map[int][]byte
+	Message             ingress.Message
+	ReplyStaffID        string   `json:",omitempty"` // Original asker, encrypted with the inbox.
+	CollaborationTarget string   `json:",omitempty"`
+	CollaborationUsers  []string `json:",omitempty"`
+	IssueIndexID        string   `json:",omitempty"` // extracted before URL redaction, never a live lookup grant
+	Codes               []string
+	Webhook             string
+	Expiry              int64
+	archiveImages       map[int][]byte
 }
 type output struct {
 	gapReason      string           // maintenance observation, never sent to the model or user

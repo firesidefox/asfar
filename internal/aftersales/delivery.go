@@ -19,21 +19,23 @@ var ErrImageUnsupported = errors.New("image_unsupported")
 var ErrInvalidWebhook = errors.New("invalid_webhook")
 
 type Delivery struct {
-	ProductID     string         `json:"product_id,omitempty"`
-	AtUserIDs     []string       `json:"atUserIds,omitempty"`
-	ReplyToUserID string         `json:"-"` // Ordinary reply recipient; independent of the R&D roster.
-	TurnID        string         `json:"turn_id"`
-	ChatID        string         `json:"chat_id"`
-	MessageID     string         `json:"source_message_id"`
-	Text          string         `json:"text"`
-	Composed      bool           `json:"-"` // Set only for checked guidance, never model-supplied.
-	ComposedBody  string         `json:"-"` // Checked answer preceding a separate R&D or failure notice.
-	Footer        string         `json:"footer,omitempty"`
-	Images        [][]byte       `json:"-"`
-	MediaIDs      []string       `json:"-"`
-	Link          *PublishedLink `json:"-"`
-	Webhook       string         `json:"-"`
-	Expiry        int64          `json:"-"`
+	ProductID           string         `json:"product_id,omitempty"`
+	AtUserIDs           []string       `json:"atUserIds,omitempty"`
+	ReplyToUserID       string         `json:"-"` // Ordinary reply recipient; independent of the R&D roster.
+	CollaborationTarget string         `json:"-"`
+	CollaborationUsers  []string       `json:"-"`
+	TurnID              string         `json:"turn_id"`
+	ChatID              string         `json:"chat_id"`
+	MessageID           string         `json:"source_message_id"`
+	Text                string         `json:"text"`
+	Composed            bool           `json:"-"` // Set only for checked guidance, never model-supplied.
+	ComposedBody        string         `json:"-"` // Checked answer preceding a separate R&D or failure notice.
+	Footer              string         `json:"footer,omitempty"`
+	Images              [][]byte       `json:"-"`
+	MediaIDs            []string       `json:"-"`
+	Link                *PublishedLink `json:"-"`
+	Webhook             string         `json:"-"`
+	Expiry              int64          `json:"-"`
 }
 type Confirmation struct {
 	Status, MessageID, Reason string
@@ -270,6 +272,7 @@ func (s *Service) compose(tx *gorm.DB, d *dispatch, short bool) (Delivery, error
 	t := d.turn
 	msg := Delivery{TurnID: t.ID, ChatID: t.ChatID, MessageID: t.SourceMessageID, Webhook: d.in.Webhook, Expiry: d.in.Expiry}
 	msg.ReplyToUserID = d.in.ReplyStaffID
+	msg.CollaborationTarget, msg.CollaborationUsers = d.in.CollaborationTarget, d.in.CollaborationUsers
 	var lines []string
 	if d.WithReply {
 		msg.Composed = d.out.Composed && d.Kind != "escalation" && d.FallbackFor == ""
