@@ -46,7 +46,7 @@ type Binding struct {
 
 // GuidanceRevision identifies the host's routing and conversation rules.
 // Replays and live service snapshots must invalidate old guidance together.
-const GuidanceRevision = "guidance-v229"
+const GuidanceRevision = "guidance-v230"
 
 // PublishedGuidanceTimeout is the shared deadline for the production
 // support worker and its live replay, aligned with the online Demo worker.

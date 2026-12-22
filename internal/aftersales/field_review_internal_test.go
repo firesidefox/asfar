@@ -95,7 +95,7 @@ func TestFieldReviewKeepsSafeStepsAndLiteralControls(t *testing.T) {
 		Title: "文件管理", SourceType: "document", ReviewStatus: "approved", Readable: true, ApplicableTo: "all",
 		Excerpt: "系统配置的文件管理可上传文件，设为公开后下载。终端下载并安装验证。",
 	}}
-	tools := turnTools{fieldWorkflow: true, question: "安装包如何公开分发", evidence: map[string]citation{"opened": c}}
+	tools := turnTools{question: "安装包如何公开分发", evidence: map[string]citation{"opened": c}}
 	item := codex.AnswerItem{Kind: "guidance", Text: "**安装包可通过文件管理公开分发。**\n\n操作步骤：\n1. 上传安装包。\n2. 设为公开，验证下载。\n3. 终端安装并验证。\n4. 删除原文件。", EvidenceIDs: []string{"opened"}}
 	body := tools.reviewedFieldGuidance(item, "unsafe_operation")
 	require.Contains(t, body, "1. 上传安装包。")
@@ -114,8 +114,15 @@ func TestOrdinaryFieldDeliveryUsesGroundedDraftWithoutSecondModel(t *testing.T) 
 	body := tools.directFieldGuidance(p, item)
 	require.Contains(t, body, "curl -sS")
 	require.Contains(t, body, "HTTP 请求对照")
-	item.Text += "\n\n直接重启网关。"
+	item.Text += "\n\n禁用本次测试的浏览器缓存，再刷新；恢复时删除本次新增的临时 Header 配置并发布。不要全局删除 Referer，不要强制修改 Content-Type，无需重启网关。"
+	for _, answer := range []string{tools.directFieldGuidance(p, item), tools.reviewedFieldGuidance(item, "unsafe_operation")} {
+		require.Contains(t, answer, "禁用本次测试的浏览器缓存")
+		require.Contains(t, answer, "删除本次新增的临时 Header 配置")
+		require.Contains(t, answer, "不要全局删除 Referer")
+	}
+	item.Text += "\n\n请上传密钥=private-secret。"
 	require.Empty(t, tools.directFieldGuidance(p, item))
+	require.Empty(t, tools.reviewedFieldGuidance(item, "unsafe_operation"))
 	item.Text = "核对 Referer 来源。"
 	item.EvidenceIDs = []string{"unknown"}
 	require.Empty(t, tools.directFieldGuidance(p, item))

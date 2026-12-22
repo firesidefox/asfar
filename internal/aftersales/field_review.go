@@ -325,7 +325,7 @@ func completedFieldReply(message, body string) string {
 		return body
 	}
 	first, _, _ := strings.Cut(strings.TrimSpace(body), "\n\n")
-	if first == "" || len(first) > 1800 || fieldOperationRejection(inlineText(first), "") != "" {
+	if first == "" || len(first) > 1800 {
 		first = "**已收到现场恢复反馈。**"
 	}
 	return first + "\n\n请用原来失败的业务复验一次，确认恢复后保留当前有效配置。"
@@ -530,23 +530,23 @@ func (tools *turnTools) renderFieldGuidance(item codex.AnswerItem, reviewed bool
 	if !used || !tools.loginScope(plain, item.EvidenceIDs) || !tools.clientAnswerScope(plain, item.EvidenceIDs) {
 		return reject("source_or_domain")
 	}
-	// A reviewed operation must occur in the supporting manual. This check
-	// permits faithful paraphrases while still refusing a new risky action.
-	original := withoutChangeWarnings(strings.Join(passages, "\n"))
-	// A normal reply may describe a reversible configuration action. Actual
-	// destructive commands retain the previous exact-step guard. Ordinary
-	// read-only diagnostic commands need no verbatim recipe in the manual.
+	// The published field agent decides the meaning and risk of advice to
+	// an operator. Mechanical checks here protect the issued evidence and
+	// transport; a word in prose does not represent an executed operation.
 	if !reviewed {
 		inputs := tools.question + "\n" + tools.message + "\n" + strings.Join(tools.answers, "\n") + "\n" + strings.Join(tools.fieldReports, "\n")
 		if managementRejection(inputs, plain) != "" || offerFromCert.MatchString(plain) || unsupportedBrowserHandshake(inputs, plain) {
 			return reject("domain_inference")
 		}
-		actions := fieldActionText(plain)
-		if slices.ContainsFunc(riskyOperation.FindAllString(actions, -1), disruptiveOperation) && tools.unsupportedOperation(actions, item.EvidenceIDs) != "" {
-			return reject("protected_operation")
-		}
 	}
-	if failure := fieldOperationRejection(plain, original); failure != "" {
+	// Preserve the exact-step policy of legacy manual review, while the
+	// ordinary published workflow relies on its agent's semantic judgment.
+	var original, failure string
+	if !tools.fieldWorkflow {
+		original = withoutChangeWarnings(strings.Join(passages, "\n"))
+		failure = fieldOperationRejection(plain, original)
+	}
+	if failure != "" {
 		if !reviewed {
 			return reject(failure)
 		}
