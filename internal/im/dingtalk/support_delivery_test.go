@@ -92,9 +92,14 @@ func TestSupportReplyMentionsAndTitle(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"msgtype":"markdown","markdown":{"title":"结论","text":"@asker\n\n**结论**\n\n1. 核对端口。"},"at":{"atUserIds":["asker"],"isAtAll":false}}`, string(payload))
 	d.AtUserIDs, d.MentionAfterText = []string{"dev"}, true
+	d.ReplyToUserID = "asker"
 	payload, err = d.payload()
 	require.NoError(t, err)
-	require.JSONEq(t, `{"msgtype":"markdown","markdown":{"title":"结论","text":"**结论**\n\n1. 核对端口。\n\n@dev"},"at":{"atUserIds":["dev"],"isAtAll":false}}`, string(payload))
+	require.JSONEq(t, `{"msgtype":"markdown","markdown":{"title":"结论","text":"@asker\n\n**结论**\n\n1. 核对端口。\n\n@dev"},"at":{"atUserIds":["asker","dev"],"isAtAll":false}}`, string(payload))
+	d.ReplyToUserID = "dev"
+	payload, err = d.payload()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"msgtype":"markdown","markdown":{"title":"结论","text":"@dev\n\n**结论**\n\n1. 核对端口。"},"at":{"atUserIds":["dev"],"isAtAll":false}}`, string(payload))
 }
 
 func TestSupportAcknowledgmentUsesOriginalMessage(t *testing.T) {

@@ -25,6 +25,7 @@ type SupportDelivery struct {
 	Text             string
 	Title            string
 	AtUserIDs        []string
+	ReplyToUserID    string   // Original asker when an R&D notice follows the reply.
 	MentionAfterText bool     // R&D notification mentions follow the business reply.
 	MediaIDs         []string `json:"-"` // ordered results from UploadSupportImages
 	MaxBytes         int      // encoded JSON, including title, mentions and footer
@@ -76,7 +77,11 @@ func (d SupportDelivery) payload() ([]byte, error) {
 	}
 	seen := make(map[string]bool)
 	var ids, mentions []string
-	for _, id := range d.AtUserIDs {
+	recipients := d.AtUserIDs
+	if d.ReplyToUserID != "" {
+		recipients = append([]string{d.ReplyToUserID}, recipients...)
+	}
+	for _, id := range recipients {
 		if id == "" || strings.EqualFold(id, "all") || !utf8.ValidString(id) || strings.Contains(id, "@") ||
 			strings.IndexFunc(id, unicode.IsSpace) >= 0 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
 			return nil, errors.New("invalid support recipient")
@@ -103,7 +108,13 @@ func (d SupportDelivery) payload() ([]byte, error) {
 	body := map[string]any{"msgtype": "markdown"}
 	if len(ids) != 0 {
 		if d.MentionAfterText {
-			text += "\n\n" + strings.Join(mentions, " ")
+			if d.ReplyToUserID != "" {
+				text = mentions[0] + "\n\n" + text
+				mentions = mentions[1:]
+			}
+			if len(mentions) != 0 {
+				text += "\n\n" + strings.Join(mentions, " ")
+			}
 		} else {
 			text = strings.Join(mentions, " ") + "\n\n" + text
 		}

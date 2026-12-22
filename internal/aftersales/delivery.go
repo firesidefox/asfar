@@ -269,9 +269,7 @@ func (d *dispatch) event(tx *gorm.DB) (duty.Event, error) {
 func (s *Service) compose(tx *gorm.DB, d *dispatch, short bool) (Delivery, error) {
 	t := d.turn
 	msg := Delivery{TurnID: t.ID, ChatID: t.ChatID, MessageID: t.SourceMessageID, Webhook: d.in.Webhook, Expiry: d.in.Expiry}
-	if d.Kind != "escalation" {
-		msg.ReplyToUserID = d.in.ReplyStaffID
-	}
+	msg.ReplyToUserID = d.in.ReplyStaffID
 	var lines []string
 	if d.WithReply {
 		msg.Composed = d.out.Composed && d.Kind != "escalation" && d.FallbackFor == ""

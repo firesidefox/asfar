@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
@@ -19,6 +20,10 @@ func (o options) request(d aftersales.Delivery) dingtalk.SupportDelivery {
 	}
 	if d.ProductID == "" && d.ReplyToUserID != "" {
 		req.AtUserIDs = []string{d.ReplyToUserID}
+	} else if d.ReplyToUserID != "" && (len(req.AtUserIDs) < req.MaxMentions || slices.Contains(req.AtUserIDs, d.ReplyToUserID)) {
+		// A full verified roster takes precedence when the channel has no
+		// remaining mention slots. Never replace a developer with the asker.
+		req.ReplyToUserID = d.ReplyToUserID
 	}
 	req.Title = groupTitle(req.Text)
 	if d.Composed && utf8.ValidString(d.Text) && req.ValidatePayload() != nil {

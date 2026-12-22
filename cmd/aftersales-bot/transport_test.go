@@ -166,7 +166,13 @@ func TestDingTalkDemoReplyStyleAndRecipients(t *testing.T) {
 	req = o.request(d)
 	require.Contains(t, req.Text, body+"\n\n**来源** NSAG · 路由说明")
 	require.Equal(t, []string{"dev"}, req.AtUserIDs)
+	require.Equal(t, "asker", req.ReplyToUserID)
 	require.True(t, req.MentionAfterText)
+	require.NoError(t, o.validateDelivery(d))
+	o.maxMentions = 1
+	req = o.request(d)
+	require.Empty(t, req.ReplyToUserID)
+	require.Equal(t, []string{"dev"}, req.AtUserIDs)
 	require.NoError(t, o.validateDelivery(d))
 }
 
