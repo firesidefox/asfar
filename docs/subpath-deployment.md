@@ -1,8 +1,8 @@
 # Subpath Deployment
 
-WeKnora can be built for deployment under a URL prefix such as `https://example.com/weknora/`.
+Asfar can be built for deployment under a URL prefix such as `https://example.com/weknora/`.
 
-This setup assumes the frontend and API share a public origin and an external reverse proxy strips the prefix before forwarding requests to WeKnora's internal Nginx server.
+This setup assumes the frontend and API share a public origin and an external reverse proxy strips the prefix before forwarding requests to Asfar's internal Nginx server.
 
 ## Configuration
 

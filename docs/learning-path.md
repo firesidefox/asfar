@@ -1,4 +1,4 @@
-# WeKnora 实现分析与学习路径
+# Asfar 实现分析与学习路径
 
 > 基于 v0.7.2 源码探索与 `website-docs/` 官方文档整理。
 > 配套架构图见 `docs/architecture-diagrams.md`。
@@ -9,7 +9,7 @@
 
 ### 一、项目定位
 
-**WeKnora**（腾讯开源，MIT 协议）是一个企业级 LLM 知识框架 monorepo，三大核心能力：
+**Asfar**（基于腾讯开源 WeKnora，MIT 协议）是一个企业级 LLM 知识框架 monorepo，三大核心能力：
 
 1. **RAG 快速问答** —— 文档入库 → 检索 → 生成
 2. **ReAct Agent** —— 自主编排知识检索、MCP 工具、Web 搜索的多步推理

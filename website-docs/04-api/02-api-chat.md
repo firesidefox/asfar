@@ -28,7 +28,7 @@
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `title` | string | 否 | 标题 |
-| `kind` | string | 否 | 空值（默认）为普通会话；`assistant` 为 WeKnora 助手会话；其他值返回 400 |
+| `kind` | string | 否 | 空值（默认）为普通会话；`assistant` 为 Asfar 助手会话；其他值返回 400 |
 | `description` | string | 否 | 描述 |
 | `project_dir` | string | 否 | 仅桌面版：把会话绑定到用户已批准的本机项目目录（绝对路径，须与批准列表完全一致），否则返回 400 |
 
@@ -231,7 +231,7 @@ curl -X POST $BASE/api/v1/sessions/s-1/steer -H "Authorization: Bearer $TOKEN" \
 
 ### 会话密钥（session secrets） {#session-secrets}
 
-会话密钥是调用方写入会话的只写值，适合由外部系统为单次对话签发的短期凭据。配置 [MCP 动态请求头](../03-features/08-mcp.md#mcp-dynamic-headers) 后，WeKnora 会将密钥作为工具调用的请求头发送给指定服务。仅应选择不会回显凭据的可信服务。
+会话密钥是调用方写入会话的只写值，适合由外部系统为单次对话签发的短期凭据。配置 [MCP 动态请求头](../03-features/08-mcp.md#mcp-dynamic-headers) 后，Asfar 会将密钥作为工具调用的请求头发送给指定服务。仅应选择不会回显凭据的可信服务。
 
 只有会话归属人可调用以下接口。访问他人会话或没有归属人的历史会话返回 404。服务器未配置有效的 `SYSTEM_AES_KEY` 时，三个接口均返回 503。
 
@@ -440,7 +440,7 @@ Handler: `internal/handler/session/qa.go`。API key：聊天需 `chat`/full；`k
 | `suggestion_attribution` | object | 否 | 点击建议的归因信息 |
 | `question_origin` | object | 否 | 用户点选的建议问题来自哪里：`knowledge_base_id`、可选 `knowledge_id`。仅智能推理模式使用，智能体会先检索该来源；来源不在本轮检索范围内时忽略，不会扩大范围 |
 | `page_context` | object | 否 | 当前页面：`knowledge_base_id`、可选 `knowledge_id`、`wiki_slug`、`wiki_issue_ids`（最多保留 20 项），或 `agent_id`。知识库必须属于本轮检索范围；智能体独立校验，必须在当前租户可见（支持内置智能体）。无效部分丢弃，不扩大检索权限 |
-| `assistant_access` | string | 否 | WeKnora 助手权限等级：`read_only`、`confirm`、`auto_write`，默认 `confirm`，受空间上限约束 |
+| `assistant_access` | string | 否 | Asfar 助手权限等级：`read_only`、`confirm`、`auto_write`，默认 `confirm`，受空间上限约束 |
 
 所选 `reasoning_effort` 会写入会话的 `last_request_state.reasoning_effort`，重新打开会话时前端据此恢复。
 

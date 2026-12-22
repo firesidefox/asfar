@@ -11,7 +11,7 @@ import { ChapterHeading } from "./chapter-heading";
 import { clients, dataSources, modelProviders, IntegrationMark } from "./brands";
 import s from "./home.module.css";
 
-const repo = "https://github.com/Tencent/WeKnora";
+const repo = "https://github.com/firesidefox/asfar";
 const docs = "/docs/";
 const guide = (path: string) => `${docs}${path}.html`;
 const modes = [
@@ -73,7 +73,7 @@ const releaseSlides = [
 ].map(withAvailability);
 const assistantSlides = [
   {
-    name: "WeKnora 助手", icon: "agent", title: "在当前页面直接请助手办事",
+    name: "Asfar 助手", icon: "agent", title: "在当前页面直接请助手办事",
     description: "在知识库页面请助手把活动资料整理成筹备清单，或在设置页询问模型怎么配置。助手能查阅产品文档，也能按你的权限创建智能体、整理知识。",
     shots: [
       { label: "任务协助", icon: "agent", image: "assistant-overview", alt: "助手在读书会知识库旁，根据活动资料整理筹备建议" },
@@ -128,10 +128,10 @@ const wikiSlides = [
 const sandboxSlides = [
   { name: "会话级沙箱", icon: "sandbox", image: "skill-sandbox-chat", title: "在同一沙箱中继续执行任务", description: "同一会话的多轮任务共用工作区，生成的文件可预览和下载。远程部署也可让同一用户复用一台沙箱，各会话保留各自的工作目录。macOS Lite 可绑定本机项目目录。", alt: "智能体根据知识库生成 Word 文档，并在对话旁打开预览", link: guide("03-features/22-skills-sandbox") },
   { name: "图形桌面与终端", icon: "monitor", shots: [
-    { label: "图形桌面", icon: "monitor", image: "sandbox-desktop", alt: "WeKnora 实际界面：对话右侧沙箱面板的桌面页签，显示沙箱内的 XFCE 图形桌面与文件管理器" },
-    { label: "交互终端", icon: "terminal", image: "sandbox-terminal", alt: "WeKnora 实际界面：对话右侧的沙箱终端，列出工作区 output 目录中生成的 Word 文件" },
+    { label: "图形桌面", icon: "monitor", image: "sandbox-desktop", alt: "Asfar 实际界面：对话右侧沙箱面板的桌面页签，显示沙箱内的 XFCE 图形桌面与文件管理器" },
+    { label: "交互终端", icon: "terminal", image: "sandbox-terminal", alt: "Asfar 实际界面：对话右侧的沙箱终端，列出工作区 output 目录中生成的 Word 文件" },
   ], title: "打开桌面和终端，看清每一步", description: "Docker、E2B 和 Cube 支持交互终端。智能体的长命令可在后台运行，稍后查看输出或取消。使用 E2B 或 Cube 的桌面模板，还能打开图形桌面亲自操作。", link: guide("03-features/22-skills-sandbox") },
-  { name: "技能目录", icon: "skills", image: "skill-catalog", title: "安装、管理和复用技能", description: "从 ClawHub、SkillHub、Git 或 ZIP 安装技能，在空间内管理和复用；macOS Lite 也支持安装并运行本机技能。", alt: "WeKnora 实际界面：工具箱的技能管理页，列出 docx、pptx、pdf 技能及其安装到的沙箱", link: guide("03-features/22-skills-sandbox") },
+  { name: "技能目录", icon: "skills", image: "skill-catalog", title: "安装、管理和复用技能", description: "从 ClawHub、SkillHub、Git 或 ZIP 安装技能，在空间内管理和复用；macOS Lite 也支持安装并运行本机技能。", alt: "Asfar 实际界面：工具箱的技能管理页，列出 docx、pptx、pdf 技能及其安装到的沙箱", link: guide("03-features/22-skills-sandbox") },
 ].map(withAvailability);
 
 export default function Home() {
@@ -144,8 +144,8 @@ export default function Home() {
         <div className={s.heroGrid}>
           <h1 id="hero-title">帮你找到答案，<br /><em>并将知识付诸实践。</em></h1>
           <div className={s.heroAside}>
-            <p className={s.eyebrow}>TENCENT OPEN SOURCE · WEKNORA</p>
-            <p className={s.heroDescription}>腾讯开源的企业级知识管理框架。<br />汇集团队资料，用于知识问答、任务执行和 Wiki 整理。</p>
+            <p className={s.eyebrow}>OPEN SOURCE · ASFAR</p>
+            <p className={s.heroDescription}>基于开源 WeKnora 的企业级知识管理框架。<br />汇集团队资料，用于知识问答、任务执行和 Wiki 整理。</p>
             <div className={s.actions}><a className={s.primary} href="#get-started">开始使用 <Icon name="arrow" /></a><a className={s.secondary} href={repo} target="_blank" rel="noreferrer"><Icon name="github" /> GitHub</a></div>
             <p className={s.heroNote}>RAG 问答 / Agent 推理 / 自动 Wiki</p>
           </div>
@@ -222,7 +222,7 @@ export default function Home() {
           <article className={s.startCard}>
             <div className={s.startLabel}><Image className={s.startBrand} src={`${homeAssets}/brands/tencent-cloud.ico`} alt="腾讯云 Logo" width={32} height={32} /><span>云端部署</span></div>
             <h3>腾讯云轻量应用服务器</h3>
-            <p>通过应用模板部署 WeKnora，在自己的云服务器上运行。</p>
+            <p>通过应用模板部署上游 WeKnora，在自己的云服务器上运行。</p>
             <a className={s.textLink} href="https://mc.tencent.com/s69nKCVz" target="_blank" rel="noreferrer">前往腾讯云部署 <Icon name="external" /></a>
           </article>
           <article className={s.startCard}>
@@ -234,6 +234,6 @@ export default function Home() {
         </div>
       </div></section>
     </main>
-    <footer className={`${s.shell} ${s.footer}`}><a className={s.brand} href="/" aria-label="WeKnora 首页"><BrandLogo /></a><p>Tencent Open Source · MIT License</p><nav aria-label="页脚导航"><a href={docs}>文档</a><a href={repo} target="_blank" rel="noreferrer">GitHub <Icon name="external" /></a><a href={`${repo}/blob/main/CHANGELOG.md`} target="_blank" rel="noreferrer">更新日志</a></nav></footer>
+    <footer className={`${s.shell} ${s.footer}`}><a className={s.brand} href="/" aria-label="Asfar 首页"><BrandLogo /></a><p>Based on Tencent WeKnora · MIT License</p><nav aria-label="页脚导航"><a href={docs}>文档</a><a href={repo} target="_blank" rel="noreferrer">GitHub <Icon name="external" /></a><a href={`${repo}/blob/main/CHANGELOG.md`} target="_blank" rel="noreferrer">更新日志</a></nav></footer>
   </div>;
 }
