@@ -74,11 +74,17 @@ func (d SupportDelivery) ValidatePayload() error {
 	return err
 }
 
+func validSupportRecipient(id string) bool {
+	return id != "" && !strings.EqualFold(id, "all") && utf8.ValidString(id) && !strings.Contains(id, "@") &&
+		strings.IndexFunc(id, unicode.IsSpace) < 0 && strings.IndexFunc(id, unicode.IsControl) < 0
+}
+
 func (d SupportDelivery) payload() ([]byte, error) {
 	if strings.TrimSpace(d.Text) == "" || !utf8.ValidString(d.Text) || d.MaxBytes <= 0 || d.MaxMentions < 0 {
 		return nil, errors.New("invalid support message or channel limits")
 	}
-	if d.CollaborationTarget != "" && (len(d.CollaborationUsers) < 2 || d.CollaborationUsers[0] != d.CollaborationTarget) {
+	if d.CollaborationTarget != "" && (len(d.CollaborationUsers) < 2 || d.CollaborationUsers[0] != d.CollaborationTarget ||
+		d.ReplyToUserID != "" && !slices.Contains(d.CollaborationUsers, d.ReplyToUserID)) {
 		return nil, errors.New("invalid collaboration recipients")
 	}
 	seen := make(map[string]bool)
@@ -90,8 +96,7 @@ func (d SupportDelivery) payload() ([]byte, error) {
 	recipients := append(append([]string{}, prefix...), d.AtUserIDs...)
 	prefixCount := 0
 	for _, id := range recipients {
-		if id == "" || strings.EqualFold(id, "all") || !utf8.ValidString(id) || strings.Contains(id, "@") ||
-			strings.IndexFunc(id, unicode.IsSpace) >= 0 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+		if !validSupportRecipient(id) {
 			return nil, errors.New("invalid support recipient")
 		}
 		if !seen[id] {

@@ -310,9 +310,9 @@ func TestDingTalkDemoReplyStyleAndRecipients(t *testing.T) {
 	require.NoError(t, o.validateDelivery(d))
 	o.maxMentions = 1
 	req = o.request(d)
-	require.Empty(t, req.ReplyToUserID)
+	require.Equal(t, "asker", req.ReplyToUserID, "never silently omit the requester")
 	require.Equal(t, []string{"dev"}, req.AtUserIDs)
-	require.NoError(t, o.validateDelivery(d))
+	require.Error(t, o.validateDelivery(d), "the domain must budget both required recipients before handoff")
 }
 
 func TestComposedMarkdownNeedsOneVerifiedSource(t *testing.T) {

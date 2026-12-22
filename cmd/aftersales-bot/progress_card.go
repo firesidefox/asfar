@@ -52,7 +52,7 @@ func (p *progressCards) turnLock(id string) *sync.Mutex {
 func cardTrackID(turnID string) string { return "support-" + turnID }
 
 func progressQuestion(t aftersales.ProgressTurn) dingtalk.SupportCardQuestion {
-	return dingtalk.SupportCardQuestion{ChatID: t.ChatID, MessageID: t.SourceMessageID, Preview: t.QuestionPreview}
+	return dingtalk.SupportCardQuestion{ChatID: t.ChatID, MessageID: t.SourceMessageID, Preview: t.QuestionPreview, AskerID: t.ReplyToUserID, AskerName: t.AskerName}
 }
 
 // Diagnostics contain only bounded stage identifiers. Never put raw model
@@ -241,7 +241,7 @@ func (p *progressCards) sender(fallback aftersales.Sender) aftersales.Sender {
 		if err != nil {
 			return aftersales.Confirmation{Status: "unknown"}
 		}
-		question := dingtalk.SupportCardQuestion{ChatID: d.ChatID, MessageID: d.MessageID, Preview: d.QuestionPreview}
+		question := dingtalk.SupportCardQuestion{ChatID: d.ChatID, MessageID: d.MessageID, Preview: d.QuestionPreview, AskerID: d.ReplyToUserID, AskerName: d.AskerName}
 		// The developer roster is resolved at final handoff. Keep the real
 		// R&D notification at that time, even if it happens to include the
 		// same person who was mentioned on the progress card.

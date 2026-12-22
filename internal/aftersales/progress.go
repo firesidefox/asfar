@@ -26,6 +26,8 @@ type ProgressTurn struct {
 	AtUserIDs       []string          `gorm:"-"`
 	MentionNames    map[string]string `gorm:"-"`
 	QuestionPreview string            `gorm:"-"`
+	ReplyToUserID   string            `gorm:"-"`
+	AskerName       string            `gorm:"-"`
 }
 
 // ProgressTurns returns active questions and any explicitly tracked questions
@@ -62,6 +64,7 @@ func (s *Service) ProgressTurns(ctx context.Context, trackedIDs []string) ([]Pro
 		if row.InputCipher != "" && s.read(row.InputCipher, &in) == nil {
 			progress.AtUserIDs = in.progressRecipients()
 			progress.QuestionPreview = progressQuestionPreview(in.Message)
+			progress.ReplyToUserID, progress.AskerName = in.ReplyStaffID, in.replyName()
 		}
 		if len(progress.AtUserIDs) != 0 {
 			if !loadedDirectory {
@@ -108,6 +111,14 @@ func (in input) progressRecipients() []string {
 		return []string{in.ReplyStaffID}
 	}
 	return nil
+}
+
+// Only the authenticated callback sender can supply the visible asker name.
+func (in input) replyName() string {
+	if in.ReplyStaffID == "" {
+		return ""
+	}
+	return archiveLabel(in.Message.SenderName)
 }
 
 func progressQuestionPreview(m ingress.Message) string {

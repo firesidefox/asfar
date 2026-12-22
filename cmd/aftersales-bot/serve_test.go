@@ -252,6 +252,7 @@ func serveEscalation(t *testing.T, sdk, model string) dingtalk.SupportDelivery {
 		{ChatID: "wrong", Name: "其他已启用群", Enabled: true, StaffIDs: []string{"a", "b", "c"}},
 	})
 	o := testHost(t, sdk, model, path, ch.ChannelID)
+	o.maxMentions = 4 // Three verified developers plus the original asker.
 	live, err := o.open()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = database.CloseDB(live) })
@@ -303,6 +304,7 @@ func serveEscalation(t *testing.T, sdk, model string) dingtalk.SupportDelivery {
 	require.Len(t, sent, 1)
 	require.Equal(t, msg.Webhook, sent[0].Webhook)
 	require.ElementsMatch(t, []string{"a", "b", "c"}, sent[0].AtUserIDs)
+	require.Equal(t, "asker", sent[0].ReplyToUserID)
 	return sent[0]
 }
 

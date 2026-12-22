@@ -104,6 +104,7 @@ func TestSupportReplyMentionsAndTitle(t *testing.T) {
 
 func TestSupportCollaborationMentions(t *testing.T) {
 	d := SupportDelivery{Text: "**继续排查。**", CollaborationTarget: "owner", CollaborationUsers: []string{"owner", "actor", "helper"}, MaxBytes: 4096, MaxMentions: 4}
+	d.ReplyToUserID = "actor"
 	payload, err := d.payload()
 	require.NoError(t, err)
 	require.JSONEq(t, `{"msgtype":"markdown","markdown":{"title":"售后支持","text":"@owner（会话方） @actor @helper\n\n**继续排查。**"},"at":{"atUserIds":["owner","actor","helper"],"isAtAll":false}}`, string(payload))
@@ -111,6 +112,8 @@ func TestSupportCollaborationMentions(t *testing.T) {
 	payload, err = d.payload()
 	require.NoError(t, err)
 	require.JSONEq(t, `{"msgtype":"markdown","markdown":{"title":"售后支持","text":"@owner（会话方） @actor @helper\n\n**继续排查。**\n\n@dev"},"at":{"atUserIds":["owner","actor","helper","dev"],"isAtAll":false}}`, string(payload))
+	d.ReplyToUserID = "missing-actor"
+	require.Error(t, d.ValidatePayload())
 }
 
 func TestSupportAcknowledgmentUsesOriginalMessage(t *testing.T) {

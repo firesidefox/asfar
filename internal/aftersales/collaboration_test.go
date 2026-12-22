@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
@@ -95,6 +96,43 @@ func TestCollaborationUsesConversationOwnerAndPreservesActor(t *testing.T) {
 	require.Empty(t, d.CollaborationUsers)
 	require.Equal(t, "b", d.ReplyToUserID)
 	require.Equal(t, 4, count)
+}
+
+func TestCollaborationOverMentionLimitExplainsAndKeepsAsker(t *testing.T) {
+	for _, limit := range []int{2, 3} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			p := newPilot(t)
+			p.roster(t, map[string][]string{"nsag": {"a"}})
+			p.c.MaxMentions = limit
+			var calendar roster.Calendar
+			require.NoError(t, json.Unmarshal(p.call(t, "GET", "/roster?channel_id=channel", nil, 200), &calendar))
+			calendar.Groups[0].CollaboratorIDs = []string{"a", "c"}
+			p.call(t, "PUT", "/roster", calendar, 200)
+			p.c.Runtime = runtimeFunc(func(_ context.Context, _ codex.Input) (codex.Result, error) {
+				return ask("version", "请提供当前安装版本。"), nil
+			})
+			s := open(t, p.c)
+			m := message("collaborative-limit", ingress.UserIdentity("corp", "a"), "@机器人 @会话方 @协作员 NSAG 登录失败", p.now.UnixMilli())
+			m.ReplyStaffID = "a"
+			m.AddressedText = "NSAG 登录失败"
+			m.HumanMentions = []ingress.Mention{{StaffID: "b"}, {StaffID: "c"}}
+			r := receive(t, s, m)
+			if limit == 2 {
+				require.Equal(t, "committed", r.Status)
+				d := deliver(t, s, "sent")
+				require.Equal(t, "a", d.ReplyToUserID)
+				require.Empty(t, d.CollaborationUsers)
+				require.Contains(t, d.Text, "单次提醒人数已达上限")
+			} else {
+				require.Equal(t, "queued", r.Status)
+				process(t, s)
+				d := deliver(t, s, "sent")
+				require.Equal(t, "a", d.ReplyToUserID)
+				require.Equal(t, []string{"b", "a", "c"}, d.CollaborationUsers)
+			}
+			none(t, s)
+		})
+	}
 }
 
 func TestCollaborationFallsBackToSenderOrExplainsUnresolvedTarget(t *testing.T) {

@@ -24,6 +24,7 @@ func TestProgressTurnsTracksPersistedQuestionLifecycle(t *testing.T) {
 	s := open(t, c)
 	firstMessage := message("first", ingress.UserIdentity("corp", "alice"), "问题", 100)
 	firstMessage.ReplyStaffID = "alice"
+	firstMessage.SenderName = "提问者陈"
 	first := receive(t, s, firstMessage)
 	receive(t, s, message("control", "bob", "/new", 101))
 
@@ -35,6 +36,8 @@ func TestProgressTurnsTracksPersistedQuestionLifecycle(t *testing.T) {
 	require.Equal(t, "room", queued.ChatID)
 	require.Equal(t, "first", queued.SourceMessageID)
 	require.Equal(t, "问题", queued.QuestionPreview)
+	require.Equal(t, "alice", queued.ReplyToUserID)
+	require.Equal(t, "提问者陈", queued.AskerName)
 	require.Equal(t, "queued", queued.Status)
 	require.Positive(t, queued.CreatedMS)
 	require.Len(t, queued.DiagnosticID, 16)
@@ -60,6 +63,8 @@ func TestProgressTurnsTracksPersistedQuestionLifecycle(t *testing.T) {
 	require.Equal(t, queued.DiagnosticID, rows[0].DiagnosticID)
 	require.Empty(t, rows[0].AtUserIDs)
 	require.Empty(t, rows[0].QuestionPreview)
+	require.Empty(t, rows[0].ReplyToUserID)
+	require.Empty(t, rows[0].AskerName)
 
 	second := receive(t, s, message("second", "alice", "另一问题", 102))
 	receive(t, s, message("clear", "alice", "/clear", 103))
@@ -108,16 +113,22 @@ func TestProgressTurnsProjectsOnlySafeCurrentQuestionPreview(t *testing.T) {
 
 func TestDeliveryProjectsOnlySafeCurrentQuestionPreview(t *testing.T) {
 	c := setup(t)
+	c.CorpID = "corp"
 	c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
 		return ask("product", "请确认产品"), nil
 	})
 	s := open(t, c)
-	receive(t, s, message("first", "alice", "首个问题", 100))
+	firstMessage := message("first", ingress.UserIdentity("corp", "alice"), "首个问题", 100)
+	firstMessage.ReplyStaffID, firstMessage.SenderName = "alice", "提问者陈"
+	receive(t, s, firstMessage)
 	process(t, s)
 	first := deliver(t, s, "sent")
 	require.Equal(t, "首个问题", first.QuestionPreview)
+	require.Equal(t, "alice", first.ReplyToUserID)
+	require.Equal(t, "提问者陈", first.AskerName)
 
-	followup := message("followup", "alice", "第二\u200d个问题\npassword=secret123\n请核实 192.168.12.34 @all", 101)
+	followup := message("followup", ingress.UserIdentity("corp", "alice"), "第二\u200d个问题\npassword=secret123\n请核实 192.168.12.34 @all", 101)
+	followup.ReplyStaffID, followup.SenderName = "alice", "提问者陈"
 	followup.Quoted = true
 	followup.QuotedID = "out-first"
 	followup.QuotedText = "上轮机器人回复不应再次出现"
@@ -138,9 +149,12 @@ func TestDeliveryProjectsOnlySafeCurrentQuestionPreview(t *testing.T) {
 	require.Equal(t, "followup", got.MessageID)
 	require.Equal(t, "room", got.ChatID)
 	require.Equal(t, preview, got.QuestionPreview)
+	require.Equal(t, "alice", got.ReplyToUserID)
+	require.Equal(t, "提问者陈", got.AskerName)
 	encoded, err := json.Marshal(got)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "第二个问题")
+	require.NotContains(t, string(encoded), "提问者陈")
 
 	receive(t, s, message("control", "bob", "/new", 102))
 	require.Empty(t, deliver(t, s, "sent").QuestionPreview)
@@ -156,6 +170,7 @@ func TestProgressTurnsUsesVerifiedCollaborationRecipients(t *testing.T) {
 	s := open(t, p.c)
 	m := message("collaboration", ingress.UserIdentity("corp", "a"), "@机器人 @b NSAG 登录故障", p.now.UnixMilli())
 	m.ReplyStaffID = "a"
+	m.SenderName = "提问人A"
 	m.AddressedText = "NSAG 登录故障"
 	m.HumanMentions = []ingress.Mention{{StaffID: "b"}, {StaffID: "c"}}
 	accepted := receive(t, s, m)
@@ -164,6 +179,8 @@ func TestProgressTurnsUsesVerifiedCollaborationRecipients(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.Equal(t, accepted.TurnID, rows[0].TurnID)
 	require.Equal(t, "NSAG 登录故障", rows[0].QuestionPreview)
+	require.Equal(t, "a", rows[0].ReplyToUserID, "the requester is not the collaboration owner")
+	require.Equal(t, "提问人A", rows[0].AskerName)
 	require.Equal(t, []string{"b", "a", "c"}, rows[0].AtUserIDs)
 	require.Equal(t, map[string]string{"b": "工程师b", "a": "工程师a", "c": "工程师c"}, rows[0].MentionNames)
 }

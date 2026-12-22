@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"slices"
@@ -39,10 +40,15 @@ type SupportCardReceipt struct {
 // and its bounded, privacy-filtered display text.
 type SupportCardQuestion struct {
 	ChatID, MessageID, Preview string
+	AskerID, AskerName         string
 }
 
 func (q SupportCardQuestion) safePreview() string {
-	if !utf8.ValidString(q.Preview) || ingress.HasCardQuoteMarker(q.Preview) {
+	return safeCardLabel(q.Preview, 200)
+}
+
+func safeCardLabel(value string, limit int) string {
+	if !utf8.ValidString(value) || ingress.HasCardQuoteMarker(value) {
 		return ""
 	}
 	preview := strings.Map(func(r rune) rune {
@@ -50,12 +56,11 @@ func (q SupportCardQuestion) safePreview() string {
 			return -1
 		}
 		return r
-	}, q.Preview)
+	}, value)
 	preview = strings.ReplaceAll(strings.Join(strings.Fields(preview), " "), "@", "＠")
 	if ingress.HasCardQuoteMarker(preview) {
 		return ""
 	}
-	const limit = 200
 	if runes := []rune(preview); len(runes) > limit {
 		preview = string(runes[:limit-1]) + "…"
 	}
@@ -75,6 +80,20 @@ var supportQuestionLabel = strings.NewReplacer(
 	"\\", "\\\\", "[", "\\[", "]", "\\]", "!", "\\!", "`", "\\`", "*", "\\*", "_", "\\_", "~", "\\~",
 	"&", "&amp;", "<", "&lt;", ">", "&gt;",
 )
+
+// The V2 Markdown renderer displays this native mention tag while the
+// initial card delivery establishes the corresponding real @ recipient.
+func (q SupportCardQuestion) mentionMarkdown() string {
+	if !validSupportRecipient(q.AskerID) || ingress.HasCardQuoteMarker(q.AskerID) {
+		return ""
+	}
+	name := safeCardLabel(q.AskerName, 80)
+	if name == "" {
+		name = "提问人"
+	}
+	label := strings.ReplaceAll(supportQuestionLabel.Replace(name), `"`, "&quot;")
+	return `<a atId="` + html.EscapeString(q.AskerID) + `">` + label + `</a>`
+}
 
 // The installed desktop client resolves these open IDs to the original IM
 // message. Construct the target exclusively from the two persisted IDs.
@@ -152,6 +171,11 @@ func (a *Adapter) CreateSupportCard(ctx context.Context, template, trackID, chat
 	if !ValidSupportCardTemplate(template) || trackID == "" || chatID == "" || (question.ChatID != "" && question.ChatID != chatID) {
 		return SupportCardReceipt{}, errors.New("invalid card target")
 	}
+	if question.AskerID != "" {
+		if _, mentioned := mentions[question.AskerID]; !mentioned || question.mentionMarkdown() == "" {
+			return SupportCardReceipt{}, errors.New("invalid card requester mention")
+		}
+	}
 	params := cardParams(template, "", "正在思考…", "1", nil, "", question)
 	if template == SupportCardStructured && question.markdown() == "" {
 		// Legacy or missing source IDs still permit the template's plain-text
@@ -223,6 +247,9 @@ func cardParams(template, text, progress, status string, media []string, quoteTo
 	}
 	if template == SupportCardStructured {
 		blocks := []supportCardBlock{}
+		if mention := question.mentionMarkdown(); mention != "" {
+			blocks = append(blocks, supportCardBlock{Type: 0, Markdown: mention})
+		}
 		questionLink := question.markdown()
 		if questionLink != "" {
 			blocks = append(blocks, supportCardBlock{Type: 0, Markdown: questionLink})
@@ -259,6 +286,9 @@ func cardParams(template, text, progress, status string, media []string, quoteTo
 	}
 	if text == "" {
 		text = progress
+	}
+	if mention := question.mentionMarkdown(); mention != "" {
+		text = mention + "\n\n" + text
 	}
 	if status == "3" && quoteToken != "" {
 		text = supportCardMarkdown(text, quoteToken)
@@ -348,11 +378,17 @@ func (a *Adapter) FinishSupportCard(ctx context.Context, template, trackID strin
 	}
 	text := []rune(strings.TrimSpace(d.Text))
 	step := (len(text) + 3) / 4
+	legacyMention := ""
+	if template == SupportCardMarkdown {
+		if mention := question.mentionMarkdown(); mention != "" {
+			legacyMention = mention + "\n\n"
+		}
+	}
 	for end := step; end < len(text); end += step {
 		if err := waitSupportCardFrame(ctx); err != nil {
 			return err
 		}
-		if err := a.streamSupportCard(ctx, template, trackID, string(text[:end]), false); err != nil {
+		if err := a.streamSupportCard(ctx, template, trackID, legacyMention+string(text[:end]), false); err != nil {
 			return err
 		}
 		if template == SupportCardStructured {
@@ -369,8 +405,8 @@ func (a *Adapter) FinishSupportCard(ctx context.Context, template, trackID strin
 	finalStream := d.Text
 	if template == SupportCardStructured {
 		finalStream = ""
-	} else if quoteToken != "" {
-		finalStream = supportCardMarkdown(finalStream, quoteToken)
+	} else {
+		finalStream = legacyMention + supportCardMarkdown(finalStream, quoteToken)
 	}
 	if err := a.streamSupportCard(ctx, template, trackID, finalStream, true); err != nil {
 		return err

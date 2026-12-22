@@ -79,5 +79,8 @@ func (s *Service) collaboration(tx *gorm.DB, group roster.Group, m ingress.Messa
 			return collaborationDecision{notice: "请补充要协助排查的问题或图片。"}
 		}
 	}
+	if s.cfg.MaxMentions > 0 && len(collaborators)+2 > s.cfg.MaxMentions {
+		return collaborationDecision{notice: "本群单次提醒人数已达上限，请减少协作提及人员后重试。"}
+	}
 	return collaborationDecision{addressed: true, target: targets[0], users: append([]string{targets[0], m.ReplyStaffID}, collaborators...)}
 }

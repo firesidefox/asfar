@@ -22,6 +22,7 @@ type Delivery struct {
 	ProductID           string         `json:"product_id,omitempty"`
 	AtUserIDs           []string       `json:"atUserIds,omitempty"`
 	ReplyToUserID       string         `json:"-"` // Ordinary reply recipient; independent of the R&D roster.
+	AskerName           string         `json:"-"` // Verified asker's display name for the reply card.
 	CollaborationTarget string         `json:"-"`
 	CollaborationUsers  []string       `json:"-"`
 	TurnID              string         `json:"turn_id"`
@@ -273,6 +274,7 @@ func (s *Service) compose(tx *gorm.DB, d *dispatch, short bool) (Delivery, error
 	t := d.turn
 	msg := Delivery{TurnID: t.ID, ChatID: t.ChatID, MessageID: t.SourceMessageID, Webhook: d.in.Webhook, Expiry: d.in.Expiry}
 	msg.ReplyToUserID = d.in.ReplyStaffID
+	msg.AskerName = d.in.replyName()
 	msg.CollaborationTarget, msg.CollaborationUsers = d.in.CollaborationTarget, d.in.CollaborationUsers
 	var lines []string
 	if d.WithReply {
@@ -317,8 +319,32 @@ func (s *Service) compose(tx *gorm.DB, d *dispatch, short bool) (Delivery, error
 		if err != nil {
 			return msg, err
 		}
-		if s.cfg.MaxMentions > 0 && len(notice.UserIDs) > s.cfg.MaxMentions {
-			notice.UserIDs = notice.UserIDs[:s.cfg.MaxMentions]
+		if s.cfg.MaxMentions > 0 {
+			// The asker and collaboration participants already occupy slots in
+			// the group message. An on-call engineer who is also a participant
+			// only occupies one slot. Freeze the exact subset that can be sent.
+			mentioned := make(map[string]bool, len(msg.CollaborationUsers)+1)
+			for _, id := range msg.CollaborationUsers {
+				mentioned[id] = true
+			}
+			if msg.ReplyToUserID != "" {
+				mentioned[msg.ReplyToUserID] = true
+			}
+			if len(mentioned) > s.cfg.MaxMentions {
+				return msg, duty.ErrRoster
+			}
+			kept := notice.UserIDs[:0]
+			for _, id := range notice.UserIDs {
+				if !mentioned[id] && len(mentioned) >= s.cfg.MaxMentions {
+					continue
+				}
+				mentioned[id] = true
+				kept = append(kept, id)
+			}
+			if len(kept) == 0 {
+				return msg, duty.ErrRoster
+			}
+			notice.UserIDs = kept
 		}
 		msg.ProductID, msg.AtUserIDs = e.ProductID, notice.UserIDs
 		lines = append(lines, notice.Text)

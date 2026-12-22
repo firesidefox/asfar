@@ -32,7 +32,8 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response))}, nil
 	})
 	a := NewAdapter("bot", "secret", "")
-	question := SupportCardQuestion{ChatID: "cidAAAAAAAAAAAAAAAAAPv/+w==", MessageID: "msg//v/AAAAAAAAAAAAAAAAAA==", Preview: "NSAG 管理网关使用哪个端口？"}
+	question := SupportCardQuestion{ChatID: "cidAAAAAAAAAAAAAAAAAPv/+w==", MessageID: "msg//v/AAAAAAAAAAAAAAAAAA==", Preview: "NSAG 管理网关使用哪个端口？", AskerID: "asker", AskerName: "提问人"}
+	const mention = `<a atId="asker">提问人</a>`
 	const link = "[原问题：NSAG 管理网关使用哪个端口？](dingtalk://dingtalkclient/page/conversation?openConversationId=cidAAAAAAAAAAAAAAAAAPv%2F%2Bw%3D%3D&openMsgId=msg%2F%2Fv%2FAAAAAAAAAAAAAAAAAA%3D%3D)"
 	card, err := a.CreateSupportCard(t.Context(), SupportCardStructured, "support-turn", question.ChatID, map[string]string{"asker": "提问人"}, question)
 	require.NoError(t, err)
@@ -65,12 +66,12 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 	require.Empty(t, params(bodies[0])["content"])
 	var blocks []supportCardBlock
 	require.NoError(t, json.Unmarshal([]byte(params(bodies[0])["blockList"].(string)), &blocks))
-	require.Equal(t, []supportCardBlock{{Type: 0, Markdown: link}, {Type: 2, Markdown: "✨ 正在思考…"}}, blocks)
+	require.Equal(t, []supportCardBlock{{Type: 0, Markdown: mention}, {Type: 0, Markdown: link}, {Type: 2, Markdown: "✨ 正在思考…"}}, blocks)
 	require.Equal(t, "2", params(bodies[2])["flowStatus"])
 	require.Empty(t, params(bodies[2])["statusLine"])
 	require.Empty(t, params(bodies[2])["content"])
 	require.NoError(t, json.Unmarshal([]byte(params(bodies[2])["blockList"].(string)), &blocks))
-	require.Equal(t, []supportCardBlock{{Type: 0, Markdown: link}, {Type: 2, Markdown: "✨ 正在核对技术资料…"}}, blocks)
+	require.Equal(t, []supportCardBlock{{Type: 0, Markdown: mention}, {Type: 0, Markdown: link}, {Type: 2, Markdown: "✨ 正在核对技术资料…"}}, blocks)
 	var frames []map[string]any
 	for i, path := range paths {
 		if path == "/v1.0/card/streaming" {
@@ -83,6 +84,7 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 	for _, frame := range frames {
 		require.NotContains(t, frame["content"], "原问题")
 		require.NotContains(t, frame["content"], "dingtalk://")
+		require.NotContains(t, frame["content"], "atId")
 	}
 	for _, body := range bodies[:len(bodies)-1] {
 		encoded, err := json.Marshal(body)
@@ -94,7 +96,8 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 		if paths[i+1] == "/v1.0/card/instances" {
 			require.Empty(t, params(body)["quoteContent"])
 			require.NoError(t, json.Unmarshal([]byte(params(body)["blockList"].(string)), &blocks))
-			require.Equal(t, supportCardBlock{Type: 0, Markdown: link}, blocks[0], "every keyed update keeps the source link")
+			require.Equal(t, supportCardBlock{Type: 0, Markdown: mention}, blocks[0], "every keyed update keeps the real requester visible")
+			require.Equal(t, supportCardBlock{Type: 0, Markdown: link}, blocks[1], "every keyed update keeps the source link")
 			require.Equal(t, map[string]any{"updateCardDataByKey": true}, body["cardUpdateOptions"])
 		}
 	}
@@ -104,15 +107,34 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 	require.Equal(t, d.Text, final["copy_content"])
 	require.Equal(t, d.Text, final["content"])
 	require.NoError(t, json.Unmarshal([]byte(final["blockList"].(string)), &blocks))
-	require.Equal(t, []supportCardBlock{{Type: 0, Markdown: link}, {Type: 0, Markdown: d.Text + " " + ingress.EncodeCardQuoteToken(token)}, {Type: 3, MediaID: "@approved-image", Text: "配图1"}}, blocks)
+	require.Equal(t, []supportCardBlock{{Type: 0, Markdown: mention}, {Type: 0, Markdown: link}, {Type: 0, Markdown: d.Text + " " + ingress.EncodeCardQuoteToken(token)}, {Type: 3, MediaID: "@approved-image", Text: "配图1"}}, blocks)
 	require.NotContains(t, final["blockList"].(string), ingress.CardQuoteMarker)
 	require.NotContains(t, final["blockList"].(string), token)
-	linkTokens, valid := ingress.DecodeCardQuoteTokens(blocks[0].Markdown)
+	linkTokens, valid := ingress.DecodeCardQuoteTokens(blocks[0].Markdown + blocks[1].Markdown)
 	require.True(t, valid)
 	require.Empty(t, linkTokens)
-	tokens, valid := ingress.DecodeCardQuoteTokens(blocks[1].Markdown)
+	tokens, valid := ingress.DecodeCardQuoteTokens(blocks[2].Markdown)
 	require.True(t, valid)
 	require.Equal(t, []string{token}, tokens)
+}
+
+func TestSupportCardMentionUsesOnlyTrustedAskerAndSafeName(t *testing.T) {
+	question := SupportCardQuestion{AskerID: "asker", AskerName: `提问 @all </a><a atId="all">[链接](https://example.test)`}
+	mention := question.mentionMarkdown()
+	require.Equal(t, 1, strings.Count(mention, "<a "))
+	require.Equal(t, 1, strings.Count(mention, "</a>"))
+	require.Contains(t, mention, `<a atId="asker">`)
+	require.NotContains(t, mention, `atId="all"`)
+	require.NotContains(t, mention, "@all")
+	question.AskerName = "回复关联码：WNQ-0123456789abcdef0123456789abcdef"
+	require.Equal(t, `<a atId="asker">提问人</a>`, question.mentionMarkdown())
+	question.AskerID = "all"
+	require.Empty(t, question.mentionMarkdown())
+	question.AskerID = "asker"
+	params := cardParams(SupportCardMarkdown, "答复", "", "3", nil, "", question)
+	require.Equal(t, `<a atId="asker">提问人</a>`+"\n\n答复", params["msgContent"])
+	_, err := NewAdapter("bot", "secret", "").CreateSupportCard(t.Context(), SupportCardStructured, "turn", "room", map[string]string{"other": "其他人"}, question)
+	require.ErrorContains(t, err, "invalid card requester mention")
 }
 
 func TestSupportCardHiddenReferenceKeepsMarkdownFenceAndLinks(t *testing.T) {

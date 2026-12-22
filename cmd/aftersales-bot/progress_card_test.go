@@ -78,8 +78,8 @@ func TestProgressCardSchedulesThinkingBeforeAgentDiagnostic(t *testing.T) {
 	store := &cardStoreStub{}
 	api := &cardAPIStub{createReceipt: dingtalk.SupportCardReceipt{CarrierID: "carrier"}}
 	cards := &progressCards{options: options{chat: "room", maxBytes: 4096, maxMentions: 3, cardTemplate: dingtalk.SupportCardStructured}, service: store, api: api}
-	turn := aftersales.ProgressTurn{TurnID: "turn", ChatID: "room", SourceMessageID: "original-question-message", Status: "running", DiagnosticID: "diagnostic", QuestionPreview: "本轮原问题"}
-	question := dingtalk.SupportCardQuestion{ChatID: turn.ChatID, MessageID: turn.SourceMessageID, Preview: turn.QuestionPreview}
+	turn := aftersales.ProgressTurn{TurnID: "turn", ChatID: "room", SourceMessageID: "original-question-message", Status: "running", DiagnosticID: "diagnostic", QuestionPreview: "本轮原问题", ReplyToUserID: "asker", AskerName: "提问者", AtUserIDs: []string{"asker"}, MentionNames: map[string]string{"asker": "提问者"}}
+	question := dingtalk.SupportCardQuestion{ChatID: turn.ChatID, MessageID: turn.SourceMessageID, Preview: turn.QuestionPreview, AskerID: turn.ReplyToUserID, AskerName: turn.AskerName}
 	cards.start(t.Context(), turn)
 	require.Equal(t, "open", store.card.Status)
 	require.Equal(t, []dingtalk.SupportCardQuestion{question}, api.questions)
@@ -117,7 +117,7 @@ func TestProgressCardSenderKeepsVerifiedDeliverySemantics(t *testing.T) {
 				require.Equal(t, tc.mentions, d.AtUserIDs)
 				return aftersales.Confirmation{Status: "sent", MessageID: "actual-message"}
 			})
-			delivery := aftersales.Delivery{TurnID: "turn", ChatID: "room", MessageID: "original-question-message", QuestionPreview: "本轮原问题", Text: "已核验答复。", ReplyToUserID: "asker", ProductID: tc.product, AtUserIDs: tc.mentions}
+			delivery := aftersales.Delivery{TurnID: "turn", ChatID: "room", MessageID: "original-question-message", QuestionPreview: "本轮原问题", Text: "已核验答复。", ReplyToUserID: "asker", AskerName: "提问者", ProductID: tc.product, AtUserIDs: tc.mentions}
 			got := send(t.Context(), delivery)
 			require.Equal(t, tc.wantStatus, got.Status)
 			require.Equal(t, tc.wantCard, store.card.Status)
@@ -129,7 +129,7 @@ func TestProgressCardSenderKeepsVerifiedDeliverySemantics(t *testing.T) {
 				require.Equal(t, ingress.CardQuoteToken(key, "turn"), api.quoteToken)
 			}
 			if tc.finished != 0 || tc.closed != 0 {
-				require.Equal(t, []dingtalk.SupportCardQuestion{{ChatID: delivery.ChatID, MessageID: delivery.MessageID, Preview: delivery.QuestionPreview}}, api.questions)
+				require.Equal(t, []dingtalk.SupportCardQuestion{{ChatID: delivery.ChatID, MessageID: delivery.MessageID, Preview: delivery.QuestionPreview, AskerID: delivery.ReplyToUserID, AskerName: delivery.AskerName}}, api.questions)
 			}
 			if fallback == 0 {
 				require.Empty(t, got.MessageID, "carrier ID is not an IM message ID")
