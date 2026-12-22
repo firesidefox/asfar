@@ -55,8 +55,13 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 		return b["cardData"].(map[string]any)["cardParamMap"].(map[string]any)
 	}
 	require.Equal(t, "1", params(bodies[0])["flowStatus"])
+	require.Empty(t, params(bodies[0])["statusLine"])
+	require.Empty(t, params(bodies[0])["content"])
+	require.JSONEq(t, `[{"type":2,"markdown":"✨ 正在思考…"}]`, params(bodies[0])["blockList"].(string))
 	require.Equal(t, "2", params(bodies[2])["flowStatus"])
-	require.Equal(t, "正在核对技术资料…", params(bodies[2])["statusLine"])
+	require.Empty(t, params(bodies[2])["statusLine"])
+	require.Empty(t, params(bodies[2])["content"])
+	require.JSONEq(t, `[{"type":2,"markdown":"✨ 正在核对技术资料…"}]`, params(bodies[2])["blockList"].(string))
 	var frames []map[string]any
 	for i, path := range paths {
 		if path == "/v1.0/card/streaming" {
@@ -74,6 +79,7 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 	}
 	final := params(bodies[len(bodies)-1])
 	require.Equal(t, "3", final["flowStatus"])
+	require.Empty(t, final["statusLine"])
 	require.Equal(t, d.Text, final["copy_content"])
 	require.Equal(t, d.Text, final["content"])
 	var blocks []supportCardBlock

@@ -105,7 +105,10 @@ func (p *progressCards) start(ctx context.Context, t aftersales.ProgressTurn) {
 		return
 	}
 	if p.advance(ctx, t.TurnID, "creating", "open", r.CarrierID) {
-		p.shown.Store(t.TurnID, "正在思考…")
+		// The template's pending view is renderer-owned. Schedule the first
+		// visible progress row as soon as the card can be updated, even when
+		// the agent has yet to report a more specific stage.
+		p.stages.LoadOrStore(t.DiagnosticID, "正在思考…")
 		log.Print("support_card_create outcome=delivered")
 	}
 }

@@ -20,10 +20,14 @@ func (s *cardStoreStub) ProgressCards(context.Context, []string) ([]aftersales.P
 	return nil, nil
 }
 func (s *cardStoreStub) ProgressCard(context.Context, string) (aftersales.ProgressCard, bool, error) {
-	return s.card, true, nil
+	return s.card, s.card.Status != "", nil
 }
-func (s *cardStoreStub) ReserveProgressCard(context.Context, string, string, []string) (bool, error) {
-	return false, nil
+func (s *cardStoreStub) ReserveProgressCard(_ context.Context, turnID, template string, ids []string) (bool, error) {
+	if s.card.Status != "" {
+		return false, nil
+	}
+	s.card = aftersales.ProgressCard{TurnID: turnID, Template: template, AtUserIDs: ids, Status: "creating"}
+	return true, nil
 }
 func (s *cardStoreStub) AdvanceProgressCard(_ context.Context, _, from, to, _ string) (bool, error) {
 	if s.card.Status != from {
@@ -37,12 +41,18 @@ type cardAPIStub struct {
 	finished, closed, unconfirmed int
 	finishErr                     error
 	quoteToken                    string
+	createReceipt                 dingtalk.SupportCardReceipt
+	progress                      []string
 }
 
 func (a *cardAPIStub) CreateSupportCard(context.Context, string, string, string, map[string]string) (dingtalk.SupportCardReceipt, error) {
+	if a.createReceipt.CarrierID != "" {
+		return a.createReceipt, nil
+	}
 	return dingtalk.SupportCardReceipt{}, errors.New("unexpected create")
 }
-func (a *cardAPIStub) UpdateSupportCardProgress(context.Context, string, string, string) error {
+func (a *cardAPIStub) UpdateSupportCardProgress(_ context.Context, _, _, progress string) error {
+	a.progress = append(a.progress, progress)
 	return nil
 }
 func (a *cardAPIStub) CloseSupportCard(context.Context, string, string, string, bool) error {
@@ -57,6 +67,20 @@ func (a *cardAPIStub) FinishSupportCard(_ context.Context, _, _ string, _ dingta
 	a.finished++
 	a.quoteToken = quoteToken
 	return a.finishErr
+}
+
+func TestProgressCardSchedulesThinkingBeforeAgentDiagnostic(t *testing.T) {
+	store := &cardStoreStub{}
+	api := &cardAPIStub{createReceipt: dingtalk.SupportCardReceipt{CarrierID: "carrier"}}
+	cards := &progressCards{options: options{chat: "room", maxBytes: 4096, maxMentions: 3, cardTemplate: dingtalk.SupportCardStructured}, service: store, api: api}
+	turn := aftersales.ProgressTurn{TurnID: "turn", ChatID: "room", Status: "running", DiagnosticID: "diagnostic"}
+	cards.start(t.Context(), turn)
+	require.Equal(t, "open", store.card.Status)
+	cards.syncTurn(t.Context(), turn)
+	require.Equal(t, []string{"正在思考…"}, api.progress)
+	cards.observe(aftersales.Diagnostic{Turn: turn.DiagnosticID, Stage: "retrieval"})
+	cards.syncTurn(t.Context(), turn)
+	require.Equal(t, []string{"正在思考…", "正在检索产品知识库…"}, api.progress)
 }
 
 func TestProgressCardSenderKeepsVerifiedDeliverySemantics(t *testing.T) {

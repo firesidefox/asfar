@@ -151,6 +151,10 @@ func supportCardMarkdown(text, quoteToken string) string {
 }
 
 func cardParams(template, text, progress, status string, media []string, quoteToken string) map[string]string {
+	running := status == "1" || status == "2"
+	if running && progress != "" {
+		progress = "✨ " + progress
+	}
 	if template == SupportCardStructured {
 		blocks := []supportCardBlock{}
 		if text != "" {
@@ -159,7 +163,7 @@ func cardParams(template, text, progress, status string, media []string, quoteTo
 				markdown = supportCardMarkdown(text, quoteToken)
 			}
 			blocks = append(blocks, supportCardBlock{Type: 0, Markdown: markdown})
-		} else if status == "2" && progress != "" {
+		} else if running && progress != "" {
 			blocks = append(blocks, supportCardBlock{Type: 2, Markdown: progress})
 		}
 		for i, id := range media {
@@ -170,12 +174,14 @@ func cardParams(template, text, progress, status string, media []string, quoteTo
 		if status == "3" {
 			copyText = text
 		}
-		preview := text
-		if preview == "" && status == "2" {
-			preview = progress
+		// Progress-only cards display one Markdown row. The native pending
+		// view ignores business content until the card enters INPUTING.
+		statusLine := progress
+		if text == "" && running {
+			statusLine = ""
 		}
-		return map[string]string{"blockList": string(encoded), "content": preview, "copy_content": copyText,
-			"statusLine": progress, "flowStatus": status, "hasAction": "false"}
+		return map[string]string{"blockList": string(encoded), "content": text, "copy_content": copyText,
+			"statusLine": statusLine, "flowStatus": status, "hasAction": "false"}
 	}
 	if text == "" {
 		text = progress
