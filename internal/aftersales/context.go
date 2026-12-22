@@ -37,8 +37,8 @@ type conversation struct {
 	// A delivered diagnostic fallback may link the user's own reports.
 	// It is not guidance, a pending question, or permission to escalate.
 	UnresolvedDiagnostic bool `json:",omitempty"`
-	// An unresolved reply can be referred to explicitly for escalation,
-	// but is never an approved procedure or an SDK thread to resume.
+	// An unresolved reply can anchor an explicit reference to the user's
+	// problem, but is never an approved procedure or an SDK thread to resume.
 	HandoffOnly  bool   `json:",omitempty"`
 	ScopeNotice  string `json:",omitempty"`
 	LastComposed bool
@@ -279,6 +279,9 @@ func (prev conversation) handoffRequest(m ingress.Message) bool {
 
 var (
 	newTopic = regexp.MustCompile(`另(?:外)?(?:一|有)?(?:个|台|款)?(?:问题|产品|设备|网关|客户)|换(?:个|一台)(?:话题|问题|产品|设备)|(?:换|切)到(?:主机|备机|另|其他)|另外[，, ]|新问题`)
+	// A demonstrative reference can be interpreted against recent user
+	// questions without assuming a product, version or accepted prescription.
+	contextReference = regexp.MustCompile(`(?:这|该|上述|前述|之前提到的)(?:[一二两三四五六七八九十0-9几]+)(?:项|条|个)|^(?:那其实|接着问|继续问)`)
 	// A release mentioned without a product cannot confirm a new version,
 	// but it rules out reusing the old one. Bare IPs and HTTP codes do not.
 	releaseUpdate      = regexp.MustCompile(`(?:版本号?\s*(?:是|为|[:：]|改为)?|[升降]级(?:到|至|为)了?)\s*[vV]?[0-9]+\.(?:[0-9]+|[xX])`)
@@ -427,6 +430,15 @@ func (prev conversation) recentReply(m ingress.Message) bool {
 	}
 	return m.CreatedAt > prev.AskedAt && m.CreatedAt-start <= (10*time.Minute).Milliseconds() &&
 		(!m.Quoted || m.ReplyToBot && prev.ReplyID != "" && m.QuotedID == prev.ReplyID)
+}
+
+// A quote of the last delivered fallback identifies the user's own case.
+// It grants no access to a rejected draft, an old screenshot or tool IDs.
+func (p *modelInput) quotesUnresolved(m ingress.Message, prev conversation) bool {
+	return prev.HandoffOnly && prev.recentReply(m) && m.Quoted && m.ReplyToBot &&
+		len(prev.Facts) < 8 && len(prev.Pictures)+len(m.Images)+len(m.QuotedImages) == 0 &&
+		!requestsHandoff(m) && !newTopic.MatchString(m.Text) && !releaseUpdate.MatchString(m.Text) &&
+		!p.differentProduct(prev.Site, p.Site, m.Text) && !slices.ContainsFunc(p.Site, func(o catalog.Observation) bool { return o.Version != "" })
 }
 
 // Both turns must independently identify the same diagnostic. A fallback

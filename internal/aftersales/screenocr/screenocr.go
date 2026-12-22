@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"image/png"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"os"
 	"os/exec"
@@ -19,7 +21,7 @@ import (
 
 var errRead = errors.New("screenocr: screenshot text unavailable")
 
-// New returns a reader for a single PNG re-encoded by aftersales.cleanImage.
+// New returns a reader for a single re-encoded PNG or JPEG screenshot.
 // The text is untrusted. Callers must redact it before use and never log it.
 func New(path string) (func(context.Context, []byte) (string, error), error) {
 	info, err := os.Lstat(path)
@@ -35,8 +37,8 @@ func New(path string) (func(context.Context, []byte) (string, error), error) {
 		if len(data) > 5<<20 {
 			return "", errRead
 		}
-		cfg, err := png.DecodeConfig(bytes.NewReader(data))
-		if err != nil || cfg.Width > 8192 || cfg.Height > 8192 || cfg.Width*cfg.Height > 12e6 {
+		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+		if err != nil || (format != "png" && format != "jpeg") || cfg.Width > 8192 || cfg.Height > 8192 || cfg.Width*cfg.Height > 12e6 {
 			return "", errRead
 		}
 		dir, err := os.MkdirTemp("", "tmp-"+time.Now().Format("20060102")+"-screen-ocr-")
@@ -44,7 +46,11 @@ func New(path string) (func(context.Context, []byte) (string, error), error) {
 			return "", errRead
 		}
 		defer os.RemoveAll(dir)
-		name := filepath.Base(dir) + ".png"
+		ext := ".png"
+		if format == "jpeg" {
+			ext = ".jpg"
+		}
+		name := filepath.Base(dir) + ext
 		if os.WriteFile(filepath.Join(dir, name), data, 0600) != nil {
 			return "", errRead
 		}

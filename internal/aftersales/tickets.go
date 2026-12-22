@@ -66,7 +66,7 @@ func RegisterTickets(group *gin.RouterGroup, db *gorm.DB, key []byte) {
 			return
 		}
 		c.Header("X-Content-Type-Options", "nosniff")
-		c.Data(http.StatusOK, "image/png", []byte(data))
+		c.Data(http.StatusOK, http.DetectContentType([]byte(data)), []byte(data))
 	})
 	group.GET("/tickets/:id/turns/:turn/replies/:task/:attempt/images/:number", func(c *gin.Context) {
 		tenant, channel, ok := ticketRequest(c)

@@ -148,8 +148,9 @@ func TestPublishedGuidanceRepairCountsDistinctPassages(t *testing.T) {
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		if in.Repair {
 			repairs++
-			require.Equal(t, distinct, strings.Count(in.Prompt, `"evidence_id"`))
-			r := guide("ev_" + strconv.Itoa(distinct))
+			selected := min(distinct, 6)
+			require.Equal(t, selected, strings.Count(in.Prompt, `"evidence_id"`))
+			r := guide("ev_" + strconv.Itoa(selected))
 			r.AnswerItems[0].Text = "**在系统诊断页导出诊断日志。**"
 			return r, nil
 		}
@@ -171,8 +172,8 @@ func TestPublishedGuidanceRepairCountsDistinctPassages(t *testing.T) {
 		receive(t, s, message(id, id, "怎么导出诊断日志？", 100))
 		process(t, s)
 		d := deliver(t, s, "sent")
-		require.Equal(t, n <= 6, repairs == 1)
-		require.Equal(t, n <= 6, d.Composed)
+		require.Equal(t, 1, repairs)
+		require.True(t, d.Composed)
 	}
 }
 

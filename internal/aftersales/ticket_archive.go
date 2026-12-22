@@ -244,7 +244,7 @@ func (s *Service) archiveScreenshots(ctx context.Context, t turn, in *input) err
 		if err != nil {
 			continue
 		}
-		data := cleanImage(raw)
+		data := cleanInputImage(raw)
 		if len(data) == 0 {
 			continue
 		}

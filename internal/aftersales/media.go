@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"context"
 	"image"
-	_ "image/jpeg"
+	"image/jpeg"
 	"image/png"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -87,6 +88,16 @@ func (im PublishedImage) SanitizedData() []byte { return cleanImage(im.Data) }
 // The resolver supplies already redacted screenshots. Re-encoding also strips
 // metadata. Never treat a download code or a model reply as a local path.
 func cleanImage(raw []byte) []byte {
+	return reencodeImage(raw, false)
+}
+
+// User photos may be compact JPEGs whose lossless PNG representation is
+// larger than the transport limit. Keep their full dimensions in this case.
+func cleanInputImage(raw []byte) []byte {
+	return reencodeImage(raw, true)
+}
+
+func reencodeImage(raw []byte, allowJPEG bool) []byte {
 	const limit = 5 << 20
 	if len(raw) == 0 || len(raw) > limit {
 		return nil
@@ -100,10 +111,16 @@ func cleanImage(raw []byte) []byte {
 		return nil
 	}
 	var b bytes.Buffer
-	if png.Encode(&b, img) != nil || b.Len() > limit {
-		return nil
+	if png.Encode(&b, img) == nil && b.Len() <= limit {
+		return b.Bytes()
 	}
-	return b.Bytes()
+	if allowJPEG && format == "jpeg" {
+		b.Reset()
+		if jpeg.Encode(&b, img, &jpeg.Options{Quality: 90}) == nil && b.Len() <= limit {
+			return b.Bytes()
+		}
+	}
+	return nil
 }
 
 func (s *Service) pictures(ctx context.Context, t turn, in input, p *modelInput) ([]picture, error) {
@@ -120,7 +137,7 @@ func (s *Service) pictures(ctx context.Context, t turn, in input, p *modelInput)
 			if in.archiveImages != nil {
 				data = in.archiveImages[im.Number]
 			} else if raw, err := s.cfg.Image(ctx, in.Codes[i]); err == nil {
-				data = cleanImage(raw)
+				data = cleanInputImage(raw)
 			}
 		}
 		if len(data) == 0 {
@@ -241,7 +258,11 @@ func stageImages(pics []picture, in *codex.Input) (func(), error) {
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	for _, pic := range pics {
-		path := filepath.Join(dir, prefix+"image-"+strconv.Itoa(pic.Number)+".png")
+		ext := ".png"
+		if http.DetectContentType(pic.Data) == "image/jpeg" {
+			ext = ".jpg"
+		}
+		path := filepath.Join(dir, prefix+"image-"+strconv.Itoa(pic.Number)+ext)
 		if err := os.WriteFile(path, pic.Data, 0600); err != nil {
 			cleanup()
 			return nil, err

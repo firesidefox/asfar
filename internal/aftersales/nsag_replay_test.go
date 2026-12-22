@@ -910,7 +910,7 @@ func TestNSAGReplayHandoffOnlyCountsDisplayedProgress(t *testing.T) {
 
 func TestNSAGReplaySessions(t *testing.T) {
 	const input = `{"suite":"field-regression","case_id":"FIELD-A","turn_id":"a","turn_index":1,"input_fingerprint":"private-ref","images":[],"user":"NSAG 登录失败"}
-{"suite":"field-regression","case_id":"FIELD-A","turn_id":"b","turn_index":2,"input_fingerprint":"private-ref","images":[],"user":"今天上午十点"}
+{"suite":"field-regression","case_id":"FIELD-A","turn_id":"b","turn_index":2,"input_fingerprint":"private-ref","images":[],"user":"今天上午十点","reply_to_turn":1}
 {"suite":"synthetic-regression","case_id":"SYN-B","turn_id":"a","turn_index":1,"input_fingerprint":"private-ref","images":[],"user":"今天上午十点"}`
 	c := setup(t)
 	c.Knowledge = fixture(t)
@@ -918,7 +918,11 @@ func TestNSAGReplaySessions(t *testing.T) {
 	c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
 		deadline, ok := ctx.Deadline()
 		require.True(t, ok)
-		require.WithinDuration(t, time.Now().Add(2*time.Minute), deadline, 3*time.Second)
+		if calls == 0 {
+			require.WithinDuration(t, time.Now().Add(95*time.Second), deadline, 3*time.Second)
+		}
+		require.GreaterOrEqual(t, time.Until(deadline), 92*time.Second)
+		require.LessOrEqual(t, time.Until(deadline), 2*time.Minute)
 		calls++
 		for _, private := range []string{"field-regression", "FIELD-A", "SYN-B", "private-ref"} {
 			require.NotContains(t, in.Prompt, private)

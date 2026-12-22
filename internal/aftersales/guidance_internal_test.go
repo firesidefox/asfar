@@ -233,6 +233,30 @@ func TestPublishedGuidanceTitleCannotSubstituteForExcerpt(t *testing.T) {
 	require.Equal(t, "passage_not_used", reason)
 }
 
+func TestPublishedClaimRequiresCompleteOpenedSentence(t *testing.T) {
+	const sentence = "启用对应授权后，网关支持该功能"
+	c := citation{product: "nsag", role: "current", original: true, item: retrieval.Evidence{
+		SourceType: "document", ReviewStatus: "approved", Readable: true, Excerpt: sentence + "。另见配置说明。",
+	}}
+	tools := turnTools{evidence: map[string]citation{"opened": c, "search": {product: c.product, role: c.role, item: c.item}}}
+	require.Equal(t, "已引原文", tools.maskPublishedClaims("「"+sentence+"。」", []string{"opened"}))
+	for _, text := range []string{"「网关支持该功能」", "「网关支持其他功能」", sentence} {
+		require.Equal(t, text, tools.maskPublishedClaims(text, []string{"opened"}))
+	}
+	quote := "「" + sentence + "。」"
+	require.Equal(t, quote, tools.maskPublishedClaims(quote, []string{"search"}))
+	require.Equal(t, "已引原文，现场已修复。", tools.maskPublishedClaims(quote+"，现场已修复。", []string{"opened"}))
+}
+
+func TestBoundedRepairKeepsCitedOriginals(t *testing.T) {
+	tools := turnTools{evidence: map[string]citation{
+		"a": {}, "b": {original: true}, "c": {original: true}, "d": {original: true},
+		"e": {original: true}, "f": {original: true}, "g": {original: true, openedHit: true},
+	}}
+	require.Equal(t, []string{"b", "c", "d", "e", "f", "g"}, tools.boundedRepairIDs([]string{"a", "b", "c", "b", "d", "e", "f", "g"}))
+	require.Equal(t, []string{"a", "b", "c"}, tools.boundedRepairIDs([]string{"a", "b", "b", "c"}))
+}
+
 func TestUnverifiedSwitchoverOutsideNetworkProbe(t *testing.T) {
 	const opening = "核对诊断日志。"
 	for _, tc := range []struct{ step, source, reason string }{

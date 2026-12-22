@@ -27,8 +27,10 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/issueindex"
 	"github.com/Tencent/WeKnora/internal/aftersales/publication"
 	"github.com/Tencent/WeKnora/internal/aftersales/screenocr"
+	"github.com/Tencent/WeKnora/internal/aftersales/semantic"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/Tencent/WeKnora/internal/types"
+	sqlitevec "github.com/asg017/sqlite-vec-go-bindings/cgo"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -60,13 +62,25 @@ type replayRef struct {
 
 type nsagTurn struct {
 	replayRef
-	User   string   `json:"user"`
-	Images []string `json:"images"`
+	User        string   `json:"user"`
+	Images      []string `json:"images"`
+	ReplyToTurn int      `json:"reply_to_turn,omitempty"` // Earlier bot reply within this case.
 }
 
 // Check the entire selection before opening the model or sending the first prompt.
 func readNSAGTurns(r io.Reader) ([]nsagTurn, error) {
 	return decodeNSAGTurns(r, "supplemental")
+}
+
+func TestNSAGReplayFieldVisualSelection(t *testing.T) {
+	const rows = `{"suite":"field-regression","case_id":"FIELD-EXAMPLE","turn_id":"1","turn_index":1,"input_fingerprint":"first","user":"现场异常","images":[]}
+{"suite":"field-regression","case_id":"FIELD-EXAMPLE","turn_id":"2","turn_index":2,"input_fingerprint":"second","user":"","images":["image-digest"]}`
+	turns, err := decodeNSAGTurns(strings.NewReader(rows), "visual")
+	require.NoError(t, err)
+	require.Len(t, turns, 2)
+	require.Equal(t, []string{"image-digest"}, turns[1].Images)
+	_, err = decodeNSAGTurns(strings.NewReader(rows), "supplemental")
+	require.Error(t, err)
 }
 
 func TestNSAGReplaySelectedBaseline(t *testing.T) {
@@ -129,7 +143,7 @@ func decodeNSAGTurns(r io.Reader, mode string) ([]nsagTurn, error) {
 		}
 		field := row.Suite == "field-regression" && strings.HasPrefix(row.Case, "FIELD-")
 		synthetic := row.Suite == "synthetic-regression" && strings.HasPrefix(row.Case, "SYN-")
-		photoOnly := mode == "visual" && row.Suite == visualFollowups && row.User == "" && len(row.Images) > 0
+		photoOnly := mode == "visual" && (row.Suite == visualFollowups || field) && row.User == "" && len(row.Images) > 0
 		if row.Turn == "" || row.Fingerprint == "" || !photoOnly && strings.TrimSpace(row.User) == "" {
 			return nil, errors.New("incomplete replay turn")
 		}
@@ -145,7 +159,7 @@ func decodeNSAGTurns(r io.Reader, mode string) ([]nsagTurn, error) {
 		case "visual":
 			baseline := row.Suite == "vision-regression" && strings.HasPrefix(row.Case, "VISION-")
 			followup := row.Suite == visualFollowups && visualFollowupID.MatchString(row.Case)
-			if (!baseline && !followup) || len(row.Images) > 4 || prev.Suite != "" && row.Suite != prev.Suite {
+			if (!baseline && !followup && !field) || len(row.Images) > 4 || prev.Suite != "" && row.Suite != prev.Suite {
 				return nil, errors.New("invalid visual replay turn")
 			}
 		default:
@@ -159,6 +173,9 @@ func decodeNSAGTurns(r io.Reader, mode string) ([]nsagTurn, error) {
 			}
 		} else if row.Index != prev.Index+1 || row.Suite != prev.Suite {
 			return nil, errors.New("invalid turn order")
+		}
+		if row.ReplyToTurn < 0 || row.ReplyToTurn >= row.Index {
+			return nil, errors.New("invalid quoted turn")
 		}
 		hasImages[row.Case] = hasImages[row.Case] || len(row.Images) > 0
 		turns = append(turns, row)
@@ -427,18 +444,23 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 	}
 	enc := json.NewEncoder(out)
 	var sender string
+	receipts := map[int]string{}
 	for i, row := range turns {
 		// Opaque per-case senders isolate sessions. No case ID or evaluation
 		// metadata enters the message. deliver() records a simulated receipt.
 		if row.Index == 1 {
 			sender = fmt.Sprintf("sender-%d", i)
 			clear(uploads)
+			clear(receipts)
 		}
 		now := time.Now()
 		if c.Clock != nil {
 			now = c.Clock()
 		}
 		m := message(fmt.Sprintf("q-%d", i), sender, row.User, now.UnixMilli()+1)
+		if row.ReplyToTurn > 0 {
+			m.Quoted, m.ReplyToBot, m.QuotedID = true, true, receipts[row.ReplyToTurn]
+		}
 		for j, digest := range row.Images {
 			m.Images = append(m.Images, ingress.Image{Number: j + 1, Code: digest})
 		}
@@ -472,6 +494,9 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 		require.NoError(t, sendErr)
 		if err == nil {
 			require.True(t, delivered && d.TurnID != "")
+		}
+		if d.TurnID != "" {
+			receipts[row.Index] = "out-" + d.MessageID
 		}
 		// One NSAG notification or one ordinary reply. An invalid final
 		// decision can block the entire turn without any delivery.
@@ -609,6 +634,7 @@ func bindReplaySources(c *a.Config, root string, tenant uint64) error {
 func openNSAGReplayDB(t *testing.T, file string) *gorm.DB {
 	t.Helper()
 	require.True(t, filepath.IsAbs(file))
+	sqlitevec.Auto()
 	u := url.URL{Scheme: "file", Path: file, RawQuery: "mode=ro&_query_only=1&_busy_timeout=5000"}
 	db, err := gorm.Open(sqlite.Open(u.String()), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
@@ -690,8 +716,17 @@ func liveNSAGConfig(t *testing.T, root string, model codex.Config) a.Config {
 	c := nsagPilotConfig(t)
 	c.Runtime, err = codex.New(model)
 	require.NoError(t, err)
-	c.Knowledge, c.Products = bundle.Engine, bundle.Products
+	var vectors semantic.Cache
+	c.Knowledge, c.Products = vectors.Load(t.Context(), db, settings.Tenant, bundle.ID, bundle.Engine), bundle.Products
 	c.ClientKnowledge, c.ReadIssues = kb, idx.Read
+	if home, err := os.UserHomeDir(); err == nil {
+		kws := filepath.Join(home, ".local/bin/kws")
+		if _, err := os.Stat(kws); err == nil {
+			c.ReadIssues, err = idx.WithEvidenceKWS(kws)
+			require.NoError(t, err)
+			c.HistoricalIssues = true
+		}
+	}
 	c.Snapshot = strings.Join([]string{model.Model, bundle.ID, kb.Revision(), idx.Revision(), codex.BridgeRevision()}, "/")
 	require.NoError(t, bindReplaySources(&c, root, settings.Tenant))
 	return c

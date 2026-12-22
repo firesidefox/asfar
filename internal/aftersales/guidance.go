@@ -66,6 +66,35 @@ func diagnosticContent(text string) string {
 	return hypothesis.ReplaceAllString(diagnosticIssue.ReplaceAllString(text, "问题"), "$1")
 }
 
+// A complete, attributed sentence from an opened publication can explain
+// documented capability. Keep every assertion outside the quotation subject
+// to the ordinary claim check, and never use a search excerpt as proof.
+func (tools *turnTools) maskPublishedClaims(text string, ids []string) string {
+	if len(tools.site) > 1 {
+		return text
+	}
+	return quotedMenu.ReplaceAllStringFunc(text, func(quote string) string {
+		claim := strings.TrimRight(strings.Trim(quote, "“”「」"), "。！？")
+		if !reviewedClaim("", claim) && !releaseClaim.MatchString(claim) {
+			return quote
+		}
+		for _, id := range ids {
+			c := tools.evidence[id]
+			if !c.original || !approvedNSAGDocument(c.product, &c.item) || c.role != "current" {
+				continue
+			}
+			for _, sentence := range strings.FieldsFunc(inlineText(c.item.Excerpt), func(r rune) bool {
+				return r == '。' || r == '！' || r == '？' || r == '\n'
+			}) {
+				if manualSentence(sentence) == claim {
+					return "已引原文"
+				}
+			}
+		}
+		return quote
+	})
+}
+
 // Only mask the noun that looks like a claim, never the whole sentence.
 // Titles and menu paths must be cited verbatim. Field names also need a
 // read-only action. The original reply still goes through all other checks.
@@ -492,6 +521,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		p.RepairHint = "只写本次现象需要的只读核对，保留运行状态，不列变更类动作。不要扩展到其他故障或版本。"
 		if tools.probe == unspecified {
 			p.RepairHint = "不新增试改。仅当用户确认单项临时改动已生效、故障未改善、其他业务正常、原值已记录且资料明确恢复方法时，说明如何在原范围恢复原值并复测。否则只做只读核对。"
+			if riskyOperation.MatchString(tools.message) {
+				p.RepairHint = "用户明确咨询对应操作时，若已选原文明确记载该操作，逐字保留完整操作句、作用对象、前提和限制，交代影响及复验。不要新增其他变更或把告警、历史文件和当前运行文件混为一谈。无对应原文则提供可核实的只读检查。"
+			}
 		}
 	case "missing_argument":
 		p.RepairHint = "命令缺少原文要求的参数。省略命令，说明应核对的实际参数、结果和判断依据，不猜参数值。"
@@ -501,10 +533,12 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 			p.RepairHint = "省略未核实的探测命令。用文字说明逐台核对的字段、从哪里读取实际值、如何比较结果和下一步，不把参数名当作实参。"
 		}
 	case "unverified_claim":
-		p.RepairHint = "仅写有原文依据的操作和核查，不作能力承诺。避开“支持、能否、可用”等能力措辞。部署前保留准备清单、实施顺序和验收方法。用“空闲、未占用”描述资源，按实际部署阶段说明验收。排障时区分报错和待确认的原因。"
+		p.RepairHint = "若当前版本的正式原文直接说明产品能力，用中文引号逐字引用包含适用范围与条件的完整原文句，引用该段。不要把文档能力等同于现场结果，不推断跨产品兼容。其他内容保留有依据的入口、操作、核查及验收。部署前保留准备清单、实施顺序和验收方法。排障时区分报错和待确认的原因。"
 		if wiringPlan.MatchString(tools.message) {
 			p.RepairHint += "将原文中“可用于”等用途说明改写为进场前的核对项。按所选模式和原文列出两端接口、地址与创建前提，交代同步方向、接管验证和回退安排。缺依据的项目明确待确认。"
 		}
+	case "format":
+		p.RepairHint = "用加粗的简短结论开头，正文精炼至3000字节以内。保留问题所需的关键数值、完整配置入口、步骤、适用条件和验证方法，优先删除重复背景与无关字段。"
 	}
 	if first.item.SourceType == "client" && (reason == "client_scope" || reason == "unsupported_block" || reason == "reserved" || reason == "unverified_claim") {
 		p.RepairHint = "只回答用户指定的客户端，保留其产品身份。底层实现不能替换产品名称，不能推断发行方。网关版本不能推导客户端版本。根据原文解释术语，列出需要分别核对的字段。省略其他客户端名称。如确需提及，须逐字引用原文中同时包含两者和限定条件的完整句子。省略版本数值、兼容性结论、命令和反引号。正文不写来源和编号，编号只填入 evidence_ids。"
@@ -745,6 +779,33 @@ func (tools *turnTools) versionCheck(ids []string) string {
 
 // The caller holds tools.mu. The correction receives only reviewed excerpts
 // from this turn, never the rejected draft, SDK session or a live tool server.
+// A draft may cite more passages than the repair prompt can hold. Retain
+// the strongest already-cited originals, in the draft's original order.
+func (tools *turnTools) boundedRepairIDs(ids []string) []string {
+	var unique []string
+	for _, id := range ids {
+		if !slices.Contains(unique, id) {
+			unique = append(unique, id)
+		}
+	}
+	if len(unique) <= maxRepairPassages {
+		return unique
+	}
+	var selected []string
+	for _, prefer := range []func(citation) bool{
+		func(c citation) bool { return c.original && c.openedHit },
+		func(c citation) bool { return c.original },
+		func(c citation) bool { return true },
+	} {
+		for _, id := range unique {
+			if len(selected) < maxRepairPassages && prefer(tools.evidence[id]) && !slices.Contains(selected, id) {
+				selected = append(selected, id)
+			}
+		}
+	}
+	return slices.DeleteFunc(unique, func(id string) bool { return !slices.Contains(selected, id) })
+}
+
 func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req codex.Input, ids []string) (codex.Result, string) {
 	if req.Repair || len(ids) == 0 || ctx.Err() != nil {
 		return codex.Result{}, "skipped"
@@ -762,6 +823,7 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 	if tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
 		return codex.Result{}, "skipped"
 	}
+	ids = tools.boundedRepairIDs(ids)
 	// Only this isolated correction sees positional labels. Never accept
 	// them on the MCP path, or infer a passage from a misspelled ID.
 	if p.DiagnosticFocus != "" && (len(p.Manual) == 0 || !slices.Contains(ids, p.Manual[0].ID)) {
@@ -1070,7 +1132,7 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 		}
 	}
 	// Match exact titles before stripping diagnostic terms from the text.
-	claims := diagnosticContent(claimContent(tools.maskCitedLabels(plain, item.EvidenceIDs)))
+	claims := diagnosticContent(claimContent(tools.maskCitedLabels(tools.maskPublishedClaims(plain, item.EvidenceIDs), item.EvidenceIDs)))
 	claims = fieldCheck.ReplaceAllString(claims, "")
 	if tools.probe != unspecified {
 		// A request to check availability is not a product verdict. Keep

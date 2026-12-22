@@ -372,6 +372,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 					p.LastReply = privacy.ManualText(last)
 				}
 			}
+			if s.cfg.ComposeGuidance && p.Previous == nil && prior.AcceptedSeq == previousSeq && p.quotesUnresolved(m, prior) {
+				p.Previous = &previousCase{Original: prior.Original, Facts: prior.Facts}
+			}
 		}
 	}
 	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && prior.PendingScreen != nil {
@@ -386,6 +389,16 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if s.cfg.Runtime == nil {
 		return output{}, ErrRuntime
+	}
+	// Give the model recent user observations as conversational context even
+	// when deterministic continuation did not recognize the wording. Do not
+	// inherit scope, evidence, the SDK thread, or any rejected draft.
+	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && p.Previous == nil &&
+		prior.AcceptedSeq == previousSeq && prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot &&
+		prior.recentReply(m) && contextReference.MatchString(m.Text) && len(m.Images)+len(m.QuotedImages) == 0 &&
+		!newTopic.MatchString(m.Text) && !requestsHandoff(m) &&
+		!p.differentProduct(prior.Site, p.Site, m.Text) && (prior.LastComposed || prior.HandoffOnly || prior.UnresolvedDiagnostic) {
+		p.Recent = append([]string{prior.Original}, prior.Facts...)
 	}
 	// A follow-up to a delivered step may need the single screen from
 	// that case. Never carry its pixels into a handoff or a new upload.
@@ -618,6 +631,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		switch {
 		case p.Previous != nil:
 			tools.activity("reply_context", "continued")
+		case len(p.Recent) > 0 && !request.Handbook:
+			tools.activity("reply_context", "context_hint")
 		case p.PreviousUsage != "":
 			tools.activity("reply_context", "corrected")
 		case len(p.Matters) == 0 && len(p.Recent) == 0 && next.CaseID == t.ID:
