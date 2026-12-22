@@ -178,6 +178,9 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 			for _, id := range parents {
 				if ev, ok := engine.LinkedSupportingMaterial(q, path, tools.evidence[id].item.DocumentID, start, page); ok {
 					tools.retainOriginal(q, &ev)
+					citation := tools.evidence[ev.ID]
+					citation.parentOriginal = id
+					tools.evidence[ev.ID] = citation
 					ev.SourceRef = ""
 					out.Evidence, out.ParentEvidenceID = []retrieval.Evidence{ev}, id
 					out.ReferenceOnly = false

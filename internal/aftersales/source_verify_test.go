@@ -91,6 +91,10 @@ func TestSourceVerificationAllowsQualifiedStandardReferenceWithoutInstalledVersi
 		require.Equal(t, version, c.item.ApplicableTo)
 		item := codex.AnswerItem{Text: "上传限制为 10。", EvidenceIDs: []string{id}}
 		require.False(t, tools.qualifiedReference(item))
+		note, ok := tools.fieldReferenceNote(item)
+		require.True(t, ok)
+		require.Contains(t, note, "标准参考版本 7.0.29.2")
+		require.Contains(t, note, "现场安装版本及补丁状态以实际为准")
 		item.Text = "7.0.29.2 标准版上传限制为 10，现场版本尚未确认。"
 		require.True(t, tools.qualifiedReference(item))
 		item.Text = "拦截逻辑已在标准参考版本 7.0.29.2 源码核实；截图只显示大版本 7.0，现场小版本未确认。"
@@ -99,13 +103,24 @@ func TestSourceVerificationAllowsQualifiedStandardReferenceWithoutInstalledVersi
 		require.True(t, tools.qualifiedReference(item))
 		item.Text = "参考版本 7.0.29.2，现场小版本已确认。"
 		require.False(t, tools.qualifiedReference(item))
-		_, ok := tools.qualifyFieldReference(item)
+		_, ok = tools.fieldReferenceNote(item)
 		require.False(t, ok)
 		item.Text = "升级历史显示升级后版本为 7.0.29.2，与本次核对的标准实现版本一致（标准源码不等同于现场配置）。"
-		qualified, ok := tools.qualifyFieldReference(item)
+		note, ok = tools.fieldReferenceNote(item)
 		require.True(t, ok)
-		require.Contains(t, qualified.Text, "标准参考版本 7.0.29.2")
-		require.Contains(t, qualified.Text, "现场安装版本及补丁状态以实际为准")
+		require.Contains(t, note, "标准参考版本 7.0.29.2")
+		require.Contains(t, note, "现场安装版本及补丁状态以实际为准")
+		item.Text = "升级历史显示现场版本已是 7.0.29.2，现场补丁状态及实际配置尚未核实。"
+		note, ok = tools.fieldReferenceNote(item)
+		require.True(t, ok)
+		require.Contains(t, note, "标准参考版本 7.0.29.2")
+		item.Text += "现场补丁版本已确认。"
+		_, ok = tools.fieldReferenceNote(item)
+		require.False(t, ok)
+		item.Text = "标准实现中可以修改对应 Host 配置，先记录原值再发布。"
+		note, ok = tools.fieldReferenceNote(item)
+		require.True(t, ok)
+		require.Contains(t, note, "标准参考版本 7.0.29.2")
 	}
 	tools.site[0].Version = "7.0.29.3"
 	res, err = tools.verifySource(t.Context(), req, product, q)

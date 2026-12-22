@@ -93,8 +93,9 @@ type citation struct {
 	passageID         string // scoped retrieval ID before assignment of a turn-local handle
 	sourceHash        string
 	openedHit         bool
-	original          bool // this exact grant was returned by a scoped original read
-	standardReference bool // release lookup without an observed installed version
+	original          bool   // this exact grant was returned by a scoped original read
+	standardReference bool   // release lookup without an observed installed version
+	parentOriginal    string // exact opened parent of a linked supporting material
 }
 
 func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func(), error) {

@@ -85,6 +85,9 @@ func TestFieldReviewKeepsSafeStepsAndLiteralControls(t *testing.T) {
 	require.Empty(t, fieldOperationRejection("当前截图不能支持直接改 default_type、强制 Content-Type。", ""))
 	require.Empty(t, fieldOperationRejection("保存并仅发布该资源，不重启网关、不改全局配置。", ""))
 	require.Empty(t, fieldOperationRejection("暂不建议直接改后台配置或重启服务。", ""))
+	require.Empty(t, fieldOperationRejection("禁用缓存或用无痕窗口重开登录页，F12 查看响应。", ""))
+	require.Empty(t, fieldOperationRejection("先禁用浏览器缓存再刷新。也不必为此重启网关。", ""))
+	require.Equal(t, "operation_not_in_source", fieldOperationRejection("禁用浏览器缓存，随后禁用网关缓存。", ""))
 	require.Empty(t, fieldOperationRejection("截图列表那一行显示「取消公开/下载/删除」，可点下载核对。", ""))
 	require.Equal(t, "operation_not_in_source", fieldOperationRejection("点击「删除」按钮并清空文件。", ""))
 	require.Equal(t, "operation_not_in_source", fieldOperationRejection("不重启网关，但直接删除文件。", ""))
@@ -129,6 +132,25 @@ func TestOnlyPublishedSeriesRequiresOneFamily(t *testing.T) {
 	require.Equal(t, "7.0.x", onlyPublishedSeries(p))
 	p.Versions[2].Status = "active"
 	require.Empty(t, onlyPublishedSeries(p))
+}
+
+func TestFieldBindsOnlyExactOpenedMaterialParent(t *testing.T) {
+	parent := citation{product: "nsag", role: "current", object: "device", original: true, item: retrieval.Evidence{
+		Title: "正式手册", SourceType: "document", ReviewStatus: "approved", Readable: true, ApplicableTo: "all", DocumentID: "doc", Excerpt: "配置方法",
+	}}
+	material := citation{product: "nsag", role: "current", object: "device", original: true, parentOriginal: "parent", item: retrieval.Evidence{
+		Title: "配套原文", SourceType: "reference", ReviewStatus: "reference_verified", Readable: true, ApplicableTo: "all", DocumentID: "doc", SourceRevision: "rev", Excerpt: "具体字段",
+	}}
+	tools := turnTools{evidence: map[string]citation{"parent": parent, "material": material}}
+	ids := tools.withFieldParents([]string{"material"})
+	require.Equal(t, []string{"material", "parent"}, ids)
+	require.True(t, tools.materialsAnchored(ids))
+	parent.original = false
+	tools.evidence["parent"] = parent
+	require.Equal(t, []string{"material"}, tools.withFieldParents([]string{"material"}))
+	parent.original, parent.object = true, "another-device"
+	tools.evidence["parent"] = parent
+	require.Equal(t, []string{"material"}, tools.withFieldParents([]string{"material"}))
 }
 
 func TestFieldReviewSelectsOpenedOriginalWhenDraftContainsUnknownCitation(t *testing.T) {

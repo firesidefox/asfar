@@ -35,6 +35,25 @@ func fieldOriginal(c citation) bool {
 		(c.item.ReviewStatus == "source_verified" || c.item.ReviewStatus == "history_verified" || c.item.ReviewStatus == "reference_verified") && c.item.SourceRevision != ""
 }
 
+// The tool already verified the link from an opened parent to this
+// material. Bind that exact grant if the model only cited the material.
+// Never guess a parent or open a different document to satisfy the check.
+func (tools *turnTools) withFieldParents(ids []string) []string {
+	out := slices.Clone(ids)
+	for _, id := range ids {
+		c := tools.evidence[id]
+		if c.item.ReviewStatus != "reference_verified" || c.parentOriginal == "" || slices.Contains(out, c.parentOriginal) {
+			continue
+		}
+		p := tools.evidence[c.parentOriginal]
+		if p.original && approvedNSAGDocument(p.product, &p.item) && p.product == c.product && p.role == c.role &&
+			p.object == c.object && p.item.DocumentID == c.item.DocumentID && p.item.ApplicableTo == c.item.ApplicableTo {
+			out = append(out, c.parentOriginal)
+		}
+	}
+	return out
+}
+
 func (tools *turnTools) materialsAnchored(ids []string) bool {
 	for _, id := range ids {
 		c := tools.evidence[id]
@@ -100,7 +119,7 @@ func (tools *turnTools) reviewOriginals(ctx context.Context, p modelInput, item 
 	if len(ids) != 0 && tools.service != nil {
 		tools.activity("semantic_review", "selected")
 	}
-	return tools.boundedRepairIDs(ids)
+	return tools.boundedRepairIDs(tools.withFieldParents(ids))
 }
 
 // A model can cite a retrieval excerpt instead of explicitly opening it.
@@ -137,8 +156,8 @@ var fieldLocalAddress = regexp.MustCompile(`\b(?:0\.0\.0\.0|127\.0\.0\.1)\b`)
 var fieldCredentialLabel = regexp.MustCompile(`(?:(?:认证|加密|解密|文件|证书|PFX文件|登录|导入)(?:密码|口令)|(?:签名证书|加密证书|证书|对称)密钥)([，。、；！？）】」”*\x60]|[ \t]+(?:-[A-Za-z](?:[ \t]|$)|NSAG地址(?:[ :]|$))|$)`)
 var fieldCredentialPlaceholder = regexp.MustCompile(`(?:密码|口令|密钥)(?:用现场(?:实际)?值(?:代入|替换)|以现场实际值为准|按现场配置填写)`)
 var fieldReferenceQualifier = regexp.MustCompile(`(?:现场|实际|当前安装)(?:的)?(?:网关|设备)?(?:实际|安装|完整|具体|详细|小|精确|补丁)?版本[^。！？\n]{0,24}(?:未确认|尚未确认|待确认|需确认|需核实|待核实|尚未核实|为准|确认后)`)
-var fieldReferenceBasis = regexp.MustCompile(`(?:标准|参考)(?:参考)?(?:版本|实现|源码|配置|发布版)`)
 var fieldReferenceConfirmed = regexp.MustCompile(`(?:现场|当前安装)(?:的)?(?:网关|设备)?(?:实际|安装|完整|具体|详细|小|精确|补丁)?版本(?:已经?|已|确定|确认)(?:确认|是|为|：|:)`)
+var fieldObservedVersion = regexp.MustCompile(`(?:截图|升级历史|升级记录|版本记录)(?:中)?(?:显示|表明|确认)(?:[，, ]*)现场(?:的)?(?:网关|设备)?(?:版本)(?:已是|已为|为|是|：|:)\s*v?\d+(?:\.\d+){1,5}`)
 var fieldURL = regexp.MustCompile(`https?://[^\s，。；、<>"'\[\]()\x60]+`)
 var fieldURLTemplate = regexp.MustCompile(`https?://<(?:入口|地址|网关地址|后端地址|域名|IP|NSAG_IP|GATEWAY_IP|BACKEND_IP)>(?::[0-9]+)?(?:/<(?:路径|PATH)>)?`)
 var fieldURLHostTemplate = regexp.MustCompile(`^(?:NSAG_IP|GATEWAY_IP|BACKEND_IP|SITE_IP|SITE_HOST|HOST)$`)
@@ -155,7 +174,7 @@ var fieldReservedMarkup = regexp.MustCompile(`(?i)^(?:来源(?:[：:]|\s+|$)|参
 
 // Strip only the explicitly negated action itself. A later affirmative
 // command in the same sentence still has to be checked against originals.
-var fieldSafetyWarning = regexp.MustCompile(`(?:不要|不建议|禁止|勿|不得|无需|不需要|避免|不能|不应|不)(?:直接|手工|手动|强制|随意|重复|立即|盲目|为此|先){0,4}(?:删除|清空|重启|停机|停服|禁用|绕过|重置|卸载|格式化|降级|恢复出厂)`)
+var fieldSafetyWarning = regexp.MustCompile(`(?:不要|不建议|禁止|勿|不得|无需|不需要|不必|避免|不能|不应|不)(?:直接|手工|手动|强制|随意|重复|立即|盲目|为此|先){0,4}(?:删除|清空|重启|停机|停服|禁用|绕过|重置|卸载|格式化|降级|恢复出厂)`)
 var fieldConfigurationRollback = regexp.MustCompile(`((?:回退(?:时|方法|方式)?|无效|需恢复)[^。；;\n]{0,48})删除(?:刚才|本次|上述|新增|该条|这条|该段|这段|该)(?:新增的?)?(?:配置|指令|脚本|规则|绑定映射)(?:并|后|，|、)(?:重新发布|恢复原值|恢复原配置)`)
 
 // An empty original configuration field can be restored to its recorded
@@ -170,10 +189,16 @@ var fieldObservedButtons = regexp.MustCompile(`((?:截图|页面|列表|该行|�
 var fieldNegatedForce = regexp.MustCompile(`((?:不要|不能|不应|不建议|不得)(?:支持)?(?:直接|盲目|随意)?(?:把|将|改)[^，,。！？；;\n]{0,40})强制`)
 var fieldNegatedConfigRestart = regexp.MustCompile(`((?:不建议|不要|不得|不能|不应)(?:直接|手工|手动)?(?:改|修改)(?:后台|服务端|服务器)?(?:配置文件|配置))(?:或|和|、)重启(?:服务|容器|网关)?`)
 
+// DevTools cache controls and an incognito comparison change only the
+// browser's diagnostic session. Keep gateway/application cache controls
+// subject to the usual operation checks.
+var fieldBrowserCacheCheck = regexp.MustCompile(`禁用浏览器缓存|禁用缓存(?:，|,)?或(?:使用|用)无痕(?:窗口|模式)`)
+
 func fieldActionText(plain string) string {
 	actions := fieldObservedButtons.ReplaceAllString(plain, "$1界面按钮")
 	actions = fieldNegatedForce.ReplaceAllString(actions, "$1")
 	actions = fieldNegatedConfigRestart.ReplaceAllString(actions, "$1")
+	actions = fieldBrowserCacheCheck.ReplaceAllString(actions, "浏览器缓存对照")
 	actions = unsupportedBypass.ReplaceAllString(fieldSafetyWarning.ReplaceAllString(withoutChangeWarnings(actions), ""), "")
 	return fieldValueRollback.ReplaceAllString(fieldConfigurationRollback.ReplaceAllString(actions, "$1"), "$1")
 }
@@ -316,34 +341,34 @@ func (tools *turnTools) qualifiedReference(item codex.AnswerItem) bool {
 	return true
 }
 
-// The host already knows whether a citation belongs to a standard reference
-// release. If the model identified that release and its standard basis, add
-// the missing scope statement mechanically instead of rejecting its answer.
-func (tools *turnTools) qualifyFieldReference(item codex.AnswerItem) (codex.AnswerItem, bool) {
-	if tools.qualifiedReference(item) {
-		return item, true
-	}
-	if !fieldReferenceBasis.MatchString(item.Text) || fieldReferenceConfirmed.MatchString(item.Text) {
-		return item, false
-	}
+// Reference versions are issued by the host after reading a fixed release.
+// Include their scope as provenance rather than requiring the model to
+// repeat the same release number or a particular disclaimer sentence.
+func (tools *turnTools) fieldReferenceNote(item codex.AnswerItem) (string, bool) {
 	var versions []string
+	claims := item.Text
+	if tools.fieldImageReview {
+		// A version explicitly attributed to an observed image is a field
+		// report, separate from what a standard source checkout establishes.
+		claims = fieldObservedVersion.ReplaceAllString(claims, "")
+	}
 	for _, id := range item.EvidenceIDs {
 		c := tools.evidence[id]
 		if !c.standardReference {
 			continue
 		}
-		if !strings.Contains(item.Text, c.item.ApplicableTo) {
-			return item, false
+		if c.item.ApplicableTo == "" || fieldReferenceConfirmed.MatchString(claims) {
+			return "", false
 		}
 		if !slices.Contains(versions, c.item.ApplicableTo) {
 			versions = append(versions, c.item.ApplicableTo)
 		}
 	}
-	if len(versions) == 0 {
-		return item, false
+	explicitReference := strings.Contains(item.Text, "参考版本") || strings.Contains(item.Text, "标准版") || strings.Contains(item.Text, "标准实现")
+	if len(versions) == 0 || explicitReference && tools.qualifiedReference(item) {
+		return "", true
 	}
-	item.Text += "\n\n以上源码按标准参考版本 " + strings.Join(versions, "、") + " 核对，现场安装版本及补丁状态以实际为准。"
-	return item, tools.qualifiedReference(item)
+	return "\n\n以上源码按标准参考版本 " + strings.Join(versions, "、") + " 核对，现场安装版本及补丁状态以实际为准。", true
 }
 
 // A read-only HTTP status/header comparison needs no product-specific curl
@@ -413,6 +438,7 @@ func (tools *turnTools) directFieldOriginals(ctx context.Context, item codex.Ans
 			item.EvidenceIDs[i] = opened
 		}
 	}
+	item.EvidenceIDs = tools.withFieldParents(item.EvidenceIDs)
 	return item
 }
 
@@ -427,13 +453,15 @@ func (tools *turnTools) renderFieldGuidance(item codex.AnswerItem, reviewed bool
 		}
 		return ""
 	}
-	if len(item.EvidenceIDs) == 0 || !tools.materialsAnchored(item.EvidenceIDs) {
+	if len(item.EvidenceIDs) == 0 {
 		return reject("evidence")
 	}
-	var qualified bool
-	item, qualified = tools.qualifyFieldReference(item)
+	if !tools.materialsAnchored(item.EvidenceIDs) {
+		return reject("material_parent")
+	}
+	referenceNote, qualified := tools.fieldReferenceNote(item)
 	if !qualified {
-		return reject("evidence")
+		return reject("reference_scope")
 	}
 	text := strings.TrimSpace(fieldInlineCitation.ReplaceAllString(item.Text, ""))
 	if tools.fieldWorkflow {
@@ -566,5 +594,5 @@ func (tools *turnTools) renderFieldGuidance(item codex.AnswerItem, reviewed bool
 	if !reviewed && tools.service != nil {
 		tools.activity(stage, "accepted")
 	}
-	return text + "〔" + first.product + " · " + strings.Join(titles, "、") + "〕"
+	return text + referenceNote + "〔" + first.product + " · " + strings.Join(titles, "、") + "〕"
 }

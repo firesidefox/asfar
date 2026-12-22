@@ -658,7 +658,7 @@ func (tools *turnTools) retainEvidence(q retrieval.Query, e *retrieval.Evidence)
 		e.OriginalSpan = prev.item.OriginalSpan
 	}
 	opened := prev.openedHit || e.Readable && len(e.MatchedBy) == 0 && len(prev.item.MatchedBy) != 0
-	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef, passageID: passageID, sourceHash: ref, openedHit: opened, original: prev.original}
+	tools.evidence[e.ID] = citation{product: q.ProductID, item: *e, role: q.VersionRole, object: q.ObjectRef, passageID: passageID, sourceHash: ref, openedHit: opened, original: prev.original, standardReference: prev.standardReference, parentOriginal: prev.parentOriginal}
 	// replyLink needs the exact masked marker in the retained citation.
 	// Only simplify the copy returned to the model.
 	if approvedGit {

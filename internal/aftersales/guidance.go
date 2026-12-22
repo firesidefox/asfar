@@ -389,6 +389,11 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if item.Kind != "guidance" || len(item.EvidenceIDs) == 0 {
 		return "", 0, nil
 	}
+	// Normalize only the ordinary published workflow's current citation
+	// handles before the common scope and supporting-material checks.
+	if len(items) == 1 && tools.fieldDirectEligible(p) {
+		item = tools.directFieldOriginals(ctx, item)
+	}
 	if !tools.materialsAnchored(item.EvidenceIDs) {
 		return "", 0, nil
 	}
@@ -410,10 +415,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		// bold opening. Apply presentation locally before semantic validation.
 		item.Text = normalizeFieldOpening(completedFieldReply(tools.message, item.Text))
 		if tools.fieldDirectEligible(p) {
-			direct := tools.directFieldOriginals(ctx, item)
-			if body := tools.directFieldGuidance(p, direct); body != "" {
-				tools.citations("guidance", "accepted", time.Time{}, direct.EvidenceIDs)
-				return body, tools.replyLink(direct.EvidenceIDs, direct.Text), direct.EvidenceIDs
+			if body := tools.directFieldGuidance(p, item); body != "" {
+				tools.citations("guidance", "accepted", time.Time{}, item.EvidenceIDs)
+				return body, tools.replyLink(item.EvidenceIDs, item.Text), item.EvidenceIDs
 			}
 		}
 	}
@@ -637,6 +641,9 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return "", 0, nil
 	}
 	item = res.AnswerItems[0]
+	if tools.fieldDirectEligible(p) {
+		item.EvidenceIDs = tools.withFieldParents(item.EvidenceIDs)
+	}
 	if !tools.materialsAnchored(item.EvidenceIDs) {
 		return "", 0, nil
 	}
