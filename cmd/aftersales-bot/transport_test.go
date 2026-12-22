@@ -180,6 +180,87 @@ func TestComposedMarkdownPreservesVerifiedComparisonTable(t *testing.T) {
 	}
 }
 
+func TestComposedMarkdownPreservesCommonVerifiedFormats(t *testing.T) {
+	body := "## **现场检查** ##\n" +
+		"核对 **代理策略** 和 __响应状态__。\n" +
+		"### 验证步骤\n" +
+		"1. 查看 `Content-Type`。\n" +
+		"   - 核对主机。\n" +
+		"     继续记录主机日志。\n" +
+		"   + 核对备机。\n" +
+		"2. 复测目标资源。\n" +
+		"以下是补充项目。\n" +
+		"* 核对证书。\n" +
+		"  1. 查看编号。\n" +
+		"  2. 核对到期时间。\n" +
+		"\n```powershell\nGet-Item test.txt\n```\n" +
+		"### 当前状态\n" +
+		"| 检查项 | 结果 |\n| --- | --- |\n| **代理** | __已核对__ |"
+	d := aftersales.Delivery{Composed: true, Text: body + "〔nsag · 排查手册.md〕"}
+	for _, rendered := range []string{groupMarkdown(d), composedMarkdown(d, true)} {
+		require.Contains(t, rendered, "## **现场检查**\n\n核对 **代理策略** 和 **响应状态**。\n\n### 验证步骤\n\n")
+		require.Contains(t, rendered, "1. 查看 `Content-Type`。\n   - 核对主机。\n     继续记录主机日志。\n   - 核对备机。\n2. 复测目标资源。\n\n以下是补充项目。\n\n- 核对证书。\n  1. 查看编号。\n  2. 核对到期时间。")
+		require.Contains(t, rendered, "```powershell\nGet-Item test.txt\n```\n\n### 当前状态\n\n| 检查项 | 结果 |")
+		require.Equal(t, "现场检查", groupTitle(rendered))
+		var html bytes.Buffer
+		require.NoError(t, goldmark.New(goldmark.WithExtensions(extension.Table)).Convert([]byte(rendered), &html))
+		require.Contains(t, html.String(), "<h2><strong>现场检查</strong></h2>")
+		require.Contains(t, html.String(), "<h3>验证步骤</h3>")
+		require.Contains(t, html.String(), "<strong>代理策略</strong>")
+		require.Contains(t, html.String(), "<strong>响应状态</strong>")
+		require.Contains(t, html.String(), "<code>Content-Type</code>")
+		require.Contains(t, html.String(), "<ol>\n<li>查看 <code>Content-Type</code>。\n<ul>")
+		require.Contains(t, html.String(), "<li>核对证书。\n<ol>")
+		require.Contains(t, html.String(), "继续记录主机日志。")
+		require.Contains(t, html.String(), "<pre><code class=\"language-powershell\">Get-Item test.txt")
+		require.Contains(t, html.String(), "<table>")
+		require.Contains(t, html.String(), "<strong>已核对</strong>")
+	}
+}
+
+func TestComposedMarkdownValidHeadingLevelsAndLiteralMarkers(t *testing.T) {
+	for i, heading := range []string{"#", "##", "###", "####", "#####", "######"} {
+		d := aftersales.Delivery{Composed: true, Text: heading + " 标题 **内容** " + heading + "〔nsag · 手册.md〕"}
+		rendered := groupMarkdown(d)
+		require.True(t, strings.HasPrefix(rendered, heading+" 标题 **内容**\n\n"))
+		require.Equal(t, "标题 内容", groupTitle(rendered))
+		var html bytes.Buffer
+		require.NoError(t, goldmark.Convert([]byte(rendered), &html))
+		level := string(rune('1' + i))
+		require.Contains(t, html.String(), "<h"+level+">标题 <strong>内容</strong></h"+level+">")
+	}
+	body := "####### 不是标题\n#缺少间隔\n普通字段 proxy__set_header__value；__ 空白 __；未闭合 __片段。\n" +
+		"## 检查 @all [外站](https://example.org) <img src=x>\n- @all [外站](https://example.org) <img src=x>"
+	d := aftersales.Delivery{Composed: true, Text: body + "〔nsag · 手册.md〕"}
+	rendered := groupMarkdown(d)
+	require.Contains(t, rendered, `\#\#\#\#\#\#\# 不是标题`)
+	require.Contains(t, rendered, `\#缺少间隔`)
+	require.Contains(t, rendered, `proxy\_\_set\_header\_\_value`)
+	for _, forbidden := range []string{"@all", "https://", "<img", "**set_header**", "** 空白 **"} {
+		require.NotContains(t, rendered, forbidden)
+	}
+	var html bytes.Buffer
+	require.NoError(t, goldmark.Convert([]byte(rendered), &html))
+	require.NotContains(t, html.String(), "<h7>")
+	require.NotContains(t, html.String(), "<h1>")
+	require.Contains(t, html.String(), "proxy__set_header__value")
+	require.Contains(t, html.String(), "<h2>检查 ＠all 外站")
+	require.NotContains(t, html.String(), "<a ")
+	require.NotContains(t, html.String(), "<img")
+}
+
+func TestComposedMarkdownNormalizesStandaloneListIndentOnly(t *testing.T) {
+	body := "先检查以下项目。\n    - 主项\n      - 子项\n        补充说明\n    - 第二项"
+	rendered := groupMarkdown(aftersales.Delivery{Composed: true, Text: body + "〔nsag · 手册.md〕"})
+	require.Contains(t, rendered, "先检查以下项目。\n\n- 主项\n  - 子项\n    补充说明\n- 第二项")
+	var html bytes.Buffer
+	require.NoError(t, goldmark.Convert([]byte(rendered), &html))
+	require.Contains(t, html.String(), "<li>主项\n<ul>")
+	require.Contains(t, html.String(), "补充说明")
+	require.Contains(t, html.String(), "<li>第二项</li>")
+	require.NotContains(t, html.String(), "<pre>")
+}
+
 func TestComposedMarkdownTableDetectionKeepsOtherPipesLiteral(t *testing.T) {
 	const valid = "| A | B |\n| --- | --- |\n| 1 | 2 |"
 	for _, body := range []string{

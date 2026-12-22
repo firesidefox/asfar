@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
@@ -37,10 +38,13 @@ var (
 	joinedConclusion = regexp.MustCompile(`^(\*\*[^*\n]+[。！？]\*\*)([\p{L}\p{N}])`)
 	composedLink     = regexp.MustCompile(`!?\[([^\[\]\n]*)\]\([^()\n]*\)`)
 	composedURL      = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|www\.|mailto:|javascript:|data:(?:text|image)/)[^\s*\x60<>\[\]()，。！？；]*`)
-	composedSpan     = regexp.MustCompile("\\*\\*[^*\\n]+\\*\\*|`[^`\\n]+`")
+	composedSpan     = regexp.MustCompile("\\*\\*[^*\\n]+\\*\\*|__[^_\\n](?:[^\\n]*?[^_\\n])?__|`[^`\\n]+`")
 	codeText         = strings.NewReplacer("@", "＠", "<", "&lt;", ">", "&gt;")
 	extraMarkup      = strings.NewReplacer("_", "\\_", "~", "\\~", "|", "\\|", "#", "\\#")
 	tableAlignment   = regexp.MustCompile(`^:?-+:?$`)
+	atxHeading       = regexp.MustCompile(`^ {0,3}(#{1,6})[ \t]+(.+)$`)
+	atxClosing       = regexp.MustCompile(`[ \t]+#+[ \t]*$`)
+	listItem         = regexp.MustCompile(`^( *)([-+*]|[0-9]{1,9}[.)])([ \t]+)(\S.*)$`)
 )
 
 func withoutLinks(s string) string {
@@ -67,6 +71,40 @@ func composedLine(line string) string {
 	return composedInline(line, composedSpan)
 }
 
+func headingParts(line string) (string, string, bool) {
+	parts := atxHeading.FindStringSubmatch(line)
+	if parts == nil {
+		return "", "", false
+	}
+	body := strings.TrimSpace(atxClosing.ReplaceAllString(parts[2], ""))
+	if body == "" || strings.Trim(body, "#") == "" {
+		return "", "", false
+	}
+	return parts[1], body, true
+}
+
+func underscoreBold(line string, start, end int) bool {
+	// GFM disallows intraword underscore emphasis. Technical identifiers
+	// such as proxy__set_header__value must remain literal text.
+	body := line[start+2 : end-2]
+	if strings.TrimSpace(body) != body {
+		return false
+	}
+	if start > 0 {
+		r, _ := utf8.DecodeLastRuneInString(line[:start])
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_' || r == '\\' {
+			return false
+		}
+	}
+	if end < len(line) {
+		r, _ := utf8.DecodeRuneInString(line[end:])
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_' {
+			return false
+		}
+	}
+	return true
+}
+
 func composedInline(line string, allowed *regexp.Regexp) string {
 	var out strings.Builder
 	start := 0
@@ -75,6 +113,8 @@ func composedInline(line string, allowed *regexp.Regexp) string {
 		token := line[span[0]:span[1]]
 		if token[0] == '`' {
 			out.WriteString(codeText.Replace(token))
+		} else if strings.HasPrefix(token, "__") && !underscoreBold(line, span[0], span[1]) {
+			out.WriteString(composedPlain(token))
 		} else {
 			// A bold conclusion may include a status code. No further nesting.
 			out.WriteString("**" + composedInline(token[2:len(token)-2], inlineCode) + "**")
@@ -83,6 +123,25 @@ func composedInline(line string, allowed *regexp.Regexp) string {
 	}
 	out.WriteString(composedPlain(line[start:]))
 	return out.String()
+}
+
+func composedListItem(raw string) (string, bool) {
+	parts := listItem.FindStringSubmatch(raw)
+	if parts == nil {
+		return "", false
+	}
+	marker := parts[2]
+	if len(marker) == 1 {
+		marker = "-"
+	}
+	return parts[1] + marker + parts[3] + composedLine(parts[4]), true
+}
+
+func startMarkdownBlock(lines []string, i int, text string) string {
+	if i > 0 && strings.TrimSpace(lines[i-1]) != "" && !strings.HasSuffix(lines[i-1], "\n") {
+		return "\n" + text
+	}
+	return text
 }
 
 func pipeEscapeCount(line string, at int) int {
@@ -300,6 +359,8 @@ func composedSection(match []string, d aftersales.Delivery, compact bool) string
 	}
 	lines := strings.Split(body, "\n")
 	literalFence := ""
+	listActive := false
+	listBaseIndent := 0
 	for i := 0; i < len(lines); i++ {
 		open := strings.TrimSpace(lines[i])
 		if i == 0 && open == composedRetry && len(lines) > 1 && lines[1] != "" {
@@ -316,6 +377,7 @@ func composedSection(match []string, d aftersales.Delivery, compact bool) string
 				for j := i + 1; j < end; j++ {
 					lines[j] = codeText.Replace(lines[j])
 				}
+				listActive = false
 				i = end
 				continue
 			}
@@ -324,17 +386,54 @@ func composedSection(match []string, d aftersales.Delivery, compact bool) string
 		if literalFence == "" && fence == "" {
 			if table := composedTable(lines[i:]); len(table) != 0 {
 				end := i + len(table)
-				if i > 0 && strings.TrimSpace(lines[i-1]) != "" && !strings.HasSuffix(lines[i-1], "\n") {
-					table[0] = "\n" + table[0]
-				}
+				table[0] = startMarkdownBlock(lines, i, table[0])
 				if end < len(lines) && strings.TrimSpace(lines[end]) != "" {
 					table[len(table)-1] += "\n"
 				}
 				copy(lines[i:end], table)
+				listActive = false
 				i = end - 1
 				continue
 			}
+			indent := lines[i][:len(lines[i])-len(strings.TrimLeft(lines[i], " "))]
+			if marker, title, ok := headingParts(lines[i]); ok && (!listActive || indent == "") {
+				rendered := startMarkdownBlock(lines, i, marker+" "+composedLine(title))
+				if i+1 < len(lines) && strings.TrimSpace(lines[i+1]) != "" {
+					rendered += "\n"
+				}
+				lines[i] = rendered
+				listActive = false
+				continue
+			}
+			if rendered, ok := composedListItem(lines[i]); ok {
+				if !listActive {
+					listBaseIndent = 0
+					if len(indent) >= 4 {
+						// A standalone indented marker would be a code block.
+						// Remove its base indent, preserving any relative nesting.
+						listBaseIndent = len(indent)
+					}
+				}
+				rendered = rendered[min(len(indent), listBaseIndent):]
+				if !listActive {
+					rendered = startMarkdownBlock(lines, i, rendered)
+				}
+				lines[i] = rendered
+				listActive = true
+				continue
+			}
+			if listActive && open != "" {
+				if len(indent) > listBaseIndent {
+					lines[i] = indent[listBaseIndent:] + composedLine(open)
+					continue
+				}
+				// A non-indented line after a list starts ordinary prose.
+				lines[i] = startMarkdownBlock(lines, i, composedLine(open))
+				listActive = false
+				continue
+			}
 		} else if literalFence == "" {
+			listActive = false
 			literalFence = fence
 		} else if strings.HasPrefix(fence, literalFence) && strings.TrimSpace(strings.TrimPrefix(open, fence)) == "" {
 			literalFence = ""
@@ -362,6 +461,9 @@ func composedSection(match []string, d aftersales.Delivery, compact bool) string
 func groupTitle(body string) string {
 	for _, line := range strings.Split(body, "\n") {
 		line = strings.TrimSpace(line)
+		if _, heading, ok := headingParts(line); ok {
+			line = heading
+		}
 		// A checked conclusion is a stable preview even when optional
 		// paragraph separation has to be compacted for delivery.
 		if lead, _, ok := strings.Cut(strings.TrimPrefix(line, "**"), "**"); strings.HasPrefix(line, "**") && ok && strings.HasSuffix(lead, "。") {

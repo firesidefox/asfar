@@ -139,11 +139,11 @@ func supportCardMarkdown(text, quoteToken string) string {
 	}
 	separator := " "
 	lastLine := strings.TrimSpace(text[strings.LastIndex(text, "\n")+1:])
-	// A suffix on a closing fence, thematic break or table row would change
-	// Markdown syntax. Preserve the delimiter on its original line.
+	// A suffix on a closing fence, heading, thematic break or table row
+	// could change Markdown syntax. Preserve the original line.
 	if strings.HasPrefix(lastLine, "```") || strings.HasPrefix(lastLine, "~~~") ||
 		strings.HasPrefix(lastLine, "---") || strings.HasPrefix(lastLine, "***") || strings.HasPrefix(lastLine, "___") ||
-		strings.HasSuffix(lastLine, "|") {
+		strings.HasPrefix(lastLine, "#") || strings.HasSuffix(lastLine, "|") {
 		separator = "\n\n"
 	} else if strings.HasSuffix(text, "\n") || strings.HasSuffix(text, " ") {
 		separator = ""
