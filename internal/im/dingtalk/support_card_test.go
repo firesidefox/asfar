@@ -99,6 +99,8 @@ func TestSupportCardHiddenReferenceKeepsMarkdownFenceAndLinks(t *testing.T) {
 	require.Equal(t, fenced+"\n\n"+encoded, supportCardMarkdown(fenced, token))
 	const linked = "[查看资料](https://example.test/guide)"
 	require.Equal(t, linked+" "+encoded, supportCardMarkdown(linked, token))
+	const table = "| 端口 | 用途 |\n| --- | --- |\n| 60443 | 管理入口 |"
+	require.Equal(t, table+"\n\n"+encoded, supportCardMarkdown(table, token))
 	params := cardParams(SupportCardMarkdown, linked, "", "3", nil, token)
 	require.Equal(t, linked+" "+encoded, params["msgContent"])
 }

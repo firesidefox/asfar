@@ -13,6 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/im/dingtalk"
 	"github.com/stretchr/testify/require"
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
 )
 
 func TestOrdinaryMarkdownKeepsVerifiedContentAndFooter(t *testing.T) {
@@ -148,6 +149,63 @@ func TestComposedMarkdownOnlyEnablesSupportedFormatting(t *testing.T) {
 		require.Equal(t, 0, strings.Count(got, "```")%2)
 		require.True(t, strings.HasSuffix(got, "**来源** NSAG · 排查手册\n\n**提示** ＠all"))
 	}
+}
+
+func TestComposedMarkdownPreservesVerifiedComparisonTable(t *testing.T) {
+	const lead = "**结论** 核对以下四项。"
+	const follow = "继续按实际结果复测。"
+	const table = "| 检查项 | 当前状态 | 操作 | 验证 |\n" +
+		"| --- | :---: | ---: | --- |\n" +
+		"| **代理地址** | `host_name` | 核对 A\\|B | `x\\|y` |\n" +
+		"| 响应 | **未确认** | @all [资料](https://example.org) | <img src=x> |"
+	d := aftersales.Delivery{Composed: true, Text: lead + "\n" + table + "\n" + follow + "〔nsag · 排查手册.md〕"}
+	for _, rendered := range []string{groupMarkdown(d), composedMarkdown(d, true)} {
+		require.Contains(t, rendered, lead+"\n\n| 检查项 | 当前状态 | 操作 | 验证 |\n| --- | :---: | ---: | --- |\n")
+		require.Contains(t, rendered, "| **代理地址** | `host_name` | 核对 A\\|B | `x\\|y` |\n")
+		require.NotContains(t, rendered, "｜")
+		require.Contains(t, rendered, "\n\n"+follow+"\n\n**来源** NSAG · 排查手册")
+		require.NotContains(t, rendered, "@all")
+		require.NotContains(t, rendered, "https://")
+		require.NotContains(t, rendered, "<img")
+		var html bytes.Buffer
+		require.NoError(t, goldmark.New(goldmark.WithExtensions(extension.Table)).Convert([]byte(rendered), &html))
+		require.Contains(t, html.String(), "<table>")
+		require.Contains(t, html.String(), "<strong>代理地址</strong>")
+		require.Contains(t, html.String(), "<strong>未确认</strong>")
+		require.Contains(t, html.String(), "<code>host_name</code>")
+		require.Contains(t, html.String(), "<code>x|y</code>")
+		require.Contains(t, html.String(), "核对 A|B")
+		require.NotContains(t, html.String(), "<img")
+		require.NotContains(t, html.String(), "<a ")
+	}
+}
+
+func TestComposedMarkdownTableDetectionKeepsOtherPipesLiteral(t *testing.T) {
+	const valid = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+	for _, body := range []string{
+		"普通描述 A|B",
+		"| A | B | C |\n| --- | --- |\n| 1 | 2 |",
+		"| A | B |\n| --- | --- |\n| 1 | 2 | 3 |",
+		"| A | B |\n| --- | --- |\n| `x|y` | 2 |",
+		"| A | B |\n| --- | --- |\n| `x|y` |",
+		"| A | B |\n| --- | --- |",
+		"```ruby\n" + valid + "\n```",
+		"~~~\n" + valid + "\n~~~",
+		"```text\n" + valid,
+	} {
+		rendered := groupMarkdown(aftersales.Delivery{Composed: true, Text: body + "〔nsag · 排查手册.md〕"})
+		require.Contains(t, rendered, "\\|")
+		var html bytes.Buffer
+		require.NoError(t, goldmark.New(goldmark.WithExtensions(extension.Table)).Convert([]byte(rendered), &html))
+		require.NotContains(t, html.String(), "<table>", body)
+	}
+	body := "```text\n" + valid + "\n```\n\nA|B"
+	rendered := groupMarkdown(aftersales.Delivery{Composed: true, Text: body + "〔nsag · 排查手册.md〕"})
+	require.Contains(t, rendered, "```text\n"+valid+"\n```")
+	require.Contains(t, rendered, "A\\|B")
+	var html bytes.Buffer
+	require.NoError(t, goldmark.New(goldmark.WithExtensions(extension.Table)).Convert([]byte(rendered), &html))
+	require.NotContains(t, html.String(), "<table>")
 }
 
 func TestDingTalkDemoReplyStyleAndRecipients(t *testing.T) {

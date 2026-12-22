@@ -40,6 +40,7 @@ var (
 	composedSpan     = regexp.MustCompile("\\*\\*[^*\\n]+\\*\\*|`[^`\\n]+`")
 	codeText         = strings.NewReplacer("@", "＠", "<", "&lt;", ">", "&gt;")
 	extraMarkup      = strings.NewReplacer("_", "\\_", "~", "\\~", "|", "\\|", "#", "\\#")
+	tableAlignment   = regexp.MustCompile(`^:?-+:?$`)
 )
 
 func withoutLinks(s string) string {
@@ -82,6 +83,118 @@ func composedInline(line string, allowed *regexp.Regexp) string {
 	}
 	out.WriteString(composedPlain(line[start:]))
 	return out.String()
+}
+
+func pipeEscapeCount(line string, at int) int {
+	count := 0
+	for i := at - 1; i >= 0 && line[i] == '\\'; i-- {
+		count++
+	}
+	return count
+}
+
+// A table only receives formatting privileges when its delimiters are
+// structurally valid. Literal pipes inside cells remain escaped.
+func tableCells(line string) ([]string, bool) {
+	if strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
+		return nil, false
+	}
+	line = strings.TrimSpace(line)
+	var cells []string
+	start := 0
+	for i := 0; i < len(line); i++ {
+		if line[i] != '|' {
+			continue
+		}
+		switch pipeEscapeCount(line, i) {
+		case 0:
+			if i != 0 {
+				cells = append(cells, strings.TrimSpace(strings.ReplaceAll(line[start:i], `\|`, "|")))
+			}
+			start = i + 1
+		case 1:
+			// A single escaped pipe is literal cell content, including in
+			// inline code. Ambiguous multiple backslashes stay plain text.
+		default:
+			return nil, false
+		}
+	}
+	if start == 0 {
+		return nil, false
+	}
+	if start < len(line) {
+		cells = append(cells, strings.TrimSpace(strings.ReplaceAll(line[start:], `\|`, "|")))
+	}
+	for _, cell := range cells {
+		if strings.Count(cell, "`")%2 != 0 {
+			// An inline term split by an unescaped delimiter is ambiguous.
+			return nil, false
+		}
+	}
+	return cells, len(cells) >= 2
+}
+
+func renderTableRow(cells []string, alignment bool) string {
+	if alignment {
+		return "| " + strings.Join(cells, " | ") + " |"
+	}
+	var safe []string
+	for _, cell := range cells {
+		cell = composedInline(cell, composedSpan)
+		var escaped strings.Builder
+		for i := 0; i < len(cell); i++ {
+			if cell[i] == '|' && pipeEscapeCount(cell, i)%2 == 0 {
+				// composedInline already escapes pipes in prose, but an
+				// inline code span must escape them in a GFM table as well.
+				escaped.WriteByte('\\')
+			}
+			escaped.WriteByte(cell[i])
+		}
+		safe = append(safe, escaped.String())
+	}
+	return "| " + strings.Join(safe, " | ") + " |"
+}
+
+func composedTable(lines []string) []string {
+	if len(lines) < 3 {
+		return nil
+	}
+	header, valid := tableCells(lines[0])
+	divider, aligned := tableCells(lines[1])
+	if !valid || !aligned || len(divider) != len(header) {
+		return nil
+	}
+	for _, cell := range divider {
+		if !tableAlignment.MatchString(cell) {
+			return nil
+		}
+	}
+	rows := []string{renderTableRow(header, false), renderTableRow(divider, true)}
+	for _, line := range lines[2:] {
+		if !strings.Contains(line, "|") {
+			break
+		}
+		cells, valid := tableCells(line)
+		if !valid || len(cells) != len(header) {
+			return nil
+		}
+		rows = append(rows, renderTableRow(cells, false))
+	}
+	if len(rows) == 2 {
+		return nil
+	}
+	return rows
+}
+
+func markdownFence(line string) string {
+	if !strings.HasPrefix(line, "```") && !strings.HasPrefix(line, "~~~") {
+		return ""
+	}
+	end := 3
+	for end < len(line) && line[end] == line[0] {
+		end++
+	}
+	return line[:end]
 }
 
 // A revision may come back as one long paragraph. Preserve an existing
@@ -186,13 +299,14 @@ func composedSection(match []string, d aftersales.Delivery, compact bool) string
 		body = separateProse(body)
 	}
 	lines := strings.Split(body, "\n")
+	literalFence := ""
 	for i := 0; i < len(lines); i++ {
 		open := strings.TrimSpace(lines[i])
 		if i == 0 && open == composedRetry && len(lines) > 1 && lines[1] != "" {
 			lines[i] = composedRetry + "\n"
 			continue
 		}
-		if aftersales.ReplyCodeFence(open) {
+		if literalFence == "" && aftersales.ReplyCodeFence(open) {
 			end := i + 1
 			for end < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[end]), "```") {
 				end++
@@ -205,6 +319,25 @@ func composedSection(match []string, d aftersales.Delivery, compact bool) string
 				i = end
 				continue
 			}
+		}
+		fence := markdownFence(open)
+		if literalFence == "" && fence == "" {
+			if table := composedTable(lines[i:]); len(table) != 0 {
+				end := i + len(table)
+				if i > 0 && strings.TrimSpace(lines[i-1]) != "" && !strings.HasSuffix(lines[i-1], "\n") {
+					table[0] = "\n" + table[0]
+				}
+				if end < len(lines) && strings.TrimSpace(lines[end]) != "" {
+					table[len(table)-1] += "\n"
+				}
+				copy(lines[i:end], table)
+				i = end - 1
+				continue
+			}
+		} else if literalFence == "" {
+			literalFence = fence
+		} else if strings.HasPrefix(fence, literalFence) && strings.TrimSpace(strings.TrimPrefix(open, fence)) == "" {
+			literalFence = ""
 		}
 		lines[i] = composedLine(lines[i])
 		if !compact {
