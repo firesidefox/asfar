@@ -813,15 +813,30 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			tools.attachGuide(&p)
 		}
 	}
+	fieldPictures := next.Pictures
 	if p.Guide != "" && request.ComposeGuidance && !request.Handbook {
 		tools.fieldWorkflow = true
+		if len(p.Site) == 1 {
+			tools.fieldProduct = p.Site[0].ProductID
+		} else if len(p.Site) == 0 && len(p.Defaults) == 1 {
+			tools.fieldProduct = p.Defaults[0]
+		}
 		recent := prior
 		if prior.Revision != t.BindingRevision || prior.Snapshot != s.cfg.Snapshot || prior.AcceptedSeq != previousSeq {
 			recent = conversation{}
 		}
 		p.rememberField(m, recent, &next)
+		if p.Previous != nil {
+			tools.fieldReports = slices.Clone(p.Recent)
+		}
 		if s.cfg.ImageOCR == nil && len(next.Pictures) <= 4 && len(m.QuotedImages) == 0 && !requestsHandoff(m) {
-			next.RecentPictures = slices.Clone(next.Pictures)
+			if p.Previous != nil && recent.fieldRecentReply(m) && !linked && recent.Question == nil {
+				fieldPictures = mergeFieldPictures(next.Pictures, recent.RecentPictures, s.now())
+				for _, pic := range fieldPictures[len(next.Pictures):] {
+					p.Images = append(p.Images, pic.imageRef)
+				}
+			}
+			next.RecentPictures = slices.Clone(fieldPictures)
 		}
 		// Preserve only the question history on an execution failure. This
 		// lets the next explicit quote refer to the failed turn, without
@@ -830,16 +845,23 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			if result.Next != nil {
 				result.Next.Recent = next.Recent
 				result.Next.RecentPictures = next.RecentPictures
+				result.Next.FieldHistory = slices.Clone(next.FieldHistory)
+				var delivered string
+				if runErr == nil && len(result.Decisions) == 0 {
+					delivered = result.Body
+				}
+				rememberFieldExchange(result.Next, m.Text, delivered)
 				if result.Next.AcceptedSeq == 0 && len(next.Recent) != 0 {
 					result.Next.AcceptedSeq = t.Seq
 				}
 			} else if runErr != nil && len(next.Recent) != 0 && !requestsHandoff(m) {
 				result.Next = &conversation{CaseID: next.CaseID, Original: next.Original, Facts: next.Facts,
-					Recent: next.Recent, RecentPictures: next.RecentPictures, Revision: next.Revision, Snapshot: next.Snapshot, AcceptedSeq: t.Seq}
+					Recent: next.Recent, RecentPictures: next.RecentPictures, FieldHistory: slices.Clone(next.FieldHistory), Revision: next.Revision, Snapshot: next.Snapshot, AcceptedSeq: t.Seq}
+				rememberFieldExchange(result.Next, m.Text, "")
 				result.verifiedStage = "field_history"
 			}
 		}()
-		if len(p.Recent) != 0 && fieldResolved.MatchString(strings.TrimSpace(m.Text)) && !requestsHandoff(m) {
+		if len(p.Recent) != 0 && len(m.Images)+len(m.QuotedImages) == 0 && fieldResolved.MatchString(strings.TrimSpace(m.Text)) && !requestsHandoff(m) {
 			next.AcceptedSeq = t.Seq
 			return output{Body: "收到，现场反馈问题已解决。再用原来失败的业务验证一次，确认恢复后保留当前有效配置即可。", Next: &next, Snapshot: s.cfg.Snapshot}, nil
 		}
@@ -861,7 +883,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	request.Prompt = string(prompt)
 	if s.cfg.ImageOCR == nil {
-		cleanup, err := stageImages(next.Pictures, &request)
+		cleanup, err := stageImages(fieldPictures, &request)
 		if err != nil {
 			return output{}, err
 		}

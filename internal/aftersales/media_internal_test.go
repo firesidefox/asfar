@@ -43,3 +43,22 @@ func TestUserJPEGRemainsAvailableWhenPNGExceedsLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, data, staged)
 }
+
+func TestFieldPicturesRetainIndependentAttachmentsWithSameNumber(t *testing.T) {
+	current := picture{imageRef: imageRef{MessageRef: "new", ObjectRef: "new-image", Number: 1}, Data: []byte("new"), Expires: 30}
+	previous := picture{imageRef: imageRef{MessageRef: "old", ObjectRef: "old-image", Number: 1}, Data: []byte("old"), Expires: 30}
+	expired := picture{imageRef: imageRef{MessageRef: "expired", Number: 1}, Data: []byte("expired"), Expires: 5}
+	pics := mergeFieldPictures([]picture{current}, []picture{current, previous, expired}, 10)
+	require.Equal(t, []picture{current, previous}, pics)
+	var in codex.Input
+	cleanup, err := stageImages(pics, &in)
+	require.NoError(t, err)
+	defer cleanup()
+	require.Len(t, in.Images, 2)
+	require.NotEqual(t, in.Images[0], in.Images[1])
+	for i, filename := range in.Images {
+		data, err := os.ReadFile(filename)
+		require.NoError(t, err)
+		require.Equal(t, pics[i].Data, data)
+	}
+}

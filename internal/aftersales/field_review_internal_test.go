@@ -135,3 +135,55 @@ func TestFieldContinuationOfActualReportedStepAndImage(t *testing.T) {
 	prior.Recent = nil
 	require.False(t, p.fieldContinuation(ingress.Message{CreatedAt: 11, Images: []ingress.Image{{Number: 1}}}, prior))
 }
+
+func TestFieldHistoryKeepsEarlierDeliveredActions(t *testing.T) {
+	prior := conversation{Original: "登录页验证码不显示", AskedAt: 10, Recent: []string{"登录页验证码不显示", "Host 改了仍失败"},
+		FieldHistory: []fieldExchange{{Message: "登录页验证码不显示", Reply: "先做 Host 对照。"}, {Message: "Host 改了仍失败", Reply: "检查响应正文和无痕窗口。"}}}
+	msg := ingress.Message{Text: "无痕还是失败", CreatedAt: 11}
+	var next conversation
+	p := modelInput{Previous: &previousCase{Original: prior.Original}}
+	p.rememberField(msg, prior, &next)
+	require.Equal(t, prior.FieldHistory, p.FieldHistory)
+	rememberFieldExchange(&next, msg.Text, "对照 Referer。")
+	require.Len(t, next.FieldHistory, 3)
+	require.Equal(t, "先做 Host 对照。", next.FieldHistory[0].Reply)
+	var unrelated conversation
+	p = modelInput{}
+	p.rememberField(ingress.Message{Text: "另一个问题，配置 SNMP", CreatedAt: 12}, prior, &unrelated)
+	require.Empty(t, p.FieldHistory)
+	require.Empty(t, unrelated.FieldHistory)
+}
+
+func TestFieldValidationProtectsOnlyReportedAddresses(t *testing.T) {
+	tools := turnTools{question: "后端 http://10.10.12.26:6102/，网关 https://10.10.5.114:6102/", fieldWorkflow: true, fieldImageReview: true}
+	known := `curl -i "http://10.10.12.26:6102/Login/GetAuthCode"`
+	require.Empty(t, privacyCategory(tools.fieldValidationText(known)))
+	require.Equal(t, "address", privacyCategory(tools.fieldValidationText("请访问 10.1.2.3")))
+	require.Equal(t, "redaction", privacyCategory(tools.fieldValidationText("密码=secret-value")))
+	require.Empty(t, markupCategory(tools.fieldValidationText("版本 >=7.0.29.2；请求 https://<后端地址>/<路径>")))
+}
+
+func TestFieldInputKeepsOnlyReportedDiagnosticEndpoints(t *testing.T) {
+	input := "应用地址：[http://10.10.12.26:6102/](http://10.10.12.26:6102/) 网关 https://10.10.5.114:6102/Login/GetAuthCode，另有 http://user:abc@10.0.0.1、http://10.0.0.2/path?token=secret、https://example.com/file，密码=pass-secret。"
+	clean := fieldInputText(input)
+	require.Contains(t, clean, "http://10.10.12.26:6102/")
+	require.Contains(t, clean, "https://10.10.5.114:6102/Login/GetAuthCode")
+	for _, private := range []string{"user:abc", "token=secret", "example.com", "pass-secret"} {
+		require.NotContains(t, clean, private)
+	}
+}
+
+func TestFieldOpeningPreservesInlineEmphasisAndSteps(t *testing.T) {
+	require.Equal(t, "**现场返回 HTML。**\n\n打开响应正文核对。", normalizeFieldOpening("现场返回 **HTML**。打开响应正文核对。"))
+	require.Equal(t, "**现场返回 HTML。**\n\n查看正文。", normalizeFieldOpening("现场返回 **HTML。**查看正文。"))
+	require.Equal(t, "**保持当前配置。**", normalizeFieldOpening("**保持当前配置。**"))
+}
+
+func TestCompletedFieldReplyDoesNotRecommendANewChange(t *testing.T) {
+	text := "**验证码已恢复显示，现场反馈已确认。**\n\n将原有脚本内容清空并发布。"
+	got := completedFieldReply("脚本配置后，问题已解决", text)
+	require.Contains(t, got, "验证码已恢复显示")
+	require.Contains(t, got, "复验")
+	require.NotContains(t, got, "清空")
+	require.Equal(t, text, completedFieldReply("还是失败", text))
+}

@@ -9,6 +9,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/duty"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 )
@@ -27,7 +28,8 @@ type conversation struct {
 	Pictures                                                []picture
 	RecentPictures                                          []picture `json:",omitempty"`
 	Facts                                                   []string
-	Recent                                                  []string `json:",omitempty"`
+	Recent                                                  []string        `json:",omitempty"`
+	FieldHistory                                            []fieldExchange `json:",omitempty"`
 	LastGuidance                                            string
 	LastSources                                             []string `json:",omitempty"`
 	LastImageIDs                                            []string `json:",omitempty"`
@@ -85,6 +87,13 @@ type previousCase struct {
 	Facts    []string          `json:"answers,omitempty"`
 }
 
+// Delivered advice and the report it answered. Advice is conversation
+// context, never an observation or a reusable evidence grant.
+type fieldExchange struct {
+	Message string `json:"message"`
+	Reply   string `json:"delivered_reply,omitempty"`
+}
+
 type modelInput struct {
 	// A verified link between two user observations. Never serialized,
 	// supplied by a model, or reused as a document or evidence grant.
@@ -119,6 +128,7 @@ type modelInput struct {
 	ScreenReviewOnly  bool                    `json:"screen_review_only,omitempty"`
 	ProbeObservations *probeObservations      `json:"probe_observations,omitempty"`
 	Recent            []string                `json:"recent_messages,omitempty"`
+	FieldHistory      []fieldExchange         `json:"field_history,omitempty"`
 	IssueLookup       bool                    `json:"issue_lookup,omitempty"`
 	IssueIndexHint    string                  `json:"issue_index_hint,omitempty"`
 	History           []Issue                 `json:"checked_history,omitempty"`
@@ -157,6 +167,10 @@ func (p *modelInput) rememberField(m ingress.Message, prior conversation, next *
 		if prior.LastComposed && p.LastReply == "" {
 			p.LastReply = previousGuidance(prior.LastGuidance)
 		}
+		if p.Previous != nil {
+			p.FieldHistory = slices.Clone(prior.FieldHistory)
+			next.FieldHistory = slices.Clone(p.FieldHistory)
+		}
 	}
 	next.Recent = slices.Clone(p.Recent)
 	if strings.TrimSpace(m.Text) != "" {
@@ -164,6 +178,13 @@ func (p *modelInput) rememberField(m ingress.Message, prior conversation, next *
 	}
 	if len(next.Recent) > 6 {
 		next.Recent = next.Recent[len(next.Recent)-6:]
+	}
+}
+
+func rememberFieldExchange(next *conversation, message, reply string) {
+	next.FieldHistory = append(next.FieldHistory, fieldExchange{Message: message, Reply: privacy.ManualText(previousGuidance(reply))})
+	if len(next.FieldHistory) > 6 {
+		next.FieldHistory = next.FieldHistory[len(next.FieldHistory)-6:]
 	}
 }
 

@@ -408,14 +408,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if p.Guide != "" && len(items) == 1 {
 		// Markdown emitted by the field workflow need not already have a
 		// bold opening. Apply presentation locally before semantic validation.
-		text := strings.TrimSpace(item.Text)
-		if !guidanceOpening.MatchString(text) {
-			opening, rest, _ := strings.Cut(text, "\n")
-			opening = strings.TrimSpace(strings.TrimLeft(opening, "#"))
-			if opening != "" && len(opening) <= 500 && !strings.Contains(opening, "*") && !strings.HasPrefix(opening, "```") {
-				item.Text = strings.TrimSpace("**" + opening + "**\n" + rest)
-			}
-		}
+		item.Text = normalizeFieldOpening(completedFieldReply(tools.message, item.Text))
 	}
 	body, reason := draft(item)
 	if body != "" && !p.coversNetworkRows(item.Text) {
@@ -1100,6 +1093,9 @@ func (tools *turnTools) coversProbePair(ids []string, text string) bool {
 }
 
 func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string) {
+	if !tools.qualifiedReference(item) {
+		return "", "unverified_claim"
+	}
 	text := strings.TrimSpace(strings.ReplaceAll(item.Text, "\r\n", "\n"))
 	if !tools.coversProbePair(item.EvidenceIDs, text) {
 		return "", "probe_pair"
@@ -1109,11 +1105,18 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 	if strings.Contains(text, "->") {
 		text = quotedMenu.ReplaceAllStringFunc(text, func(s string) string { return strings.ReplaceAll(s, "->", "→") })
 	}
-	if len(text) > 3000 || !guidanceOpening.MatchString(text) {
+	maxBytes := 3000
+	if tools.fieldWorkflow {
+		maxBytes = maxFieldGuidanceBytes
+	}
+	if len(text) > maxBytes || !guidanceOpening.MatchString(text) {
 		return "", "format"
 	}
 	plain := inlineText(text)
 	for _, s := range []string{text, plain} {
+		if tools.fieldWorkflow {
+			s = tools.fieldValidationText(s)
+		}
 		if category := privacyCategory(tools.citedPrivacyText(s, item.EvidenceIDs)); category != "" {
 			if tools.service != nil {
 				tools.activity("privacy_check", category)
@@ -1129,12 +1132,21 @@ func (tools *turnTools) publishedGuidance(item codex.AnswerItem) (string, string
 			return "", "restricted_markup"
 		}
 	}
-	for _, line := range strings.Split(plain, "\n") {
-		if reservedGuidance.MatchString(manualSentence(line)) {
+	reserved := reservedGuidance
+	validation := plain
+	if tools.fieldWorkflow {
+		reserved = fieldReservedMarkup
+		validation = tools.fieldValidationText(plain)
+	}
+	for _, line := range strings.Split(validation, "\n") {
+		if reserved.MatchString(manualSentence(line)) {
 			return "", "reserved"
 		}
 	}
 	inputs := tools.question + "\n" + strings.Join(tools.answers, "\n")
+	if tools.fieldWorkflow {
+		inputs += "\n" + tools.message + "\n" + strings.Join(tools.fieldReports, "\n")
+	}
 	if hasDiagnosticTerms(inputs, "L3VPN", "网关 DNS") && !dnsTopology.MatchString(inputs) &&
 		(resolverVerdict.MatchString(plain) || hasDiagnosticTerms(inputs, "指定", "默认", "失败") && resolverCause.MatchString(plain)) {
 		return "", "resolver_inference"
@@ -1380,5 +1392,18 @@ func composableScope(a, b retrieval.Evidence) bool {
 	supplement := func(e retrieval.Evidence) bool {
 		return e.ReviewStatus == "source_verified" || e.ReviewStatus == "history_verified"
 	}
-	return supplement(a) && b.ApplicableTo == "all" || supplement(b) && a.ApplicableTo == "all"
+	applicable := func(implementation, document retrieval.Evidence) bool {
+		if !supplement(implementation) {
+			return false
+		}
+		if document.ApplicableTo == "all" {
+			return true
+		}
+		// Exact release source can supplement a published series document
+		// that explicitly covers the release. Two different release pins
+		// or unrelated product series still cannot be combined.
+		prefix, series := strings.CutSuffix(document.ApplicableTo, ".x")
+		return implementation.ReviewStatus == "source_verified" && series && strings.HasPrefix(implementation.ApplicableTo, prefix+".")
+	}
+	return applicable(a, b) || applicable(b, a)
 }

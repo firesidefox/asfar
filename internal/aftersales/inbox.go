@@ -231,7 +231,7 @@ func (s *Service) prepareInput(m ingress.Message) input {
 		}
 	}
 	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil {
-		m.Text = catalog.RedactMessage(m.Text, privacy.ProblemText)
+		m.Text = fieldInputText(m.Text)
 	} else {
 		m.Text = s.sanitizeMessage(m.Text)
 	}

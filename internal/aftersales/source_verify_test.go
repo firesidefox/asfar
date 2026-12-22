@@ -8,6 +8,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/aftersales/source"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
 )
@@ -58,6 +59,60 @@ func TestMissingSourceTermIsCandidateUntilOriginalConfirms(t *testing.T) {
 	require.Equal(t, "X-Probe-742", tools.unresolvedSourceTerm())
 	require.True(t, unverifiedAbsence.MatchString("正式资料中没有名为 X-Probe-742 的字段。因此不存在此开关。"))
 	require.False(t, unverifiedAbsence.MatchString("本轮没有核实 X-Probe-742 的适用范围。"))
+}
+
+func TestSourceVerificationAllowsQualifiedStandardReferenceWithoutInstalledVersion(t *testing.T) {
+	version := "7.0.29.2"
+	m := catalog.Module{ModuleID: "rms", RepositoryRef: "rms", CommitSHA: strings.Repeat("a", 40)}
+	product := catalog.Product{ID: "nsag", Enabled: true, Versions: []catalog.Version{{ID: "release", Version: version, Status: "released", Modules: []catalog.Module{m}}}, Resources: []catalog.Resource{{Kind: "repository", Ref: "rms", Scope: catalog.Scope{All: true}}}}
+	site := catalog.Observations{{ProductID: "nsag", Role: "current", ObjectRef: "device", Source: "message"}}
+	site.Annotate([]catalog.Product{product})
+	reads := 0
+	cfg := Config{Products: []catalog.Product{product}, ReadSource: func(context.Context, catalog.Module, string) ([]source.Location, error) { return nil, nil }, ReadSourceContext: func(_ context.Context, module catalog.Module, query string) ([]source.ContextLocation, error) {
+		reads++
+		require.Equal(t, m, module)
+		if query != "maxFileSize" {
+			return nil, nil
+		}
+		return []source.ContextLocation{{Location: source.Location{File: "application.yml", Line: 10}, Excerpt: "maxFileSize: 10"}}, nil
+	}}
+	tools := turnTools{site: site, fieldWorkflow: true, fieldProduct: "nsag", question: "NSAG 上传 maxFileSize 限制", fieldImageReview: true, service: &Service{cfg: cfg}, evidence: map[string]citation{}}
+	require.True(t, tools.offerSourceVerification())
+	var req mcp.CallToolRequest
+	req.Params.Arguments = map[string]any{"module_id": "rms", "query": "maxFileSize 文件太大", "standard_reference": true}
+	q := catalog.Selection{ProductID: "nsag", Role: "current", Version: version}
+	res, err := tools.verifySource(t.Context(), req, product, q)
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+	require.Equal(t, 2, reads)
+	require.Empty(t, tools.site[0].Version)
+	for id, c := range tools.evidence {
+		require.True(t, c.standardReference)
+		require.Equal(t, version, c.item.ApplicableTo)
+		item := codex.AnswerItem{Text: "上传限制为 10。", EvidenceIDs: []string{id}}
+		require.False(t, tools.qualifiedReference(item))
+		item.Text = "7.0.29.2 标准版上传限制为 10，现场版本尚未确认。"
+		require.True(t, tools.qualifiedReference(item))
+	}
+	tools.site[0].Version = "7.0.29.3"
+	res, err = tools.verifySource(t.Context(), req, product, q)
+	require.NoError(t, err)
+	require.True(t, res.IsError)
+	require.Equal(t, 2, reads)
+}
+
+func TestReferenceSourceComposesOnlyWithCoveringSeries(t *testing.T) {
+	release := retrieval.Evidence{ApplicableTo: "7.0.29.2", ReviewStatus: "source_verified"}
+	require.True(t, composableScope(release, retrieval.Evidence{ApplicableTo: "7.0.x", ReviewStatus: "approved"}))
+	require.False(t, composableScope(release, retrieval.Evidence{ApplicableTo: "7.1.x", ReviewStatus: "approved"}))
+	require.False(t, composableScope(release, retrieval.Evidence{ApplicableTo: "7.0.29.3", ReviewStatus: "source_verified"}))
+}
+
+func TestSourceVerificationCanFindFixedRuntimeAlert(t *testing.T) {
+	require.Equal(t, "上传的文件超过了最大限制", fixedSourceTerm("上传的文件超过了最大限制：10485760字节"))
+	require.Equal(t, "maxFileSize", fixedSourceTerm("maxFileSize"))
+	require.Equal(t, "端口:60700", fixedSourceTerm("端口:60700"))
+	require.Equal(t, []string{"上传的文件超过了最大限制 文件太大", "上传的文件超过了最大限制", "文件太大"}, referenceSourceTerms("上传的文件超过了最大限制 文件太大"))
 }
 
 func TestSourceVerificationFindsLiteralAlertAcrossReleaseModules(t *testing.T) {

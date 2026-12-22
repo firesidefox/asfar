@@ -21,12 +21,71 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"golang.org/x/net/html"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 type ContextLocation struct {
 	Location
 	Excerpt string `json:"excerpt"`
+}
+
+// A field can be hundreds of lines below its accordion or tab header.
+// Recover static ancestor captions from the actual Vue template instead
+// of assuming that a nearby developer comment names a visible panel.
+func vuePanelContext(lines []string, line int) string {
+	if line < 1 || line > len(lines) {
+		return ""
+	}
+	type panel struct{ tag, caption, condition string }
+	var stack []panel
+	tokens := html.NewTokenizer(strings.NewReader(strings.Join(lines[:line], "\n")))
+	for {
+		typ := tokens.Next()
+		if typ == html.ErrorToken {
+			break
+		}
+		if typ != html.StartTagToken && typ != html.EndTagToken {
+			continue
+		}
+		token := tokens.Token()
+		if token.Data != "el-collapse-item" && token.Data != "el-tab-pane" && token.Data != "template" {
+			continue
+		}
+		if typ == html.EndTagToken {
+			if len(stack) > 0 && stack[len(stack)-1].tag == token.Data {
+				stack = stack[:len(stack)-1]
+			}
+			continue
+		}
+		p := panel{tag: token.Data}
+		for _, attr := range token.Attr {
+			if token.Data == "el-collapse-item" && attr.Key == "title" || token.Data == "el-tab-pane" && attr.Key == "label" {
+				p.caption = strings.TrimSpace(attr.Val)
+			}
+			if attr.Key == "v-if" && len(attr.Val) <= 160 {
+				p.condition = strings.TrimSpace(attr.Val)
+			}
+		}
+		stack = append(stack, p)
+	}
+	var captions, conditions []string
+	for _, p := range stack {
+		if p.caption != "" {
+			captions = append(captions, p.caption)
+		}
+		if p.condition != "" {
+			conditions = append(conditions, p.condition)
+		}
+	}
+	if len(captions) == 0 {
+		return ""
+	}
+	context := "实际界面父级区块（模板静态标题）：" + strings.Join(captions, " → ") + "\n"
+	if len(conditions) != 0 {
+		context += "父级显示条件（模板表达式）：" + strings.Join(conditions, "；") + "\n"
+	}
+	return context
 }
 
 type Location struct {
@@ -301,7 +360,11 @@ func (r *Reader) read(ctx context.Context, repoName, sha, query string, pinned b
 							lines := strings.Split(string(blob), "\n")
 							if line <= len(lines) {
 								start, end := max(0, line-56), min(len(lines), line+24)
-								excerpt := privacy.RepositoryText(strings.Join(lines[start:end], "\n"))
+								excerptText := strings.Join(lines[start:end], "\n")
+								if strings.EqualFold(path.Ext(loc.File), ".vue") {
+									excerptText = vuePanelContext(lines, line) + excerptText
+								}
+								excerpt := privacy.RepositoryText(excerptText)
 								runes := []rune(excerpt)
 								if len(runes) > 6500 {
 									runes = runes[:6500]

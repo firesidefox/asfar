@@ -2,11 +2,13 @@ package aftersales
 
 import (
 	"context"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
@@ -19,7 +21,7 @@ import (
 func fieldReviewReason(reason string) bool {
 	switch reason {
 	case "format", "unverified_claim", "menu_order", "passage_not_used", "unsupported_value", "unsupported_block",
-		"restricted_markup", "private_or_invalid", "unsafe_operation", "reserved":
+		"restricted_markup", "private_or_invalid", "unsafe_operation", "reserved", "response_body_inference":
 		return true
 	}
 	return false
@@ -134,9 +136,12 @@ var fieldLocalAddress = regexp.MustCompile(`\b(?:0\.0\.0\.0|127\.0\.0\.1)\b`)
 // credential values remain subject to the regular redactor.
 var fieldCredentialLabel = regexp.MustCompile(`(?:(?:认证|加密|解密|文件|证书|PFX文件|登录|导入)(?:密码|口令)|(?:签名证书|加密证书|证书|对称)密钥)([，。、；！？）】」”*\x60]|[ \t]+(?:-[A-Za-z](?:[ \t]|$)|NSAG地址(?:[ :]|$))|$)`)
 var fieldCredentialPlaceholder = regexp.MustCompile(`(?:密码|口令|密钥)(?:用现场(?:实际)?值(?:代入|替换)|以现场实际值为准|按现场配置填写)`)
+var fieldReferenceQualifier = regexp.MustCompile(`(?:现场|实际|当前安装)(?:的)?(?:网关|设备)?版本[^。！？\n]{0,24}(?:未确认|尚未确认|待确认|需确认|需核实|待核实|尚未核实|为准|确认后)`)
 var fieldURL = regexp.MustCompile(`https?://[^\s，。；、<>"'\[\]()\x60]+`)
 var fieldURLTemplate = regexp.MustCompile(`https?://<(?:入口|地址|网关地址|后端地址|域名|IP|NSAG_IP|GATEWAY_IP|BACKEND_IP)>(?::[0-9]+)?(?:/<(?:路径|PATH)>)?`)
 var fieldURLHostTemplate = regexp.MustCompile(`^(?:NSAG_IP|GATEWAY_IP|BACKEND_IP|SITE_IP|SITE_HOST|HOST)$`)
+var fieldSafePath = regexp.MustCompile(`^(?:/[A-Za-z0-9_.~-]{0,32}){0,8}$`)
+var fieldCommandVariable = regexp.MustCompile(`<[-A-Z][A-Z0-9_-]{1,48}>`)
 var fieldSecretDisclosure = regexp.MustCompile(`(?i)(?:请|直接|需要)\s*(?:上传|发送|回传|提供|粘贴)\s*(?:密钥|私钥|密码|口令|令牌|token)\s*[:=：]`)
 var fieldTechnicalVersionRef = regexp.MustCompile(`(?i)\b[A-Za-z][A-Za-z0-9_-]*@v?\d+(?:\.\d+){1,5}\b`)
 var fieldSourceFooter = regexp.MustCompile(`^(?:\*\*)?(?:来源|参考资料)(?:\*\*)?\s*[:：]\s*\S`)
@@ -144,7 +149,7 @@ var fieldInlineCitation = regexp.MustCompile(`[(（\[]\s*ev_(?:[1-6]|[0-9]{15})(
 
 // A heading such as "判断 Cookie 来源：" is diagnostic prose. Reserve a
 // standalone source footer and internal handles for the reply renderer.
-var fieldReservedMarkup = regexp.MustCompile(`(?i)^(?:来源(?:[：:]|\s+|$)|参考资料|源码定位|关联记录|转研进度|需要研发协助)|://|www\.|SOURCES:|＠|\bev_(?:[1-6]|[0-9]{15}|[A-Z2-7]{16})\b`)
+var fieldReservedMarkup = regexp.MustCompile(`(?i)^(?:来源(?:[：:]|\s+|$)|参考资料|源码定位|关联记录|转研进度|需要研发协助)|(?:^|[\s。；;])来源[：:]|://|www\.|SOURCES:|＠|\bev_(?:[1-6]|[0-9]{15}|[A-Z2-7]{16})\b`)
 
 // Strip only the explicitly negated action itself. A later affirmative
 // command in the same sentence still has to be checked against originals.
@@ -157,11 +162,35 @@ var fieldHTTPMutation = regexp.MustCompile(`(?:^|[ \t])(?:-[XdFTKo]|--request|--
 const maxFieldGuidanceBytes = 3500
 const fieldValueMarker = "\uE101"
 
+// A field report frequently begins with a private application and proxy URL.
+// Keep that exact diagnostic endpoint from the user's report, without
+// preserving embedded credentials, arbitrary links or query parameters.
+func fieldInputText(text string) string {
+	report := catalog.WithoutConfigExamples(text)
+	reported := fieldURL.FindAllString(report, -1)
+	var replacements []string
+	protected := fieldURL.ReplaceAllStringFunc(text, func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || !fieldSafePath.MatchString(u.Path) || !slices.Contains(reported, raw) {
+			return raw
+		}
+		ip, err := netip.ParseAddr(u.Hostname())
+		if err != nil || !ip.Is4() || !ip.IsPrivate() {
+			return raw
+		}
+		marker := fieldValueMarker + strconv.Itoa(len(replacements)) + fieldValueMarker
+		replacements = append(replacements, marker, raw)
+		return marker
+	})
+	return strings.NewReplacer(replacements...).Replace(catalog.RedactMessage(protected, privacy.ProblemText))
+}
+
 // Keep only values that were explicitly supplied, visible in the reviewed
 // image, or standard command placeholders. Redact other detected secrets
 // without discarding an otherwise source-grounded answer.
-func (tools *turnTools) protectFieldValues(text string) (string, *strings.Replacer) {
-	inputs := tools.question + "\n" + tools.message + "\n" + strings.Join(tools.answers, "\n")
+func (tools *turnTools) protectFieldValues(text string, imageReviewed bool) (string, *strings.Replacer) {
+	inputs := tools.question + "\n" + tools.message + "\n" + strings.Join(tools.answers, "\n") + "\n" + strings.Join(tools.fieldReports, "\n")
+	reportedURLs := fieldURL.FindAllString(inputs, -1)
 	var replacements []string
 	protect := func(value string) string {
 		marker := fieldValueMarker + strconv.Itoa(len(replacements)) + fieldValueMarker
@@ -172,14 +201,17 @@ func (tools *turnTools) protectFieldValues(text string) (string, *strings.Replac
 	text = fieldURL.ReplaceAllStringFunc(text, func(raw string) string {
 		u, err := url.Parse(raw)
 		if err == nil && u.User == nil && u.RawQuery == "" && u.Fragment == "" &&
-			(slices.Contains(fieldURL.FindAllString(inputs, -1), raw) || u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || fieldURLHostTemplate.MatchString(u.Hostname()) ||
-				tools.fieldImageReview && fieldAddress.MatchString(u.Hostname())) {
+			(slices.ContainsFunc(reportedURLs, func(reported string) bool {
+				v, err := url.Parse(reported)
+				return err == nil && v.User == nil && v.Scheme == u.Scheme && v.Host == u.Host
+			}) || u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || fieldURLHostTemplate.MatchString(u.Hostname()) ||
+				imageReviewed && tools.fieldImageReview && fieldAddress.MatchString(u.Hostname())) {
 			return protect(raw)
 		}
 		return raw
 	})
 	text = fieldAddress.ReplaceAllStringFunc(text, func(addr string) string {
-		if slices.Contains(fieldAddress.FindAllString(inputs, -1), addr) || tools.fieldImageReview {
+		if slices.Contains(fieldAddress.FindAllString(inputs, -1), addr) || imageReviewed && tools.fieldImageReview {
 			return protect(addr)
 		}
 		return addr
@@ -188,6 +220,73 @@ func (tools *turnTools) protectFieldValues(text string) (string, *strings.Replac
 	text = fieldCredentialLabel.ReplaceAllStringFunc(text, protect)
 	text = fieldCredentialPlaceholder.ReplaceAllStringFunc(text, protect)
 	return text, strings.NewReplacer(replacements...)
+}
+
+// Formatting and privacy checks do not need a second model call to recognize
+// a customer-provided endpoint, version comparison or a command placeholder.
+// The first draft still cannot introduce an address seen only by the model.
+func (tools *turnTools) fieldValidationText(text string) string {
+	protected, _ := tools.protectFieldValues(text, false)
+	protected = versionOperator.ReplaceAllString(protected, "版本条件")
+	return fieldCommandVariable.ReplaceAllString(protected, "现场参数")
+}
+
+// Add the normal bold opening without changing the meaning of the first
+// sentence. Direct Markdown may already contain inline emphasis or a
+// multi-sentence opening paragraph.
+func normalizeFieldOpening(body string) string {
+	text := strings.TrimSpace(body)
+	if text == "" || guidanceOpening.MatchString(text) || strings.HasPrefix(text, "```") {
+		return text
+	}
+	end := strings.IndexAny(text, "\n。！？")
+	if end < 0 {
+		end = len(text)
+	} else if text[end] != '\n' {
+		_, n := utf8.DecodeRuneInString(text[end:])
+		end += n
+	}
+	if strings.Count(text[:end], "**")%2 != 0 {
+		if strings.HasPrefix(text[end:], "**") {
+			end += 2
+		} else {
+			return text
+		}
+	}
+	opening := strings.TrimSpace(strings.TrimLeft(text[:end], "#"))
+	opening = strings.ReplaceAll(opening, "**", "")
+	if opening == "" || len(opening) > 500 || strings.Contains(opening, "*") {
+		return text
+	}
+	rest := strings.TrimSpace(text[end:])
+	if rest == "" {
+		return "**" + opening + "**"
+	}
+	return "**" + opening + "**\n\n" + rest
+}
+
+// Once the operator reports recovery, keep a read-only conclusion and the
+// final business verification. Any additional change or rollback belongs to
+// a new request, even if the draft appended it out of habit.
+func completedFieldReply(message, body string) string {
+	if !fieldResolved.MatchString(strings.TrimSpace(message)) {
+		return body
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(body), "\n\n")
+	if first == "" || len(first) > 1800 || fieldOperationRejection(inlineText(first), "") != "" {
+		first = "**已收到现场恢复反馈。**"
+	}
+	return first + "\n\n请用原来失败的业务复验一次，确认恢复后保留当前有效配置。"
+}
+
+func (tools *turnTools) qualifiedReference(item codex.AnswerItem) bool {
+	for _, id := range item.EvidenceIDs {
+		c := tools.evidence[id]
+		if c.standardReference && (!strings.Contains(item.Text, c.item.ApplicableTo) || !fieldReferenceQualifier.MatchString(item.Text)) {
+			return false
+		}
+	}
+	return true
 }
 
 // A read-only HTTP status/header comparison needs no product-specific curl
@@ -227,10 +326,13 @@ func (tools *turnTools) reviewedFieldGuidance(item codex.AnswerItem, reason stri
 		}
 		return ""
 	}
-	if !fieldReviewReason(reason) || len(item.EvidenceIDs) == 0 || !tools.materialsAnchored(item.EvidenceIDs) {
+	if !fieldReviewReason(reason) || len(item.EvidenceIDs) == 0 || !tools.materialsAnchored(item.EvidenceIDs) || !tools.qualifiedReference(item) {
 		return reject("evidence")
 	}
 	text := strings.TrimSpace(fieldInlineCitation.ReplaceAllString(item.Text, ""))
+	if tools.fieldWorkflow {
+		text = completedFieldReply(tools.message, text)
+	}
 	// The reply renderer supplies its own provenance. An extra source
 	// footer from the model is a presentation error, not an invalid answer.
 	for {
@@ -244,13 +346,16 @@ func (tools *turnTools) reviewedFieldGuidance(item codex.AnswerItem, reason stri
 		return reject("length")
 	}
 	plain := inlineText(text)
+	if bodyFromHeaders.MatchString(plain) {
+		return reject("unsupported_content")
+	}
 	if strings.Contains(text, fieldValueMarker) || fieldSecretDisclosure.MatchString(plain) {
 		return reject("private_value")
 	}
 	if strings.ContainsAny(plain, "〔〕") || fabricatedReceipt.MatchString(fieldTechnicalVersionRef.ReplaceAllString(plain, "模块版本")) || unsupportedNotice.MatchString(plain) {
 		return reject("unsupported_content")
 	}
-	protected, restore := tools.protectFieldValues(text)
+	protected, restore := tools.protectFieldValues(text, true)
 	validation := inlineText(protected)
 	if privacy.HasPrivateAddress(validation) {
 		return reject("private_value")

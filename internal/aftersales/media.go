@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -247,6 +248,24 @@ func (p *modelInput) confirmedImageVersion(m ingress.Message, prev conversation)
 	return ""
 }
 
+// Keep current attachments first and use only a bounded recent set from a
+// verified continuation. Attachment numbers can repeat across messages.
+func mergeFieldPictures(current, recent []picture, now int64) []picture {
+	pics := slices.Clone(current)
+	for _, pic := range recent {
+		if len(pics) >= 4 {
+			break
+		}
+		if pic.Expires <= now || len(pic.Data) == 0 || slices.ContainsFunc(pics, func(existing picture) bool {
+			return existing.MessageRef == pic.MessageRef && existing.ObjectRef == pic.ObjectRef && existing.Number == pic.Number
+		}) {
+			continue
+		}
+		pics = append(pics, pic)
+	}
+	return pics
+}
+
 func stageImages(pics []picture, in *codex.Input) (func(), error) {
 	if len(pics) == 0 {
 		return func() {}, nil
@@ -257,12 +276,12 @@ func stageImages(pics []picture, in *codex.Input) (func(), error) {
 		return nil, err
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
-	for _, pic := range pics {
+	for i, pic := range pics {
 		ext := ".png"
 		if http.DetectContentType(pic.Data) == "image/jpeg" {
 			ext = ".jpg"
 		}
-		path := filepath.Join(dir, prefix+"image-"+strconv.Itoa(pic.Number)+ext)
+		path := filepath.Join(dir, prefix+"image-"+strconv.Itoa(i+1)+ext)
 		if err := os.WriteFile(path, pic.Data, 0600); err != nil {
 			cleanup()
 			return nil, err

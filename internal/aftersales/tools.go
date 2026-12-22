@@ -29,7 +29,9 @@ type turnTools struct {
 	handoffSummary     string
 	handoffBrief       bool
 	fieldWorkflow      bool
+	fieldProduct       string
 	fieldImageReview   bool
+	fieldReports       []string
 	fieldHandoffs      []duty.Decision
 	renewRef           string
 	imageText          map[string]string
@@ -85,13 +87,14 @@ type turnTools struct {
 	emptyClientSearches int
 }
 type citation struct {
-	product      string
-	item         retrieval.Evidence
-	role, object string
-	passageID    string // scoped retrieval ID before assignment of a turn-local handle
-	sourceHash   string
-	openedHit    bool
-	original     bool // this exact grant was returned by a scoped original read
+	product           string
+	item              retrieval.Evidence
+	role, object      string
+	passageID         string // scoped retrieval ID before assignment of a turn-local handle
+	sourceHash        string
+	openedHit         bool
+	original          bool // this exact grant was returned by a scoped original read
+	standardReference bool // release lookup without an observed installed version
 }
 
 func (tools *turnTools) start(ctx context.Context, request *codex.Input) (func(), error) {

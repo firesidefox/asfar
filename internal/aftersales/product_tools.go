@@ -90,7 +90,7 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 	}
 	if tools.offerSourceVerification() {
 		offer("verification")
-		add("verify_release_source", "核实匹配版本的默认设置、告警触发条件、代码实现或资料冲突。返回固定提交的源码上下文，仅证明标准实现。已知模块时指定 module_id；若有现场完整错误或告警原文、但生成模块未知，可省略 module_id，按该原文在当前版本已配置模块中精确查找一次。query 使用本轮问题或已读原文的具体标识。", mcp.WithString("version", mcp.Required()), mcp.WithString("module_id"), mcp.WithString("query", mcp.Required()))
+		add("verify_release_source", "核实匹配版本的默认设置、告警触发条件、代码实现或资料冲突。返回固定提交的源码上下文，仅证明标准实现。已知模块时指定 module_id；若有现场完整错误或告警原文、但生成模块未知，可省略 module_id，按该原文在当前版本已配置模块中精确查找一次。现场版本未知但需要先给标准参考时，从 get_product 选择已登记的 release_version 与 module_ids，传 standard_reference=true 和 module_id；答复明确现场版本尚未确认。query 使用本轮问题、截图错误或已读原文的具体标识。", mcp.WithString("version", mcp.Required()), mcp.WithString("module_id"), mcp.WithString("query", mcp.Required()), mcp.WithBoolean("standard_reference"))
 	}
 	if releaseSource {
 		offer("release")
@@ -159,7 +159,10 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 			observation, obsErr := tools.site.Resolve(catalog.Selection{ProductID: product.ID, Role: "current", ObjectRef: q.ObjectRef})
 			for _, m := range r.Modules {
 				proactive := obsErr == nil && observation.VersionStatus == "confirmed" && observation.ReleaseVersion == r.Version && tools.canVerifySource(product, catalog.Selection{ProductID: product.ID, Version: r.Version, Role: "current", ObjectRef: observation.ObjectRef}, m)
-				if (requested && tools.releaseReader(product, m, r.Version, q.ObjectRef)) || proactive {
+				refQuery := catalog.Selection{ProductID: product.ID, Version: r.Version, Role: "current", ObjectRef: q.ObjectRef}
+				_, refObservation, reference := tools.referenceRelease(product, refQuery)
+				refQuery.ObjectRef = refObservation.ObjectRef
+				if (requested && tools.releaseReader(product, m, r.Version, q.ObjectRef)) || proactive || reference && tools.canVerifySource(product, refQuery, m) {
 					modules = append(modules, m.ModuleID)
 				}
 			}

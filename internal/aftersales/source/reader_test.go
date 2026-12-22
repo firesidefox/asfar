@@ -129,3 +129,25 @@ func TestReadReleaseContextContainsBoundedMatchingCode(t *testing.T) {
 	}
 	require.True(t, slices.ContainsFunc(hits, func(h ContextLocation) bool { return h.File == "application.yml" }))
 }
+
+func TestVuePanelContextUsesActualAncestorRatherThanComment(t *testing.T) {
+	lines := strings.Split(`<template>
+<el-collapse-item title="认证和访问控制">
+</el-collapse-item>
+<el-collapse-item
+ title="HTTP参数" name="6">
+<el-tab-pane label="请求参数">
+<!--其他-->
+<el-form-item label="启用x_forwarded_proto">
+</el-form-item>
+</el-tab-pane>
+</el-collapse-item>
+<el-collapse-item title="其他">
+</el-collapse-item>
+</template>`, "\n")
+	require.Equal(t, "实际界面父级区块（模板静态标题）：HTTP参数 → 请求参数\n", vuePanelContext(lines, 8))
+	require.Equal(t, "实际界面父级区块（模板静态标题）：其他\n", vuePanelContext(lines, 12))
+	require.Empty(t, vuePanelContext(lines, 14))
+	conditional := []string{`<template v-if="advanced">`, `<el-collapse-item title="HTTP参数">`, `<el-form-item label="开关">`}
+	require.Equal(t, "实际界面父级区块（模板静态标题）：HTTP参数\n父级显示条件（模板表达式）：advanced\n", vuePanelContext(conditional, 3))
+}

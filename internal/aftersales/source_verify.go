@@ -20,6 +20,37 @@ var alertFailure = regexp.MustCompile(`阈值|超过|失败|异常|无法|超时
 var implementationIdentifier = regexp.MustCompile(`[A-Za-z][A-Za-z0-9]*(?:[-_‑–—][A-Za-z0-9]+){2,}`)
 var identifierQuestion = regexp.MustCompile(`配置|设置|开启|选项|字段|哪里|在哪|支持|开关|默认`)
 var interfaceModule = regexp.MustCompile(`(?i)(?:^|[-_])(?:console|frontend|web|ui)(?:$|[-_])`)
+var dynamicAlertValue = regexp.MustCompile(`[:：]\s*[0-9]+[^\n]*$`)
+
+// Diagnostic messages often append a measured value at runtime. Search the
+// fixed original wording so it can match the string in the implementation.
+func fixedSourceTerm(query string) string {
+	term := strings.TrimSpace(query)
+	if alertFailure.MatchString(term) {
+		fixed := strings.TrimSpace(dynamicAlertValue.ReplaceAllString(term, ""))
+		if len([]rune(fixed)) >= 6 {
+			return fixed
+		}
+	}
+	return term
+}
+
+// The model sometimes supplies several error fragments separated by spaces.
+// Try the full literal first, then at most two individual useful literals
+// within the same selected reference module. This is not a wider repo search.
+func referenceSourceTerms(query string) []string {
+	terms := []string{query}
+	for _, term := range strings.Fields(query) {
+		if len(terms) == 3 {
+			break
+		}
+		if len([]rune(term)) < 4 || slices.Contains(terms, term) || privacy.Text(term) != term {
+			continue
+		}
+		terms = append(terms, term)
+	}
+	return terms
+}
 
 func implementationSpelling(s string) string {
 	return strings.ToLower(strings.NewReplacer("-", "_", "‑", "_", "–", "_", "—", "_").Replace(s))
@@ -87,17 +118,52 @@ func (tools *turnTools) canVerifySource(p catalog.Product, q catalog.Selection, 
 		return false
 	}
 	for answer := range tools.sourceInstructions() {
-		if declinedRelease.MatchString(answer) {
+		if declinedRelease.MatchString(answer) || manualOnly.MatchString(answer) || declinedSource.MatchString(excludedModule.ReplaceAllString(answer, " ")) {
 			return false
 		}
 	}
 	return q.Version != "" && catalog.Role(q.Role) == "current" && tools.releaseReader(p, m, q.Version, q.ObjectRef)
 }
 
+// The catalog can answer a standard-release question even when the installed
+// version is unknown. A reference query cannot create an observation, select
+// a different device, or override a version already reported by the user.
+func (tools *turnTools) referenceRelease(p catalog.Product, q catalog.Selection) (catalog.Version, catalog.Observation, bool) {
+	if !tools.fieldWorkflow || tools.fieldProduct != p.ID || catalog.Role(q.Role) != "current" || q.Version == "" || len(tools.site) > 1 {
+		return catalog.Version{}, catalog.Observation{}, false
+	}
+	selection := q
+	selection.Version = ""
+	o, err := tools.site.Resolve(selection)
+	if err != nil || o.Version != "" || o.VersionStatus == "conflict" {
+		return catalog.Version{}, catalog.Observation{}, false
+	}
+	var found catalog.Version
+	for _, v := range p.Versions {
+		if v.Version != q.Version || v.Status == "draft" || v.ID == "" || len(v.Modules) == 0 {
+			continue
+		}
+		if found.ID != "" {
+			return catalog.Version{}, catalog.Observation{}, false
+		}
+		found = v
+	}
+	return found, o, found.ID != ""
+}
+
 func (tools *turnTools) offerSourceVerification() bool {
 	for _, p := range tools.service.cfg.Products {
 		if !p.Enabled {
 			continue
+		}
+		for _, v := range p.Versions {
+			q := catalog.Selection{ProductID: p.ID, Version: v.Version, Role: "current"}
+			if release, o, ok := tools.referenceRelease(p, q); ok {
+				q.ObjectRef = o.ObjectRef
+				if slices.ContainsFunc(release.Modules, func(m catalog.Module) bool { return tools.canVerifySource(p, q, m) }) {
+					return true
+				}
+			}
 		}
 		for _, o := range tools.site {
 			if o.ProductID != p.ID || o.Role != "current" || o.VersionStatus != "confirmed" {
@@ -118,19 +184,31 @@ func (tools *turnTools) offerSourceVerification() bool {
 
 func (tools *turnTools) verifySource(ctx context.Context, req mcp.CallToolRequest, p catalog.Product, q catalog.Selection) (*mcp.CallToolResult, error) {
 	module := req.GetString("module_id", "")
-	observation, selectionErr := tools.site.Resolve(q)
-	if selectionErr != nil {
-		return mcp.NewToolResultError("请先确认当前设备版本"), nil
+	standardReference := req.GetBool("standard_reference", false)
+	var observation catalog.Observation
+	var release catalog.Version
+	if standardReference {
+		var ok bool
+		release, observation, ok = tools.referenceRelease(p, q)
+		if !ok || module == "" {
+			return mcp.NewToolResultError("只能在现场版本未知时选择已登记的标准参考版本和明确模块"), nil
+		}
+	} else {
+		var selectionErr error
+		observation, selectionErr = tools.site.Resolve(q)
+		if selectionErr != nil {
+			return mcp.NewToolResultError("请先确认当前设备版本"), nil
+		}
 	}
 	q.ObjectRef = observation.ObjectRef
-	query := strings.TrimSpace(req.GetString("query", ""))
+	query := fixedSourceTerm(req.GetString("query", ""))
 	if len([]rune(query)) < 2 || len([]rune(query)) > 128 || privacy.Text(query) != query {
 		return mcp.NewToolResultError("请用具体技术标识或日志原文查询"), nil
 	}
 	tools.mu.Lock()
 	reportedText := tools.question + "\n" + tools.message + "\n" + strings.Join(tools.answers, "\n")
 	reported := strings.Contains(reportedText, query) || reportedImplementationIdentifier(reportedText, query)
-	allowed := reported
+	allowed := reported || standardReference && tools.fieldImageReview && len([]rune(query)) >= 4
 	for _, c := range tools.evidence {
 		if c.product == p.ID && c.role == q.Role && (q.ObjectRef == "" || c.object == q.ObjectRef) && strings.Contains(c.item.Excerpt, query) {
 			allowed = true
@@ -144,7 +222,13 @@ func (tools *turnTools) verifySource(ctx context.Context, req mcp.CallToolReques
 		return mcp.NewToolResultError("请使用本轮问题或已读取依据中的具体术语，避免全库盲查"), nil
 	}
 	var modules []catalog.Module
-	if module != "" {
+	if standardReference {
+		for _, m := range release.Modules {
+			if m.ModuleID == module && tools.canVerifySource(p, q, m) {
+				modules = append(modules, m)
+			}
+		}
+	} else if module != "" {
 		m, err := tools.site.Source(p, q, module)
 		if err == nil && tools.canVerifySource(p, q, m) {
 			modules = append(modules, m)
@@ -185,11 +269,22 @@ func (tools *turnTools) verifySource(ctx context.Context, req mcp.CallToolReques
 	}
 	var result []retrieval.Evidence
 	partial := false
+	terms := []string{query}
+	if standardReference {
+		terms = referenceSourceTerms(query)
+	}
 	for _, m := range modules {
 		if ctx.Err() != nil || len(result) >= 4 {
 			break
 		}
-		hits, err := tools.readVerificationSource(ctx, p, m, query)
+		var hits []source.ContextLocation
+		var err error
+		for _, term := range terms {
+			hits, err = tools.readVerificationSource(ctx, p, m, term)
+			if err != nil || len(hits) > 0 || ctx.Err() != nil {
+				break
+			}
+		}
 		if err != nil {
 			partial = true
 			continue
@@ -199,8 +294,17 @@ func (tools *turnTools) verifySource(ctx context.Context, req mcp.CallToolReques
 				continue
 			}
 			ev := retrieval.Evidence{ID: fmt.Sprintf("source/%s/%s/%d", m.CommitSHA, hit.File, hit.Line), SourceType: "source", Title: fmt.Sprintf("%s %s · %s 标准实现查证", strings.ToUpper(p.ID), q.Version, m.ModuleID), Excerpt: "文件：" + hit.File + "\n" + hit.Excerpt, SourceRef: fmt.Sprintf("%s/%s/%s/%s/%d", p.ID, m.ModuleID, m.CommitSHA, hit.File, hit.Line), SourceRevision: m.CommitSHA, ApplicableTo: q.Version, ReviewStatus: "source_verified", Readable: true}
+			if standardReference {
+				ev.Title += "（参考版本）"
+				ev.Excerpt = "标准参考版本 " + q.Version + "，现场版本未确认。\n" + ev.Excerpt
+			}
 			tools.mu.Lock()
 			tools.retainOriginal(retrieval.Query{ProductID: p.ID, Version: q.Version, VersionRole: q.Role, ObjectRef: q.ObjectRef}, &ev)
+			if standardReference {
+				c := tools.evidence[ev.ID]
+				c.standardReference = true
+				tools.evidence[ev.ID] = c
+			}
 			tools.mu.Unlock()
 			ev.SourceRef = ""
 			result = append(result, ev)
@@ -211,11 +315,19 @@ func (tools *turnTools) verifySource(ctx context.Context, req mcp.CallToolReques
 			tools.activity("source_verify", "unavailable")
 			return mcp.NewToolResultError("源码查证部分不可用，不能由此判断功能不存在"), nil
 		}
+		if standardReference {
+			tools.activity("source_verify", "reference_no_match")
+			return toolJSON(map[string]any{"status": "no_match", "scope": "仅所选参考发布版本、模块和关键词未命中。请核对短的固定错误原文、接口路径或配置字段，省略动态数值与标点；不能由此断言现场能力或限制。"})
+		}
 		tools.mu.Lock()
 		tools.rememberSourceMiss(query)
 		tools.mu.Unlock()
 		tools.activity("source_verify", "no_match")
 		return toolJSON(map[string]any{"status": "no_match", "scope": "仅当前版本、已查模块和关键词；不能据此判断功能不存在"})
+	}
+	if standardReference {
+		tools.activity("source_verify", "reference_read")
+		return toolJSON(map[string]any{"status": "read", "evidence": result, "scope": "仅供指定标准参考版本使用，现场版本尚未确认；需要明确参考版本及适用条件，不得断言现场已安装或具有该配置。"})
 	}
 	tools.activity("source_verify", "read")
 	return toolJSON(map[string]any{"status": "read", "evidence": result, "scope": "仅证明本版本标准实现；不证明现场安装、运行状态或根因；依据需与正式资料及现场证据核对"})

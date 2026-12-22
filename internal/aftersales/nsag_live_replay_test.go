@@ -395,17 +395,28 @@ func replayImageInput(t *testing.T, in codex.Input, current string, uploads map[
 	} else {
 		require.Empty(t, in.Images)
 	}
-	last := 0
+	last := map[string]int{}
+	var currentSeen, previousSeen bool
 	for _, pic := range prompt.Images {
-		require.True(t, pic.Ref == prompt.Images[0].Ref && pic.Number > last && pic.Number <= uploads[pic.Ref],
+		require.True(t, pic.Number > last[pic.Ref] && pic.Number <= uploads[pic.Ref],
 			"image order or owner does not match a supplied attachment in this case")
 		require.Equal(t, direct, pic.Text == "")
 		d.ImageNumbers = append(d.ImageNumbers, pic.Number)
-		last = pic.Number
-		d.Outcome = "current"
-		if pic.Ref != current {
-			d.Outcome = "previous"
+		last[pic.Ref] = pic.Number
+		if pic.Ref == current {
+			require.False(t, previousSeen, "current attachments must precede previous attachments")
+			currentSeen = true
+		} else {
+			previousSeen = true
 		}
+	}
+	switch {
+	case currentSeen && previousSeen:
+		d.Outcome = "mixed"
+	case currentSeen:
+		d.Outcome = "current"
+	case previousSeen:
+		d.Outcome = "previous"
 	}
 	return d
 }
