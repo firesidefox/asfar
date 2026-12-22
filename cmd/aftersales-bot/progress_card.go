@@ -15,10 +15,10 @@ import (
 )
 
 type supportCardAPI interface {
-	CreateSupportCard(context.Context, string, string, string, map[string]string, string) (dingtalk.SupportCardReceipt, error)
-	UpdateSupportCardProgress(context.Context, string, string, string) error
-	CloseSupportCard(context.Context, string, string, string, bool) error
-	FinishSupportCard(context.Context, string, string, dingtalk.SupportDelivery, string) error
+	CreateSupportCard(context.Context, string, string, string, map[string]string, dingtalk.SupportCardQuestion) (dingtalk.SupportCardReceipt, error)
+	UpdateSupportCardProgress(context.Context, string, string, string, dingtalk.SupportCardQuestion) error
+	CloseSupportCard(context.Context, string, string, string, bool, dingtalk.SupportCardQuestion) error
+	FinishSupportCard(context.Context, string, string, dingtalk.SupportDelivery, string, dingtalk.SupportCardQuestion) error
 	MarkSupportCardUnconfirmed(context.Context, string, string) error
 }
 
@@ -50,6 +50,10 @@ func (p *progressCards) turnLock(id string) *sync.Mutex {
 }
 
 func cardTrackID(turnID string) string { return "support-" + turnID }
+
+func progressQuestion(t aftersales.ProgressTurn) dingtalk.SupportCardQuestion {
+	return dingtalk.SupportCardQuestion{ChatID: t.ChatID, MessageID: t.SourceMessageID, Preview: t.QuestionPreview}
+}
 
 // Diagnostics contain only bounded stage identifiers. Never put raw model
 // reasoning, arguments, customer inputs or errors into the conversation.
@@ -96,11 +100,12 @@ func (p *progressCards) start(ctx context.Context, t aftersales.ProgressTurn) {
 	}
 	call, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	r, err := p.api.CreateSupportCard(call, p.options.cardTemplate, cardTrackID(t.TurnID), t.ChatID, t.MentionNames, t.QuestionPreview)
+	question := progressQuestion(t)
+	r, err := p.api.CreateSupportCard(call, p.options.cardTemplate, cardTrackID(t.TurnID), t.ChatID, t.MentionNames, question)
 	if err != nil {
 		// A rejected create/deliver may leave a progress-only card. Closing by
 		// stable ID is safe because no business answer was ever handed to it.
-		p.close(ctx, aftersales.ProgressCard{TurnID: t.TurnID, Template: p.options.cardTemplate, Status: "creating"}, "将通过群消息回复。", false)
+		p.close(ctx, aftersales.ProgressCard{TurnID: t.TurnID, Template: p.options.cardTemplate, Status: "creating"}, "将通过群消息回复。", false, question)
 		log.Print("support_card_create outcome=fallback")
 		return
 	}
@@ -113,13 +118,13 @@ func (p *progressCards) start(ctx context.Context, t aftersales.ProgressTurn) {
 	}
 }
 
-func (p *progressCards) close(ctx context.Context, c aftersales.ProgressCard, text string, failed bool) {
+func (p *progressCards) close(ctx context.Context, c aftersales.ProgressCard, text string, failed bool, question dingtalk.SupportCardQuestion) {
 	if c.Status != "closing" && !p.advance(ctx, c.TurnID, c.Status, "closing", "") {
 		return
 	}
 	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := p.api.CloseSupportCard(call, c.Template, cardTrackID(c.TurnID), text, failed); err != nil {
+	if err := p.api.CloseSupportCard(call, c.Template, cardTrackID(c.TurnID), text, failed, question); err != nil {
 		p.advance(ctx, c.TurnID, "closing", "failed", "")
 		log.Print("support_card_close outcome=unconfirmed")
 		return
@@ -167,8 +172,9 @@ func (p *progressCards) syncTurn(ctx context.Context, t aftersales.ProgressTurn)
 		}
 		return
 	}
+	question := progressQuestion(t)
 	if c.Status == "creating" || c.Status == "closing" {
-		p.close(ctx, c, "将通过群消息回复。", false)
+		p.close(ctx, c, "将通过群消息回复。", false, question)
 		return
 	}
 	if c.Status == "answering" && t.Status != "queued" && t.Status != "running" && t.Status != "committed" {
@@ -184,7 +190,7 @@ func (p *progressCards) syncTurn(ctx context.Context, t aftersales.ProgressTurn)
 		shown, _ := p.shown.Load(t.TurnID)
 		if present && stage != shown && time.Since(time.UnixMilli(c.UpdatedMS)) >= 800*time.Millisecond {
 			call, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err := p.api.UpdateSupportCardProgress(call, c.Template, cardTrackID(t.TurnID), stage.(string))
+			err := p.api.UpdateSupportCardProgress(call, c.Template, cardTrackID(t.TurnID), stage.(string), question)
 			cancel()
 			if err == nil {
 				p.shown.Store(t.TurnID, stage)
@@ -192,11 +198,11 @@ func (p *progressCards) syncTurn(ctx context.Context, t aftersales.ProgressTurn)
 			}
 		}
 	case "sent":
-		p.close(ctx, c, "已通过群消息回复。", false)
+		p.close(ctx, c, "已通过群消息回复。", false, question)
 	case "cancelled":
-		p.close(ctx, c, "本轮处理已取消。", true)
+		p.close(ctx, c, "本轮处理已取消。", true, question)
 	default:
-		p.close(ctx, c, "本轮处理已结束，请查看回复状态。", true)
+		p.close(ctx, c, "本轮处理已结束，请查看回复状态。", true, question)
 	}
 }
 
@@ -235,12 +241,13 @@ func (p *progressCards) sender(fallback aftersales.Sender) aftersales.Sender {
 		if err != nil {
 			return aftersales.Confirmation{Status: "unknown"}
 		}
+		question := dingtalk.SupportCardQuestion{ChatID: d.ChatID, MessageID: d.MessageID, Preview: d.QuestionPreview}
 		// The developer roster is resolved at final handoff. Keep the real
 		// R&D notification at that time, even if it happens to include the
 		// same person who was mentioned on the progress card.
 		if d.ProductID != "" {
 			if exists && (c.Status == "creating" || c.Status == "open" || c.Status == "closing") {
-				p.close(ctx, c, "将通过群消息回复并提醒研发。", false)
+				p.close(ctx, c, "将通过群消息回复并提醒研发。", false, question)
 			}
 			return fallback(ctx, d)
 		}
@@ -275,7 +282,7 @@ func (p *progressCards) sender(fallback aftersales.Sender) aftersales.Sender {
 			return aftersales.Confirmation{Status: "unknown"}
 		}
 		if c.Status == "creating" || c.Status == "closing" {
-			p.close(ctx, c, "将通过群消息回复。", false)
+			p.close(ctx, c, "将通过群消息回复。", false, question)
 		}
 		if c.Status != "open" {
 			return fallback(ctx, d)
@@ -284,14 +291,14 @@ func (p *progressCards) sender(fallback aftersales.Sender) aftersales.Sender {
 		if !req.CardSuitable(c.Template, c.AtUserIDs) {
 			// The card already @mentioned the initial participants. A newly
 			// determined developer or unsupported image needs the old delivery.
-			p.close(ctx, c, "将通过群消息回复。", false)
+			p.close(ctx, c, "将通过群消息回复。", false, question)
 			return fallback(ctx, d)
 		}
 		if !p.advance(ctx, d.TurnID, "open", "answering", "") {
 			return aftersales.Confirmation{Status: "unknown"}
 		}
 		quoteToken := ingress.CardQuoteToken(p.options.key, d.TurnID)
-		if err := p.api.FinishSupportCard(ctx, c.Template, cardTrackID(d.TurnID), req, quoteToken); err != nil {
+		if err := p.api.FinishSupportCard(ctx, c.Template, cardTrackID(d.TurnID), req, quoteToken, question); err != nil {
 			log.Print("support_card_answer outcome=unknown")
 			p.unconfirmed(ctx, c)
 			return aftersales.Confirmation{Status: "unknown"}

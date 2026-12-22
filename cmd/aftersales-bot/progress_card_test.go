@@ -42,22 +42,24 @@ type cardAPIStub struct {
 	finishErr                     error
 	quoteToken                    string
 	createReceipt                 dingtalk.SupportCardReceipt
-	questionPreview               string
+	questions                     []dingtalk.SupportCardQuestion
 	progress                      []string
 }
 
-func (a *cardAPIStub) CreateSupportCard(_ context.Context, _, _, _ string, _ map[string]string, questionPreview string) (dingtalk.SupportCardReceipt, error) {
-	a.questionPreview = questionPreview
+func (a *cardAPIStub) CreateSupportCard(_ context.Context, _, _, _ string, _ map[string]string, question dingtalk.SupportCardQuestion) (dingtalk.SupportCardReceipt, error) {
+	a.questions = append(a.questions, question)
 	if a.createReceipt.CarrierID != "" {
 		return a.createReceipt, nil
 	}
 	return dingtalk.SupportCardReceipt{}, errors.New("unexpected create")
 }
-func (a *cardAPIStub) UpdateSupportCardProgress(_ context.Context, _, _, progress string) error {
+func (a *cardAPIStub) UpdateSupportCardProgress(_ context.Context, _, _, progress string, question dingtalk.SupportCardQuestion) error {
+	a.questions = append(a.questions, question)
 	a.progress = append(a.progress, progress)
 	return nil
 }
-func (a *cardAPIStub) CloseSupportCard(context.Context, string, string, string, bool) error {
+func (a *cardAPIStub) CloseSupportCard(_ context.Context, _, _, _ string, _ bool, question dingtalk.SupportCardQuestion) error {
+	a.questions = append(a.questions, question)
 	a.closed++
 	return nil
 }
@@ -65,7 +67,8 @@ func (a *cardAPIStub) MarkSupportCardUnconfirmed(context.Context, string, string
 	a.unconfirmed++
 	return nil
 }
-func (a *cardAPIStub) FinishSupportCard(_ context.Context, _, _ string, _ dingtalk.SupportDelivery, quoteToken string) error {
+func (a *cardAPIStub) FinishSupportCard(_ context.Context, _, _ string, _ dingtalk.SupportDelivery, quoteToken string, question dingtalk.SupportCardQuestion) error {
+	a.questions = append(a.questions, question)
 	a.finished++
 	a.quoteToken = quoteToken
 	return a.finishErr
@@ -75,15 +78,17 @@ func TestProgressCardSchedulesThinkingBeforeAgentDiagnostic(t *testing.T) {
 	store := &cardStoreStub{}
 	api := &cardAPIStub{createReceipt: dingtalk.SupportCardReceipt{CarrierID: "carrier"}}
 	cards := &progressCards{options: options{chat: "room", maxBytes: 4096, maxMentions: 3, cardTemplate: dingtalk.SupportCardStructured}, service: store, api: api}
-	turn := aftersales.ProgressTurn{TurnID: "turn", ChatID: "room", Status: "running", DiagnosticID: "diagnostic", QuestionPreview: "本轮原问题"}
+	turn := aftersales.ProgressTurn{TurnID: "turn", ChatID: "room", SourceMessageID: "original-question-message", Status: "running", DiagnosticID: "diagnostic", QuestionPreview: "本轮原问题"}
+	question := dingtalk.SupportCardQuestion{ChatID: turn.ChatID, MessageID: turn.SourceMessageID, Preview: turn.QuestionPreview}
 	cards.start(t.Context(), turn)
 	require.Equal(t, "open", store.card.Status)
-	require.Equal(t, turn.QuestionPreview, api.questionPreview)
+	require.Equal(t, []dingtalk.SupportCardQuestion{question}, api.questions)
 	cards.syncTurn(t.Context(), turn)
 	require.Equal(t, []string{"正在思考…"}, api.progress)
 	cards.observe(aftersales.Diagnostic{Turn: turn.DiagnosticID, Stage: "retrieval"})
 	cards.syncTurn(t.Context(), turn)
 	require.Equal(t, []string{"正在思考…", "正在检索产品知识库…"}, api.progress)
+	require.Equal(t, []dingtalk.SupportCardQuestion{question, question, question}, api.questions)
 }
 
 func TestProgressCardSenderKeepsVerifiedDeliverySemantics(t *testing.T) {
@@ -112,7 +117,8 @@ func TestProgressCardSenderKeepsVerifiedDeliverySemantics(t *testing.T) {
 				require.Equal(t, tc.mentions, d.AtUserIDs)
 				return aftersales.Confirmation{Status: "sent", MessageID: "actual-message"}
 			})
-			got := send(t.Context(), aftersales.Delivery{TurnID: "turn", ChatID: "room", Text: "已核验答复。", ReplyToUserID: "asker", ProductID: tc.product, AtUserIDs: tc.mentions})
+			delivery := aftersales.Delivery{TurnID: "turn", ChatID: "room", MessageID: "original-question-message", QuestionPreview: "本轮原问题", Text: "已核验答复。", ReplyToUserID: "asker", ProductID: tc.product, AtUserIDs: tc.mentions}
+			got := send(t.Context(), delivery)
 			require.Equal(t, tc.wantStatus, got.Status)
 			require.Equal(t, tc.wantCard, store.card.Status)
 			require.Equal(t, tc.finished, api.finished)
@@ -121,6 +127,9 @@ func TestProgressCardSenderKeepsVerifiedDeliverySemantics(t *testing.T) {
 			require.Equal(t, tc.fallback, fallback)
 			if tc.finished != 0 {
 				require.Equal(t, ingress.CardQuoteToken(key, "turn"), api.quoteToken)
+			}
+			if tc.finished != 0 || tc.closed != 0 {
+				require.Equal(t, []dingtalk.SupportCardQuestion{{ChatID: delivery.ChatID, MessageID: delivery.MessageID, Preview: delivery.QuestionPreview}}, api.questions)
 			}
 			if fallback == 0 {
 				require.Empty(t, got.MessageID, "carrier ID is not an IM message ID")

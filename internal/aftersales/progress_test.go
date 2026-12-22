@@ -106,6 +106,46 @@ func TestProgressTurnsProjectsOnlySafeCurrentQuestionPreview(t *testing.T) {
 	require.Equal(t, "（2 张图片）", previews[imageOnly.TurnID])
 }
 
+func TestDeliveryProjectsOnlySafeCurrentQuestionPreview(t *testing.T) {
+	c := setup(t)
+	c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+		return ask("product", "请确认产品"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("first", "alice", "首个问题", 100))
+	process(t, s)
+	first := deliver(t, s, "sent")
+	require.Equal(t, "首个问题", first.QuestionPreview)
+
+	followup := message("followup", "alice", "第二\u200d个问题\npassword=secret123\n请核实 192.168.12.34 @all", 101)
+	followup.Quoted = true
+	followup.QuotedID = "out-first"
+	followup.QuotedText = "上轮机器人回复不应再次出现"
+	second := receive(t, s, followup)
+	rows, err := s.ProgressTurns(t.Context(), nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	preview := rows[0].QuestionPreview
+	require.Contains(t, preview, "第二个问题")
+	require.Contains(t, preview, "已隐藏")
+	require.NotContains(t, preview, "secret123")
+	require.NotContains(t, preview, "192.168.12.34")
+	require.NotContains(t, preview, followup.QuotedText)
+
+	process(t, s)
+	got := deliver(t, s, "sent")
+	require.Equal(t, second.TurnID, got.TurnID)
+	require.Equal(t, "followup", got.MessageID)
+	require.Equal(t, "room", got.ChatID)
+	require.Equal(t, preview, got.QuestionPreview)
+	encoded, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "第二个问题")
+
+	receive(t, s, message("control", "bob", "/new", 102))
+	require.Empty(t, deliver(t, s, "sent").QuestionPreview)
+}
+
 func TestProgressTurnsUsesVerifiedCollaborationRecipients(t *testing.T) {
 	p := newPilot(t)
 	p.roster(t, map[string][]string{"nsag": {"a"}})

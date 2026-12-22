@@ -3,13 +3,17 @@ package dingtalk
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/im"
@@ -29,6 +33,60 @@ func ValidSupportCardTemplate(template string) bool {
 
 type SupportCardReceipt struct {
 	CarrierID string
+}
+
+// SupportCardQuestion carries the persisted source message of this card's turn
+// and its bounded, privacy-filtered display text.
+type SupportCardQuestion struct {
+	ChatID, MessageID, Preview string
+}
+
+func (q SupportCardQuestion) safePreview() string {
+	if !utf8.ValidString(q.Preview) || ingress.HasCardQuoteMarker(q.Preview) {
+		return ""
+	}
+	preview := strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) && !unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, q.Preview)
+	preview = strings.ReplaceAll(strings.Join(strings.Fields(preview), " "), "@", "＠")
+	if ingress.HasCardQuoteMarker(preview) {
+		return ""
+	}
+	const limit = 200
+	if runes := []rune(preview); len(runes) > limit {
+		preview = string(runes[:limit-1]) + "…"
+	}
+	return preview
+}
+
+func openSupportMessageID(id, prefix string) bool {
+	payload, ok := strings.CutPrefix(id, prefix)
+	if !ok || payload == "" || len(id) > 512 {
+		return false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(payload)
+	return err == nil && len(decoded) != 0 && base64.StdEncoding.EncodeToString(decoded) == payload
+}
+
+var supportQuestionLabel = strings.NewReplacer(
+	"\\", "\\\\", "[", "\\[", "]", "\\]", "!", "\\!", "`", "\\`", "*", "\\*", "_", "\\_", "~", "\\~",
+	"&", "&amp;", "<", "&lt;", ">", "&gt;",
+)
+
+// The installed desktop client resolves these open IDs to the original IM
+// message. Construct the target exclusively from the two persisted IDs.
+func (q SupportCardQuestion) markdown() string {
+	preview := q.safePreview()
+	if preview == "" || !openSupportMessageID(q.ChatID, "cid") || !openSupportMessageID(q.MessageID, "msg") {
+		return ""
+	}
+	target := url.URL{Scheme: "dingtalk", Host: "dingtalkclient", Path: "/page/conversation", RawQuery: url.Values{
+		"openConversationId": {q.ChatID}, "openMsgId": {q.MessageID},
+	}.Encode()}
+	return "[原问题：" + supportQuestionLabel.Replace(preview) + "](" + target.String() + ")"
 }
 
 // SupportCardRecipients uses exactly the same trusted and deduplicated
@@ -90,15 +148,17 @@ func (a *Adapter) supportCardAPI(ctx context.Context, method, path string, body 
 // CreateSupportCard creates and delivers exactly one progress card with a
 // caller-owned stable tracking ID. A failed or ambiguous delivery never
 // authorizes a second card delivery for this turn.
-func (a *Adapter) CreateSupportCard(ctx context.Context, template, trackID, chatID string, mentions map[string]string, questionPreview string) (SupportCardReceipt, error) {
-	if !ValidSupportCardTemplate(template) || trackID == "" || chatID == "" {
+func (a *Adapter) CreateSupportCard(ctx context.Context, template, trackID, chatID string, mentions map[string]string, question SupportCardQuestion) (SupportCardReceipt, error) {
+	if !ValidSupportCardTemplate(template) || trackID == "" || chatID == "" || (question.ChatID != "" && question.ChatID != chatID) {
 		return SupportCardReceipt{}, errors.New("invalid card target")
 	}
-	params := cardParams(template, "", "正在思考…", "1", nil, "")
-	if template == SupportCardStructured && questionPreview != "" {
-		// The structured template renders quoteContent as a plain-text header.
-		// Set it once; later keyed updates and streaming must leave it intact.
-		params["quoteContent"] = questionPreview
+	params := cardParams(template, "", "正在思考…", "1", nil, "", question)
+	if template == SupportCardStructured && question.markdown() == "" {
+		// Legacy or missing source IDs still permit the template's plain-text
+		// header. Subsequent keyed updates leave this fallback intact.
+		if preview := question.safePreview(); preview != "" {
+			params["quoteContent"] = preview
+		}
 	}
 	_, err := a.supportCardAPI(ctx, http.MethodPost, "/v1.0/card/instances", map[string]any{
 		"cardTemplateId": template, "outTrackId": trackID, "callbackType": "STREAM",
@@ -156,13 +216,17 @@ func supportCardMarkdown(text, quoteToken string) string {
 	return text + separator + ingress.EncodeCardQuoteToken(quoteToken)
 }
 
-func cardParams(template, text, progress, status string, media []string, quoteToken string) map[string]string {
+func cardParams(template, text, progress, status string, media []string, quoteToken string, question SupportCardQuestion) map[string]string {
 	running := status == "1" || status == "2"
 	if running && progress != "" {
 		progress = "✨ " + progress
 	}
 	if template == SupportCardStructured {
 		blocks := []supportCardBlock{}
+		questionLink := question.markdown()
+		if questionLink != "" {
+			blocks = append(blocks, supportCardBlock{Type: 0, Markdown: questionLink})
+		}
 		if text != "" {
 			markdown := text
 			if status == "3" {
@@ -186,8 +250,12 @@ func cardParams(template, text, progress, status string, media []string, quoteTo
 		if text == "" && running {
 			statusLine = ""
 		}
-		return map[string]string{"blockList": string(encoded), "content": text, "copy_content": copyText,
+		params := map[string]string{"blockList": string(encoded), "content": text, "copy_content": copyText,
 			"statusLine": statusLine, "flowStatus": status, "hasAction": "false"}
+		if questionLink != "" {
+			params["quoteContent"] = "" // The first block is the only visible question.
+		}
+		return params
 	}
 	if text == "" {
 		text = progress
@@ -199,24 +267,24 @@ func cardParams(template, text, progress, status string, media []string, quoteTo
 		"config": `{"autoLayout":true}`, "sys_full_json_obj": `{"order":["msgContent"]}`}
 }
 
-func (a *Adapter) updateSupportCard(ctx context.Context, template, trackID, text, progress, status string, media []string, quoteToken string) error {
+func (a *Adapter) updateSupportCard(ctx context.Context, template, trackID, text, progress, status string, media []string, quoteToken string, question SupportCardQuestion) error {
 	_, err := a.supportCardAPI(ctx, http.MethodPut, "/v1.0/card/instances", map[string]any{
-		"outTrackId": trackID, "cardData": map[string]any{"cardParamMap": cardParams(template, text, progress, status, media, quoteToken)},
+		"outTrackId": trackID, "cardData": map[string]any{"cardParamMap": cardParams(template, text, progress, status, media, quoteToken, question)},
 		"cardUpdateOptions": map[string]bool{"updateCardDataByKey": true},
 	})
 	return err
 }
 
-func (a *Adapter) UpdateSupportCardProgress(ctx context.Context, template, trackID, progress string) error {
-	return a.updateSupportCard(ctx, template, trackID, "", progress, "2", nil, "")
+func (a *Adapter) UpdateSupportCardProgress(ctx context.Context, template, trackID, progress string, question SupportCardQuestion) error {
+	return a.updateSupportCard(ctx, template, trackID, "", progress, "2", nil, "", question)
 }
 
-func (a *Adapter) CloseSupportCard(ctx context.Context, template, trackID, text string, failed bool) error {
+func (a *Adapter) CloseSupportCard(ctx context.Context, template, trackID, text string, failed bool, question SupportCardQuestion) error {
 	status := "3"
 	if failed {
 		status = "5"
 	}
-	return a.updateSupportCard(ctx, template, trackID, text, "", status, nil, "")
+	return a.updateSupportCard(ctx, template, trackID, text, "", status, nil, "", question)
 }
 
 // An ambiguous handoff must not overwrite a possibly visible answer or
@@ -268,14 +336,14 @@ func waitSupportCardFrame(ctx context.Context) error {
 
 // FinishSupportCard streams only the already verified answer, then installs
 // the final markdown and media blocks on the original card instance.
-func (a *Adapter) FinishSupportCard(ctx context.Context, template, trackID string, d SupportDelivery, quoteToken string) error {
+func (a *Adapter) FinishSupportCard(ctx context.Context, template, trackID string, d SupportDelivery, quoteToken string, question SupportCardQuestion) error {
 	if err := d.ValidatePayload(); err != nil {
 		return err
 	}
 	if quoteToken != "" && ingress.EncodeCardQuoteToken(quoteToken) == "" {
 		return errors.New("invalid support card reference")
 	}
-	if err := a.updateSupportCard(ctx, template, trackID, "", "正在回复…", "2", nil, ""); err != nil {
+	if err := a.updateSupportCard(ctx, template, trackID, "", "正在回复…", "2", nil, "", question); err != nil {
 		return err
 	}
 	text := []rune(strings.TrimSpace(d.Text))
@@ -290,7 +358,7 @@ func (a *Adapter) FinishSupportCard(ctx context.Context, template, trackID strin
 		if template == SupportCardStructured {
 			// The structured renderer consumes blockList as well as the
 			// streaming preview. Mirror the verified prefix in the answer block.
-			if err := a.updateSupportCard(ctx, template, trackID, string(text[:end]), "正在回复…", "2", nil, ""); err != nil {
+			if err := a.updateSupportCard(ctx, template, trackID, string(text[:end]), "正在回复…", "2", nil, "", question); err != nil {
 				return err
 			}
 		}
@@ -310,5 +378,5 @@ func (a *Adapter) FinishSupportCard(ctx context.Context, template, trackID strin
 	if err := waitSupportCardFrame(ctx); err != nil {
 		return err
 	}
-	return a.updateSupportCard(ctx, template, trackID, d.Text, "", "3", d.MediaIDs, quoteToken)
+	return a.updateSupportCard(ctx, template, trackID, d.Text, "", "3", d.MediaIDs, quoteToken, question)
 }

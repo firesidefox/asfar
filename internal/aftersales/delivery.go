@@ -27,6 +27,7 @@ type Delivery struct {
 	TurnID              string         `json:"turn_id"`
 	ChatID              string         `json:"chat_id"`
 	MessageID           string         `json:"source_message_id"`
+	QuestionPreview     string         `json:"-"` // Safe preview of the current question for its reply card.
 	Text                string         `json:"text"`
 	Composed            bool           `json:"-"` // Set only for checked guidance, never model-supplied.
 	ComposedBody        string         `json:"-"` // Checked answer preceding a separate R&D or failure notice.
@@ -275,6 +276,9 @@ func (s *Service) compose(tx *gorm.DB, d *dispatch, short bool) (Delivery, error
 	msg.CollaborationTarget, msg.CollaborationUsers = d.in.CollaborationTarget, d.in.CollaborationUsers
 	var lines []string
 	if d.WithReply {
+		if t.Kind == "question" {
+			msg.QuestionPreview = progressQuestionPreview(d.in.Message)
+		}
 		msg.Composed = d.out.Composed && d.Kind != "escalation" && d.FallbackFor == ""
 		if idx := d.out.LinkIndex; !short && msg.Composed && d.out.Snapshot != "" && idx > 0 && idx <= len(s.cfg.ReplyLinks) {
 			link := s.cfg.ReplyLinks[idx-1]
