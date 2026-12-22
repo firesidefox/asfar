@@ -15,9 +15,15 @@ func (o options) request(d aftersales.Delivery) dingtalk.SupportDelivery {
 	req := dingtalk.SupportDelivery{
 		Webhook: d.Webhook, WebhookExpiry: d.Expiry, Text: groupMarkdown(d),
 		AtUserIDs: d.AtUserIDs, MediaIDs: d.MediaIDs, MaxBytes: o.maxBytes, MaxMentions: o.maxMentions,
+		MentionAfterText: d.ProductID != "",
 	}
+	if d.ProductID == "" && d.ReplyToUserID != "" {
+		req.AtUserIDs = []string{d.ReplyToUserID}
+	}
+	req.Title = groupTitle(req.Text)
 	if d.Composed && utf8.ValidString(d.Text) && req.ValidatePayload() != nil {
 		req.Text = composedMarkdown(d, true)
+		req.Title = groupTitle(req.Text)
 	}
 	return req
 }

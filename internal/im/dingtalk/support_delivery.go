@@ -20,13 +20,15 @@ import (
 // The caller supplies the trusted reply target, the full verified roster (nil
 // for ordinary messages) and tested limits for the configured channel.
 type SupportDelivery struct {
-	Webhook       string `json:"-"`
-	WebhookExpiry int64  // milliseconds since the Unix epoch
-	Text          string
-	AtUserIDs     []string
-	MediaIDs      []string `json:"-"` // ordered results from UploadSupportImages
-	MaxBytes      int      // encoded JSON, including title, mentions and footer
-	MaxMentions   int
+	Webhook          string `json:"-"`
+	WebhookExpiry    int64  // milliseconds since the Unix epoch
+	Text             string
+	Title            string
+	AtUserIDs        []string
+	MentionAfterText bool     // R&D notification mentions follow the business reply.
+	MediaIDs         []string `json:"-"` // ordered results from UploadSupportImages
+	MaxBytes         int      // encoded JSON, including title, mentions and footer
+	MaxMentions      int
 }
 
 // SupportReceipt reports channel acceptance only. Unknown outcomes need
@@ -100,10 +102,18 @@ func (d SupportDelivery) payload() ([]byte, error) {
 	}
 	body := map[string]any{"msgtype": "markdown"}
 	if len(ids) != 0 {
-		text = strings.Join(mentions, " ") + "\n\n" + text
+		if d.MentionAfterText {
+			text += "\n\n" + strings.Join(mentions, " ")
+		} else {
+			text = strings.Join(mentions, " ") + "\n\n" + text
+		}
 		body["at"] = map[string]any{"atUserIds": ids, "isAtAll": false}
 	}
-	body["markdown"] = map[string]string{"title": "售后支持", "text": text}
+	title := d.Title
+	if strings.TrimSpace(title) == "" {
+		title = "售后支持"
+	}
+	body["markdown"] = map[string]string{"title": title, "text": text}
 	encoded, err := json.Marshal(body)
 	if err != nil || len(encoded) > d.MaxBytes {
 		return nil, errors.New("invalid or oversized support payload")

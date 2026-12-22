@@ -210,7 +210,8 @@ func ParseSupportMessage(raw []byte, corpID string) (ingress.Message, error) {
 	}
 	m := ingress.Message{
 		ID: in.MsgId, ChatID: in.ConversationId, UserID: ingress.UserIdentity(corpID, in.SenderStaffId),
-		SenderName: in.SenderNick, GroupName: in.ConversationTitle,
+		ReplyStaffID: in.SenderStaffId,
+		SenderName:   in.SenderNick, GroupName: in.ConversationTitle,
 		CreatedAt: in.CreateAt, RobotCode: in.RobotCode, Mentioned: in.IsInAtList,
 		Webhook: in.SessionWebhook, WebhookExpiry: in.SessionWebhookExpiredTime,
 	}

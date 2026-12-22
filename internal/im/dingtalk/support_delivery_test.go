@@ -86,6 +86,37 @@ func TestSupportDeliveryPreflightBeforeHTTP(t *testing.T) {
 	require.ErrorIs(t, err, ErrSupportWebhook)
 }
 
+func TestSupportReplyMentionsAndTitle(t *testing.T) {
+	d := SupportDelivery{Text: "**结论**\n\n1. 核对端口。", Title: "结论", AtUserIDs: []string{"asker"}, MaxBytes: 4096, MaxMentions: 3}
+	payload, err := d.payload()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"msgtype":"markdown","markdown":{"title":"结论","text":"@asker\n\n**结论**\n\n1. 核对端口。"},"at":{"atUserIds":["asker"],"isAtAll":false}}`, string(payload))
+	d.AtUserIDs, d.MentionAfterText = []string{"dev"}, true
+	payload, err = d.payload()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"msgtype":"markdown","markdown":{"title":"结论","text":"**结论**\n\n1. 核对端口。\n\n@dev"},"at":{"atUserIds":["dev"],"isAtAll":false}}`, string(payload))
+}
+
+func TestSupportAcknowledgmentUsesOriginalMessage(t *testing.T) {
+	var calls int
+	_ = testSupportDelivery(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			require.Equal(t, "/v1.0/oauth2/accessToken", r.URL.Path)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"accessToken":"test-token","expireIn":7200}`))}, nil
+		}
+		require.Equal(t, "/v1.0/robot/emotion/reply", r.URL.Path)
+		require.Equal(t, "test-token", r.Header.Get("x-acs-dingtalk-access-token"))
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"robotCode":"bot","openMsgId":"question","openConversationId":"room","emotionType":2,"emotionName":"收到","textEmotion":{"emotionId":"2659900","emotionName":"收到","text":"收到","backgroundId":"im_bg_1"}}`, string(raw))
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})
+	a := NewAdapter("bot", "secret", "")
+	require.NoError(t, a.AcknowledgeSupportMessage(t.Context(), "room", "question"))
+	require.Equal(t, 2, calls)
+}
+
 func TestSupportDeliveryRejectsBeforeHTTP(t *testing.T) {
 	d := testSupportDelivery(t, func(_ *http.Request) (*http.Response, error) {
 		t.Fatal("invalid delivery reached HTTP transport")

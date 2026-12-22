@@ -67,7 +67,7 @@ func TestComposedMarkdownSeparatesDenseProseWithoutRewriting(t *testing.T) {
 	require.Equal(t, body+"**来源** NSAG · 热备", strings.ReplaceAll(got, "\n", ""))
 	// Optional paragraph breaks must not block a previously fitting reply.
 	original := body + "\n\n**来源** NSAG · 热备"
-	payload, err := json.Marshal(map[string]any{"msgtype": "markdown", "markdown": map[string]string{"title": "售后支持", "text": original}})
+	payload, err := json.Marshal(map[string]any{"msgtype": "markdown", "markdown": map[string]string{"title": groupTitle(original), "text": original}})
 	require.NoError(t, err)
 	small := options{maxBytes: len(payload), maxMentions: 1}
 	req := small.request(aftersales.Delivery{Composed: true, Text: body + footer})
@@ -128,7 +128,7 @@ func TestComposedClientComparisonKeepsOneSourceBlock(t *testing.T) {
 
 func TestComposedMarkdownOnlyEnablesSupportedFormatting(t *testing.T) {
 	const source = "〔nsag · 排查手册.md〕"
-	for _, fence := range []string{"```", "```text", "```plaintext"} {
+	for _, fence := range []string{"```", "```text", "```plaintext", "```shell", "```sh", "```bash"} {
 		body := "1. **检查** `proxy_set_header`\n\n" + fence + "\n  location /app {\n    proxy_buffering off;\n  }\n```"
 		got := groupMarkdown(aftersales.Delivery{Composed: true, Text: body + "\n" + source})
 		require.Equal(t, body+"\n\n**来源** NSAG · 排查手册", got)
@@ -137,17 +137,37 @@ func TestComposedMarkdownOnlyEnablesSupportedFormatting(t *testing.T) {
 		"**检查 @all** [外站](https://example.org) ![图片](https://example.org/x) <img src=x> &#64;all",
 		"`@all <img> https://example.org`",
 		"```text\n@all <img> https://example.org\n```",
-		"```sh\n@all <img> https://example.org\n```",
+		"```ruby\n@all <img> https://example.org\n```",
 		"```text\n@all <img> https://example.org",
 	} {
 		d := aftersales.Delivery{Composed: true, Text: unsafe + source, Footer: "@all"}
 		got := groupMarkdown(d)
-		for _, forbidden := range []string{"@", "&#64;", "<img", "](", "https://", "```sh"} {
+		for _, forbidden := range []string{"@", "&#64;", "<img", "](", "https://", "```ruby"} {
 			require.NotContains(t, got, forbidden)
 		}
 		require.Equal(t, 0, strings.Count(got, "```")%2)
 		require.True(t, strings.HasSuffix(got, "**来源** NSAG · 排查手册\n\n**提示** ＠all"))
 	}
+}
+
+func TestDingTalkDemoReplyStyleAndRecipients(t *testing.T) {
+	o := options{maxBytes: 4096, maxMentions: 3}
+	body := "**先核对两端。**\n\n- 核对主机。\n- 核对备机。\n\n```shell\nip rule show\n```"
+	d := aftersales.Delivery{Composed: true, Text: body + "〔nsag · 路由说明〕", ReplyToUserID: "asker"}
+	req := o.request(d)
+	require.Equal(t, "先核对两端。", req.Title)
+	require.Equal(t, body+"\n\n**来源** NSAG · 路由说明", req.Text)
+	require.Equal(t, []string{"asker"}, req.AtUserIDs)
+	require.False(t, req.MentionAfterText)
+	require.NoError(t, o.validateDelivery(d))
+	d.Composed, d.ComposedBody = false, d.Text
+	d.Text += "\n\nnsag 需要研发协助\n现象　主备异常\n请协助　核对路由。"
+	d.ProductID, d.AtUserIDs = "nsag", []string{"dev"}
+	req = o.request(d)
+	require.Contains(t, req.Text, body+"\n\n**来源** NSAG · 路由说明")
+	require.Equal(t, []string{"dev"}, req.AtUserIDs)
+	require.True(t, req.MentionAfterText)
+	require.NoError(t, o.validateDelivery(d))
 }
 
 func TestComposedMarkdownNeedsOneVerifiedSource(t *testing.T) {
@@ -188,7 +208,7 @@ func TestComposedIndependentProductsDelivery(t *testing.T) {
 		want := strings.ReplaceAll(prefix, "\n", "\n\n") + strings.Replace(nsag, "**请", "**\n\n请", 1) + nsagSource + "\n\n" + aisg + aisgSource + "\n\n**提示** 仅供核对"
 		require.Equal(t, want, o.request(d).Text)
 		compact := strings.Replace(want, "**\n\n请核对响应", "**请核对响应", 1)
-		encoded, err := json.Marshal(map[string]any{"msgtype": "markdown", "markdown": map[string]string{"title": "售后支持", "text": compact}})
+		encoded, err := json.Marshal(map[string]any{"msgtype": "markdown", "markdown": map[string]string{"title": groupTitle(compact), "text": compact}})
 		require.NoError(t, err)
 		small := options{maxBytes: len(encoded)}
 		require.NoError(t, small.validateDelivery(d))

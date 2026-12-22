@@ -60,7 +60,7 @@ func (o options) runtime(ctx context.Context, db *gorm.DB) (aftersales.RuntimeBi
 	return aftersales.RuntimeBinding{Runtime: rt, Revision: id, Model: model.Model, DirectImages: direct}, nil
 }
 
-func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, connect func(receiver) stream, post func(context.Context, dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error), directory roster.DirectoryReader) error {
+func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, connect func(receiver) stream, post func(context.Context, dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error), directory roster.DirectoryReader, acknowledge func(context.Context, string, string) error) error {
 	resolve := func(ctx context.Context) (aftersales.RuntimeBinding, error) { return o.runtime(ctx, db) }
 	initial, err := resolve(ctx)
 	if err != nil {
@@ -155,6 +155,17 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 			log.Print("support_ingress outcome=duplicate")
 		default:
 			log.Print("support_ingress outcome=stored")
+			if acknowledge != nil && receipt.Status != "ignored" {
+				go func() {
+					ackCtx, cancelAck := context.WithTimeout(run, 5*time.Second)
+					defer cancelAck()
+					if err := acknowledge(ackCtx, m.ChatID, m.ID); err != nil {
+						log.Print("support_ack outcome=failed")
+					} else {
+						log.Print("support_ack outcome=sent")
+					}
+				}()
+			}
 		}
 		return err
 	})

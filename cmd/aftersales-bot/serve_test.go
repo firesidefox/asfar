@@ -80,7 +80,7 @@ func TestStreamSnapshotReportedOnlyAfterSuccessfulStart(t *testing.T) {
 				return nil
 			}}
 		}
-		err = o.serve(ctx, live, b, connect, nil, nil)
+		err = o.serve(ctx, live, b, connect, nil, nil, nil)
 		cancel()
 		if !success {
 			require.ErrorContains(t, err, "Stream")
@@ -135,28 +135,32 @@ func TestStreamDeliversControlsWhileWarmingBeforeQuestionClaim(t *testing.T) {
 				return err
 			}
 			m.ID, m.UserID, m.Command, m.Text = "clear", "bob", "/clear", "/clear"
+			m.ReplyStaffID, m.UserID = "bob", ingress.UserIdentity(o.corp, "bob")
 			return receive(run, m)
 		}
 		return fake
 	}
 	var reply, status string
+	var recipients []string
 	post := func(_ context.Context, req dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error) {
 		select {
 		case <-reading:
 			reply = req.Text
+			recipients = req.AtUserIDs
 			db.Table("support_turns").Select("status").Where("source_message_id=?", "pending").Scan(&status)
 			cancel()
 		case <-ctx.Done():
 		}
 		return dingtalk.SupportReceipt{Status: "sent", MessageID: "out"}, nil
 	}
-	require.NoError(t, o.serve(ctx, live, b, connect, post, nil))
+	require.NoError(t, o.serve(ctx, live, b, connect, post, nil, nil))
 	require.True(t, fake.closed)
 	var loads int64
 	require.NoError(t, db.Table("support_publication_loads").Count(&loads).Error)
 	require.Zero(t, loads, "cancelled warmup did not load a publication")
 	require.Equal(t, context.Canceled, ctx.Err())
 	require.Contains(t, reply, "已清空")
+	require.Equal(t, []string{"bob"}, recipients)
 	require.Equal(t, "queued", status)
 	require.EqualValues(t, 1, reads.Load())
 }
@@ -253,7 +257,7 @@ func serveEscalation(t *testing.T, sdk, model string) dingtalk.SupportDelivery {
 	t.Cleanup(func() { _ = database.CloseDB(live) })
 	b, _, err := o.configure(live)
 	require.NoError(t, err)
-	msg := ingress.Message{ID: "m", ChatID: "room", RobotCode: "app", Mentioned: true, UserID: "user", CreatedAt: time.Now().UnixMilli(), Text: "NSAG 登录问题请研发帮忙", Webhook: "private-webhook", WebhookExpiry: time.Now().Add(time.Minute).UnixMilli()}
+	msg := ingress.Message{ID: "m", ChatID: "room", RobotCode: "app", Mentioned: true, UserID: ingress.UserIdentity(o.corp, "asker"), ReplyStaffID: "asker", CreatedAt: time.Now().UnixMilli(), Text: "NSAG 登录问题请研发帮忙", Webhook: "private-webhook", WebhookExpiry: time.Now().Add(time.Minute).UnixMilli()}
 	fake := &simulatedStream{}
 	connect := func(receive receiver) stream {
 		fake.start = func(ctx context.Context) error {
@@ -272,12 +276,20 @@ func serveEscalation(t *testing.T, sdk, model string) dingtalk.SupportDelivery {
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 	var sent []dingtalk.SupportDelivery
+	var acknowledgments atomic.Int32
 	post := func(_ context.Context, req dingtalk.SupportDelivery) (dingtalk.SupportReceipt, error) {
 		sent = append(sent, req)
 		cancel()
 		return dingtalk.SupportReceipt{Status: "sent", MessageID: "m2"}, nil
 	}
-	require.NoError(t, o.serve(ctx, live, b, connect, post, nil))
+	ack := func(_ context.Context, chat, message string) error {
+		if chat == "room" && message == "m" {
+			acknowledgments.Add(1)
+		}
+		return nil
+	}
+	require.NoError(t, o.serve(ctx, live, b, connect, post, nil, ack))
+	require.Eventually(t, func() bool { return acknowledgments.Load() == 1 }, time.Second, 10*time.Millisecond)
 	require.True(t, fake.closed)
 	var profiles []string
 	require.NoError(t, db.Table("support_publication_loads").Where("channel_id = ?", ch.ChannelID).Pluck("profile", &profiles).Error)
@@ -335,7 +347,7 @@ func TestLimitDoesNotSwallowControlAndRotatedReceiverCannotCommit(t *testing.T) 
 	out := log.Writer()
 	log.SetOutput(&trace)
 	defer log.SetOutput(out)
-	require.ErrorContains(t, o.serve(t.Context(), db, b, connect, nil, nil), "Stream")
+	require.ErrorContains(t, o.serve(t.Context(), db, b, connect, nil, nil, nil), "Stream")
 	require.Equal(t, 11, strings.Count(trace.String(), "support_ingress outcome=stored"))
 	for _, result := range []string{"duplicate", "ignored_input", "rate_limited", "commit_failed"} {
 		require.Contains(t, trace.String(), "support_ingress outcome="+result)

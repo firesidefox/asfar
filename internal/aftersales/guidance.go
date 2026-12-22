@@ -174,6 +174,16 @@ func mentionsExcerpt(body, excerpt string) bool {
 	return false
 }
 
+// ReplyCodeFence identifies the supported non-executable Markdown fence labels.
+func ReplyCodeFence(line string) bool {
+	switch line {
+	case "```", "```text", "```plaintext", "```shell", "```sh", "```bash", "```powershell", "```cmd":
+		return true
+	default:
+		return false
+	}
+}
+
 // Code blocks are copyable. Only reproduce literal data from the sanitized
 // question or reviewed text. Commands must come from the latter.
 func checkedBlocks(text, inputs, reviewed string) bool {
@@ -185,7 +195,7 @@ func checkedBlocks(text, inputs, reviewed string) bool {
 				if line != "```" || !hasText {
 					return false
 				}
-			} else if line != "```" && line != "```text" && line != "```plaintext" {
+			} else if !ReplyCodeFence(line) {
 				return false
 			}
 			inside, hasText = !inside, false

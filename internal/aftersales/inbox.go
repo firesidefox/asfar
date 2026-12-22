@@ -91,6 +91,9 @@ func (s *Service) Receive(ctx context.Context, m ingress.Message) (Receipt, erro
 	}
 	m.QuotedText, m.QuotedImages = "", nil
 	in := input{Message: m, IssueIndexID: indexID, Webhook: m.Webhook, Expiry: m.WebhookExpiry}
+	if s.cfg.CorpID != "" && m.ReplyStaffID != "" && ingress.UserIdentity(s.cfg.CorpID, m.ReplyStaffID) == m.UserID {
+		in.ReplyStaffID = m.ReplyStaffID
+	}
 	for _, im := range m.Images {
 		in.Codes = append(in.Codes, im.Code)
 	}

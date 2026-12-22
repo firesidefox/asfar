@@ -38,7 +38,7 @@ var (
 	composedLink     = regexp.MustCompile(`!?\[([^\[\]\n]*)\]\([^()\n]*\)`)
 	composedURL      = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|www\.|mailto:|javascript:|data:(?:text|image)/)[^\s*\x60<>\[\]()，。！？；]*`)
 	composedSpan     = regexp.MustCompile("\\*\\*[^*\\n]+\\*\\*|`[^`\\n]+`")
-	codeText         = strings.NewReplacer("@", "＠", "&", "&amp;", "<", "&lt;", ">", "&gt;")
+	codeText         = strings.NewReplacer("@", "＠", "<", "&lt;", ">", "&gt;")
 	extraMarkup      = strings.NewReplacer("_", "\\_", "~", "\\~", "|", "\\|", "#", "\\#")
 )
 
@@ -57,7 +57,10 @@ func composedLine(line string) string {
 	if strings.Contains(line, "```") {
 		return composedPlain(line)
 	}
-	if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "+ ") || strings.HasPrefix(line, "---") || strings.HasPrefix(line, "===") {
+	if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "+ ") || strings.HasPrefix(line, "* ") {
+		return "- " + composedInline(line[2:], composedSpan)
+	}
+	if strings.HasPrefix(line, "---") || strings.HasPrefix(line, "===") {
 		return "\\" + composedInline(line, composedSpan)
 	}
 	return composedInline(line, composedSpan)
@@ -189,7 +192,7 @@ func composedSection(match []string, d aftersales.Delivery, compact bool) string
 			lines[i] = composedRetry + "\n"
 			continue
 		}
-		if open == "```" || open == "```text" || open == "```plaintext" {
+		if aftersales.ReplyCodeFence(open) {
 			end := i + 1
 			for end < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[end]), "```") {
 				end++
@@ -220,6 +223,28 @@ func composedSection(match []string, d aftersales.Delivery, compact bool) string
 	}
 	blocks = append(blocks, "**来源** "+source)
 	return strings.Join(blocks, "\n\n")
+}
+
+// DingTalk uses the opening line as the Markdown message title for previews.
+func groupTitle(body string) string {
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		// A checked conclusion is a stable preview even when optional
+		// paragraph separation has to be compacted for delivery.
+		if lead, _, ok := strings.Cut(strings.TrimPrefix(line, "**"), "**"); strings.HasPrefix(line, "**") && ok && strings.HasSuffix(lead, "。") {
+			line = lead
+		}
+		line = strings.TrimSpace(strings.NewReplacer("*", "", "_", "", "`", "", "~", "", "\\", "").Replace(line))
+		if line == "" {
+			continue
+		}
+		title := []rune(line)
+		if len(title) > 80 {
+			return string(title[:77]) + "..."
+		}
+		return line
+	}
+	return "售后支持"
 }
 
 // Render only the server's verified excerpt. The model's proposed guidance
@@ -275,7 +300,16 @@ func groupMarkdown(d aftersales.Delivery) string {
 		return composedMarkdown(d, false)
 	}
 	var blocks []string
-	for _, block := range strings.Split(strings.ReplaceAll(d.Text, "\r\n", "\n"), "\n\n") {
+	text := strings.ReplaceAll(d.Text, "\r\n", "\n")
+	if d.ComposedBody != "" {
+		if tail, ok := strings.CutPrefix(text, d.ComposedBody+"\n\n"); ok {
+			if lead := composedMarkdown(aftersales.Delivery{Text: d.ComposedBody, Composed: true}, false); lead != "" {
+				blocks = append(blocks, lead)
+				text = tail
+			}
+		}
+	}
+	for _, block := range strings.Split(text, "\n\n") {
 		if c := citation.FindStringSubmatch(block); c != nil && !verificationDate.MatchString(c[3]) {
 			blocks = append(blocks, knowledgeMarkdown(c[1], c[2], c[3]))
 			continue

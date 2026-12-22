@@ -19,19 +19,21 @@ var ErrImageUnsupported = errors.New("image_unsupported")
 var ErrInvalidWebhook = errors.New("invalid_webhook")
 
 type Delivery struct {
-	ProductID string         `json:"product_id,omitempty"`
-	AtUserIDs []string       `json:"atUserIds,omitempty"`
-	TurnID    string         `json:"turn_id"`
-	ChatID    string         `json:"chat_id"`
-	MessageID string         `json:"source_message_id"`
-	Text      string         `json:"text"`
-	Composed  bool           `json:"-"` // Set only for checked guidance, never model-supplied.
-	Footer    string         `json:"footer,omitempty"`
-	Images    [][]byte       `json:"-"`
-	MediaIDs  []string       `json:"-"`
-	Link      *PublishedLink `json:"-"`
-	Webhook   string         `json:"-"`
-	Expiry    int64          `json:"-"`
+	ProductID     string         `json:"product_id,omitempty"`
+	AtUserIDs     []string       `json:"atUserIds,omitempty"`
+	ReplyToUserID string         `json:"-"` // Ordinary reply recipient; independent of the R&D roster.
+	TurnID        string         `json:"turn_id"`
+	ChatID        string         `json:"chat_id"`
+	MessageID     string         `json:"source_message_id"`
+	Text          string         `json:"text"`
+	Composed      bool           `json:"-"` // Set only for checked guidance, never model-supplied.
+	ComposedBody  string         `json:"-"` // Checked answer preceding a separate R&D or failure notice.
+	Footer        string         `json:"footer,omitempty"`
+	Images        [][]byte       `json:"-"`
+	MediaIDs      []string       `json:"-"`
+	Link          *PublishedLink `json:"-"`
+	Webhook       string         `json:"-"`
+	Expiry        int64          `json:"-"`
 }
 type Confirmation struct {
 	Status, MessageID, Reason string
@@ -267,6 +269,9 @@ func (d *dispatch) event(tx *gorm.DB) (duty.Event, error) {
 func (s *Service) compose(tx *gorm.DB, d *dispatch, short bool) (Delivery, error) {
 	t := d.turn
 	msg := Delivery{TurnID: t.ID, ChatID: t.ChatID, MessageID: t.SourceMessageID, Webhook: d.in.Webhook, Expiry: d.in.Expiry}
+	if d.Kind != "escalation" {
+		msg.ReplyToUserID = d.in.ReplyStaffID
+	}
 	var lines []string
 	if d.WithReply {
 		msg.Composed = d.out.Composed && d.Kind != "escalation" && d.FallbackFor == ""
@@ -275,7 +280,11 @@ func (s *Service) compose(tx *gorm.DB, d *dispatch, short bool) (Delivery, error
 			msg.Link = &link
 		}
 		if d.out.Body != "" {
-			lines = append(lines, strings.ReplaceAll(d.out.Body, "@", "＠"))
+			body := strings.ReplaceAll(d.out.Body, "@", "＠")
+			if d.out.Composed && !msg.Composed {
+				msg.ComposedBody = body
+			}
+			lines = append(lines, body)
 		}
 		for _, im := range d.out.Images {
 			msg.Images = append(msg.Images, im.Data)

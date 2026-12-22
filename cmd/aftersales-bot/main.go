@@ -165,7 +165,8 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 	}
 	if o.mode == "serve" {
-		return o.serve(ctx, db, b, o.connect, dingtalk.SendSupportReply, dingtalk.NewDirectoryClient(o.bot, o.secret))
+		adapter := dingtalk.NewAdapter(o.bot, o.secret, "")
+		return o.serve(ctx, db, b, o.connect, dingtalk.SendSupportReply, dingtalk.NewDirectoryClient(o.bot, o.secret), adapter.AcknowledgeSupportMessage)
 	}
 	if o.mode == "backfill-ticket-senders" {
 		key := aftersales.TicketArchiveKey()
