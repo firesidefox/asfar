@@ -62,6 +62,9 @@ func TestFieldReviewPreservesSourcedCapability(t *testing.T) {
 	require.NotContains(t, cleaned, "ev_1")
 	require.Empty(t, fieldOperationRejection("curl.exe -sS -i '%BACKEND_URL%/Login/GetAuthCode'", ""))
 	require.Equal(t, "operation_not_in_source", fieldOperationRejection("curl -i -ddata http://localhost/", ""))
+	require.Empty(t, fieldOperationRejection("curl -sS -D - -o /tmp/captcha.bin --max-time 15 https://gateway/Login/GetAuthCode", ""))
+	require.Equal(t, "operation_not_in_source", fieldOperationRejection("curl -sS -D - -o /tmp/../../etc/passwd https://gateway/", ""))
+	require.Equal(t, "operation_not_in_source", fieldOperationRejection("curl -sS -D - -o /tmp/captcha.bin -X POST https://gateway/", ""))
 	item.Text = "**NSAG SNMP 轮询。** 请重启网关。"
 	require.Empty(t, tools.reviewedFieldGuidance(item, "unsafe_operation"))
 	c.item.Excerpt += "不要重启网关。"
@@ -71,6 +74,28 @@ func TestFieldReviewPreservesSourcedCapability(t *testing.T) {
 	c.original = false
 	tools.evidence["opened"] = c
 	require.Empty(t, tools.reviewedFieldGuidance(item, "unverified_claim"))
+}
+
+func TestOrdinaryFieldDeliveryUsesGroundedDraftWithoutSecondModel(t *testing.T) {
+	c := citation{product: "nsag", role: "current", original: true, item: retrieval.Evidence{
+		SourceType: "document", Title: "HTTP 请求对照", ReviewStatus: "approved", Readable: true, ApplicableTo: "7.0.x",
+		Excerpt: "反向代理请求根据 Host 和 Referer 判定来源。已核查的请求应保持其余条件一致。",
+	}}
+	tools := turnTools{fieldWorkflow: true, question: "NSAG 验证码异常，后端 http://10.0.0.8/，网关 https://10.0.0.9/", evidence: map[string]citation{"opened": c}}
+	p := modelInput{Guide: "已发布售后工作流"}
+	item := codex.AnswerItem{Kind: "guidance", Text: "**核对 Referer 来源。** 保持 Host 等其他条件一致，执行：\n```bash\ncurl -sS -w '%{content_type}' -o /dev/null -e 'https://10.0.0.9/' 'http://10.0.0.8/Login/GetAuthCode'\n```", EvidenceIDs: []string{"opened"}}
+	body := tools.directFieldGuidance(p, item)
+	require.Contains(t, body, "curl -sS")
+	require.Contains(t, body, "HTTP 请求对照")
+	item.Text += "\n\n直接重启网关。"
+	require.Empty(t, tools.directFieldGuidance(p, item))
+	item.Text = "核对 Referer 来源。"
+	item.EvidenceIDs = []string{"unknown"}
+	require.Empty(t, tools.directFieldGuidance(p, item))
+	item.EvidenceIDs = []string{"opened"}
+	c.original = false
+	tools.evidence["opened"] = c
+	require.Empty(t, tools.directFieldGuidance(p, item))
 }
 
 func TestOnlyPublishedSeriesRequiresOneFamily(t *testing.T) {

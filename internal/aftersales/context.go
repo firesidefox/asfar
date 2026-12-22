@@ -191,6 +191,7 @@ func rememberFieldExchange(next *conversation, message, reply string) {
 var fieldResolved = regexp.MustCompile(`^(?:[^。！？?\n]{1,40}(?:后|，|,))?(?:问题)?(?:已(?:经)?解决(?:了)?|已恢复正常|恢复正常了)[。！!\s]*$`)
 
 var fieldFeedback = regexp.MustCompile(`(?:还是|仍然|依然|仍|也(?:是)?无法|也不行|未恢复|没解决|改成|改为|调整后|配置后|如图配置|测试结果|继续|补充|该两项|这两项)`)
+var fieldImageComparison = regexp.MustCompile(`(?:对比|比较|对照|结合|参照)[^。！？\n]{0,30}(?:之前的图|原图|前图|上[一轮条张]+(?:图|截图)|前面(?:的)?截图)|(?:前后|两次|两张)(?:截图|图)(?:对比|对照|比较)`)
 
 // Field checks can take longer than a message exchange. Keep explicit
 // feedback eligible for two hours with the same last delivered reply.

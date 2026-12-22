@@ -93,6 +93,12 @@ func TestSourceVerificationAllowsQualifiedStandardReferenceWithoutInstalledVersi
 		require.False(t, tools.qualifiedReference(item))
 		item.Text = "7.0.29.2 标准版上传限制为 10，现场版本尚未确认。"
 		require.True(t, tools.qualifiedReference(item))
+		item.Text = "拦截逻辑已在标准参考版本 7.0.29.2 源码核实；截图只显示大版本 7.0，现场小版本未确认。"
+		require.True(t, tools.qualifiedReference(item))
+		item.Text = "参考版本 7.0.29.2，现场小版本及实际配置值尚未确认。"
+		require.True(t, tools.qualifiedReference(item))
+		item.Text = "参考版本 7.0.29.2，现场小版本已确认。"
+		require.False(t, tools.qualifiedReference(item))
 	}
 	tools.site[0].Version = "7.0.29.3"
 	res, err = tools.verifySource(t.Context(), req, product, q)

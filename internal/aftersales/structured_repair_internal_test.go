@@ -155,3 +155,46 @@ func TestRecoveryWithOrdinaryDocumentUsesOnlyRelevantOriginals(t *testing.T) {
 	delete(tools.evidence, original.ID)
 	require.Empty(t, tools.recoveryCitations(), "no opened original")
 }
+
+func TestFieldTimeoutRecoveryUsesOnlyOpenedCurrentOriginals(t *testing.T) {
+	tools := turnTools{fieldWorkflow: true, message: "验证码 Host 请求头", evidence: map[string]citation{},
+		site: catalog.Observations{{ProductID: "nsag", ObjectRef: "gateway", Role: "current"}}}
+	page := citation{product: "nsag", role: "current", object: "gateway", original: true, item: retrieval.Evidence{
+		Title: "反向代理", SourceType: "document", ReviewStatus: "approved", Readable: true,
+		ApplicableTo: "all", Excerpt: "检查验证码请求头 Host。",
+	}}
+	tools.evidence["original"] = page
+	lead := page
+	lead.original = false
+	lead.item.Readable = false
+	lead.item.SourceType = "wiki"
+	tools.evidence["lead"] = lead
+	p := modelInput{Guide: "售后工作流"}
+	ids, reason := tools.fieldRecoverySelection(p)
+	require.Empty(t, reason)
+	require.Equal(t, []string{"original"}, ids)
+	page.object = "other"
+	tools.evidence["mixed"] = page
+	ids, _ = tools.fieldRecoverySelection(p)
+	require.Empty(t, ids)
+	delete(tools.evidence, "mixed")
+	implementation := tools.evidence["original"]
+	implementation.item.SourceType = "source"
+	implementation.item.ReviewStatus = "source_verified"
+	implementation.item.SourceRevision = "commit"
+	implementation.item.ApplicableTo = "7.0.29.2"
+	implementation.item.Excerpt = "验证码 Host 请求头的标准实现。"
+	implementation.standardReference = true
+	tools.evidence["implementation"] = implementation
+	ids, reason = tools.fieldRecoverySelection(p)
+	require.Empty(t, reason)
+	require.ElementsMatch(t, []string{"original", "implementation"}, ids)
+	implementation.item.ApplicableTo = "7.0.29.3"
+	tools.evidence["other-release"] = implementation
+	ids, _ = tools.fieldRecoverySelection(p)
+	require.Empty(t, ids)
+	delete(tools.evidence, "other-release")
+	tools.otherCall = true
+	ids, _ = tools.fieldRecoverySelection(p)
+	require.Empty(t, ids)
+}

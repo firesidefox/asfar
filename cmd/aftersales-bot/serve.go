@@ -45,6 +45,7 @@ func (o options) runtime(ctx context.Context, db *gorm.DB) (aftersales.RuntimeBi
 		return aftersales.RuntimeBinding{}, codex.ErrConfiguration
 	}
 	model.NodePath, model.SDKPath = node, o.sdk
+	model.Timeout = aftersales.PublishedGuidanceTimeout
 	// A model switch or key rotation must not resume another provider's thread.
 	scope := sha256.Sum256([]byte(model.Provider + "\x00" + model.Model + "\x00" + model.OllamaURL + "\x00" + model.APIKey))
 	model.HomeDir = filepath.Join(o.home, o.channel, fmt.Sprintf("%x", scope[:16]))
@@ -95,6 +96,7 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 	cfg.MaxMentions = o.maxMentions
 	cfg.ConfiguredGroupsOnly, cfg.OnlyChatID = o.configuredGroupsOnly || o.chat != "", o.chat
 	cfg.ComposeGuidance = true
+	cfg.Timeout = aftersales.PublishedGuidanceTimeout
 	history := &roster.LoadRecorder{DB: db, Tenant: b.TenantID, Channel: b.ChannelID,
 		Revision: b.Revision, Connection: b.Connection, Snapshot: cfg.Supplements.Version(),
 		Guidance: aftersales.GuidanceRevision, Bridge: codex.BridgeRevision()}

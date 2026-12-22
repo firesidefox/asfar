@@ -409,6 +409,13 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		// Markdown emitted by the field workflow need not already have a
 		// bold opening. Apply presentation locally before semantic validation.
 		item.Text = normalizeFieldOpening(completedFieldReply(tools.message, item.Text))
+		if tools.fieldDirectEligible(p) {
+			direct := tools.directFieldOriginals(ctx, item)
+			if body := tools.directFieldGuidance(p, direct); body != "" {
+				tools.citations("guidance", "accepted", time.Time{}, direct.EvidenceIDs)
+				return body, tools.replyLink(direct.EvidenceIDs, direct.Text), direct.EvidenceIDs
+			}
+		}
 	}
 	body, reason := draft(item)
 	if body != "" && !p.coversNetworkRows(item.Text) {

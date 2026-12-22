@@ -466,7 +466,11 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 		})
 	}
 	s := open(t, c)
-	snapshot := c.Snapshot + "/replay-deadline-v2/" + a.GuidanceRevision
+	deadlineRevision := "replay-deadline-v2"
+	if c.Timeout == a.PublishedGuidanceTimeout {
+		deadlineRevision = "replay-deadline-600s"
+	}
+	snapshot := c.Snapshot + "/" + deadlineRevision + "/" + a.GuidanceRevision
 	if c.CorpID != "" {
 		snapshot += "/pilot-nsag"
 	}
@@ -749,6 +753,7 @@ func liveNSAGConfig(t *testing.T, root string, model codex.Config) a.Config {
 	require.NoError(t, err)
 	model.HomeDir = t.TempDir()
 	c := nsagPilotConfig(t)
+	c.Timeout, model.Timeout = a.PublishedGuidanceTimeout, a.PublishedGuidanceTimeout
 	c.Runtime, err = codex.New(model)
 	require.NoError(t, err)
 	var vectors semantic.Cache

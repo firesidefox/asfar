@@ -295,6 +295,12 @@ func (tools *turnTools) dispatch(ctx context.Context, req mcp.CallToolRequest) (
 		if published {
 			tools.otherCall = true
 		}
+	case "verify_release_source":
+		// Field verification returns scoped, read-only originals. Location
+		// lookup and handoff tools still invalidate ordinary answer recovery.
+		if !published || !tools.fieldWorkflow {
+			tools.otherCall = true
+		}
 	case "read_product_reference", "search_product_references":
 		if !published {
 			tools.otherCall = true

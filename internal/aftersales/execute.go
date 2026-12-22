@@ -830,7 +830,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			tools.fieldReports = slices.Clone(p.Recent)
 		}
 		if s.cfg.ImageOCR == nil && len(next.Pictures) <= 4 && len(m.QuotedImages) == 0 && !requestsHandoff(m) {
-			if p.Previous != nil && recent.fieldRecentReply(m) && !linked && recent.Question == nil {
+			if p.Previous != nil && recent.fieldRecentReply(m) && !linked && recent.Question == nil && (len(m.Images) == 0 || fieldImageComparison.MatchString(m.Text)) {
 				fieldPictures = mergeFieldPictures(next.Pictures, recent.RecentPictures, s.now())
 				for _, pic := range fieldPictures[len(next.Pictures):] {
 					p.Images = append(p.Images, pic.imageRef)
@@ -874,10 +874,16 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	tools.attachIssueIndex(&p, m, in.IssueIndexID)
 	// Only the initial request may select an illustration for an opened
 	// passage. Repairs reissue evidence IDs and must not inherit this map.
+	promptInput := p
+	if tools.fieldWorkflow && len(p.FieldHistory) != 0 {
+		// The paired dialogue already includes these messages and the last
+		// delivered answer. Do not make the model read each twice.
+		promptInput.Recent, promptInput.LastReply = nil, ""
+	}
 	prompt, err := json.Marshal(struct {
 		modelInput
 		ImagesByEvidence map[string][]string `json:"images_by_evidence,omitempty"`
-	}{p, tools.manualImages(p.Manual)})
+	}{promptInput, tools.manualImages(p.Manual)})
 	if err != nil {
 		return output{}, err
 	}
@@ -908,18 +914,25 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	modelCtx := ctx
 	cancelModel := func() {}
 	reserved := false
-	// A text-only evidence lookup can be finished from its own opened
-	// originals if generation stalls. Reserve the existing repair window
+	// Evidence-grounded guidance can finish from its own opened originals
+	// if generation stalls, including an ordinary field reply with images.
+	// Reserve the existing repair window
 	// within the turn deadline; never rerun a tool or a pending handoff.
+	fieldImages := tools.fieldDirectEligible(p) && len(request.Images) > 0
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) >= 90*time.Second &&
 		request.ComposeGuidance && !request.Handbook && !request.Repair && !noTools &&
-		!m.Quoted && len(request.Images)+len(m.Images)+len(m.QuotedImages) == 0 &&
+		(fieldImages || !m.Quoted && len(request.Images)+len(m.Images)+len(m.QuotedImages) == 0) &&
 		request.ThreadID == "" && !p.ProbeBrief && !p.ScreenBrief && p.ScreenTask == "" &&
 		p.HandoffHint == "" && !requestsHandoff(m) && !tools.skipRecovery(p) {
-		modelCtx, cancelModel = context.WithDeadline(ctx, deadline.Add(-25*time.Second))
+		reserve := 25 * time.Second
+		if fieldImages {
+			reserve = 40 * time.Second
+		}
+		modelCtx, cancelModel = context.WithDeadline(ctx, deadline.Add(-reserve))
 		reserved = true
 	}
 	res, err := s.runModel(modelCtx, request)
+	modelTimedOut := errors.Is(modelCtx.Err(), context.DeadlineExceeded)
 	cancelModel()
 	closeTools() // A correction must not reopen retrieval or register another matter.
 	if request.ComposeGuidance && !request.Handbook && request.ThreadID == "" && len(res.Escalations)+len(res.Images) == 0 {
@@ -982,7 +995,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if reason := codex.ResultFailureReason(err); reason != "" {
 		tools.activity("model_result", reason)
 	}
-	if reserved && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil &&
+	if reserved && (errors.Is(err, context.DeadlineExceeded) || modelTimedOut) && ctx.Err() == nil &&
 		len(res.AnswerItems)+len(res.Escalations)+len(res.Images) == 0 {
 		fixed, failure := tools.recoverTimedOutAnswer(ctx, p, request)
 		if failure == "" {

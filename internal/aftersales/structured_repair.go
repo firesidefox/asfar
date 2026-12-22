@@ -29,6 +29,29 @@ func (tools *turnTools) rankRecoveryCitations(originalsOnly bool) []string {
 // Keep refusal reasons separate from the retriever's hit count. A document
 // can be readable while the combined selection is unsafe to recompose.
 func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string) ([]string, string) {
+	return tools.recoverySelectionFrom(originalsOnly, defaults, tools.evidence, false)
+}
+
+// A field turn may inspect several search routes before opening the useful
+// originals. Search leads are not candidates for an interrupted answer.
+func (tools *turnTools) fieldRecoverySelection(p modelInput) ([]string, string) {
+	if !tools.fieldDirectEligible(p) || tools.clientLookup || len(tools.fieldHandoffs) != 0 {
+		return nil, "mixed_context"
+	}
+	originals := make(map[string]citation)
+	for id, c := range tools.evidence {
+		if !c.original {
+			continue
+		}
+		if !fieldOriginal(c) {
+			return nil, "ineligible_source"
+		}
+		originals[id] = c
+	}
+	return tools.recoverySelectionFrom(true, p.Defaults, originals, true)
+}
+
+func (tools *turnTools) recoverySelectionFrom(originalsOnly bool, defaults []string, evidence map[string]citation, field bool) ([]string, string) {
 	site := tools.site
 	// Only a preloaded current-release probe can ignore the historical
 	// role. Validate every passage below, including later tool results.
@@ -60,7 +83,8 @@ func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string)
 		originalsOnly = true
 	}
 	var first citation
-	for _, c := range tools.evidence {
+	var implementationVersion string
+	for _, c := range evidence {
 		e := c.item
 		switch {
 		case e.Excerpt == "":
@@ -80,8 +104,15 @@ func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string)
 		if first.item.Excerpt == "" {
 			first = c
 		}
-		if c.product != first.product || c.role != first.role || c.object != first.object || e.ApplicableTo != first.item.ApplicableTo {
+		if c.product != first.product || c.role != first.role || c.object != first.object ||
+			(e.ApplicableTo != first.item.ApplicableTo && (!field || !composableScope(e, first.item))) {
 			return nil, "mixed_scope"
+		}
+		if field && e.ReviewStatus == "source_verified" {
+			if implementationVersion != "" && implementationVersion != e.ApplicableTo {
+				return nil, "mixed_scope"
+			}
+			implementationVersion = e.ApplicableTo
 		}
 		if !e.Readable {
 			// An ordinary published document can accompany Git hits. It
@@ -99,8 +130,8 @@ func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string)
 		}
 	}
 	var passages []retrieval.Passage
-	byRank := make(map[string]string, len(tools.evidence))
-	for id, c := range tools.evidence {
+	byRank := make(map[string]string, len(evidence))
+	for id, c := range evidence {
 		if originalsOnly && !c.original {
 			continue
 		}
@@ -261,6 +292,9 @@ func (tools *turnTools) rebuildAnswer(ctx context.Context, p modelInput, req cod
 		return codex.Result{}, outcome
 	}
 	ids, reason := tools.recoverySelection(originalsOnly, p.Defaults)
+	if len(ids) == 0 && originalsOnly && tools.fieldDirectEligible(p) {
+		ids, reason = tools.fieldRecoverySelection(p)
+	}
 	if len(ids) == 0 {
 		tools.activity("repair_scope", reason)
 		outcome = "no_eligible_passages"

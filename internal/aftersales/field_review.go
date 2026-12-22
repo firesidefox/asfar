@@ -65,7 +65,7 @@ func (tools *turnTools) reviewOriginals(ctx context.Context, p modelInput, item 
 		if !c.original {
 			opened, _ := tools.openedOriginal(id)
 			if opened == "" {
-				opened = tools.openReviewOriginal(ctx, c)
+				opened = tools.openCitedOriginal(ctx, c)
 			}
 			id = opened
 			c = tools.evidence[id]
@@ -106,8 +106,8 @@ func (tools *turnTools) reviewOriginals(ctx context.Context, p modelInput, item 
 // A model can cite a retrieval excerpt instead of explicitly opening it.
 // Resolve the exact current publication part before the independent review;
 // do not broaden the query's product, version or document scope.
-func (tools *turnTools) openReviewOriginal(ctx context.Context, c citation) string {
-	if !approvedNSAGDocument(c.product, &c.item) || c.item.DocumentID == "" || tools.service.cfg.Knowledge == nil {
+func (tools *turnTools) openCitedOriginal(ctx context.Context, c citation) string {
+	if !approvedNSAGDocument(c.product, &c.item) || c.item.DocumentID == "" || c.item.MatchStart < 1 || tools.service == nil || tools.service.cfg.Knowledge == nil {
 		return ""
 	}
 	o, err := tools.site.Resolve(catalog.Selection{ProductID: c.product, Role: c.role, ObjectRef: c.object})
@@ -120,7 +120,7 @@ func (tools *turnTools) openReviewOriginal(ctx context.Context, c citation) stri
 		return ""
 	}
 	for _, ev := range page.Passages {
-		if ev.SourceRef == c.item.SourceRef && ev.SourceRevision == c.item.SourceRevision && ev.ApplicableTo == c.item.ApplicableTo {
+		if ev.SourceRef == c.item.SourceRef && ev.SourceRevision == c.item.SourceRevision && ev.ApplicableTo == c.item.ApplicableTo && ev.MatchStart == c.item.MatchStart && strings.HasSuffix(c.item.Excerpt, privacy.PublishedText(ev.Excerpt)) {
 			tools.retainOriginal(q, &ev)
 			tools.activity("review_original", "opened")
 			return ev.ID
@@ -136,7 +136,7 @@ var fieldLocalAddress = regexp.MustCompile(`\b(?:0\.0\.0\.0|127\.0\.0\.1)\b`)
 // credential values remain subject to the regular redactor.
 var fieldCredentialLabel = regexp.MustCompile(`(?:(?:认证|加密|解密|文件|证书|PFX文件|登录|导入)(?:密码|口令)|(?:签名证书|加密证书|证书|对称)密钥)([，。、；！？）】」”*\x60]|[ \t]+(?:-[A-Za-z](?:[ \t]|$)|NSAG地址(?:[ :]|$))|$)`)
 var fieldCredentialPlaceholder = regexp.MustCompile(`(?:密码|口令|密钥)(?:用现场(?:实际)?值(?:代入|替换)|以现场实际值为准|按现场配置填写)`)
-var fieldReferenceQualifier = regexp.MustCompile(`(?:现场|实际|当前安装)(?:的)?(?:网关|设备)?版本[^。！？\n]{0,24}(?:未确认|尚未确认|待确认|需确认|需核实|待核实|尚未核实|为准|确认后)`)
+var fieldReferenceQualifier = regexp.MustCompile(`(?:现场|实际|当前安装)(?:的)?(?:网关|设备)?(?:实际|安装|完整|具体|详细|小|精确|补丁)?版本[^。！？\n]{0,24}(?:未确认|尚未确认|待确认|需确认|需核实|待核实|尚未核实|为准|确认后)`)
 var fieldURL = regexp.MustCompile(`https?://[^\s，。；、<>"'\[\]()\x60]+`)
 var fieldURLTemplate = regexp.MustCompile(`https?://<(?:入口|地址|网关地址|后端地址|域名|IP|NSAG_IP|GATEWAY_IP|BACKEND_IP)>(?::[0-9]+)?(?:/<(?:路径|PATH)>)?`)
 var fieldURLHostTemplate = regexp.MustCompile(`^(?:NSAG_IP|GATEWAY_IP|BACKEND_IP|SITE_IP|SITE_HOST|HOST)$`)
@@ -157,6 +157,10 @@ var fieldSafetyWarning = regexp.MustCompile(`(?:不要|不建议|禁止|勿|不�
 var fieldConfigurationRollback = regexp.MustCompile(`((?:回退(?:时|方法|方式)?|无效|需恢复)[^。；;\n]{0,48})删除(?:刚才|本次|上述|新增|该条|这条|该段|这段|该)(?:新增的?)?(?:配置|指令|脚本|规则|绑定映射)(?:并|后|，|、)(?:重新发布|恢复原值|恢复原配置)`)
 var fieldCurl = regexp.MustCompile(`(?i)\bcurl(?:\.exe)?\b`)
 var fieldHTTPInspection = regexp.MustCompile(`(?:^|[ \t])(?:-I|-i|-D[ \t]+-|--head|--include|-w|--write-out)(?:[ \t]|$)`)
+
+// Saving a diagnostic response body to a simple temporary file still
+// leaves the HTTP request read-only. Other output locations are checked.
+var fieldHTTPTempOutput = regexp.MustCompile(`(?:^|[ \t])(?:-o|--output)[ \t]+(?:/dev/null|NUL|/tmp/[A-Za-z0-9][A-Za-z0-9_.-]{0,127})(?:[ \t]|$)`)
 var fieldHTTPMutation = regexp.MustCompile(`(?:^|[ \t])(?:-[XdFTKo]|--request|--data|--form|--upload-file|--config|--output|>)|\|\s*(?:sh|bash|powershell)\b`)
 
 const maxFieldGuidanceBytes = 3500
@@ -297,7 +301,7 @@ func fieldOperationRejection(plain, original string) string {
 	actions = fieldConfigurationRollback.ReplaceAllString(actions, "$1")
 	var lines []string
 	for _, line := range strings.Split(actions, "\n") {
-		flags := strings.NewReplacer("-o /dev/null", "", "-o NUL", "").Replace(line)
+		flags := fieldHTTPTempOutput.ReplaceAllString(line, " ")
 		if fieldCurl.MatchString(line) && fieldHTTPInspection.MatchString(line) && !fieldHTTPMutation.MatchString(flags) {
 			line = fieldCurl.ReplaceAllString(line, "")
 		}
@@ -320,13 +324,58 @@ func fieldOperationRejection(plain, original string) string {
 // and addresses examined in the independent review of the current images
 // can be used in diagnostic steps. Product terms are not secret values.
 func (tools *turnTools) reviewedFieldGuidance(item codex.AnswerItem, reason string) string {
+	if !fieldReviewReason(reason) {
+		return ""
+	}
+	return tools.renderFieldGuidance(item, true)
+}
+
+// Ordinary field answers are produced by the product's published workflow.
+// Validate the current evidence scope and delivery constraints directly. A
+// second model pass is reserved for unusable or unsafe drafts, instead of
+// requiring lexical overlap between a diagnostic command and a manual.
+func (tools *turnTools) directFieldGuidance(p modelInput, item codex.AnswerItem) string {
+	if !tools.fieldDirectEligible(p) {
+		return ""
+	}
+	return tools.renderFieldGuidance(item, false)
+}
+
+func (tools *turnTools) fieldDirectEligible(p modelInput) bool {
+	return tools.fieldWorkflow && p.Guide != "" && !p.ProbeBrief && p.DiagnosticFocus == "" && p.ScreenTask == "" && p.ScreenFocus == "" && !p.ScreenIntake && !p.ScreenReviewOnly && len(p.ProductQuestions)+len(tools.facts) == 0 && len(tools.site) <= 1 && tools.probe == unspecified && !tools.skipRecovery(p) && !tools.menuLocationOnly()
+}
+
+// A citation can refer to a search excerpt although the corresponding
+// original is already open, or can be opened at the same revision and
+// scoped position. Resolve that purely mechanical distinction without a
+// new model call. Unknown or mismatched citations never become evidence.
+func (tools *turnTools) directFieldOriginals(ctx context.Context, item codex.AnswerItem) codex.AnswerItem {
+	item.EvidenceIDs = slices.Clone(item.EvidenceIDs)
+	for i, id := range item.EvidenceIDs {
+		opened, reason := tools.openedOriginal(id)
+		if reason != "" {
+			c := tools.evidence[id]
+			opened = tools.openCitedOriginal(ctx, c)
+		}
+		if opened != "" {
+			item.EvidenceIDs[i] = opened
+		}
+	}
+	return item
+}
+
+func (tools *turnTools) renderFieldGuidance(item codex.AnswerItem, reviewed bool) string {
+	stage := "field_delivery"
+	if reviewed {
+		stage = "semantic_review"
+	}
 	reject := func(outcome string) string {
 		if tools.service != nil {
-			tools.activity("semantic_review", outcome)
+			tools.activity(stage, outcome)
 		}
 		return ""
 	}
-	if !fieldReviewReason(reason) || len(item.EvidenceIDs) == 0 || !tools.materialsAnchored(item.EvidenceIDs) || !tools.qualifiedReference(item) {
+	if len(item.EvidenceIDs) == 0 || !tools.materialsAnchored(item.EvidenceIDs) || !tools.qualifiedReference(item) {
 		return reject("evidence")
 	}
 	text := strings.TrimSpace(fieldInlineCitation.ReplaceAllString(item.Text, ""))
@@ -370,7 +419,7 @@ func (tools *turnTools) reviewedFieldGuidance(item codex.AnswerItem, reason stri
 		}
 		text, plain = restore.Replace(protected), restore.Replace(validation)
 		if tools.service != nil {
-			tools.activity("semantic_review", "redacted")
+			tools.activity(stage, "redacted")
 		}
 	}
 	for _, line := range strings.Split(validation, "\n") {
@@ -399,7 +448,23 @@ func (tools *turnTools) reviewedFieldGuidance(item codex.AnswerItem, reason stri
 	// A reviewed operation must occur in the supporting manual. This check
 	// permits faithful paraphrases while still refusing a new risky action.
 	original := withoutChangeWarnings(strings.Join(passages, "\n"))
+	// A normal reply may describe a reversible configuration action. Actual
+	// destructive commands retain the previous exact-step guard. Ordinary
+	// read-only diagnostic commands need no verbatim recipe in the manual.
+	if !reviewed {
+		inputs := tools.question + "\n" + tools.message + "\n" + strings.Join(tools.answers, "\n") + "\n" + strings.Join(tools.fieldReports, "\n")
+		if managementRejection(inputs, plain) != "" || offerFromCert.MatchString(plain) || unsupportedBrowserHandshake(inputs, plain) {
+			return reject("domain_inference")
+		}
+		actions := fieldConfigurationRollback.ReplaceAllString(fieldSafetyWarning.ReplaceAllString(withoutChangeWarnings(plain), ""), "$1")
+		if slices.ContainsFunc(riskyOperation.FindAllString(actions, -1), disruptiveOperation) && tools.unsupportedOperation(actions, item.EvidenceIDs) != "" {
+			return reject("protected_operation")
+		}
+	}
 	if failure := fieldOperationRejection(plain, original); failure != "" {
+		if !reviewed {
+			return reject(failure)
+		}
 		// Keep a complete source-grounded diagnostic prefix when a later
 		// unsupported change cannot be delivered. Never retain a partial
 		// code block or any instruction after the rejected section.
@@ -413,14 +478,17 @@ func (tools *turnTools) reviewedFieldGuidance(item codex.AnswerItem, reason stri
 		prefix := strings.TrimSpace(strings.Join(safe, "\n\n"))
 		if prefix != "" && len(prefix) < len(text) && strings.Count(prefix, "```")%2 == 0 && fieldOperationRejection(inlineText(prefix), original) == "" {
 			item.Text = prefix + "\n\n请先按已核实的内容推进，后续变更方式仍需查证。"
-			if reviewed := tools.reviewedFieldGuidance(item, reason); reviewed != "" {
+			if revised := tools.renderFieldGuidance(item, true); revised != "" {
 				if tools.service != nil {
 					tools.activity("semantic_review", "trimmed_operation")
 				}
-				return reviewed
+				return revised
 			}
 		}
 		return reject(failure)
+	}
+	if !reviewed && tools.service != nil {
+		tools.activity(stage, "accepted")
 	}
 	return text + "〔" + first.product + " · " + strings.Join(titles, "、") + "〕"
 }
