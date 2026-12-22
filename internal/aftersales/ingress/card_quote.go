@@ -15,7 +15,8 @@ const (
 	cardQuoteBytes     = 16
 	cardQuoteSeparator = '\u2063'
 	cardQuoteDelimiter = "\u2063\u2063"
-	cardQuoteDigits    = "\u200b\u200c\u200d\u2060"
+	cardQuoteDigits    = "\u200c\u2060"
+	legacyQuoteDigits  = "\u200b\u200c\u200d\u2060"
 )
 
 // CardQuoteToken authenticates the card's turn without exposing its internal
@@ -34,8 +35,8 @@ func HasCardQuoteMarker(text string) bool {
 }
 
 // EncodeCardQuoteToken encodes the reference as format characters appended to
-// the card's existing text. Four symbols encode two bits each, between two
-// invisible separators. The marker adds neither a visible glyph nor a line.
+// the card's existing text. Two symbols preserved by DingTalk's rendered
+// text encode one bit each. The marker adds no visible glyph or line.
 func EncodeCardQuoteToken(token string) string {
 	digest, ok := cardQuoteDigest(token)
 	if !ok {
@@ -45,8 +46,8 @@ func EncodeCardQuoteToken(token string) string {
 	var result strings.Builder
 	result.WriteString(cardQuoteDelimiter)
 	for _, b := range digest {
-		for shift := 6; shift >= 0; shift -= 2 {
-			result.WriteRune(digits[(b>>shift)&3])
+		for shift := 7; shift >= 0; shift-- {
+			result.WriteRune(digits[(b>>shift)&1])
 		}
 	}
 	result.WriteString(cardQuoteDelimiter)
@@ -112,21 +113,32 @@ func cardQuoteDigest(token string) ([]byte, bool) {
 }
 
 func decodeCardQuoteDigest(text string) (string, bool) {
-	const symbolBytes = len("\u200b")
-	if len(text) != cardQuoteBytes*4*symbolBytes {
+	const symbolBytes = len("\u200c")
+	var digits string
+	var bits int
+	switch len(text) {
+	case cardQuoteBytes * 8 * symbolBytes:
+		digits, bits = cardQuoteDigits, 1
+	case cardQuoteBytes * 4 * symbolBytes:
+		// Only a fully intact old marker can be interpreted. DingTalk may
+		// have removed its zero-width spaces, which cannot be reconstructed.
+		digits, bits = legacyQuoteDigits, 2
+	default:
 		return "", false
 	}
+	symbolsPerByte := 8 / bits
 	digest := make([]byte, cardQuoteBytes)
 	index := 0
 	for _, symbol := range text {
-		value := strings.IndexRune(cardQuoteDigits, symbol)
-		if value < 0 || index >= len(digest)*4 {
+		value := strings.IndexRune(digits, symbol)
+		if value < 0 || index >= len(digest)*symbolsPerByte {
 			return "", false
 		}
-		digest[index/4] = digest[index/4]<<2 | byte(value/symbolBytes)
+		position := index / symbolsPerByte
+		digest[position] = digest[position]<<bits | byte(value/symbolBytes)
 		index++
 	}
-	if index != len(digest)*4 {
+	if index != len(digest)*symbolsPerByte {
 		return "", false
 	}
 	return cardQuotePrefix + hex.EncodeToString(digest), true

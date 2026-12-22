@@ -14,12 +14,14 @@ func TestCardQuoteInvisibleTokenRoundTrip(t *testing.T) {
 	token := CardQuoteToken(key, "question-1")
 	encoded := EncodeCardQuoteToken(token)
 	require.Len(t, token, 36)
-	require.Equal(t, 68, utf8.RuneCountInString(encoded))
+	require.Equal(t, 132, utf8.RuneCountInString(encoded))
 	for _, r := range encoded {
 		require.True(t, unicode.Is(unicode.Cf, r), "the marker must contain only invisible format characters")
 	}
 	require.NotContains(t, encoded, "\n")
 	require.NotContains(t, encoded, token)
+	require.NotContains(t, encoded, "\u200b", "DingTalk strips zero-width spaces")
+	require.NotContains(t, encoded, "\u200d")
 	require.NotEqual(t, encoded, EncodeCardQuoteToken(CardQuoteToken(key, "question-2")))
 
 	tokens, ok := DecodeCardQuoteTokens("**已核对资料。**" + encoded)
@@ -33,6 +35,8 @@ func TestCardQuoteInvisibleTokenRoundTrip(t *testing.T) {
 func TestCardQuoteDecodeSupportsLegacyAndMultipleMarkers(t *testing.T) {
 	first := "WNQ-0123456789abcdef0123456789abcdef"
 	second := "WNQ-abcdef0123456789abcdef0123456789"
+	legacyToken := "WNQ-" + strings.Repeat("1b", 16)
+	legacyMarker := cardQuoteDelimiter + strings.Repeat(legacyQuoteDigits, 16) + cardQuoteDelimiter
 	for _, tc := range []struct {
 		text   string
 		tokens []string
@@ -41,9 +45,11 @@ func TestCardQuoteDecodeSupportsLegacyAndMultipleMarkers(t *testing.T) {
 		{"普通答复：" + first, nil},
 		{"普通答复\n" + CardQuoteMarker + first, []string{first}},
 		{"普通答复" + EncodeCardQuoteToken(first), []string{first}},
+		{"普通答复" + legacyMarker, []string{legacyToken}},
 		{EncodeCardQuoteToken(first) + EncodeCardQuoteToken(first), []string{first, first}},
 		{CardQuoteMarker + first + "\n" + EncodeCardQuoteToken(second), []string{first, second}},
 		{EncodeCardQuoteToken(first) + "\n" + CardQuoteMarker + second, []string{first, second}},
+		{legacyMarker + EncodeCardQuoteToken(first), []string{legacyToken, first}},
 	} {
 		tokens, ok := DecodeCardQuoteTokens(tc.text)
 		require.True(t, ok)
@@ -54,6 +60,7 @@ func TestCardQuoteDecodeSupportsLegacyAndMultipleMarkers(t *testing.T) {
 func TestCardQuoteRejectsMalformedOrIncompleteMarker(t *testing.T) {
 	token := "WNQ-0123456789abcdef0123456789abcdef"
 	valid := EncodeCardQuoteToken(token)
+	legacyMarker := cardQuoteDelimiter + strings.Repeat(legacyQuoteDigits, 16) + cardQuoteDelimiter
 	for _, invalid := range []string{
 		string(cardQuoteSeparator),
 		cardQuoteDelimiter,
@@ -63,6 +70,10 @@ func TestCardQuoteRejectsMalformedOrIncompleteMarker(t *testing.T) {
 		cardQuoteDelimiter + strings.Repeat("\u200b", 63) + cardQuoteDelimiter,
 		cardQuoteDelimiter + strings.Repeat("\u200b", 65) + cardQuoteDelimiter,
 		cardQuoteDelimiter + strings.Repeat("\u200b", 63) + "文" + cardQuoteDelimiter,
+		strings.ReplaceAll(legacyMarker, "\u200b", ""),
+		cardQuoteDelimiter + strings.Repeat("\u200c", 127) + cardQuoteDelimiter,
+		cardQuoteDelimiter + strings.Repeat("\u200c", 129) + cardQuoteDelimiter,
+		cardQuoteDelimiter + strings.Repeat("\u200c", 127) + "\u200d" + cardQuoteDelimiter,
 		CardQuoteMarker + "WNQ-incomplete",
 		CardQuoteMarker + token + "0",
 		CardQuoteMarker + strings.ToUpper(token),
