@@ -508,6 +508,26 @@ func checkReferenceDocument(t *testing.T, path, prefix string) {
 	c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
 		args := map[string]any{"product_id": "nsag", "document_id": "auth"}
 		read := func() string { return toolResult(t, in, "read_document", args) }
+		if path == "AGENTS.md" {
+			var prompt struct {
+				Documents []retrieval.RelatedDocument `json:"product_guide_documents"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+			require.Equal(t, []retrieval.RelatedDocument{{DocumentID: "auth", Title: "认证与登录", Start: 1, Anchor: "核对"}}, prompt.Documents)
+			require.NotContains(t, in.Prompt, original)
+			require.NotContains(t, in.Prompt, `"evidence_id"`)
+			// The already delivered root guide authorizes opening its visible
+			// original, but only a read returns the actual citation.
+			args["product_id"] = "ca"
+			require.Equal(t, "error", read())
+			args["product_id"] = "nsag"
+			args["start"] = prompt.Documents[0].Start
+			body := read()
+			require.Contains(t, body, original)
+			require.Contains(t, body, `"evidence_id":"ev_`)
+			checked = true
+			return ask("purpose", "请提供实际检测结果。"), nil
+		}
 		require.Equal(t, "error", read())
 		search := toolResult(t, in, "search_product_references", map[string]any{"product_id": "nsag", "query": "登录"})
 		require.NotContains(t, search, "related_documents")
@@ -805,4 +825,39 @@ func TestProductReferencesAreScopedHintsOnly(t *testing.T) {
 	require.Equal(t, "mcp", trace[0].Origin)
 	require.Equal(t, "unavailable", trace[0].Outcome)
 	require.Empty(t, trace[0].Sources)
+}
+
+// The real product guide points to the architecture originals. The runtime
+// can open the scoped document without an additional AGENTS.md tool call.
+func TestPublishedNSAGGuideDirectNavigation(t *testing.T) {
+	c := publishedPilot(t)(t)
+	checked := false
+	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
+		var prompt struct {
+			Documents  []retrieval.RelatedDocument `json:"product_guide_documents"`
+			References []string                    `json:"product_guide_references"`
+			Skills     []retrieval.SkillInfo       `json:"product_skills"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
+		require.Len(t, prompt.Skills, 7)
+		require.Contains(t, prompt.References, "00_产品事实/产品模块/_MODULE_REGISTRY.toml")
+		i := slices.IndexFunc(prompt.Documents, func(d retrieval.RelatedDocument) bool {
+			return strings.Contains(d.Title, "业务链路") || strings.Contains(d.Title, "BUSINESS_FLOWS")
+		})
+		require.NotEqual(t, -1, i, "product guide should expose the published business flow")
+		doc := prompt.Documents[i]
+		args := map[string]any{"product_id": "nsag", "document_id": doc.DocumentID}
+		if doc.Start > 0 {
+			args["start"] = doc.Start
+		}
+		body := toolResult(t, in, "read_document", args)
+		require.Contains(t, body, `"evidence_id":"ev_`)
+		checked = true
+		t.Logf("skills=%d guide documents=%d reference links=%d direct original readable", len(prompt.Skills), len(prompt.Documents), len(prompt.References))
+		return ask("purpose", "请提供具体业务类型。"), nil
+	})
+	s := open(t, c)
+	receive(t, s, message("guide-nav", "one", "NSAG 7.0.29.2，想了解产品架构和浏览器 HTTP 反向代理请求经过的模块。", 100))
+	process(t, s)
+	require.True(t, checked)
 }

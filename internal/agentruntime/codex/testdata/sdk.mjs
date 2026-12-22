@@ -51,6 +51,8 @@ export class Codex {
             assert.match(policy, /全局或整类核心业务中断.*立即停改.*调用 escalate.*不安排复现/)
             assert.match(policy, /首次检索未命中、内部查证源不可用或现场缺信息，不自动转研/)
             assert.match(policy, /有同范围的决定性原文就结束，不为使用每种工具继续查询/)
+            assert.match(policy, /product_guide_documents 中的适用索引.*直接调用 read_document/)
+            assert.match(policy, /不重复读取已提供的 AGENTS\.md/)
             assert.match(policy, /内部工具未开放或查证失败.*不要把内部故障改成向用户索取无关材料/)
             assert.doesNotMatch(policy, /关键事实无法核实时?或已排查仍无解时/)
           } else {
@@ -273,7 +275,7 @@ export class Codex {
           assert.match(policy, /当前页未覆盖.*additional_starts.*同一文档的 start.*实际读到的 evidence_id/)
           assert.match(policy, /related_references.*_MODULE_REGISTRY\.toml.*_FACTS\.toml/)
           assert.match(policy, /事实表.*related_documents.*read_document/)
-          assert.match(policy, /产品指引.*AGENTS\.md.*原始素材.*related_documents.*read_document/)
+          assert.match(policy, /product_guide_documents.*AGENTS\.md.*原始素材.*related_documents.*read_document/)
           assert.match(policy, /配置样例.*工单.*源码.*转研/)
           assert.match(policy, /coverage\.unavailable.*已配置.*不可读.*status_evidence_id/)
           assert.match(policy, /coverage\.no_source_files.*可检索.*no_match.*status_evidence_id/)

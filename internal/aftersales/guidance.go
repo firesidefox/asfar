@@ -821,7 +821,7 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 		}
 	}
 	p.RepairHint += "本次引用只从 " + strings.Join(labels, "、") + " 中按原顺序选择实际引用的段落。"
-	p.Guide, p.Skills, p.IssueLookup = "", nil, false
+	p.Guide, p.Skills, p.GuideDocuments, p.GuideReferences, p.IssueLookup = "", nil, nil, nil, false
 	prompt, err := json.Marshal(p)
 	if err != nil {
 		return codex.Result{}, "skipped"

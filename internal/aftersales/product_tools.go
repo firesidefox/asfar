@@ -181,8 +181,14 @@ func (tools *turnTools) product(ctx context.Context, req mcp.CallToolRequest) (*
 		if req.Params.Name == "get_product" && cfg.ComposeGuidance && cfg.Knowledge != nil {
 			if o, err := tools.site.Resolve(q); err != nil {
 				info["scope_hint"] = "无法确定查证范围。请从 observations 选取同一条记录的 object_ref 和 version_role，不要猜测版本。"
-			} else if guide, skills := tools.productGuide(o); guide != "" || len(skills) > 0 {
+			} else if guide, skills, documents, references := tools.productGuide(o); guide != "" || len(skills) > 0 {
 				info["product_guide"], info["product_skills"] = guide, skills
+				if len(documents) > 0 {
+					info["product_guide_documents"] = documents
+				}
+				if len(references) > 0 {
+					info["product_guide_references"] = references
+				}
 			}
 		}
 		return toolJSON(info)

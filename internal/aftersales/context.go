@@ -122,6 +122,10 @@ type modelInput struct {
 	History           []Issue                 `json:"checked_history,omitempty"`
 	HandoffHint       string                  `json:"handoff_hint,omitempty"`
 	HandoffBrief      bool                    `json:"handoff_brief,omitempty"`
+
+	GuideDocuments  []retrieval.RelatedDocument `json:"product_guide_documents,omitempty"`
+	GuideReferences []string                    `json:"product_guide_references,omitempty"`
+
 	// Keep the current request after history and retrieved material, including on repair.
 	Message string `json:"message"`
 }

@@ -32,16 +32,31 @@ func (tools *turnTools) attachGuide(p *modelInput) {
 		id = p.Defaults[0]
 	}
 	if o, err := tools.site.Resolve(catalog.Selection{ProductID: id}); err == nil {
-		p.Guide, p.Skills = tools.productGuide(o)
+		p.Guide, p.Skills, p.GuideDocuments, p.GuideReferences = tools.productGuide(o)
 	}
 }
 
-func (tools *turnTools) productGuide(o catalog.Observation) (string, []retrieval.SkillInfo) {
-	guide, skills := tools.service.cfg.Knowledge.GitWorkflow(tools.knowledgeQuery(o, "answer", ""))
+func (tools *turnTools) productGuide(o catalog.Observation) (string, []retrieval.SkillInfo, []retrieval.RelatedDocument, []string) {
+	engine := tools.service.cfg.Knowledge
+	q := tools.knowledgeQuery(o, "answer", "")
+	guide, skills := engine.GitWorkflow(q)
 	if len(skills) > 0 {
 		tools.activity("skill_catalog", "available")
 	}
-	return guide, skills
+	if guide == "" {
+		return guide, skills, nil, nil
+	}
+	// The product guide was already supplied in this turn. Resolve its
+	// visible links with the same publication and scope checks as an explicit
+	// reference read, so the model can open the original directly.
+	page, err := engine.ReadGitReference(q, "AGENTS.md", 1, retrieval.ReferencePageLines)
+	if err != nil {
+		return guide, skills, nil, nil
+	}
+	tools.mu.Lock()
+	tools.allowRelatedDocuments(q, page.Documents)
+	tools.mu.Unlock()
+	return guide, skills, page.Documents, page.Related
 }
 
 var referencePreview = regexp.MustCompile(`:[0-9]+(:|$)`)
