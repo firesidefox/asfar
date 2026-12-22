@@ -160,6 +160,7 @@ var fieldReferenceConfirmed = regexp.MustCompile(`(?:现场|当前安装)(?:的)
 var fieldObservedVersion = regexp.MustCompile(`(?:截图|升级历史|升级记录|版本记录)(?:中)?(?:显示|表明|确认)(?:[，, ]*)现场(?:的)?(?:网关|设备)?(?:版本)(?:已是|已为|为|是|：|:)\s*v?\d+(?:\.\d+){1,5}`)
 var fieldURL = regexp.MustCompile(`https?://[^\s，。；、<>"'\[\]()\x60]+`)
 var fieldURLTemplate = regexp.MustCompile(`https?://<(?:入口|地址|网关地址|后端地址|域名|IP|NSAG_IP|GATEWAY_IP|BACKEND_IP)>(?::[0-9]+)?(?:/<(?:路径|PATH)>)?`)
+var fieldQueryName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,31}$`)
 var fieldURLHostTemplate = regexp.MustCompile(`^(?:NSAG_IP|GATEWAY_IP|BACKEND_IP|SITE_IP|SITE_HOST|HOST)$`)
 var fieldSafePath = regexp.MustCompile(`^(?:/[A-Za-z0-9_.~-]{0,32}){0,8}$`)
 var fieldCommandVariable = regexp.MustCompile(`<[-A-Z][A-Z0-9_-]{1,48}>`)
@@ -252,7 +253,7 @@ func (tools *turnTools) protectFieldValues(text string, imageReviewed bool) (str
 	text = fieldURLTemplate.ReplaceAllStringFunc(text, protect)
 	text = fieldURL.ReplaceAllStringFunc(text, func(raw string) string {
 		u, err := url.Parse(raw)
-		if err == nil && u.User == nil && u.RawQuery == "" && u.Fragment == "" &&
+		if err == nil && u.User == nil && fieldCommandQuery(u) && u.Fragment == "" &&
 			(slices.ContainsFunc(reportedURLs, func(reported string) bool {
 				v, err := url.Parse(reported)
 				return err == nil && v.User == nil && v.Scheme == u.Scheme && v.Host == u.Host
@@ -272,6 +273,22 @@ func (tools *turnTools) protectFieldValues(text string, imageReviewed bool) (str
 	text = fieldCredentialLabel.ReplaceAllStringFunc(text, protect)
 	text = fieldCredentialPlaceholder.ReplaceAllStringFunc(text, protect)
 	return text, strings.NewReplacer(replacements...)
+}
+
+// An explicitly unfilled command parameter is not customer data. Keep the
+// actionable URL template, while actual query values remain redacted.
+func fieldCommandQuery(u *url.URL) bool {
+	if u.RawQuery == "" {
+		return true
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(query) != 1 {
+		return false
+	}
+	for key, values := range query {
+		return fieldQueryName.MatchString(key) && len(values) == 1 && (values[0] == "实际值" || values[0] == "现场值" || values[0] == "REPLACE_ME")
+	}
+	return false
 }
 
 // Formatting and privacy checks do not need a second model call to recognize
@@ -329,6 +346,22 @@ func completedFieldReply(message, body string) string {
 		first = "**已收到现场恢复反馈。**"
 	}
 	return first + "\n\n请用原来失败的业务复验一次，确认恢复后保留当前有效配置。"
+}
+
+// A recovery image is a supplied field observation, not product knowledge.
+// Only the explicitly confirmed recovery path uses this source-free text.
+func fieldResolutionObservation(body string) string {
+	text := strings.TrimSpace(body)
+	plain := inlineText(text)
+	if text == "" || len(text) > 800 || strings.Contains(text, "```") || privacy.ManualText(plain) != plain || privacy.HasPrivateAddress(plain) || fieldSecretDisclosure.MatchString(plain) || strings.ContainsAny(plain, "〔〕") {
+		return fieldResolutionReply
+	}
+	for _, line := range strings.Split(plain, "\n") {
+		if fieldReservedMarkup.MatchString(manualSentence(line)) {
+			return fieldResolutionReply
+		}
+	}
+	return normalizeFieldOpening(text)
 }
 
 func (tools *turnTools) qualifiedReference(item codex.AnswerItem) bool {

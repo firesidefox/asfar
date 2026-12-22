@@ -208,7 +208,11 @@ func (tools *turnTools) verifySource(ctx context.Context, req mcp.CallToolReques
 	tools.mu.Lock()
 	reportedText := tools.question + "\n" + tools.message + "\n" + strings.Join(tools.answers, "\n")
 	reported := strings.Contains(reportedText, query) || reportedImplementationIdentifier(reportedText, query)
-	allowed := reported || standardReference && tools.fieldImageReview && len([]rune(query)) >= 4
+	// A selected product/module/release already bounds a read-only source
+	// query. Let the field agent investigate the relevant implementation
+	// identifier or UI label even if the operator did not know its name.
+	fieldModule := tools.fieldWorkflow && tools.fieldProduct == p.ID && module != ""
+	allowed := reported || fieldModule && len([]rune(query)) >= 4
 	for _, c := range tools.evidence {
 		if c.product == p.ID && c.role == q.Role && (q.ObjectRef == "" || c.object == q.ObjectRef) && strings.Contains(c.item.Excerpt, query) {
 			allowed = true
@@ -218,8 +222,12 @@ func (tools *turnTools) verifySource(ctx context.Context, req mcp.CallToolReques
 	tools.sourceCalls++
 	calls := tools.sourceCalls
 	tools.mu.Unlock()
-	if !allowed || calls > 4 {
-		return mcp.NewToolResultError("请使用本轮问题或已读取依据中的具体术语，避免全库盲查"), nil
+	limit := 4
+	if fieldModule {
+		limit = 6
+	}
+	if !allowed || calls > limit {
+		return mcp.NewToolResultError("请使用明确模块及具体字段、接口或错误原文，避免全库盲查"), nil
 	}
 	var modules []catalog.Module
 	if standardReference {

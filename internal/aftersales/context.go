@@ -130,6 +130,7 @@ type modelInput struct {
 	ProbeObservations *probeObservations      `json:"probe_observations,omitempty"`
 	Recent            []string                `json:"recent_messages,omitempty"`
 	FieldHistory      []fieldExchange         `json:"field_history,omitempty"`
+	FieldResolution   bool                    `json:"field_resolution,omitempty"`
 	IssueLookup       bool                    `json:"issue_lookup,omitempty"`
 	IssueIndexHint    string                  `json:"issue_index_hint,omitempty"`
 	History           []Issue                 `json:"checked_history,omitempty"`

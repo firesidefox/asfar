@@ -79,6 +79,9 @@ func (r Result) Validate() error {
 		return resultFailure("empty_answer")
 	}
 	for _, item := range r.AnswerItems {
+		if item.Kind == "resolution" && (len(r.AnswerItems) != 1 || len(r.Escalations)+len(r.Images) != 0 || item.ImageVersionHint != nil || len(item.MonitorRows) != 0 || item.NetworkPanel != nil) {
+			return resultFailure("invalid_resolution")
+		}
 		if item.NetworkPanel != nil || item.Kind == "network_panel" {
 			if item.Kind != "network_panel" || len(r.AnswerItems) != 1 || len(r.Escalations)+len(r.Images) != 0 ||
 				item.ImageVersionHint != nil || len(item.MonitorRows) != 0 {
@@ -143,6 +146,10 @@ func (item AnswerItem) validate() error {
 	hasGuidance := item.Text != "" || len(item.EvidenceIDs) > 0
 	hasFact := item.VerificationRef != "" || item.Outcome != "" || item.Result != "" || len(item.Conditions) > 0
 	switch item.Kind {
+	case "resolution":
+		if hasClarification || hasFact || len(item.EvidenceIDs) != 0 || strings.TrimSpace(item.Text) == "" || len(item.Text) > 800 {
+			return resultFailure("invalid_resolution")
+		}
 	case "network_panel":
 		if hasClarification || hasFact || hasGuidance || !item.NetworkPanel.valid() {
 			return resultFailure("invalid_network_panel")

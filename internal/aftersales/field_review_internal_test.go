@@ -269,12 +269,22 @@ func TestFieldResolutionUsesExplicitOperatorFeedback(t *testing.T) {
 	require.False(t, p.confirmedFieldResolution(msg))
 	msg.Text = "脚本配置后，问题已解决"
 	require.False(t, (modelInput{}).confirmedFieldResolution(msg))
+	body := fieldResolutionObservation("验证码已恢复，截图响应为 image/Gif，617 字节。再用新验证码登录验证一次。")
+	require.Contains(t, body, "617 字节")
+	require.Contains(t, body, "新验证码登录")
+	require.Equal(t, fieldResolutionReply, fieldResolutionObservation("请上传密钥=private-secret。"))
 }
 
 func TestFieldValidationProtectsOnlyReportedAddresses(t *testing.T) {
 	tools := turnTools{question: "后端 http://10.10.12.26:6102/，网关 https://10.10.5.114:6102/", fieldWorkflow: true, fieldImageReview: true}
 	known := `curl -i "http://10.10.12.26:6102/Login/GetAuthCode"`
 	require.Empty(t, privacyCategory(tools.fieldValidationText(known)))
+	placeholder := `http://10.10.12.26:6102/Login/GetAuthCode?time=实际值`
+	protected, restore := tools.protectFieldValues(placeholder, true)
+	require.Equal(t, placeholder, restore.Replace(privacy.ManualText(protected)))
+	secretURL := `http://10.10.12.26:6102/Login/GetAuthCode?token=secret-value`
+	protected, restore = tools.protectFieldValues(secretURL, true)
+	require.NotContains(t, restore.Replace(privacy.ManualText(protected)), "secret-value")
 	require.Equal(t, "address", privacyCategory(tools.fieldValidationText("请访问 10.1.2.3")))
 	require.Equal(t, "redaction", privacyCategory(tools.fieldValidationText("密码=secret-value")))
 	require.Empty(t, markupCategory(tools.fieldValidationText("版本 >=7.0.29.2；请求 https://<后端地址>/<路径>")))

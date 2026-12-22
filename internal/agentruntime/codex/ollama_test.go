@@ -402,7 +402,7 @@ func TestOllamaSDKPublishedFieldWorkflowAddsDeveloperInstructions(t *testing.T) 
 		assert.Contains(t, developerText, "依赖它的结果才成立的后续分支不要提前铺开")
 		assert.Contains(t, developerText, "read_product_reference")
 		assert.NotContains(t, developerText, "private-report")
-		sendOllamaItem(w, 1, map[string]any{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": []any{map[string]string{"type": "output_text", "text": "已核对。\nSOURCES: ev_123456789012345"}}})
+		sendOllamaItem(w, 1, map[string]any{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": []any{map[string]string{"type": "output_text", "text": "已核对。\n**SOURCES:** `ev_123456789012345`、`ev_234567890123456`"}}})
 	}))
 	defer backend.Close()
 	cfg.OllamaURL = backend.URL + "/v1"
@@ -412,4 +412,35 @@ func TestOllamaSDKPublishedFieldWorkflowAddsDeveloperInstructions(t *testing.T) 
 	require.NoError(t, err)
 	require.Len(t, result.AnswerItems, 1)
 	require.Equal(t, "guidance", result.AnswerItems[0].Kind)
+	require.Equal(t, []string{"ev_123456789012345", "ev_234567890123456"}, result.AnswerItems[0].EvidenceIDs)
+}
+
+func TestOllamaSDKFieldResolutionAcceptsAnImageObservationWithoutKnowledgeCitation(t *testing.T) {
+	cfg := ollamaFixture(t)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Input []struct {
+				Role    string
+				Content []struct{ Text string }
+			}
+		}
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		var instructions string
+		for _, message := range req.Input {
+			if message.Role == "system" || message.Role == "developer" {
+				for _, part := range message.Content {
+					instructions += part.Text
+				}
+			}
+		}
+		assert.Contains(t, instructions, "无需知识库引用")
+		sendOllamaItem(w, 1, map[string]any{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": []any{map[string]string{"type": "output_text", "text": "截图显示 GIF，617 字节。再用新验证码登录验证。"}}})
+	}))
+	defer backend.Close()
+	cfg.OllamaURL = backend.URL + "/v1"
+	rt, err := codex.New(cfg)
+	require.NoError(t, err)
+	result, err := rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"product_guide":"当前产品工作流","field_resolution":true,"message":"问题已解决"}`})
+	require.NoError(t, err)
+	require.Equal(t, []codex.AnswerItem{{Kind: "resolution", Text: "截图显示 GIF，617 字节。再用新验证码登录验证。"}}, result.AnswerItems)
 }

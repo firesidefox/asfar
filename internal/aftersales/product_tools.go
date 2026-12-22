@@ -90,7 +90,7 @@ func (tools *turnTools) registerProducts(srv *server.MCPServer, readOnly, produc
 	}
 	if tools.offerSourceVerification() {
 		offer("verification")
-		add("verify_release_source", "核实匹配版本的默认设置、告警触发条件、代码实现或资料冲突。返回固定提交的源码上下文，仅证明标准实现。已知模块时指定 module_id；若有现场完整错误或告警原文、但生成模块未知，可省略 module_id，按该原文在当前版本已配置模块中精确查找一次。现场版本未知但需要先给标准参考时，从 get_product 选择已登记的 release_version 与 module_ids，传 standard_reference=true 和 module_id；答复明确现场版本尚未确认。query 使用本轮问题、截图错误或已读原文的具体标识。", mcp.WithString("version", mcp.Required()), mcp.WithString("module_id"), mcp.WithString("query", mcp.Required()), mcp.WithBoolean("standard_reference"))
+		add("verify_release_source", "核实匹配版本的默认设置、告警触发条件、代码实现或资料冲突。返回固定提交的源码上下文，仅证明标准实现。已知模块时指定 module_id，可分别查询具体字段、界面标签、路径或生效方法，不要求提问人预先知道实现标识；若生成模块未知，按现场错误原文在当前版本已配置模块中精确查找一次。现场版本未知但需要先给标准参考时，从 get_product 选择已登记的 release_version 与 module_ids，传 standard_reference=true 和 module_id；答复明确现场版本尚未确认。query 使用具体技术标识或错误原文。", mcp.WithString("version", mcp.Required()), mcp.WithString("module_id"), mcp.WithString("query", mcp.Required()), mcp.WithBoolean("standard_reference"))
 	}
 	if releaseSource {
 		offer("release")

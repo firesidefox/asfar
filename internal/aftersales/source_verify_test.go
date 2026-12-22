@@ -22,10 +22,11 @@ func TestProactiveSourceVerificationUsesObservedRelease(t *testing.T) {
 	site.Annotate([]catalog.Product{product})
 	require.Len(t, site, 1)
 	calls := 0
+	expectedQuery := "LoginCheck"
 	cfg := Config{Products: []catalog.Product{product}, ReadSource: func(context.Context, catalog.Module, string) ([]source.Location, error) { return nil, nil }, ReadSourceContext: func(_ context.Context, m catalog.Module, q string) ([]source.ContextLocation, error) {
 		calls++
 		require.Equal(t, module, m)
-		require.Equal(t, "LoginCheck", q)
+		require.Equal(t, expectedQuery, q)
 		return []source.ContextLocation{{Location: source.Location{File: "login.go", Line: 12}, Excerpt: "func LoginCheck() bool { return true }"}}, nil
 	}}
 	tools := turnTools{site: site, question: question, service: &Service{cfg: cfg}, evidence: map[string]citation{}}
@@ -45,11 +46,26 @@ func TestProactiveSourceVerificationUsesObservedRelease(t *testing.T) {
 		require.True(t, c.original)
 		require.Equal(t, "source_verified", c.item.ReviewStatus)
 	}
+	// The selected module is already scoped to the observed release. A
+	// related implementation identifier need not be in the operator's words.
+	tools.fieldWorkflow, tools.fieldProduct = true, product.ID
+	expectedQuery = "advanced_configuration"
+	req.Params.Arguments = map[string]any{"module_id": module.ModuleID, "query": expectedQuery}
+	res, err = tools.verifySource(t.Context(), req, product, q)
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+	require.Equal(t, 2, calls)
+	req.Params.Arguments = map[string]any{"module_id": "unknown", "query": expectedQuery}
+	res, err = tools.verifySource(t.Context(), req, product, q)
+	require.NoError(t, err)
+	require.True(t, res.IsError)
+	require.Equal(t, 2, calls)
+	req.Params.Arguments = map[string]any{"module_id": module.ModuleID, "query": expectedQuery}
 	q.Version = "7.0.29.1"
 	res, err = tools.verifySource(t.Context(), req, product, q)
 	require.NoError(t, err)
 	require.True(t, res.IsError)
-	require.Equal(t, 1, calls)
+	require.Equal(t, 2, calls)
 }
 
 func TestMissingSourceTermIsCandidateUntilOriginalConfirms(t *testing.T) {

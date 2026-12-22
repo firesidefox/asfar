@@ -869,15 +869,20 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				result.verifiedStage = "field_history"
 			}
 		}()
-		if len(m.Images)+len(m.QuotedImages) == 0 && p.confirmedFieldResolution(m) {
-			next.AcceptedSeq = t.Seq
-			return output{Body: fieldResolutionReply, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+		if p.confirmedFieldResolution(m) {
+			if len(m.Images)+len(m.QuotedImages) == 0 {
+				next.AcceptedSeq = t.Seq
+				return output{Body: fieldResolutionReply, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+			}
+			p.FieldResolution = true
 		}
-		tools.preloadFieldAlert(ctx, &p)
+		if !p.FieldResolution {
+			tools.preloadFieldAlert(ctx, &p)
+		}
 	}
 	// The generic router still has access to the configured group products
 	// for a bare upload. The Codex adapter limits its own image-only task.
-	noTools := p.ScreenIntake || p.ScreenReviewOnly || p.ScreenTask != "" && p.ScreenTask != "identify_image"
+	noTools := p.FieldResolution || p.ScreenIntake || p.ScreenReviewOnly || p.ScreenTask != "" && p.ScreenTask != "identify_image"
 	p.IssueLookup = !noTools && !p.HandoffBrief && (request.Handbook || request.ComposeGuidance) && s.cfg.ReadIssues != nil
 	tools.attachIssueIndex(&p, m, in.IssueIndexID)
 	// Only the initial request may select an illustration for an opened
@@ -1007,6 +1012,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if reason := codex.ResultFailureReason(err); reason != "" {
 		tools.activity("model_result", reason)
+	}
+	if p.FieldResolution && err == nil && len(res.AnswerItems) == 1 && res.AnswerItems[0].Kind == "resolution" && len(res.Escalations)+len(res.Images) == 0 && len(request.Images)+len(p.Images) > 0 {
+		next.AcceptedSeq, next.ThreadID, next.Question = t.Seq, "", nil
+		body := fieldResolutionObservation(res.AnswerItems[0].Text)
+		tools.activity("field_resolution", "image_observed")
+		return output{Body: body, Next: &next, Snapshot: s.cfg.Snapshot}, nil
 	}
 	// An explicit operator recovery report is already enough to close this
 	// phase. If the image turn fails, do not claim to have read its pixels.
@@ -1275,6 +1286,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			// question. Keep only the request for the missing observations.
 			item.Question = missingPanelRows
 			res.ThreadID = ""
+		}
+		if item.Kind == "resolution" {
+			return tools.rejectOutput("unexpected_resolution", ErrUnverified)
 		}
 		if item.Kind == "network_panel" {
 			if !request.ComposeGuidance || request.Handbook || request.Repair || len(request.Images) != 1 ||
