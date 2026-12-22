@@ -90,8 +90,9 @@ type previousCase struct {
 // Delivered advice and the report it answered. Advice is conversation
 // context, never an observation or a reusable evidence grant.
 type fieldExchange struct {
-	Message string `json:"message"`
-	Reply   string `json:"delivered_reply,omitempty"`
+	MessageRef string `json:"message_ref,omitempty"`
+	Message    string `json:"message"`
+	Reply      string `json:"delivered_reply,omitempty"`
 }
 
 type modelInput struct {
@@ -157,8 +158,16 @@ func (p *modelInput) remember(m ingress.Message, prior conversation, next *conve
 
 // A published workflow can reason over the recent conversation just as the
 // field operator does. These are user reports, not scope grants or evidence.
+// The transcript belongs to this sender's conversation. It is available
+// even when the current wording does not establish a continuation of the
+// same device or case. The case selection and evidence scopes remain local.
+func (p *modelInput) fieldDialogue(m ingress.Message, prior conversation) bool {
+	return prior.fieldRecentReply(m) && !newTopic.MatchString(m.Text) &&
+		!p.differentProduct(prior.Site, p.Site, m.Text)
+}
+
 func (p *modelInput) rememberField(m ingress.Message, prior conversation, next *conversation) {
-	if (prior.recentReply(m) || p.Previous != nil && prior.fieldRecentReply(m)) && !newTopic.MatchString(m.Text) && !p.differentProduct(prior.Site, p.Site, m.Text) {
+	if p.fieldDialogue(m, prior) {
 		if len(prior.Recent) != 0 {
 			p.Recent = slices.Clone(prior.Recent)
 		} else if prior.Original != "" {
@@ -167,26 +176,33 @@ func (p *modelInput) rememberField(m ingress.Message, prior conversation, next *
 		if prior.LastComposed && p.LastReply == "" {
 			p.LastReply = previousGuidance(prior.LastGuidance)
 		}
-		if p.Previous != nil {
-			p.FieldHistory = slices.Clone(prior.FieldHistory)
-			next.FieldHistory = slices.Clone(p.FieldHistory)
-		}
+		p.FieldHistory = slices.Clone(prior.FieldHistory)
 	}
+	next.FieldHistory = slices.Clone(p.FieldHistory)
 	next.Recent = slices.Clone(p.Recent)
 	if strings.TrimSpace(m.Text) != "" {
 		next.Recent = append(next.Recent, m.Text)
 	}
-	if len(next.Recent) > 6 {
-		next.Recent = next.Recent[len(next.Recent)-6:]
+	if len(next.Recent) > 10 {
+		next.Recent = next.Recent[len(next.Recent)-10:]
 	}
 }
 
-func rememberFieldExchange(next *conversation, message, reply string) {
-	next.FieldHistory = append(next.FieldHistory, fieldExchange{Message: message, Reply: privacy.ManualText(previousGuidance(reply))})
-	if len(next.FieldHistory) > 6 {
-		next.FieldHistory = next.FieldHistory[len(next.FieldHistory)-6:]
+func rememberFieldExchange(next *conversation, ref, message, reply string) {
+	next.FieldHistory = append(next.FieldHistory, fieldExchange{MessageRef: ref, Message: message, Reply: privacy.ManualText(previousGuidance(reply))})
+	// The online worker reads up to twenty user/assistant messages. Keep
+	// ten paired exchanges, including reports whose answer did not arrive.
+	if len(next.FieldHistory) > 10 {
+		next.FieldHistory = next.FieldHistory[len(next.FieldHistory)-10:]
 	}
 }
+
+func (p modelInput) confirmedFieldResolution(m ingress.Message) bool {
+	return (len(p.FieldHistory)+len(p.Recent) != 0 || p.Previous != nil) &&
+		fieldResolved.MatchString(strings.TrimSpace(m.Text)) && !requestsHandoff(m)
+}
+
+const fieldResolutionReply = "收到，现场反馈问题已解决。再用原来失败的业务验证一次，确认恢复后保留当前有效配置即可。"
 
 var fieldResolved = regexp.MustCompile(`^(?:[^。！？?\n]{1,40}(?:后|，|,))?(?:问题)?(?:已(?:经)?解决(?:了)?|已恢复正常|恢复正常了)[。！!\s]*$`)
 

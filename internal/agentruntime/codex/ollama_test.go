@@ -377,3 +377,36 @@ func TestOllamaSDKGuidanceReadsSkillThenOriginal(t *testing.T) {
 	require.EqualValues(t, 3, toolCalls.Load())
 	require.Equal(t, []codex.AnswerItem{{Kind: "guidance", EvidenceIDs: []string{"ev_000000000000017"}, Text: "请核对测试字段的值。"}}, result.AnswerItems)
 }
+
+func TestOllamaSDKPublishedFieldWorkflowAddsDeveloperInstructions(t *testing.T) {
+	cfg := ollamaFixture(t)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Input []struct {
+				Role    string
+				Content []struct{ Text string }
+			}
+		}
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		var developerText string
+		for _, message := range req.Input {
+			if message.Role == "system" || message.Role == "developer" {
+				for _, part := range message.Content {
+					developerText += part.Text
+				}
+			}
+		}
+		assert.Contains(t, developerText, "你是售后技术支持工程师")
+		assert.Contains(t, developerText, "field_history")
+		assert.NotContains(t, developerText, "private-report")
+		sendOllamaItem(w, 1, map[string]any{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": []any{map[string]string{"type": "output_text", "text": "已核对。\nSOURCES: ev_123456789012345"}}})
+	}))
+	defer backend.Close()
+	cfg.OllamaURL = backend.URL + "/v1"
+	rt, err := codex.New(cfg)
+	require.NoError(t, err)
+	result, err := rt.Run(t.Context(), codex.Input{ComposeGuidance: true, Prompt: `{"product_guide":"当前产品工作流","message":"private-report"}`})
+	require.NoError(t, err)
+	require.Len(t, result.AnswerItems, 1)
+	require.Equal(t, "guidance", result.AnswerItems[0].Kind)
+}

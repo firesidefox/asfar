@@ -7,8 +7,13 @@ export class Codex {
   constructor(options) {
     this.options = options
     const { config } = options
-    assert.equal(config.developer_instructions, undefined)
     assert.equal(config.skills.bundled.enabled, false)
+    if (config.developer_instructions !== undefined) {
+      assert.equal(config.model_instructions_file, undefined)
+      assert.match(config.developer_instructions, /^你是售后技术支持工程师/)
+      assert.match(config.developer_instructions, /field_history.*已排除/)
+      return
+    }
     const instructions = readFileSync(config.model_instructions_file, "utf8")
     assert.match(instructions, /^你是企业售后助手/)
     if (instructions.startsWith("你是企业售后助手。本轮只收集现场信息") ||

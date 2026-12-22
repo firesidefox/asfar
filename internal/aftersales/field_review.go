@@ -155,6 +155,10 @@ var fieldReservedMarkup = regexp.MustCompile(`(?i)^(?:来源(?:[：:]|\s+|$)|参
 // command in the same sentence still has to be checked against originals.
 var fieldSafetyWarning = regexp.MustCompile(`(?:不要|不建议|禁止|勿|不得|无需|不需要|避免)(?:直接|手工|手动|强制|随意|重复|立即|盲目|为此|先){0,4}(?:删除|清空|重启|停机|停服|禁用|绕过|重置|卸载|格式化|降级|恢复出厂)`)
 var fieldConfigurationRollback = regexp.MustCompile(`((?:回退(?:时|方法|方式)?|无效|需恢复)[^。；;\n]{0,48})删除(?:刚才|本次|上述|新增|该条|这条|该段|这段|该)(?:新增的?)?(?:配置|指令|脚本|规则|绑定映射)(?:并|后|，|、)(?:重新发布|恢复原值|恢复原配置)`)
+
+// An empty original configuration field can be restored to its recorded
+// value. The exemption is limited to the parenthesized value explanation.
+var fieldValueRollback = regexp.MustCompile(`(?i)((?:Host|[\p{Han}]{1,12}(?:字段|参数|选项))[ \t]*(?:的值)?(?:回退|恢复)为?原值)[（(]清空或恢复原(?:填写)?值[）)]`)
 var fieldCurl = regexp.MustCompile(`(?i)\bcurl(?:\.exe)?\b`)
 var fieldHTTPInspection = regexp.MustCompile(`(?:^|[ \t])(?:-I|-i|-D[ \t]+-|--head|--include|-w|--write-out)(?:[ \t]|$)`)
 
@@ -298,7 +302,7 @@ func (tools *turnTools) qualifiedReference(item codex.AnswerItem) bool {
 // output path still undergo the normal operation check.
 func fieldOperationRejection(plain, original string) string {
 	actions := unsupportedBypass.ReplaceAllString(fieldSafetyWarning.ReplaceAllString(withoutChangeWarnings(plain), ""), "")
-	actions = fieldConfigurationRollback.ReplaceAllString(actions, "$1")
+	actions = fieldValueRollback.ReplaceAllString(fieldConfigurationRollback.ReplaceAllString(actions, "$1"), "$1")
 	var lines []string
 	for _, line := range strings.Split(actions, "\n") {
 		flags := fieldHTTPTempOutput.ReplaceAllString(line, " ")
@@ -456,7 +460,7 @@ func (tools *turnTools) renderFieldGuidance(item codex.AnswerItem, reviewed bool
 		if managementRejection(inputs, plain) != "" || offerFromCert.MatchString(plain) || unsupportedBrowserHandshake(inputs, plain) {
 			return reject("domain_inference")
 		}
-		actions := fieldConfigurationRollback.ReplaceAllString(fieldSafetyWarning.ReplaceAllString(withoutChangeWarnings(plain), ""), "$1")
+		actions := fieldValueRollback.ReplaceAllString(fieldConfigurationRollback.ReplaceAllString(fieldSafetyWarning.ReplaceAllString(withoutChangeWarnings(plain), ""), "$1"), "$1")
 		if slices.ContainsFunc(riskyOperation.FindAllString(actions, -1), disruptiveOperation) && tools.unsupportedOperation(actions, item.EvidenceIDs) != "" {
 			return reject("protected_operation")
 		}

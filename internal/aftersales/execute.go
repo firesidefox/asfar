@@ -465,7 +465,8 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		// preceding report. Preserve their original attachment identities;
 		// do not reuse unrelated images or interpret them as a new upload.
 		for _, pic := range prior.RecentPictures {
-			if pic.Expires > s.now() && len(pic.Data) != 0 {
+			if pic.Expires > s.now() && len(pic.Data) != 0 &&
+				(len(next.Pictures) == 0 || pic.MessageRef == next.Pictures[0].MessageRef) {
 				next.Pictures = append(next.Pictures, pic)
 			}
 		}
@@ -830,13 +831,20 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			tools.fieldReports = slices.Clone(p.Recent)
 		}
 		if s.cfg.ImageOCR == nil && len(next.Pictures) <= 4 && len(m.QuotedImages) == 0 && !requestsHandoff(m) {
-			if p.Previous != nil && recent.fieldRecentReply(m) && !linked && recent.Question == nil && (len(m.Images) == 0 || fieldImageComparison.MatchString(m.Text)) {
-				fieldPictures = mergeFieldPictures(next.Pictures, recent.RecentPictures, s.now())
-				for _, pic := range fieldPictures[len(next.Pictures):] {
-					p.Images = append(p.Images, pic.imageRef)
+			// Keep the bounded attachment history independent of the images
+			// sent to the current model turn. A new screenshot must not erase
+			// an earlier error report that a later explicit follow-up needs.
+			if p.fieldDialogue(m, recent) && !linked && recent.Question == nil {
+				next.RecentPictures = mergeFieldPictures(next.Pictures, recent.RecentPictures, s.now())
+				if p.Previous != nil && (len(m.Images) == 0 || fieldImageComparison.MatchString(m.Text)) {
+					fieldPictures = next.RecentPictures
+					for _, pic := range fieldPictures[len(next.Pictures):] {
+						p.Images = append(p.Images, pic.imageRef)
+					}
 				}
+			} else {
+				next.RecentPictures = mergeFieldPictures(next.Pictures, nil, s.now())
 			}
-			next.RecentPictures = slices.Clone(fieldPictures)
 		}
 		// Preserve only the question history on an execution failure. This
 		// lets the next explicit quote refer to the failed turn, without
@@ -850,20 +858,20 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 				if runErr == nil && len(result.Decisions) == 0 {
 					delivered = result.Body
 				}
-				rememberFieldExchange(result.Next, m.Text, delivered)
+				rememberFieldExchange(result.Next, p.MessageRef, m.Text, delivered)
 				if result.Next.AcceptedSeq == 0 && len(next.Recent) != 0 {
 					result.Next.AcceptedSeq = t.Seq
 				}
 			} else if runErr != nil && len(next.Recent) != 0 && !requestsHandoff(m) {
 				result.Next = &conversation{CaseID: next.CaseID, Original: next.Original, Facts: next.Facts,
 					Recent: next.Recent, RecentPictures: next.RecentPictures, FieldHistory: slices.Clone(next.FieldHistory), Revision: next.Revision, Snapshot: next.Snapshot, AcceptedSeq: t.Seq}
-				rememberFieldExchange(result.Next, m.Text, "")
+				rememberFieldExchange(result.Next, p.MessageRef, m.Text, "")
 				result.verifiedStage = "field_history"
 			}
 		}()
-		if len(p.Recent) != 0 && len(m.Images)+len(m.QuotedImages) == 0 && fieldResolved.MatchString(strings.TrimSpace(m.Text)) && !requestsHandoff(m) {
+		if len(m.Images)+len(m.QuotedImages) == 0 && p.confirmedFieldResolution(m) {
 			next.AcceptedSeq = t.Seq
-			return output{Body: "收到，现场反馈问题已解决。再用原来失败的业务验证一次，确认恢复后保留当前有效配置即可。", Next: &next, Snapshot: s.cfg.Snapshot}, nil
+			return output{Body: fieldResolutionReply, Next: &next, Snapshot: s.cfg.Snapshot}, nil
 		}
 		tools.preloadFieldAlert(ctx, &p)
 	}
@@ -876,9 +884,14 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	// passage. Repairs reissue evidence IDs and must not inherit this map.
 	promptInput := p
 	if tools.fieldWorkflow && len(p.FieldHistory) != 0 {
-		// The paired dialogue already includes these messages and the last
-		// delivered answer. Do not make the model read each twice.
-		promptInput.Recent, promptInput.LastReply = nil, ""
+		// Deduplicate reports that are actually present in the transcript.
+		// Older saved conversations may have incomplete paired history.
+		promptInput.Recent = slices.DeleteFunc(slices.Clone(p.Recent), func(msg string) bool {
+			return slices.ContainsFunc(p.FieldHistory, func(exchange fieldExchange) bool { return exchange.Message == msg })
+		})
+		if slices.ContainsFunc(p.FieldHistory, func(exchange fieldExchange) bool { return exchange.Reply == privacy.ManualText(p.LastReply) }) {
+			promptInput.LastReply = ""
+		}
 	}
 	prompt, err := json.Marshal(struct {
 		modelInput
@@ -994,6 +1007,14 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if reason := codex.ResultFailureReason(err); reason != "" {
 		tools.activity("model_result", reason)
+	}
+	// An explicit operator recovery report is already enough to close this
+	// phase. If the image turn fails, do not claim to have read its pixels.
+	if err != nil && ctx.Err() == nil && tools.fieldWorkflow && p.confirmedFieldResolution(m) &&
+		len(res.Escalations)+len(res.Images)+len(tools.fieldHandoffs) == 0 && !tools.otherCall {
+		next.AcceptedSeq, next.ThreadID = t.Seq, ""
+		tools.activity("field_resolution", "operator_confirmed")
+		return output{Body: fieldResolutionReply, Next: &next, Snapshot: s.cfg.Snapshot}, nil
 	}
 	if reserved && (errors.Is(err, context.DeadlineExceeded) || modelTimedOut) && ctx.Err() == nil &&
 		len(res.AnswerItems)+len(res.Escalations)+len(res.Images) == 0 {
@@ -1603,6 +1624,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if body, index, refs := tools.composePublished(ctx, p, request, res.AnswerItems); body != "" {
 			out.Body, out.Composed, out.LinkIndex, imageRefs = body, true, index, refs
 		}
+	}
+	if !out.Composed && tools.fieldWorkflow && p.confirmedFieldResolution(m) &&
+		len(res.Escalations)+len(res.Images)+len(tools.fieldHandoffs) == 0 && !tools.otherCall {
+		next.AcceptedSeq, next.Question, next.ThreadID = t.Seq, nil, ""
+		tools.activity("field_resolution", "operator_confirmed")
+		return output{Body: fieldResolutionReply, Next: &next, Snapshot: s.cfg.Snapshot}, nil
 	}
 	if withheld && !out.Composed && out.Body == "" {
 		if request.ComposeGuidance && !request.Handbook && !suppressed && !compatibility &&

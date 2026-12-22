@@ -371,7 +371,8 @@ func nsagReceiptProof(t *testing.T, db *gorm.DB, d a.Delivery, matters []nsagHan
 // the first screenshot from selecting the second after a multi-image turn.
 type replayEvent struct {
 	a.Diagnostic
-	ImageNumbers []int `json:"image_numbers,omitempty"`
+	ImageNumbers   []int `json:"image_numbers,omitempty"`
+	FieldExchanges int   `json:"field_exchanges,omitempty"`
 }
 
 // Inspect the first runtime call only. An OCR read records decoding, not
@@ -379,8 +380,9 @@ type replayEvent struct {
 func replayImageInput(t *testing.T, in codex.Input, current string, uploads map[string]int, direct bool) replayEvent {
 	t.Helper()
 	var prompt struct {
-		Ref    string `json:"message_ref"`
-		Images []struct {
+		Ref          string            `json:"message_ref"`
+		FieldHistory []json.RawMessage `json:"field_history"`
+		Images       []struct {
 			Ref    string `json:"message_ref"`
 			Number int    `json:"image_no"`
 			Text   string `json:"ocr_text"`
@@ -389,7 +391,7 @@ func replayImageInput(t *testing.T, in codex.Input, current string, uploads map[
 	require.NoError(t, json.Unmarshal([]byte(in.Prompt), &prompt))
 	require.True(t, prompt.Ref == current && current != "")
 	d := replayEvent{Diagnostic: a.Diagnostic{Turn: fmt.Sprintf("%x", sha256.Sum256([]byte(current)))[:16],
-		Stage: "replay_images", Outcome: "none", ImageCount: len(prompt.Images)}}
+		Stage: "replay_images", Outcome: "none", ImageCount: len(prompt.Images)}, FieldExchanges: len(prompt.FieldHistory)}
 	if direct {
 		require.Len(t, in.Images, len(prompt.Images))
 	} else {

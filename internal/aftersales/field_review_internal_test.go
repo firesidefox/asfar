@@ -1,7 +1,10 @@
 package aftersales
 
 import (
+	"fmt"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
@@ -65,6 +68,8 @@ func TestFieldReviewPreservesSourcedCapability(t *testing.T) {
 	require.Empty(t, fieldOperationRejection("curl -sS -D - -o /tmp/captcha.bin --max-time 15 https://gateway/Login/GetAuthCode", ""))
 	require.Equal(t, "operation_not_in_source", fieldOperationRejection("curl -sS -D - -o /tmp/../../etc/passwd https://gateway/", ""))
 	require.Equal(t, "operation_not_in_source", fieldOperationRejection("curl -sS -D - -o /tmp/captcha.bin -X POST https://gateway/", ""))
+	require.Empty(t, fieldOperationRejection("把 Host 回退为原值（清空或恢复原填写值）保存发布。", ""))
+	require.Equal(t, "operation_not_in_source", fieldOperationRejection("清空数据库或清空日志。", ""))
 	item.Text = "**NSAG SNMP 轮询。** 请重启网关。"
 	require.Empty(t, tools.reviewedFieldGuidance(item, "unsafe_operation"))
 	c.item.Excerpt += "不要重启网关。"
@@ -169,7 +174,7 @@ func TestFieldHistoryKeepsEarlierDeliveredActions(t *testing.T) {
 	p := modelInput{Previous: &previousCase{Original: prior.Original}}
 	p.rememberField(msg, prior, &next)
 	require.Equal(t, prior.FieldHistory, p.FieldHistory)
-	rememberFieldExchange(&next, msg.Text, "对照 Referer。")
+	rememberFieldExchange(&next, "turn-3", msg.Text, "对照 Referer。")
 	require.Len(t, next.FieldHistory, 3)
 	require.Equal(t, "先做 Host 对照。", next.FieldHistory[0].Reply)
 	var unrelated conversation
@@ -177,6 +182,45 @@ func TestFieldHistoryKeepsEarlierDeliveredActions(t *testing.T) {
 	p.rememberField(ingress.Message{Text: "另一个问题，配置 SNMP", CreatedAt: 12}, prior, &unrelated)
 	require.Empty(t, p.FieldHistory)
 	require.Empty(t, unrelated.FieldHistory)
+}
+
+func TestFieldDialogueSurvivesNewFailureCaption(t *testing.T) {
+	prior := conversation{Original: "怎么把中间件挂在NSAG网关", AskedAt: 10,
+		Recent:       []string{"怎么把中间件挂在NSAG网关"},
+		FieldHistory: []fieldExchange{{Message: "怎么把中间件挂在NSAG网关", Reply: "将安装包公开供终端下载。"}}}
+	m := ingress.Message{Text: "上传中间件失败", CreatedAt: 10 + (15 * time.Minute).Milliseconds(), Images: []ingress.Image{{Number: 1}}}
+	p := modelInput{}
+	var next conversation
+	p.rememberField(m, prior, &next)
+	require.Nil(t, p.Previous, "dialogue does not require inheriting case scope")
+	require.Equal(t, prior.FieldHistory, p.FieldHistory)
+	require.Equal(t, prior.FieldHistory, next.FieldHistory)
+	require.Equal(t, append(slices.Clone(prior.Recent), m.Text), next.Recent)
+	require.Empty(t, p.Site)
+	p = modelInput{}
+	p.rememberField(ingress.Message{Text: "另一个问题，SNMP 怎么配置", CreatedAt: m.CreatedAt}, prior, &next)
+	require.Empty(t, p.FieldHistory)
+	require.Empty(t, next.FieldHistory)
+}
+
+func TestFieldDialogueIncludesTenPairedExchanges(t *testing.T) {
+	var next conversation
+	for i := range 12 {
+		rememberFieldExchange(&next, fmt.Sprintf("turn-%d", i), fmt.Sprintf("report-%d", i), fmt.Sprintf("reply-%d", i))
+	}
+	require.Len(t, next.FieldHistory, 10)
+	require.Equal(t, "turn-2", next.FieldHistory[0].MessageRef)
+	require.Equal(t, "reply-11", next.FieldHistory[9].Reply)
+}
+
+func TestFieldResolutionUsesExplicitOperatorFeedback(t *testing.T) {
+	p := modelInput{FieldHistory: []fieldExchange{{Message: "验证码不显示", Reply: "核对请求来源"}}}
+	msg := ingress.Message{Text: "脚本配置后，问题已解决", Images: []ingress.Image{{Number: 1}}}
+	require.True(t, p.confirmedFieldResolution(msg))
+	msg.Text = "脚本配置后，问题还没解决"
+	require.False(t, p.confirmedFieldResolution(msg))
+	msg.Text = "脚本配置后，问题已解决"
+	require.False(t, (modelInput{}).confirmedFieldResolution(msg))
 }
 
 func TestFieldValidationProtectsOnlyReportedAddresses(t *testing.T) {
