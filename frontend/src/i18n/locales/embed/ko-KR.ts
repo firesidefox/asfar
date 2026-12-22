@@ -144,7 +144,7 @@ export default {
       "submitFailed": "제출 실패",
       "submitted": "제출됨",
       "titleDelete": "파일을 삭제하기 전에 확인이 필요합니다",
-      "titleDenied": "WeKnora가 다음 디렉터리에 접근하려고 합니다",
+      "titleDenied": "Asfar가 다음 디렉터리에 접근하려고 합니다",
       "titleFileWrite": "작업 공간 밖 파일에 쓰기",
       "titleGeneric": "확인이 필요합니다",
       "userRejected": "사용자가 거부함",

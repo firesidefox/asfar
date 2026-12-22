@@ -144,7 +144,7 @@ export default {
       "submitFailed": "提交失敗",
       "submitted": "已提交",
       "titleDelete": "刪除檔案前需要你確認",
-      "titleDenied": "WeKnora 想要存取以下目錄",
+      "titleDenied": "Asfar 想要存取以下目錄",
       "titleFileWrite": "寫入工作區外的檔案",
       "titleGeneric": "需要你確認",
       "userRejected": "使用者拒絕",

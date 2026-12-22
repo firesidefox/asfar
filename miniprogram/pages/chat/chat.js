@@ -18,10 +18,10 @@ function buildViewModel() {
 Page({
   data: {
     chatTitle: "知识问答",
-    chatSubtitle: "向当前选中的 WeKnora 知识库提问。",
+    chatSubtitle: "向当前选中的 Asfar 知识库提问。",
     questionLabel: "问题",
     questionPlaceholder: "输入你的问题…",
-    askText: "向 WeKnora 提问",
+    askText: "向 Asfar 提问",
     answerLabel: "回答",
     answer: "",
     displayAnswer: "",

@@ -144,7 +144,7 @@ export default {
       "submitFailed": "Не удалось отправить",
       "submitted": "Отправлено",
       "titleDelete": "Подтвердите удаление файлов",
-      "titleDenied": "WeKnora хочет получить доступ к следующему каталогу",
+      "titleDenied": "Asfar хочет получить доступ к следующему каталогу",
       "titleFileWrite": "Запись файла вне рабочей области",
       "titleGeneric": "Нужно ваше подтверждение",
       "userRejected": "Отклонено пользователем",

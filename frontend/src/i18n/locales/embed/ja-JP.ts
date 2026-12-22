@@ -144,7 +144,7 @@ export default {
       "submitFailed": "送信に失敗しました",
       "submitted": "送信しました",
       "titleDelete": "ファイルを削除する前に確認してください",
-      "titleDenied": "WeKnora が次のディレクトリへのアクセスを求めています",
+      "titleDenied": "Asfar が次のディレクトリへのアクセスを求めています",
       "titleFileWrite": "ワークスペース外のファイルに書き込む",
       "titleGeneric": "確認が必要です",
       "userRejected": "ユーザーが拒否しました",

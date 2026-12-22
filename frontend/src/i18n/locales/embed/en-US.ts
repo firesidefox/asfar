@@ -144,7 +144,7 @@ export default {
       "submitFailed": "Submission failed",
       "submitted": "Submitted",
       "titleDelete": "Confirm before deleting files",
-      "titleDenied": "WeKnora wants to access the following directory",
+      "titleDenied": "Asfar wants to access the following directory",
       "titleFileWrite": "Write a file outside the workspace",
       "titleGeneric": "Needs your confirmation",
       "userRejected": "Rejected by user",
