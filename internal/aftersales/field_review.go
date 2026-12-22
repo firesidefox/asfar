@@ -137,6 +137,8 @@ var fieldLocalAddress = regexp.MustCompile(`\b(?:0\.0\.0\.0|127\.0\.0\.1)\b`)
 var fieldCredentialLabel = regexp.MustCompile(`(?:(?:认证|加密|解密|文件|证书|PFX文件|登录|导入)(?:密码|口令)|(?:签名证书|加密证书|证书|对称)密钥)([，。、；！？）】」”*\x60]|[ \t]+(?:-[A-Za-z](?:[ \t]|$)|NSAG地址(?:[ :]|$))|$)`)
 var fieldCredentialPlaceholder = regexp.MustCompile(`(?:密码|口令|密钥)(?:用现场(?:实际)?值(?:代入|替换)|以现场实际值为准|按现场配置填写)`)
 var fieldReferenceQualifier = regexp.MustCompile(`(?:现场|实际|当前安装)(?:的)?(?:网关|设备)?(?:实际|安装|完整|具体|详细|小|精确|补丁)?版本[^。！？\n]{0,24}(?:未确认|尚未确认|待确认|需确认|需核实|待核实|尚未核实|为准|确认后)`)
+var fieldReferenceBasis = regexp.MustCompile(`(?:标准|参考)(?:参考)?(?:版本|实现|源码|配置|发布版)`)
+var fieldReferenceConfirmed = regexp.MustCompile(`(?:现场|当前安装)(?:的)?(?:网关|设备)?(?:实际|安装|完整|具体|详细|小|精确|补丁)?版本(?:已经?|已|确定|确认)(?:确认|是|为|：|:)`)
 var fieldURL = regexp.MustCompile(`https?://[^\s，。；、<>"'\[\]()\x60]+`)
 var fieldURLTemplate = regexp.MustCompile(`https?://<(?:入口|地址|网关地址|后端地址|域名|IP|NSAG_IP|GATEWAY_IP|BACKEND_IP)>(?::[0-9]+)?(?:/<(?:路径|PATH)>)?`)
 var fieldURLHostTemplate = regexp.MustCompile(`^(?:NSAG_IP|GATEWAY_IP|BACKEND_IP|SITE_IP|SITE_HOST|HOST)$`)
@@ -153,12 +155,29 @@ var fieldReservedMarkup = regexp.MustCompile(`(?i)^(?:来源(?:[：:]|\s+|$)|参
 
 // Strip only the explicitly negated action itself. A later affirmative
 // command in the same sentence still has to be checked against originals.
-var fieldSafetyWarning = regexp.MustCompile(`(?:不要|不建议|禁止|勿|不得|无需|不需要|避免)(?:直接|手工|手动|强制|随意|重复|立即|盲目|为此|先){0,4}(?:删除|清空|重启|停机|停服|禁用|绕过|重置|卸载|格式化|降级|恢复出厂)`)
+var fieldSafetyWarning = regexp.MustCompile(`(?:不要|不建议|禁止|勿|不得|无需|不需要|避免|不能|不应|不)(?:直接|手工|手动|强制|随意|重复|立即|盲目|为此|先){0,4}(?:删除|清空|重启|停机|停服|禁用|绕过|重置|卸载|格式化|降级|恢复出厂)`)
 var fieldConfigurationRollback = regexp.MustCompile(`((?:回退(?:时|方法|方式)?|无效|需恢复)[^。；;\n]{0,48})删除(?:刚才|本次|上述|新增|该条|这条|该段|这段|该)(?:新增的?)?(?:配置|指令|脚本|规则|绑定映射)(?:并|后|，|、)(?:重新发布|恢复原值|恢复原配置)`)
 
 // An empty original configuration field can be restored to its recorded
 // value. The exemption is limited to the parenthesized value explanation.
 var fieldValueRollback = regexp.MustCompile(`(?i)((?:Host|[\p{Han}]{1,12}(?:字段|参数|选项))[ \t]*(?:的值)?(?:回退|恢复)为?原值)[（(]清空或恢复原(?:填写)?值[）)]`)
+
+// Quoted lists of visible controls describe the interface; they do not
+// instruct the operator to perform the actions named by those controls.
+const fieldButtonLabel = `(?:公开|取消公开|下载|删除|编辑|上传|详情)`
+
+var fieldObservedButtons = regexp.MustCompile(`((?:截图|页面|列表|该行|记录)[^。！？；;\n]{0,24}(?:显示|可见|已有|包含|提供|有))[「“]` + fieldButtonLabel + `(?:[/／、，, ]+` + fieldButtonLabel + `){1,6}[」”]`)
+var fieldNegatedForce = regexp.MustCompile(`((?:不要|不能|不应|不建议|不得)(?:支持)?(?:直接|盲目|随意)?(?:把|将|改)[^，,。！？；;\n]{0,40})强制`)
+var fieldNegatedConfigRestart = regexp.MustCompile(`((?:不建议|不要|不得|不能|不应)(?:直接|手工|手动)?(?:改|修改)(?:后台|服务端|服务器)?(?:配置文件|配置))(?:或|和|、)重启(?:服务|容器|网关)?`)
+
+func fieldActionText(plain string) string {
+	actions := fieldObservedButtons.ReplaceAllString(plain, "$1界面按钮")
+	actions = fieldNegatedForce.ReplaceAllString(actions, "$1")
+	actions = fieldNegatedConfigRestart.ReplaceAllString(actions, "$1")
+	actions = unsupportedBypass.ReplaceAllString(fieldSafetyWarning.ReplaceAllString(withoutChangeWarnings(actions), ""), "")
+	return fieldValueRollback.ReplaceAllString(fieldConfigurationRollback.ReplaceAllString(actions, "$1"), "$1")
+}
+
 var fieldCurl = regexp.MustCompile(`(?i)\bcurl(?:\.exe)?\b`)
 var fieldHTTPInspection = regexp.MustCompile(`(?:^|[ \t])(?:-I|-i|-D[ \t]+-|--head|--include|-w|--write-out)(?:[ \t]|$)`)
 
@@ -297,12 +316,41 @@ func (tools *turnTools) qualifiedReference(item codex.AnswerItem) bool {
 	return true
 }
 
+// The host already knows whether a citation belongs to a standard reference
+// release. If the model identified that release and its standard basis, add
+// the missing scope statement mechanically instead of rejecting its answer.
+func (tools *turnTools) qualifyFieldReference(item codex.AnswerItem) (codex.AnswerItem, bool) {
+	if tools.qualifiedReference(item) {
+		return item, true
+	}
+	if !fieldReferenceBasis.MatchString(item.Text) || fieldReferenceConfirmed.MatchString(item.Text) {
+		return item, false
+	}
+	var versions []string
+	for _, id := range item.EvidenceIDs {
+		c := tools.evidence[id]
+		if !c.standardReference {
+			continue
+		}
+		if !strings.Contains(item.Text, c.item.ApplicableTo) {
+			return item, false
+		}
+		if !slices.Contains(versions, c.item.ApplicableTo) {
+			versions = append(versions, c.item.ApplicableTo)
+		}
+	}
+	if len(versions) == 0 {
+		return item, false
+	}
+	item.Text += "\n\n以上源码按标准参考版本 " + strings.Join(versions, "、") + " 核对，现场安装版本及补丁状态以实际为准。"
+	return item, tools.qualifiedReference(item)
+}
+
 // A read-only HTTP status/header comparison needs no product-specific curl
 // citation. Requests with data, explicit methods, uploads, or a writable
 // output path still undergo the normal operation check.
 func fieldOperationRejection(plain, original string) string {
-	actions := unsupportedBypass.ReplaceAllString(fieldSafetyWarning.ReplaceAllString(withoutChangeWarnings(plain), ""), "")
-	actions = fieldValueRollback.ReplaceAllString(fieldConfigurationRollback.ReplaceAllString(actions, "$1"), "$1")
+	actions := fieldActionText(plain)
 	var lines []string
 	for _, line := range strings.Split(actions, "\n") {
 		flags := fieldHTTPTempOutput.ReplaceAllString(line, " ")
@@ -379,7 +427,12 @@ func (tools *turnTools) renderFieldGuidance(item codex.AnswerItem, reviewed bool
 		}
 		return ""
 	}
-	if len(item.EvidenceIDs) == 0 || !tools.materialsAnchored(item.EvidenceIDs) || !tools.qualifiedReference(item) {
+	if len(item.EvidenceIDs) == 0 || !tools.materialsAnchored(item.EvidenceIDs) {
+		return reject("evidence")
+	}
+	var qualified bool
+	item, qualified = tools.qualifyFieldReference(item)
+	if !qualified {
 		return reject("evidence")
 	}
 	text := strings.TrimSpace(fieldInlineCitation.ReplaceAllString(item.Text, ""))
@@ -460,7 +513,7 @@ func (tools *turnTools) renderFieldGuidance(item codex.AnswerItem, reviewed bool
 		if managementRejection(inputs, plain) != "" || offerFromCert.MatchString(plain) || unsupportedBrowserHandshake(inputs, plain) {
 			return reject("domain_inference")
 		}
-		actions := fieldValueRollback.ReplaceAllString(fieldConfigurationRollback.ReplaceAllString(fieldSafetyWarning.ReplaceAllString(withoutChangeWarnings(plain), ""), "$1"), "$1")
+		actions := fieldActionText(plain)
 		if slices.ContainsFunc(riskyOperation.FindAllString(actions, -1), disruptiveOperation) && tools.unsupportedOperation(actions, item.EvidenceIDs) != "" {
 			return reject("protected_operation")
 		}
@@ -475,6 +528,25 @@ func (tools *turnTools) renderFieldGuidance(item codex.AnswerItem, reviewed bool
 		var safe []string
 		for _, paragraph := range strings.Split(text, "\n\n") {
 			if fieldOperationRejection(inlineText(paragraph), original) != "" {
+				// Markdown steps often share a paragraph. Retain complete
+				// one-line list items preceding an unsupported later item;
+				// never split a code fence or a multi-line instruction.
+				rows := strings.Split(paragraph, "\n")
+				start := 0
+				if !manualListPrefix.MatchString(rows[0]) {
+					start = 1
+				}
+				if start < len(rows) && !strings.Contains(paragraph, "```") && !slices.ContainsFunc(rows[start:], func(line string) bool {
+					return !manualListPrefix.MatchString(line)
+				}) && (start == 0 || fieldOperationRejection(inlineText(rows[0]), original) == "") {
+					end := start
+					for end < len(rows) && fieldOperationRejection(inlineText(rows[end]), original) == "" {
+						end++
+					}
+					if end > start {
+						safe = append(safe, strings.Join(rows[:end], "\n"))
+					}
+				}
 				break
 			}
 			safe = append(safe, paragraph)

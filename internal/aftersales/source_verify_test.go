@@ -99,6 +99,13 @@ func TestSourceVerificationAllowsQualifiedStandardReferenceWithoutInstalledVersi
 		require.True(t, tools.qualifiedReference(item))
 		item.Text = "参考版本 7.0.29.2，现场小版本已确认。"
 		require.False(t, tools.qualifiedReference(item))
+		_, ok := tools.qualifyFieldReference(item)
+		require.False(t, ok)
+		item.Text = "升级历史显示升级后版本为 7.0.29.2，与本次核对的标准实现版本一致（标准源码不等同于现场配置）。"
+		qualified, ok := tools.qualifyFieldReference(item)
+		require.True(t, ok)
+		require.Contains(t, qualified.Text, "标准参考版本 7.0.29.2")
+		require.Contains(t, qualified.Text, "现场安装版本及补丁状态以实际为准")
 	}
 	tools.site[0].Version = "7.0.29.3"
 	res, err = tools.verifySource(t.Context(), req, product, q)

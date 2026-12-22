@@ -81,6 +81,25 @@ func TestFieldReviewPreservesSourcedCapability(t *testing.T) {
 	require.Empty(t, tools.reviewedFieldGuidance(item, "unverified_claim"))
 }
 
+func TestFieldReviewKeepsSafeStepsAndLiteralControls(t *testing.T) {
+	require.Empty(t, fieldOperationRejection("当前截图不能支持直接改 default_type、强制 Content-Type。", ""))
+	require.Empty(t, fieldOperationRejection("保存并仅发布该资源，不重启网关、不改全局配置。", ""))
+	require.Empty(t, fieldOperationRejection("暂不建议直接改后台配置或重启服务。", ""))
+	require.Empty(t, fieldOperationRejection("截图列表那一行显示「取消公开/下载/删除」，可点下载核对。", ""))
+	require.Equal(t, "operation_not_in_source", fieldOperationRejection("点击「删除」按钮并清空文件。", ""))
+	require.Equal(t, "operation_not_in_source", fieldOperationRejection("不重启网关，但直接删除文件。", ""))
+	c := citation{product: "nsag", role: "current", original: true, item: retrieval.Evidence{
+		Title: "文件管理", SourceType: "document", ReviewStatus: "approved", Readable: true, ApplicableTo: "all",
+		Excerpt: "系统配置的文件管理可上传文件，设为公开后下载。终端下载并安装验证。",
+	}}
+	tools := turnTools{fieldWorkflow: true, question: "安装包如何公开分发", evidence: map[string]citation{"opened": c}}
+	item := codex.AnswerItem{Kind: "guidance", Text: "**安装包可通过文件管理公开分发。**\n\n操作步骤：\n1. 上传安装包。\n2. 设为公开，验证下载。\n3. 终端安装并验证。\n4. 删除原文件。", EvidenceIDs: []string{"opened"}}
+	body := tools.reviewedFieldGuidance(item, "unsafe_operation")
+	require.Contains(t, body, "1. 上传安装包。")
+	require.Contains(t, body, "3. 终端安装并验证。")
+	require.NotContains(t, body, "删除原文件")
+}
+
 func TestOrdinaryFieldDeliveryUsesGroundedDraftWithoutSecondModel(t *testing.T) {
 	c := citation{product: "nsag", role: "current", original: true, item: retrieval.Evidence{
 		SourceType: "document", Title: "HTTP 请求对照", ReviewStatus: "approved", Readable: true, ApplicableTo: "7.0.x",
