@@ -3,6 +3,7 @@ package aftersales_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	a "github.com/Tencent/WeKnora/internal/aftersales"
@@ -33,6 +34,7 @@ func TestProgressTurnsTracksPersistedQuestionLifecycle(t *testing.T) {
 	require.Equal(t, first.TurnID, queued.TurnID)
 	require.Equal(t, "room", queued.ChatID)
 	require.Equal(t, "first", queued.SourceMessageID)
+	require.Equal(t, "问题", queued.QuestionPreview)
 	require.Equal(t, "queued", queued.Status)
 	require.Positive(t, queued.CreatedMS)
 	require.Len(t, queued.DiagnosticID, 16)
@@ -57,6 +59,7 @@ func TestProgressTurnsTracksPersistedQuestionLifecycle(t *testing.T) {
 	require.Equal(t, "sent", rows[0].Status)
 	require.Equal(t, queued.DiagnosticID, rows[0].DiagnosticID)
 	require.Empty(t, rows[0].AtUserIDs)
+	require.Empty(t, rows[0].QuestionPreview)
 
 	second := receive(t, s, message("second", "alice", "另一问题", 102))
 	receive(t, s, message("clear", "alice", "/clear", 103))
@@ -65,6 +68,42 @@ func TestProgressTurnsTracksPersistedQuestionLifecycle(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.Equal(t, second.TurnID, rows[0].TurnID)
 	require.Equal(t, "cancelled", rows[0].Status)
+}
+
+func TestProgressTurnsProjectsOnlySafeCurrentQuestionPreview(t *testing.T) {
+	c := setup(t)
+	s := open(t, c)
+	const cardToken = "WNQ-0123456789abcdef0123456789abcdef"
+	first := receive(t, s, message("first", "alice", "首个问题", 100))
+	followup := message("followup", "alice", "第二\u200d个问\x07题\n\t请核实 @all", 101)
+	followup.Quoted = true
+	followup.QuotedText = "上轮机器人回复不应再次出现"
+	followup.QuotedID = "previous-answer"
+	second := receive(t, s, followup)
+	private := receive(t, s, message("private", "alice", "password=secret123\n请检查 192.168.12.34", 102))
+	visibleMarker := receive(t, s, message("visible-marker", "alice", "回复关联\u200d码："+cardToken, 103))
+	hiddenMarker := receive(t, s, message("hidden-marker", "alice", "问题"+ingress.EncodeCardQuoteToken(cardToken), 104))
+	long := receive(t, s, message("long", "alice", strings.Repeat("问题", 120), 105))
+	picture := message("picture", "alice", "", 106)
+	picture.Images = []ingress.Image{{Number: 1, Code: "private-download-code"}, {Number: 2}}
+	imageOnly := receive(t, s, picture)
+
+	rows, err := s.ProgressTurns(t.Context(), nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 7)
+	previews := make(map[string]string, len(rows))
+	for _, row := range rows {
+		previews[row.TurnID] = row.QuestionPreview
+	}
+	require.Equal(t, "首个问题", previews[first.TurnID])
+	require.Equal(t, "第二个问题 请核实 ＠all", previews[second.TurnID])
+	require.Contains(t, previews[private.TurnID], "已隐藏")
+	require.NotContains(t, previews[private.TurnID], "secret123")
+	require.NotContains(t, previews[private.TurnID], "192.168.12.34")
+	require.Empty(t, previews[visibleMarker.TurnID])
+	require.Empty(t, previews[hiddenMarker.TurnID])
+	require.Equal(t, strings.Repeat("问题", 99)+"问…", previews[long.TurnID])
+	require.Equal(t, "（2 张图片）", previews[imageOnly.TurnID])
 }
 
 func TestProgressTurnsUsesVerifiedCollaborationRecipients(t *testing.T) {
@@ -84,6 +123,7 @@ func TestProgressTurnsUsesVerifiedCollaborationRecipients(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, accepted.TurnID, rows[0].TurnID)
+	require.Equal(t, "NSAG 登录故障", rows[0].QuestionPreview)
 	require.Equal(t, []string{"b", "a", "c"}, rows[0].AtUserIDs)
 	require.Equal(t, map[string]string{"b": "工程师b", "a": "工程师a", "c": "工程师c"}, rows[0].MentionNames)
 }

@@ -15,7 +15,7 @@ import (
 )
 
 type supportCardAPI interface {
-	CreateSupportCard(context.Context, string, string, string, map[string]string) (dingtalk.SupportCardReceipt, error)
+	CreateSupportCard(context.Context, string, string, string, map[string]string, string) (dingtalk.SupportCardReceipt, error)
 	UpdateSupportCardProgress(context.Context, string, string, string) error
 	CloseSupportCard(context.Context, string, string, string, bool) error
 	FinishSupportCard(context.Context, string, string, dingtalk.SupportDelivery, string) error
@@ -96,7 +96,7 @@ func (p *progressCards) start(ctx context.Context, t aftersales.ProgressTurn) {
 	}
 	call, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	r, err := p.api.CreateSupportCard(call, p.options.cardTemplate, cardTrackID(t.TurnID), t.ChatID, t.MentionNames)
+	r, err := p.api.CreateSupportCard(call, p.options.cardTemplate, cardTrackID(t.TurnID), t.ChatID, t.MentionNames, t.QuestionPreview)
 	if err != nil {
 		// A rejected create/deliver may leave a progress-only card. Closing by
 		// stable ID is safe because no business answer was ever handed to it.

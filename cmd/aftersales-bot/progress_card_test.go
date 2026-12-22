@@ -42,10 +42,12 @@ type cardAPIStub struct {
 	finishErr                     error
 	quoteToken                    string
 	createReceipt                 dingtalk.SupportCardReceipt
+	questionPreview               string
 	progress                      []string
 }
 
-func (a *cardAPIStub) CreateSupportCard(context.Context, string, string, string, map[string]string) (dingtalk.SupportCardReceipt, error) {
+func (a *cardAPIStub) CreateSupportCard(_ context.Context, _, _, _ string, _ map[string]string, questionPreview string) (dingtalk.SupportCardReceipt, error) {
+	a.questionPreview = questionPreview
 	if a.createReceipt.CarrierID != "" {
 		return a.createReceipt, nil
 	}
@@ -73,9 +75,10 @@ func TestProgressCardSchedulesThinkingBeforeAgentDiagnostic(t *testing.T) {
 	store := &cardStoreStub{}
 	api := &cardAPIStub{createReceipt: dingtalk.SupportCardReceipt{CarrierID: "carrier"}}
 	cards := &progressCards{options: options{chat: "room", maxBytes: 4096, maxMentions: 3, cardTemplate: dingtalk.SupportCardStructured}, service: store, api: api}
-	turn := aftersales.ProgressTurn{TurnID: "turn", ChatID: "room", Status: "running", DiagnosticID: "diagnostic"}
+	turn := aftersales.ProgressTurn{TurnID: "turn", ChatID: "room", Status: "running", DiagnosticID: "diagnostic", QuestionPreview: "本轮原问题"}
 	cards.start(t.Context(), turn)
 	require.Equal(t, "open", store.card.Status)
+	require.Equal(t, turn.QuestionPreview, api.questionPreview)
 	cards.syncTurn(t.Context(), turn)
 	require.Equal(t, []string{"正在思考…"}, api.progress)
 	cards.observe(aftersales.Diagnostic{Turn: turn.DiagnosticID, Stage: "retrieval"})

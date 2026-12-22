@@ -4,15 +4,18 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"strings"
+	"unicode"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/roster"
 	"gorm.io/gorm"
 )
 
 // ProgressTurn identifies an accepted question and its persisted lifecycle.
-// AtUserIDs are the recipients established at intake; message content and
-// private input are never included in this projection.
+// AtUserIDs are the recipients established at intake. QuestionPreview is a
+// bounded display of the current question for its original conversation.
 type ProgressTurn struct {
 	TurnID          string
 	ChatID          string
@@ -22,6 +25,7 @@ type ProgressTurn struct {
 	DiagnosticID    string            `gorm:"-"`
 	AtUserIDs       []string          `gorm:"-"`
 	MentionNames    map[string]string `gorm:"-"`
+	QuestionPreview string            `gorm:"-"`
 }
 
 // ProgressTurns returns active questions and any explicitly tracked questions
@@ -54,7 +58,11 @@ func (s *Service) ProgressTurns(ctx context.Context, trackedIDs []string) ([]Pro
 		// to the corresponding persisted question without changing diagnostics.
 		progress := row.ProgressTurn
 		progress.DiagnosticID = fmt.Sprintf("%x", sha256.Sum256([]byte(progress.TurnID)))[:16]
-		progress.AtUserIDs = s.progressRecipients(row.InputCipher)
+		var in input
+		if row.InputCipher != "" && s.read(row.InputCipher, &in) == nil {
+			progress.AtUserIDs = in.progressRecipients()
+			progress.QuestionPreview = progressQuestionPreview(in.Message)
+		}
 		if len(progress.AtUserIDs) != 0 {
 			if !loadedDirectory {
 				people, _ = roster.DirectoryPeopleByIdentity(db, b.TenantID, b.ChannelID, "dingtalk:"+b.BotID, s.cfg.CorpID)
@@ -89,6 +97,10 @@ func (s *Service) progressRecipients(cipher string) []string {
 	if cipher == "" || s.read(cipher, &in) != nil {
 		return nil
 	}
+	return in.progressRecipients()
+}
+
+func (in input) progressRecipients() []string {
 	if len(in.CollaborationUsers) != 0 {
 		return in.CollaborationUsers
 	}
@@ -96,4 +108,32 @@ func (s *Service) progressRecipients(cipher string) []string {
 		return []string{in.ReplyStaffID}
 	}
 	return nil
+}
+
+func progressQuestionPreview(m ingress.Message) string {
+	if ingress.HasCardQuoteMarker(m.Text) {
+		return ""
+	}
+	text := strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) && !unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, m.Text)
+	// The preview may also contain a private diagnostic address from an
+	// otherwise valid field report. Apply the same redaction as screen text.
+	text = strings.Join(strings.Fields(privacy.ScreenText(text)), " ")
+	if ingress.HasCardQuoteMarker(text) {
+		return ""
+	}
+	if text == "" && len(m.Images) != 0 {
+		return fmt.Sprintf("（%d 张图片）", len(m.Images))
+	}
+	text = strings.ReplaceAll(text, "@", "＠")
+	const limit = 200
+	runes := []rune(text)
+	if len(runes) > limit {
+		text = string(runes[:limit-1]) + "…"
+	}
+	return text
 }

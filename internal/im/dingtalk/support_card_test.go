@@ -29,7 +29,8 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response))}, nil
 	})
 	a := NewAdapter("bot", "secret", "")
-	card, err := a.CreateSupportCard(t.Context(), SupportCardStructured, "support-turn", "room", map[string]string{"asker": "提问人"})
+	const question = "NSAG 管理网关使用哪个端口？"
+	card, err := a.CreateSupportCard(t.Context(), SupportCardStructured, "support-turn", "room", map[string]string{"asker": "提问人"}, question)
 	require.NoError(t, err)
 	require.Equal(t, "carrier", card.CarrierID)
 	require.NoError(t, a.UpdateSupportCardProgress(t.Context(), SupportCardStructured, "support-turn", "正在核对技术资料…"))
@@ -55,6 +56,7 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 		return b["cardData"].(map[string]any)["cardParamMap"].(map[string]any)
 	}
 	require.Equal(t, "1", params(bodies[0])["flowStatus"])
+	require.Equal(t, question, params(bodies[0])["quoteContent"])
 	require.Empty(t, params(bodies[0])["statusLine"])
 	require.Empty(t, params(bodies[0])["content"])
 	require.JSONEq(t, `[{"type":2,"markdown":"✨ 正在思考…"}]`, params(bodies[0])["blockList"].(string))
@@ -76,6 +78,12 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 		require.NoError(t, err)
 		require.NotContains(t, string(encoded), token)
 		require.NotContains(t, string(encoded), ingress.EncodeCardQuoteToken(token))
+	}
+	for i, body := range bodies[1:] {
+		if paths[i+1] == "/v1.0/card/instances" {
+			require.NotContains(t, params(body), "quoteContent", "merge updates retain the original question")
+			require.Equal(t, map[string]any{"updateCardDataByKey": true}, body["cardUpdateOptions"])
+		}
 	}
 	final := params(bodies[len(bodies)-1])
 	require.Equal(t, "3", final["flowStatus"])
@@ -119,7 +127,7 @@ func TestSupportCardDoesNotAcceptFailedDelivery(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response))}, nil
 	})
 	a := NewAdapter("bot", "secret", "")
-	got, err := a.CreateSupportCard(t.Context(), SupportCardStructured, "support-turn", "room", nil)
+	got, err := a.CreateSupportCard(t.Context(), SupportCardStructured, "support-turn", "room", nil, "")
 	require.Error(t, err)
 	require.Empty(t, got.CarrierID)
 	require.NotContains(t, err.Error(), "private-error")

@@ -90,11 +90,16 @@ func (a *Adapter) supportCardAPI(ctx context.Context, method, path string, body 
 // CreateSupportCard creates and delivers exactly one progress card with a
 // caller-owned stable tracking ID. A failed or ambiguous delivery never
 // authorizes a second card delivery for this turn.
-func (a *Adapter) CreateSupportCard(ctx context.Context, template, trackID, chatID string, mentions map[string]string) (SupportCardReceipt, error) {
+func (a *Adapter) CreateSupportCard(ctx context.Context, template, trackID, chatID string, mentions map[string]string, questionPreview string) (SupportCardReceipt, error) {
 	if !ValidSupportCardTemplate(template) || trackID == "" || chatID == "" {
 		return SupportCardReceipt{}, errors.New("invalid card target")
 	}
 	params := cardParams(template, "", "正在思考…", "1", nil, "")
+	if template == SupportCardStructured && questionPreview != "" {
+		// The structured template renders quoteContent as a plain-text header.
+		// Set it once; later keyed updates and streaming must leave it intact.
+		params["quoteContent"] = questionPreview
+	}
 	_, err := a.supportCardAPI(ctx, http.MethodPost, "/v1.0/card/instances", map[string]any{
 		"cardTemplateId": template, "outTrackId": trackID, "callbackType": "STREAM",
 		"cardData":              map[string]any{"cardParamMap": params},
