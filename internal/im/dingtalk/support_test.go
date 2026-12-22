@@ -336,6 +336,25 @@ func TestSupportReplyExtractsVerifiedQuotedCardToken(t *testing.T) {
 	require.Empty(t, got.QuotedText)
 }
 
+func TestSupportReplyExtractsHiddenQuotedCardToken(t *testing.T) {
+	const token = "WNQ-0123456789abcdef0123456789abcdef"
+	encoded := []rune(ingress.EncodeCardQuoteToken(token))
+	require.NotEmpty(t, encoded)
+	first, err := json.Marshal("已核实的回答。 " + string(encoded[:19]))
+	require.NoError(t, err)
+	second, err := json.Marshal(string(encoded[19:]))
+	require.NoError(t, err)
+	card := `[{"elementType":"LIST","children":[{"elementType":"RICHTEXT","children":[{"elementType":"TEXT","value":` + string(first) + `},{"elementType":"TEXT","value":` + string(second) + `}]}]}]`
+	got, err := ParseSupportMessage(supportRaw(`"msgtype":"text","text":{"content":"继续"},"content":{"repliedMsg":{"msgId":"old","msgType":"interactiveCard","senderId":"bot","content":{"cardContent":`+card+`}}}`), "org")
+	require.NoError(t, err)
+	require.True(t, got.Quoted)
+	require.True(t, got.ReplyToBot)
+	require.Equal(t, "old", got.QuotedID)
+	require.Equal(t, token, got.QuotedCardToken)
+	require.Equal(t, "继续", got.Text)
+	require.Empty(t, got.QuotedText)
+}
+
 func TestSupportReplyRejectsInvalidOrUntrustedCardTokens(t *testing.T) {
 	const marker = "回复关联码：WNQ-0123456789abcdef0123456789abcdef"
 	const other = "回复关联码：WNQ-abcdef0123456789abcdef0123456789"
@@ -360,6 +379,9 @@ func TestSupportReplyRejectsInvalidOrUntrustedCardTokens(t *testing.T) {
 		{"overlong token", `"repliedMsg":` + quote("bot", "interactiveCard", card(marker+"a"))},
 		{"malformed marker", `"repliedMsg":` + quote("bot", "interactiveCard", card(marker+"\n回复关联码：WNQ-no"))},
 		{"multiple distinct markers", `"repliedMsg":` + quote("bot", "interactiveCard", card(marker+"\n"+other))},
+		{"hidden and visible conflict", `"repliedMsg":` + quote("bot", "interactiveCard", card(marker+ingress.EncodeCardQuoteToken("WNQ-abcdef0123456789abcdef0123456789")))},
+		{"hidden marker truncated", `"repliedMsg":` + quote("bot", "interactiveCard", card(strings.TrimSuffix(ingress.EncodeCardQuoteToken("WNQ-0123456789abcdef0123456789abcdef"), "\u2063")))},
+		{"hidden foreign sender", `"repliedMsg":` + quote("other", "interactiveCard", card(ingress.EncodeCardQuoteToken("WNQ-0123456789abcdef0123456789abcdef")))},
 		{"conflicting copies", `"repliedMsg":` + quote("bot", "interactiveCard", card(marker)) + `,"content":{"repliedMsg":` + quote("bot", "interactiveCard", card(other)) + `}`},
 		{"conflicting quote identities", `"originalMsgId":"other","repliedMsg":` + quote("bot", "interactiveCard", card(marker))},
 		{"conflicting sender copies", `"repliedMsg":` + quote("bot", "interactiveCard", card(marker)) + `,"content":{"repliedMsg":` + quote("other", "interactiveCard", card(marker)) + `}`},

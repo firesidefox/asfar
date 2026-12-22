@@ -146,9 +146,6 @@ func quotedCardToken(raw json.RawMessage) (string, bool) {
 		maxTextBytes = 64 * 1024
 		maxCardNodes = 1024
 		maxCardDepth = 24
-		marker       = ingress.CardQuoteMarker
-		tokenPrefix  = "WNQ-"
-		tokenLength  = len(tokenPrefix) + 32
 	)
 	if len(raw) == 0 {
 		return "", true
@@ -192,29 +189,18 @@ func quotedCardToken(raw json.RawMessage) (string, bool) {
 	if !visit(nodes, 0) {
 		return "", false
 	}
+	tokens, valid := ingress.DecodeCardQuoteTokens(text.String())
+	if !valid {
+		return "", false
+	}
 	var token string
-	rest := text.String()
-	for {
-		_, suffix, found := strings.Cut(rest, marker)
-		if !found {
-			return token, true
-		}
-		if len(suffix) < tokenLength || !strings.HasPrefix(suffix, tokenPrefix) {
-			return "", false
-		}
-		candidate := suffix[:tokenLength]
-		for _, ch := range candidate[len(tokenPrefix):] {
-			if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f') {
-				return "", false
-			}
-		}
-		rest = suffix[tokenLength:]
-		if len(rest) > 0 && strings.ContainsRune("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-", rune(rest[0])) ||
-			token != "" && candidate != token {
+	for _, candidate := range tokens {
+		if token != "" && token != candidate {
 			return "", false
 		}
 		token = candidate
 	}
+	return token, true
 }
 
 func (in *supportCallback) readReply(m *ingress.Message) {

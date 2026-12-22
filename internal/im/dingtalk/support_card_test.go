@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,6 +41,8 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 	reserved := d
 	reserved.Text += "\n回复关联码：" + token
 	require.False(t, reserved.CardSuitable(SupportCardStructured, []string{"asker"}))
+	reserved.Text = d.Text + ingress.EncodeCardQuoteToken(token)
+	require.False(t, reserved.CardSuitable(SupportCardStructured, []string{"asker"}))
 	require.NoError(t, a.FinishSupportCard(t.Context(), SupportCardStructured, "support-turn", d, token))
 	require.Equal(t, "/v1.0/card/instances", paths[0])
 	require.Equal(t, "/v1.0/card/instances/deliver", paths[1])
@@ -67,11 +70,31 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 		encoded, err := json.Marshal(body)
 		require.NoError(t, err)
 		require.NotContains(t, string(encoded), token)
+		require.NotContains(t, string(encoded), ingress.EncodeCardQuoteToken(token))
 	}
 	final := params(bodies[len(bodies)-1])
 	require.Equal(t, "3", final["flowStatus"])
 	require.Equal(t, d.Text, final["copy_content"])
-	require.JSONEq(t, `[{"type":0,"markdown":"已核实的答复"},{"type":3,"mediaId":"@approved-image","text":"配图1"},{"type":0,"markdown":"回复关联码：WNQ-0123456789abcdef0123456789abcdef"}]`, final["blockList"].(string))
+	require.Equal(t, d.Text, final["content"])
+	var blocks []supportCardBlock
+	require.NoError(t, json.Unmarshal([]byte(final["blockList"].(string)), &blocks))
+	require.Equal(t, []supportCardBlock{{Type: 0, Markdown: d.Text + " " + ingress.EncodeCardQuoteToken(token)}, {Type: 3, MediaID: "@approved-image", Text: "配图1"}}, blocks)
+	require.NotContains(t, final["blockList"].(string), ingress.CardQuoteMarker)
+	require.NotContains(t, final["blockList"].(string), token)
+	tokens, valid := ingress.DecodeCardQuoteTokens(blocks[0].Markdown)
+	require.True(t, valid)
+	require.Equal(t, []string{token}, tokens)
+}
+
+func TestSupportCardHiddenReferenceKeepsMarkdownFenceAndLinks(t *testing.T) {
+	const token = "WNQ-0123456789abcdef0123456789abcdef"
+	encoded := ingress.EncodeCardQuoteToken(token)
+	const fenced = "以下命令用于核查：\n```sh\nls\n```"
+	require.Equal(t, fenced+"\n\n"+encoded, supportCardMarkdown(fenced, token))
+	const linked = "[查看资料](https://example.test/guide)"
+	require.Equal(t, linked+" "+encoded, supportCardMarkdown(linked, token))
+	params := cardParams(SupportCardMarkdown, linked, "", "3", nil, token)
+	require.Equal(t, linked+" "+encoded, params["msgContent"])
 }
 
 func TestSupportCardDoesNotAcceptFailedDelivery(t *testing.T) {

@@ -131,19 +131,39 @@ type supportCardBlock struct {
 	Text     string `json:"text,omitempty"`
 }
 
+// DingTalk's native quote contains the rendered card text. Keep the opaque
+// reference within that text, while leaving the card's copy field clean.
+func supportCardMarkdown(text, quoteToken string) string {
+	if quoteToken == "" {
+		return text
+	}
+	separator := " "
+	lastLine := strings.TrimSpace(text[strings.LastIndex(text, "\n")+1:])
+	// A suffix on a closing fence or thematic break would change Markdown
+	// syntax. Preserve the delimiter on its original line.
+	if strings.HasPrefix(lastLine, "```") || strings.HasPrefix(lastLine, "~~~") ||
+		strings.HasPrefix(lastLine, "---") || strings.HasPrefix(lastLine, "***") || strings.HasPrefix(lastLine, "___") {
+		separator = "\n\n"
+	} else if strings.HasSuffix(text, "\n") || strings.HasSuffix(text, " ") {
+		separator = ""
+	}
+	return text + separator + ingress.EncodeCardQuoteToken(quoteToken)
+}
+
 func cardParams(template, text, progress, status string, media []string, quoteToken string) map[string]string {
 	if template == SupportCardStructured {
 		blocks := []supportCardBlock{}
 		if text != "" {
-			blocks = append(blocks, supportCardBlock{Type: 0, Markdown: text})
+			markdown := text
+			if status == "3" {
+				markdown = supportCardMarkdown(text, quoteToken)
+			}
+			blocks = append(blocks, supportCardBlock{Type: 0, Markdown: markdown})
 		} else if status == "2" && progress != "" {
 			blocks = append(blocks, supportCardBlock{Type: 2, Markdown: progress})
 		}
 		for i, id := range media {
 			blocks = append(blocks, supportCardBlock{Type: 3, MediaID: id, Text: fmt.Sprintf("配图%d", i+1)})
-		}
-		if status == "3" && quoteToken != "" {
-			blocks = append(blocks, supportCardBlock{Type: 0, Markdown: ingress.CardQuoteMarker + quoteToken})
 		}
 		encoded, _ := json.Marshal(blocks)
 		copyText := ""
@@ -161,7 +181,7 @@ func cardParams(template, text, progress, status string, media []string, quoteTo
 		text = progress
 	}
 	if status == "3" && quoteToken != "" {
-		text += "\n\n" + ingress.CardQuoteMarker + quoteToken
+		text = supportCardMarkdown(text, quoteToken)
 	}
 	return map[string]string{"msgContent": text, "staticMsgContent": "", "flowStatus": status,
 		"config": `{"autoLayout":true}`, "sys_full_json_obj": `{"order":["msgContent"]}`}
@@ -220,7 +240,7 @@ func (d SupportDelivery) CardSuitable(template string, initialIDs []string) bool
 	ids, err := d.SupportCardRecipients()
 	return err == nil && slices.Equal(ids, initialIDs) && ValidSupportCardTemplate(template) &&
 		(len(d.MediaIDs) == 0 || template == SupportCardStructured) &&
-		!strings.Contains(d.Text, ingress.CardQuoteMarker)
+		!ingress.HasCardQuoteMarker(d.Text)
 }
 
 func waitSupportCardFrame(ctx context.Context) error {
@@ -239,6 +259,9 @@ func waitSupportCardFrame(ctx context.Context) error {
 func (a *Adapter) FinishSupportCard(ctx context.Context, template, trackID string, d SupportDelivery, quoteToken string) error {
 	if err := d.ValidatePayload(); err != nil {
 		return err
+	}
+	if quoteToken != "" && ingress.EncodeCardQuoteToken(quoteToken) == "" {
+		return errors.New("invalid support card reference")
 	}
 	if err := a.updateSupportCard(ctx, template, trackID, "", "正在回复…", "2", nil, ""); err != nil {
 		return err
@@ -267,7 +290,7 @@ func (a *Adapter) FinishSupportCard(ctx context.Context, template, trackID strin
 	if template == SupportCardStructured {
 		finalStream = ""
 	} else if quoteToken != "" {
-		finalStream += "\n\n" + ingress.CardQuoteMarker + quoteToken
+		finalStream = supportCardMarkdown(finalStream, quoteToken)
 	}
 	if err := a.streamSupportCard(ctx, template, trackID, finalStream, true); err != nil {
 		return err
