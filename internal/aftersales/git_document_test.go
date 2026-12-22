@@ -245,13 +245,14 @@ func TestGatewayProbeUsesOnlyOpenedBasisAfterRejectedRevision(t *testing.T) {
 
 func checkRejectedProbeRevision(t *testing.T, outcome string) {
 	c := probePublication(t)
+	c.Timeout = 120 * time.Second
 	var opened, accepted []string
 	var stages []string
 	c.Observe = func(d a.Diagnostic) {
 		switch d.Stage {
 		case "read_document":
 			opened = append(opened, d.Sources...)
-		case "guidance", "repair", "probe_check":
+		case "guidance", "repair", "repair_retry", "probe_check":
 			stages = append(stages, d.Stage+"/"+d.Outcome)
 			if d.Outcome == "accepted" {
 				accepted = d.Sources
@@ -259,6 +260,7 @@ func checkRejectedProbeRevision(t *testing.T, outcome string) {
 		}
 	}
 	var calls int
+	var repairPrompt string
 	c.Runtime = runtimeFunc(func(_ context.Context, in codex.Input) (codex.Result, error) {
 		calls++
 		var p struct {
@@ -271,6 +273,12 @@ func checkRejectedProbeRevision(t *testing.T, outcome string) {
 		answer := guide(p.Manual[0].ID)
 		answer.AnswerItems[0].Text = "**核对网卡和路由。** 三项任一与备机不同，就能解释本机不通。"
 		if in.Repair {
+			require.Nil(t, in.MCP)
+			if repairPrompt == "" {
+				repairPrompt = in.Prompt
+			} else {
+				require.Equal(t, repairPrompt, in.Prompt)
+			}
 			switch outcome {
 			case "timeout":
 				return codex.Result{}, context.DeadlineExceeded
@@ -287,7 +295,13 @@ func checkRejectedProbeRevision(t *testing.T, outcome string) {
 	receive(t, s, message("pair", "one", "两台 NSAG 从 7.0.29.1 升级至 7.0.29.2 后到同一后端，主机 ping 不通，备机正常。", 100))
 	process(t, s)
 	d := deliver(t, s, "sent")
-	require.Equal(t, 2, calls)
+	if outcome == "timeout" {
+		require.Equal(t, 3, calls)
+		require.Contains(t, stages, "repair_retry/timeout")
+	} else {
+		require.Equal(t, 2, calls)
+		require.NotContains(t, stages, "repair_retry/timeout")
+	}
 	require.Len(t, opened, 1)
 	require.NotContains(t, d.Text, "切换主备")
 	require.NotContains(t, d.Text, "就能解释")
