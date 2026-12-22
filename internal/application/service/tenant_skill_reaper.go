@@ -6,12 +6,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/application/repository"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/runtime"
-	"github.com/Tencent/WeKnora/internal/sandbox"
-	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/application/repository"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/runtime"
+	"github.com/firesidefox/asfar/internal/sandbox"
+	"github.com/firesidefox/asfar/internal/tracing/langfuse"
+	"github.com/firesidefox/asfar/internal/types"
 	"github.com/robfig/cron/v3"
 )
 

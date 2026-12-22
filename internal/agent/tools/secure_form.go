@@ -7,10 +7,10 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/agent/approval"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/sandbox"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/agent/approval"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/sandbox"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 const requestSecureFormDescription = `Ask the user for login credentials or one-time

@@ -6,8 +6,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/runtime"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/runtime"
 )
 
 // sessionSecretPurger is the part of SessionSecretService the runner needs.

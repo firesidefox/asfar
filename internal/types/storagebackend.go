@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/errors"
-	"github.com/Tencent/WeKnora/internal/storageallowlist"
-	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/errors"
+	"github.com/firesidefox/asfar/internal/storageallowlist"
+	"github.com/firesidefox/asfar/internal/utils"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )

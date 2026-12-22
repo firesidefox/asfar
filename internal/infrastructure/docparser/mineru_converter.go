@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/utils"
 )
 
 // defaultMinerUTimeout bounds one self-hosted parse; WEKNORA_MINERU_TIMEOUT

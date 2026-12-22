@@ -14,7 +14,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/firesidefox/asfar/internal/im"
 )
 
 const maxSupportImages = 4

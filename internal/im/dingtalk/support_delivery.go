@@ -14,7 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/firesidefox/asfar/internal/im"
 )
 
 // SupportDelivery represents one complete message for the original group.

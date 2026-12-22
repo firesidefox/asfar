@@ -9,10 +9,10 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/Tencent/WeKnora/internal/database/dialect"
-	"github.com/Tencent/WeKnora/internal/sandbox/workspace"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/database/dialect"
+	"github.com/firesidefox/asfar/internal/sandbox/workspace"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 )
 
 // errWebUserDeleted means the canonical web user row is already soft-deleted.

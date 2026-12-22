@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 )
 
 func mustAppendEvents(t *testing.T, m *MemoryStreamManager, sessionID, messageID string, ids ...string) {

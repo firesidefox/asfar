@@ -1,4 +1,4 @@
-module github.com/Tencent/WeKnora
+module github.com/firesidefox/asfar
 
 go 1.26.0
 

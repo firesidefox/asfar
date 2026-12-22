@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/datasource/connector/feishu/core"
+	"github.com/firesidefox/asfar/internal/datasource/connector/feishu/core"
 )
 
 func TestParseModeChangeRefetchesExistingDocument(t *testing.T) {

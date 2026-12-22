@@ -13,11 +13,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
-	"github.com/Tencent/WeKnora/cli/internal/config"
-	"github.com/Tencent/WeKnora/cli/internal/iostreams"
-	"github.com/Tencent/WeKnora/cli/internal/projectlink"
-	sdk "github.com/Tencent/WeKnora/client"
+	"github.com/firesidefox/asfar/cli/internal/cmdutil"
+	"github.com/firesidefox/asfar/cli/internal/config"
+	"github.com/firesidefox/asfar/cli/internal/iostreams"
+	"github.com/firesidefox/asfar/cli/internal/projectlink"
+	sdk "github.com/firesidefox/asfar/client"
 )
 
 func chdir(t *testing.T, dir string) {

@@ -6,11 +6,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	sdk "github.com/Tencent/WeKnora/client"
+	sdk "github.com/firesidefox/asfar/client"
 
-	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
-	"github.com/Tencent/WeKnora/cli/internal/iostreams"
-	"github.com/Tencent/WeKnora/cli/internal/prompt"
+	"github.com/firesidefox/asfar/cli/internal/cmdutil"
+	"github.com/firesidefox/asfar/cli/internal/iostreams"
+	"github.com/firesidefox/asfar/cli/internal/prompt"
 )
 
 // docDeleteFields enumerates the fields surfaced for `--format json` discovery

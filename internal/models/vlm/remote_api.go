@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/models/chat"
-	"github.com/Tencent/WeKnora/internal/models/imageprep"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/models/chat"
+	"github.com/firesidefox/asfar/internal/models/imageprep"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 const (

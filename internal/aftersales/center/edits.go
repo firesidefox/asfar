@@ -5,7 +5,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
 )
 
 // Run before Normalize assigns UUIDs. A non-empty child ID must already

@@ -7,9 +7,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Tencent/WeKnora/internal/application/service"
-	apperrors "github.com/Tencent/WeKnora/internal/errors"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/application/service"
+	apperrors "github.com/firesidefox/asfar/internal/errors"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // meEnvVarService is the member-facing slice of the env var surface. Not one

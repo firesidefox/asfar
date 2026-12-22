@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
-	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/agentruntime/codex"
 )
 
 // A malformed SDK answer has no trustworthy list of citations. Rank only

@@ -6,7 +6,7 @@ import (
 	"image/png"
 	"testing"
 
-	a "github.com/Tencent/WeKnora/internal/aftersales"
+	a "github.com/firesidefox/asfar/internal/aftersales"
 	"github.com/stretchr/testify/require"
 )
 

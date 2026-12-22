@@ -7,16 +7,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/agent/tools"
-	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
-	"github.com/Tencent/WeKnora/internal/common"
-	apperrors "github.com/Tencent/WeKnora/internal/errors"
-	"github.com/Tencent/WeKnora/internal/event"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/modelcontext"
-	"github.com/Tencent/WeKnora/internal/models/chat"
-	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/agent/tools"
+	chatpipeline "github.com/firesidefox/asfar/internal/application/service/chat_pipeline"
+	"github.com/firesidefox/asfar/internal/common"
+	apperrors "github.com/firesidefox/asfar/internal/errors"
+	"github.com/firesidefox/asfar/internal/event"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/modelcontext"
+	"github.com/firesidefox/asfar/internal/models/chat"
+	"github.com/firesidefox/asfar/internal/tracing/langfuse"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // KnowledgeQA performs knowledge base question answering with LLM summarization

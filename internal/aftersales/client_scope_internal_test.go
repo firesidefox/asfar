@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/clientkb"
+	"github.com/firesidefox/asfar/internal/aftersales/clientkb"
 	"github.com/stretchr/testify/require"
 )
 

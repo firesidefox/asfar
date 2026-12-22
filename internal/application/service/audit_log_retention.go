@@ -6,10 +6,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/config"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/runtime"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/config"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/runtime"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 )
 
 // AuditLogRetentionRunner sweeps audit_logs once a day, deleting rows

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/searchutil"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/searchutil"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // selectMMRNaive recomputes the redundancy of every candidate against every

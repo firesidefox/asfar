@@ -32,15 +32,15 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Tencent/WeKnora/internal/application/service"
-	"github.com/Tencent/WeKnora/internal/config"
-	"github.com/Tencent/WeKnora/internal/container"
-	"github.com/Tencent/WeKnora/internal/envfile"
-	"github.com/Tencent/WeKnora/internal/handler"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/router"
-	"github.com/Tencent/WeKnora/internal/runtime"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/application/service"
+	"github.com/firesidefox/asfar/internal/config"
+	"github.com/firesidefox/asfar/internal/container"
+	"github.com/firesidefox/asfar/internal/envfile"
+	"github.com/firesidefox/asfar/internal/handler"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/router"
+	"github.com/firesidefox/asfar/internal/runtime"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 )
 
 func main() {

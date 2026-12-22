@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/firesidefox/asfar/internal/logger"
 )
 
 // ErrFileChangeRefused is a file write the approver declined.

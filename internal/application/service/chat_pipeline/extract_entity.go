@@ -9,11 +9,11 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/config"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/models/chat"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/config"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/models/chat"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 )
 
 // PluginExtractEntity is a plugin for extracting entities from user queries

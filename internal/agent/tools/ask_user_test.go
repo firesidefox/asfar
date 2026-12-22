@@ -8,9 +8,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tencent/WeKnora/internal/agent/approval"
-	"github.com/Tencent/WeKnora/internal/event"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/agent/approval"
+	"github.com/firesidefox/asfar/internal/event"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 type fakeAsker struct {

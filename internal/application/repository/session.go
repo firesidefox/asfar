@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/database/dialect"
-	apperrors "github.com/Tencent/WeKnora/internal/errors"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/database/dialect"
+	apperrors "github.com/firesidefox/asfar/internal/errors"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 	"gorm.io/gorm"
 )
 

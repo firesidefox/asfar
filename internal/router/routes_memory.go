@@ -3,7 +3,7 @@ package router
 import (
 	"github.com/gin-gonic/gin"
 
-	"github.com/Tencent/WeKnora/internal/handler"
+	"github.com/firesidefox/asfar/internal/handler"
 )
 
 // RegisterMemoryRoutes 注册个人记忆接口和仅限 JWT 管理员的租户记忆管理接口。

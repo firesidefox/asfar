@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/agent/tools"
-	"github.com/Tencent/WeKnora/internal/models/chat"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/agent/tools"
+	"github.com/firesidefox/asfar/internal/models/chat"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // Images follow all tool replies so providers never see an interrupted

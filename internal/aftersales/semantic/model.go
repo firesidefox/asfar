@@ -10,10 +10,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
-	"github.com/Tencent/WeKnora/internal/models/embedding"
-	"github.com/Tencent/WeKnora/internal/models/utils/ollama"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/models/embedding"
+	"github.com/firesidefox/asfar/internal/models/utils/ollama"
+	"github.com/firesidefox/asfar/internal/types"
 	"gorm.io/gorm"
 )
 

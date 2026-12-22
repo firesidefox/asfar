@@ -6,10 +6,10 @@ import (
 	"sync"
 	"testing"
 
-	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
-	apperrors "github.com/Tencent/WeKnora/internal/errors"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	chatpipeline "github.com/firesidefox/asfar/internal/application/service/chat_pipeline"
+	apperrors "github.com/firesidefox/asfar/internal/errors"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

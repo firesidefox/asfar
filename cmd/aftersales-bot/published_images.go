@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/aftersales"
 )
 
 type publishedImageEntry struct {

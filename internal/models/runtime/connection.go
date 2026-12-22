@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/models/api"
-	"github.com/Tencent/WeKnora/internal/models/providers"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/models/api"
+	"github.com/firesidefox/asfar/internal/models/providers"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // Connection contains only one configured model's credentials and transport

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	sdk "github.com/Tencent/WeKnora/client"
+	sdk "github.com/firesidefox/asfar/client"
 )
 
 type fakeKBLister struct {

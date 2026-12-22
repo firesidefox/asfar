@@ -6,9 +6,9 @@ import (
 	"io"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/aftersales"
-	"github.com/Tencent/WeKnora/internal/im"
-	"github.com/Tencent/WeKnora/internal/im/dingtalk"
+	"github.com/firesidefox/asfar/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/im"
+	"github.com/firesidefox/asfar/internal/im/dingtalk"
 )
 
 func (o options) request(d aftersales.Delivery) dingtalk.SupportDelivery {

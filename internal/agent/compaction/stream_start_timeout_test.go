@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/models/api"
-	"github.com/Tencent/WeKnora/internal/models/api/openaicompletions"
-	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/firesidefox/asfar/internal/models/api"
+	"github.com/firesidefox/asfar/internal/models/api/openaicompletions"
+	"github.com/firesidefox/asfar/internal/models/chat"
 	"github.com/stretchr/testify/require"
 )
 

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/browserskill"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/browserskill"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 func browserToolFailure(method string, err error) *types.ToolResult {

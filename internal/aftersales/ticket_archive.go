@@ -11,10 +11,10 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
-	"github.com/Tencent/WeKnora/internal/aftersales/roster"
-	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/ingress"
+	"github.com/firesidefox/asfar/internal/aftersales/roster"
+	"github.com/firesidefox/asfar/internal/utils"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

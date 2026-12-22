@@ -3,10 +3,10 @@ package session
 import (
 	"context"
 
-	"github.com/Tencent/WeKnora/internal/application/access"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/types"
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/application/access"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/types"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 )
 
 type wikiFixerKBLookup interface {

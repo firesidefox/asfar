@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
-	"github.com/Tencent/WeKnora/internal/models/chat"
-	"github.com/Tencent/WeKnora/internal/types"
+	apprepo "github.com/firesidefox/asfar/internal/application/repository"
+	"github.com/firesidefox/asfar/internal/models/chat"
+	"github.com/firesidefox/asfar/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )

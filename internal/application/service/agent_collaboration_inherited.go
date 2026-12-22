@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/agent/collaboration"
-	"github.com/Tencent/WeKnora/internal/agent/tools"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/agent/collaboration"
+	"github.com/firesidefox/asfar/internal/agent/tools"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // childSource is set only after AgentQA has resolved the actual model. It is

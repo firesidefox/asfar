@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	a "github.com/Tencent/WeKnora/internal/aftersales"
+	a "github.com/firesidefox/asfar/internal/aftersales"
 )
 
 // WithKWS opts in to a status check using the local operator's KWS session.

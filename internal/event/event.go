@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/firesidefox/asfar/internal/logger"
 )
 
 // EventType represents the type of event in the system

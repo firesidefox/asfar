@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/datasource"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/datasource"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 func TestCursorBindingAndSchema(t *testing.T) {

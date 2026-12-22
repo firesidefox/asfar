@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/agent/compaction"
-	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
-	"github.com/Tencent/WeKnora/internal/browserskill"
-	webfetch "github.com/Tencent/WeKnora/internal/infrastructure/web_fetch"
-	"github.com/Tencent/WeKnora/internal/models/api"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/agent/compaction"
+	agenttools "github.com/firesidefox/asfar/internal/agent/tools"
+	"github.com/firesidefox/asfar/internal/browserskill"
+	webfetch "github.com/firesidefox/asfar/internal/infrastructure/web_fetch"
+	"github.com/firesidefox/asfar/internal/models/api"
+	"github.com/firesidefox/asfar/internal/types"
 	"github.com/google/uuid"
 )
 

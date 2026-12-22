@@ -4,10 +4,10 @@ import (
 	"context"
 	"slices"
 
-	"github.com/Tencent/WeKnora/internal/application/access"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/application/access"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 )
 
 // authorizeOutboundResource checks actual file ownership and live KB sharing.

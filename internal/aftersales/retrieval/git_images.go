@@ -1,7 +1,7 @@
 package retrieval
 
 import (
-	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
+	"github.com/firesidefox/asfar/internal/aftersales/gitlinks"
 	"strings"
 )
 

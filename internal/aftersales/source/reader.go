@@ -19,8 +19,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
 	"golang.org/x/net/html"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )

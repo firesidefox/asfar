@@ -9,11 +9,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/clientsource"
-	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
-	"github.com/Tencent/WeKnora/internal/aftersales/source"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/clientsource"
+	"github.com/firesidefox/asfar/internal/aftersales/ingress"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
+	"github.com/firesidefox/asfar/internal/aftersales/source"
 	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
 )

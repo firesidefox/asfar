@@ -15,11 +15,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/agent/hitl"
-	"github.com/Tencent/WeKnora/internal/agent/policy"
-	"github.com/Tencent/WeKnora/internal/config"
-	"github.com/Tencent/WeKnora/internal/event"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/agent/hitl"
+	"github.com/firesidefox/asfar/internal/agent/policy"
+	"github.com/firesidefox/asfar/internal/config"
+	"github.com/firesidefox/asfar/internal/event"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // Checker answers per-tool MCP policy questions used during registration and execution.

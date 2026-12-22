@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/Tencent/WeKnora/cli/internal/secrets"
-	sdk "github.com/Tencent/WeKnora/client"
+	"github.com/firesidefox/asfar/cli/internal/secrets"
+	sdk "github.com/firesidefox/asfar/client"
 )
 
 // Refresher is the narrow SDK surface RefreshAndPersist depends on.

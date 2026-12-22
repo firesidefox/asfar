@@ -11,7 +11,7 @@ import (
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/strikethrough"
-	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
+	"github.com/firesidefox/asfar/internal/infrastructure/docparser"
 	"golang.org/x/net/html"
 )
 

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/screenocr"
+	"github.com/firesidefox/asfar/internal/aftersales/screenocr"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/goregular"

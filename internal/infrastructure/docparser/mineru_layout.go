@@ -11,8 +11,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/sourceloc"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/sourceloc"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // minerUBBoxScale is the coordinate range of content_list bounding boxes:

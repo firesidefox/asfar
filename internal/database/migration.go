@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/migrations"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/migrations"
 	"github.com/golang-migrate/migrate/v4"
 	migratedb "github.com/golang-migrate/migrate/v4/database"
 	postgresmigrate "github.com/golang-migrate/migrate/v4/database/postgres"

@@ -8,12 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	a "github.com/Tencent/WeKnora/internal/aftersales"
-	"github.com/Tencent/WeKnora/internal/aftersales/center"
-	"github.com/Tencent/WeKnora/internal/aftersales/publication"
-	"github.com/Tencent/WeKnora/internal/aftersales/roster"
-	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
-	"github.com/Tencent/WeKnora/internal/types"
+	a "github.com/firesidefox/asfar/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/aftersales/center"
+	"github.com/firesidefox/asfar/internal/aftersales/publication"
+	"github.com/firesidefox/asfar/internal/aftersales/roster"
+	"github.com/firesidefox/asfar/internal/agentruntime/codex"
+	"github.com/firesidefox/asfar/internal/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )

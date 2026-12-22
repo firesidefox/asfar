@@ -8,9 +8,9 @@ import (
 
 	"github.com/panjf2000/ants/v2"
 
-	"github.com/Tencent/WeKnora/internal/models/embedding"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/models/embedding"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 )
 
 // recordingEmbedder is a provider that records the size of every request it

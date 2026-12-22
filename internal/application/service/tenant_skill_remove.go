@@ -8,11 +8,11 @@ import (
 
 	"github.com/google/uuid"
 
-	apperrors "github.com/Tencent/WeKnora/internal/errors"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/sandbox"
-	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
-	"github.com/Tencent/WeKnora/internal/types"
+	apperrors "github.com/firesidefox/asfar/internal/errors"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/sandbox"
+	"github.com/firesidefox/asfar/internal/tracing/langfuse"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // RemoveSkill deletes a skill from the image. It is not a DB-only operation:

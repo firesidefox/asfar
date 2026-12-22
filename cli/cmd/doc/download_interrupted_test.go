@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
+	"github.com/firesidefox/asfar/cli/internal/cmdutil"
 
-	"github.com/Tencent/WeKnora/cli/internal/iostreams"
-	sdk "github.com/Tencent/WeKnora/client"
+	"github.com/firesidefox/asfar/cli/internal/iostreams"
+	sdk "github.com/firesidefox/asfar/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

@@ -20,7 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
 	_ "github.com/mattn/go-sqlite3"
 )
 

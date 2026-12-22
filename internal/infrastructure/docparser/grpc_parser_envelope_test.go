@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	docclient "github.com/Tencent/WeKnora/docreader/client"
-	pb "github.com/Tencent/WeKnora/docreader/proto"
-	"github.com/Tencent/WeKnora/internal/types"
+	docclient "github.com/firesidefox/asfar/docreader/client"
+	pb "github.com/firesidefox/asfar/docreader/proto"
+	"github.com/firesidefox/asfar/internal/types"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"

@@ -7,8 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
-	"github.com/Tencent/WeKnora/cli/internal/iostreams"
+	"github.com/firesidefox/asfar/cli/internal/cmdutil"
+	"github.com/firesidefox/asfar/cli/internal/iostreams"
 )
 
 // authTokenFields lists fields surfaced in `--help` as a hint for `--jq`

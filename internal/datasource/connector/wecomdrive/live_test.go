@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/term"
 
-	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/utils"
 )
 
 var wecomLive = flag.Bool("wecom-live", false, "interactive read-only WeCom Drive check")

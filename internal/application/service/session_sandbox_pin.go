@@ -25,11 +25,11 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Tencent/WeKnora/internal/application/service/sandboxalloc"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/sandbox"
-	"github.com/Tencent/WeKnora/internal/sandbox/allocation"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/application/service/sandboxalloc"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/sandbox"
+	"github.com/firesidefox/asfar/internal/sandbox/allocation"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // SandboxPin addresses the backend a session's live sandbox runs on.

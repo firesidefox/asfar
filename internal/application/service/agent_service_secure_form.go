@@ -3,12 +3,12 @@ package service
 import (
 	"context"
 
-	"github.com/Tencent/WeKnora/internal/agent/approval"
-	"github.com/Tencent/WeKnora/internal/agent/tools"
-	"github.com/Tencent/WeKnora/internal/application/service/credential"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/sandbox"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/agent/approval"
+	"github.com/firesidefox/asfar/internal/agent/tools"
+	"github.com/firesidefox/asfar/internal/application/service/credential"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/sandbox"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // SetSecretHandles installs the handle store browser_fill_secret reads.

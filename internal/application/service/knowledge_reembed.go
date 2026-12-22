@@ -9,11 +9,11 @@ import (
 
 	"github.com/hibiken/asynq"
 
-	"github.com/Tencent/WeKnora/internal/application/service/retriever"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/models/embedding"
-	"github.com/Tencent/WeKnora/internal/types"
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/application/service/retriever"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/models/embedding"
+	"github.com/firesidefox/asfar/internal/types"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 )
 
 // reembedWindow bounds how many chunks are re-read, deleted and re-indexed

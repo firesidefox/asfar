@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/firesidefox/asfar/internal/logger"
 )
 
 const mineruMaxImageBytesEnv = "WEKNORA_MINERU_MAX_IMAGE_BYTES"

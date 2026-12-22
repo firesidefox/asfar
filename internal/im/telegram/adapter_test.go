@@ -12,7 +12,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/firesidefox/asfar/internal/im"
 )
 
 func TestParseTelegramMessage_ForumTopicThread(t *testing.T) {

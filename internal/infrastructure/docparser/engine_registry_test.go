@@ -3,9 +3,9 @@ package docparser
 import (
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/infrastructure/docparser/anydoc"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/infrastructure/docparser/anydoc"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/utils"
 )
 
 // Locally advertised parser formats must pass the shared import gate used by

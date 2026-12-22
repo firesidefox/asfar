@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"slices"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/roster"
-	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/aftersales/roster"
+	"github.com/firesidefox/asfar/internal/utils"
 	"gorm.io/gorm"
 )
 

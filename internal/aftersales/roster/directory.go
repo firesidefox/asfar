@@ -7,7 +7,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/firesidefox/asfar/internal/aftersales/ingress"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"

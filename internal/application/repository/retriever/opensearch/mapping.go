@@ -8,7 +8,7 @@ import (
 
 	osapi "github.com/opensearch-project/opensearch-go/v4/opensearchapi"
 
-	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/firesidefox/asfar/internal/logger"
 )
 
 // createIndexAndAlias creates "<alias>_v1" with the full k-NN mapping

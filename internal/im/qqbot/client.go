@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/im"
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/im"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 )
 
 type Client struct {

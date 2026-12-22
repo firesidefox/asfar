@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
-	"github.com/Tencent/WeKnora/internal/aftersales/roster"
-	"github.com/Tencent/WeKnora/internal/im/dingtalk"
+	"github.com/firesidefox/asfar/internal/aftersales/ingress"
+	"github.com/firesidefox/asfar/internal/aftersales/roster"
+	"github.com/firesidefox/asfar/internal/im/dingtalk"
 	"github.com/google/uuid"
 )
 

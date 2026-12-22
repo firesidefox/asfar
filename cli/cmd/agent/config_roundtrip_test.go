@@ -10,11 +10,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tencent/WeKnora/cli/cmd"
-	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
-	"github.com/Tencent/WeKnora/cli/internal/iostreams"
-	"github.com/Tencent/WeKnora/cli/internal/prompt"
-	sdk "github.com/Tencent/WeKnora/client"
+	"github.com/firesidefox/asfar/cli/cmd"
+	"github.com/firesidefox/asfar/cli/internal/cmdutil"
+	"github.com/firesidefox/asfar/cli/internal/iostreams"
+	"github.com/firesidefox/asfar/cli/internal/prompt"
+	sdk "github.com/firesidefox/asfar/client"
 )
 
 // A rename must send back every config field the server returned: the update

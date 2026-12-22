@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	r "github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	r "github.com/firesidefox/asfar/internal/aftersales/retrieval"
 	"github.com/stretchr/testify/require"
 )
 

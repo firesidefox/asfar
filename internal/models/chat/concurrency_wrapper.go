@@ -3,8 +3,8 @@ package chat
 import (
 	"context"
 
-	"github.com/Tencent/WeKnora/internal/models/limiter"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/models/limiter"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // Model provider budgets are the real bottleneck shared by every LLM-backed

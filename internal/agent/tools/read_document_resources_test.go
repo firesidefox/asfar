@@ -6,8 +6,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/application/access"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/application/access"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 const sharedImageEvidenceRef = "resource://AbCdEfGhIjKlMnOpQrStUv"

@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/source"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/source"
 	"github.com/stretchr/testify/require"
 	"testing"
 )

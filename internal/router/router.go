@@ -14,22 +14,22 @@ import (
 	"go.uber.org/dig"
 	"gorm.io/gorm"
 
-	"github.com/Tencent/WeKnora/internal/aftersales"
-	"github.com/Tencent/WeKnora/internal/aftersales/center"
-	"github.com/Tencent/WeKnora/internal/aftersales/publication"
-	"github.com/Tencent/WeKnora/internal/aftersales/roster"
-	"github.com/Tencent/WeKnora/internal/agent/operations"
-	"github.com/Tencent/WeKnora/internal/application/service"
-	"github.com/Tencent/WeKnora/internal/config"
-	"github.com/Tencent/WeKnora/internal/handler"
-	"github.com/Tencent/WeKnora/internal/handler/session"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/mcpserver"
-	"github.com/Tencent/WeKnora/internal/middleware"
-	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/aftersales/center"
+	"github.com/firesidefox/asfar/internal/aftersales/publication"
+	"github.com/firesidefox/asfar/internal/aftersales/roster"
+	"github.com/firesidefox/asfar/internal/agent/operations"
+	"github.com/firesidefox/asfar/internal/application/service"
+	"github.com/firesidefox/asfar/internal/config"
+	"github.com/firesidefox/asfar/internal/handler"
+	"github.com/firesidefox/asfar/internal/handler/session"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/mcpserver"
+	"github.com/firesidefox/asfar/internal/middleware"
+	"github.com/firesidefox/asfar/internal/tracing/langfuse"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 
-	_ "github.com/Tencent/WeKnora/docs" // swagger docs
+	_ "github.com/firesidefox/asfar/docs" // swagger docs
 )
 
 // RouterParams 路由参数

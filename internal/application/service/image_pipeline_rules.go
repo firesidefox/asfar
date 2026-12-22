@@ -11,8 +11,8 @@ package service
 import (
 	"context"
 
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // EvaluateImagePipelineRules walks a pipeline's rules and reports every one its

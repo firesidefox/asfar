@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // WikiIngestProgressRepository 是持久队列的可选扩展；旧队列接口与其他任务类型无需改变。

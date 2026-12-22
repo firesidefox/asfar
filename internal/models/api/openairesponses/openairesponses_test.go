@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/models/api"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/models/api"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 func newTestClient(t *testing.T, server *httptest.Server, reasoning bool) *Client {

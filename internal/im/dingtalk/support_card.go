@@ -16,8 +16,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
-	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/firesidefox/asfar/internal/aftersales/ingress"
+	"github.com/firesidefox/asfar/internal/im"
 	"github.com/google/uuid"
 )
 

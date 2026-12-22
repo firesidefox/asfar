@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales"
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
-	"github.com/Tencent/WeKnora/internal/aftersales/publication"
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
+	"github.com/firesidefox/asfar/internal/aftersales/publication"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
 )
 
 // attachManual is a private replay experiment. It can read unpublished text

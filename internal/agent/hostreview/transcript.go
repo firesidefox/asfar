@@ -1,6 +1,6 @@
 package hostreview
 
-import "github.com/Tencent/WeKnora/internal/types"
+import "github.com/firesidefox/asfar/internal/types"
 
 const (
 	transcriptFetch    = 20

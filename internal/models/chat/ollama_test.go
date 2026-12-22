@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/models/utils/ollama"
-	"github.com/Tencent/WeKnora/internal/types"
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/models/utils/ollama"
+	"github.com/firesidefox/asfar/internal/types"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 )
 
 func TestOllamaChatRejectsIncompleteHTTPResponse(t *testing.T) {

@@ -12,9 +12,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/types"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )

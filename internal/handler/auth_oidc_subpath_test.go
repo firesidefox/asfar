@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/config"
+	"github.com/firesidefox/asfar/internal/config"
 	"github.com/gin-gonic/gin"
 )
 

@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
-	webfetch "github.com/Tencent/WeKnora/internal/infrastructure/web_fetch"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	webfetch "github.com/firesidefox/asfar/internal/infrastructure/web_fetch"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 )
 
 // LocalFetchSource is WebPage.Source for pages read by WeKnora's own reader.

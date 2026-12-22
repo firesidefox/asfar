@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/source"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/source"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 

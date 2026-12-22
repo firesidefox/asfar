@@ -8,12 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/application/service"
-	"github.com/Tencent/WeKnora/internal/localsandbox"
-	"github.com/Tencent/WeKnora/internal/localsandbox/adapter"
-	"github.com/Tencent/WeKnora/internal/localsandbox/skilltree"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/firesidefox/asfar/internal/application/service"
+	"github.com/firesidefox/asfar/internal/localsandbox"
+	"github.com/firesidefox/asfar/internal/localsandbox/adapter"
+	"github.com/firesidefox/asfar/internal/localsandbox/skilltree"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/sandbox"
 )
 
 // Host adapters must not version the user's workspace. This compile-time check

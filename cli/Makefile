@@ -10,7 +10,7 @@
 
 BINARY      := weknora
 BUILD_DIR   := bin
-PKG         := github.com/Tencent/WeKnora/cli
+PKG         := github.com/firesidefox/asfar/cli
 
 VERSION     := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT      := $(shell git rev-parse --short HEAD 2>/dev/null || echo none)

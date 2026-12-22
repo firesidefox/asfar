@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/firesidefox/asfar/internal/aftersales/ingress"
 )
 
 var sameFaultProduct = regexp.MustCompile(`^(?:(?:纠正|更正)(?:一下)?\s*[，,]\s*)?同一(?:个)?故障[，,\s]*(?:现场确认)?(?:其实|实际)?[是为]\s*([^，,。\n]+?)` +

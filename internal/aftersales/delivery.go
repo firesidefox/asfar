@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/duty"
-	"github.com/Tencent/WeKnora/internal/aftersales/roster"
+	"github.com/firesidefox/asfar/internal/aftersales/duty"
+	"github.com/firesidefox/asfar/internal/aftersales/roster"
 	"gorm.io/gorm"
 )
 

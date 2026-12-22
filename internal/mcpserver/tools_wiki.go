@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/agent/tools"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/agent/tools"
+	"github.com/firesidefox/asfar/internal/types"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 

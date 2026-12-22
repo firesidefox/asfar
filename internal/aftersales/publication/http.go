@@ -8,11 +8,11 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/center"
-	"github.com/Tencent/WeKnora/internal/aftersales/gitknowledge"
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/center"
+	"github.com/firesidefox/asfar/internal/aftersales/gitknowledge"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/types"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )

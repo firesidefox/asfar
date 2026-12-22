@@ -4,9 +4,9 @@ package catalog
 import (
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/models"
-	"github.com/Tencent/WeKnora/internal/models/internal/configcopy"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/models"
+	"github.com/firesidefox/asfar/internal/models/internal/configcopy"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // Catalog is an immutable model index for one provider. Queries return owned copies.

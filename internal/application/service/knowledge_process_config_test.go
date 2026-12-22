@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	werrors "github.com/Tencent/WeKnora/internal/errors"
-	"github.com/Tencent/WeKnora/internal/infrastructure/chunker"
-	"github.com/Tencent/WeKnora/internal/types"
+	werrors "github.com/firesidefox/asfar/internal/errors"
+	"github.com/firesidefox/asfar/internal/infrastructure/chunker"
+	"github.com/firesidefox/asfar/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

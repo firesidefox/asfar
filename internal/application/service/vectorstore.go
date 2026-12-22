@@ -7,12 +7,12 @@ import (
 	"os"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/database/dialect"
-	"github.com/Tencent/WeKnora/internal/errors"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/database/dialect"
+	"github.com/firesidefox/asfar/internal/errors"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

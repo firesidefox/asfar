@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	apperrors "github.com/Tencent/WeKnora/internal/errors"
-	"github.com/Tencent/WeKnora/internal/types"
+	apperrors "github.com/firesidefox/asfar/internal/errors"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 const skillInstallStoppedMessage = "安装已停止"

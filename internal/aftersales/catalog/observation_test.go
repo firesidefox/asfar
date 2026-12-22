@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	c "github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	c "github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
 	"github.com/stretchr/testify/require"
 )
 

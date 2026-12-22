@@ -17,7 +17,7 @@ import (
 	"strconv"
 	"strings"
 
-	a "github.com/Tencent/WeKnora/internal/aftersales"
+	a "github.com/firesidefox/asfar/internal/aftersales"
 )
 
 const Project = "nsag-redmine"

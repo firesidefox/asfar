@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/firesidefox/asfar/internal/aftersales/ingress"
 	"gorm.io/gorm"
 )
 

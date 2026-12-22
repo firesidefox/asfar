@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales"
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
 )
 
 type gitImages struct {

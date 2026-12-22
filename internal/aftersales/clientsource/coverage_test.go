@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/clientsource"
+	"github.com/firesidefox/asfar/internal/aftersales/clientsource"
 	"github.com/stretchr/testify/require"
 )
 

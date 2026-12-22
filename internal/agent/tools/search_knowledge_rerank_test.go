@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/config"
-	"github.com/Tencent/WeKnora/internal/models/rerank"
-	"github.com/Tencent/WeKnora/internal/reranking"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/config"
+	"github.com/firesidefox/asfar/internal/models/rerank"
+	"github.com/firesidefox/asfar/internal/reranking"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // stubReranker returns canned scores (or an error) without any network call.

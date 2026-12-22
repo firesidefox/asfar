@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/ingress"
 )
 
 // The NSAG version-verification guide separates 5/6/W gateways from

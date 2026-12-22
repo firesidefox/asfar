@@ -9,8 +9,8 @@ import (
 	"time"
 	"unicode"
 
-	a "github.com/Tencent/WeKnora/internal/aftersales"
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	a "github.com/firesidefox/asfar/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
 )
 
 // A bounded subject search uses the local operator's KWS identity. Only

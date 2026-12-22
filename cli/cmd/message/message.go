@@ -5,7 +5,7 @@ package messagecmd
 import (
 	"github.com/spf13/cobra"
 
-	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
+	"github.com/firesidefox/asfar/cli/internal/cmdutil"
 )
 
 // NewCmd builds the `weknora message` command group.

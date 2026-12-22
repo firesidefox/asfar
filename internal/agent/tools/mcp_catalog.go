@@ -12,9 +12,9 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/agent/approval"
-	"github.com/Tencent/WeKnora/internal/agent/policy"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/agent/approval"
+	"github.com/firesidefox/asfar/internal/agent/policy"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 const mcpDiscoveryDescription = "" +

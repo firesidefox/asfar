@@ -9,8 +9,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/modelcontext"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/modelcontext"
+	"github.com/firesidefox/asfar/internal/types"
 	"github.com/stretchr/testify/require"
 )
 

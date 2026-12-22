@@ -3,9 +3,9 @@ package roster_test
 import (
 	"context"
 	"encoding/json"
-	"github.com/Tencent/WeKnora/internal/aftersales/publication"
-	"github.com/Tencent/WeKnora/internal/aftersales/roster"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/aftersales/publication"
+	"github.com/firesidefox/asfar/internal/aftersales/roster"
+	"github.com/firesidefox/asfar/internal/types"
 	"github.com/stretchr/testify/require"
 	"net/http/httptest"
 	"strings"

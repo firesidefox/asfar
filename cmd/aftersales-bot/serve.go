@@ -13,14 +13,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales"
-	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
-	"github.com/Tencent/WeKnora/internal/aftersales/roster"
-	"github.com/Tencent/WeKnora/internal/aftersales/semantic"
-	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
-	"github.com/Tencent/WeKnora/internal/im/dingtalk"
-	"github.com/Tencent/WeKnora/internal/ratelimit"
+	"github.com/firesidefox/asfar/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/aftersales/ingress"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/aftersales/roster"
+	"github.com/firesidefox/asfar/internal/aftersales/semantic"
+	"github.com/firesidefox/asfar/internal/agentruntime/codex"
+	"github.com/firesidefox/asfar/internal/im/dingtalk"
+	"github.com/firesidefox/asfar/internal/ratelimit"
 	"gorm.io/gorm"
 )
 

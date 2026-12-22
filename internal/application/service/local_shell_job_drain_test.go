@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/agent/tools"
-	"github.com/Tencent/WeKnora/internal/background"
-	"github.com/Tencent/WeKnora/internal/localsandbox"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/agent/tools"
+	"github.com/firesidefox/asfar/internal/background"
+	"github.com/firesidefox/asfar/internal/localsandbox"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
 )
 

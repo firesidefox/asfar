@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
+	modelruntime "github.com/firesidefox/asfar/internal/models/runtime"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

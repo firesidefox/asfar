@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	a "github.com/Tencent/WeKnora/internal/aftersales"
-	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
-	"github.com/Tencent/WeKnora/internal/utils"
+	a "github.com/firesidefox/asfar/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/agentruntime/codex"
+	"github.com/firesidefox/asfar/internal/utils"
 	"github.com/stretchr/testify/require"
 )
 

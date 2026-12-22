@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 )
 
 func testSupportDelivery(t *testing.T, transport sessionReplyTransport) SupportDelivery {

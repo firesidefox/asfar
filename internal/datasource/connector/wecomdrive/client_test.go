@@ -14,7 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/datasource"
+	"github.com/firesidefox/asfar/internal/datasource"
 	"github.com/stretchr/testify/require"
 )
 

@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
-	"github.com/Tencent/WeKnora/cli/internal/iostreams"
-	"github.com/Tencent/WeKnora/cli/internal/sse"
-	sdk "github.com/Tencent/WeKnora/client"
+	"github.com/firesidefox/asfar/cli/internal/cmdutil"
+	"github.com/firesidefox/asfar/cli/internal/iostreams"
+	"github.com/firesidefox/asfar/cli/internal/sse"
+	sdk "github.com/firesidefox/asfar/client"
 )
 
 // scriptedAskSvc serves a canned stream of agent events to runAsk.

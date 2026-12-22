@@ -12,8 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tencent/WeKnora/internal/localsandbox"
-	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/firesidefox/asfar/internal/localsandbox"
+	"github.com/firesidefox/asfar/internal/sandbox"
 )
 
 func TestAdapterSatisfiesCapabilityInterfaces(t *testing.T) {

@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // PublishedLink is a pinned delivery resource. Only the operator supplies

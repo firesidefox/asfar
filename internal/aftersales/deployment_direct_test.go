@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
 	"github.com/stretchr/testify/require"
 )
 

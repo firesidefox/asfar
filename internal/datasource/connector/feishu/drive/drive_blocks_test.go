@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/datasource/connector/feishu/core"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/datasource/connector/feishu/core"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // makeDriveConfig builds a DataSourceConfig for the Drive connector, mirroring

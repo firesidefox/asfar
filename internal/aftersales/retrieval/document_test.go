@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
-	r "github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/aftersales/gitlinks"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
+	r "github.com/firesidefox/asfar/internal/aftersales/retrieval"
 	"github.com/stretchr/testify/require"
 )
 

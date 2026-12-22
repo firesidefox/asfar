@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/Tencent/WeKnora/internal/im"
-	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/firesidefox/asfar/internal/im"
+	"github.com/firesidefox/asfar/internal/logger"
 )
 
 // NewFactory returns an im.AdapterFactory for WeCom channels.

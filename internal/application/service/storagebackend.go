@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
-	"github.com/Tencent/WeKnora/internal/database/dialect"
-	apperrors "github.com/Tencent/WeKnora/internal/errors"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	filesvc "github.com/firesidefox/asfar/internal/application/service/file"
+	"github.com/firesidefox/asfar/internal/database/dialect"
+	apperrors "github.com/firesidefox/asfar/internal/errors"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

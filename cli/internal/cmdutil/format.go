@@ -11,8 +11,8 @@ import (
 	"github.com/itchyny/gojq"
 	"github.com/spf13/cobra"
 
-	"github.com/Tencent/WeKnora/cli/internal/format"
-	"github.com/Tencent/WeKnora/cli/internal/output"
+	"github.com/firesidefox/asfar/cli/internal/format"
+	"github.com/firesidefox/asfar/cli/internal/output"
 )
 
 // FormatMode is the resolved --format value (typed enum).

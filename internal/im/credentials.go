@@ -10,7 +10,7 @@ import (
 	"log"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/utils"
 )
 
 // Credentials stores an IM channel's JSON credentials object.

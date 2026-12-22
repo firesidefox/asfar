@@ -7,8 +7,8 @@ import (
 	"net/url"
 	"path/filepath"
 
-	"github.com/Tencent/WeKnora/internal/aftersales"
-	"github.com/Tencent/WeKnora/internal/database"
+	"github.com/firesidefox/asfar/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/database"
 	"gorm.io/gorm"
 	gormlog "gorm.io/gorm/logger"
 )

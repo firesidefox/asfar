@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	pb "github.com/Tencent/WeKnora/docreader/proto"
+	pb "github.com/firesidefox/asfar/docreader/proto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"

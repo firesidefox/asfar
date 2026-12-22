@@ -4,11 +4,11 @@ import (
 	"context"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/agent"
-	"github.com/Tencent/WeKnora/internal/agent/hitl"
-	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/agent"
+	"github.com/firesidefox/asfar/internal/agent/hitl"
+	agenttools "github.com/firesidefox/asfar/internal/agent/tools"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 )
 
 // SuspendedRunService keeps the assistant message of a suspended run in step

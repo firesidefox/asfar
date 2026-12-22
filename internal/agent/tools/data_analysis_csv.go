@@ -5,7 +5,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/Tencent/WeKnora/internal/utils/textencoding"
+	"github.com/firesidefox/asfar/internal/utils/textencoding"
 )
 
 // Keep stored uploads intact, as with prepareExcelForDuckDB. UTF-8 files use

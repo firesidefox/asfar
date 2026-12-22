@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/firesidefox/asfar/internal/event"
 	"github.com/google/uuid"
 )
 

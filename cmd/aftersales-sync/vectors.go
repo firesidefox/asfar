@@ -9,11 +9,11 @@ import (
 	"net/url"
 	"path/filepath"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/center"
-	"github.com/Tencent/WeKnora/internal/aftersales/publication"
-	"github.com/Tencent/WeKnora/internal/aftersales/semantic"
-	"github.com/Tencent/WeKnora/internal/database"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/aftersales/center"
+	"github.com/firesidefox/asfar/internal/aftersales/publication"
+	"github.com/firesidefox/asfar/internal/aftersales/semantic"
+	"github.com/firesidefox/asfar/internal/database"
+	"github.com/firesidefox/asfar/internal/types"
 	"gorm.io/gorm"
 	gormlog "gorm.io/gorm/logger"
 )

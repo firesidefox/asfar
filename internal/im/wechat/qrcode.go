@@ -20,8 +20,8 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/im"
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/im"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 )
 
 // QRCodeResult holds the result of requesting a login QR code.

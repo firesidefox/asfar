@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/background/backgroundtest"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/background/backgroundtest"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 )
 
 type fakeClock struct {

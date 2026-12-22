@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 func (t *ReadFileTool) readWebPage(ctx context.Context, input ReadFileInput) *types.ToolResult {

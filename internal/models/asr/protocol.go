@@ -8,13 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/models/api"
-	"github.com/Tencent/WeKnora/internal/models/api/openaichataudio"
-	"github.com/Tencent/WeKnora/internal/models/api/openaitranscriptions"
-	"github.com/Tencent/WeKnora/internal/models/providers"
-	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/models/api"
+	"github.com/firesidefox/asfar/internal/models/api/openaichataudio"
+	"github.com/firesidefox/asfar/internal/models/api/openaitranscriptions"
+	"github.com/firesidefox/asfar/internal/models/providers"
+	modelruntime "github.com/firesidefox/asfar/internal/models/runtime"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // retryPolicy is the transport-error retry budget, which is none. The

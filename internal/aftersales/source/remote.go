@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
 	"golang.org/x/sys/unix"
 )
 

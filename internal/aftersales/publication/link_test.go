@@ -5,10 +5,10 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
-	"github.com/Tencent/WeKnora/internal/aftersales/publication"
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/aftersales/gitlinks"
+	"github.com/firesidefox/asfar/internal/aftersales/publication"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )

@@ -3,7 +3,7 @@ package types
 import (
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/database/dialect"
+	"github.com/firesidefox/asfar/internal/database/dialect"
 	"gorm.io/gorm"
 )
 

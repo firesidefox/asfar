@@ -10,10 +10,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
+	apprepo "github.com/firesidefox/asfar/internal/application/repository"
 
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 )
 
 // 计划格式单独版本化；未知版本必须保留队列，不能重新生成并覆盖已完成的贡献。

@@ -11,8 +11,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/center"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/aftersales/center"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 func TestOnlineReleasePinsAreCheckedBeforeTheyBecomeImmutable(t *testing.T) {

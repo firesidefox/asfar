@@ -2,7 +2,7 @@
 // stable across releases. Observations belong to a case, never the catalog.
 package catalog
 
-import "github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+import "github.com/firesidefox/asfar/internal/aftersales/retrieval"
 
 type Scope = retrieval.Scope
 

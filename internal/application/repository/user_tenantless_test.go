@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/types"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )

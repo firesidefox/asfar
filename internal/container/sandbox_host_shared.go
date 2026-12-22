@@ -3,8 +3,8 @@ package container
 import (
 	"sync"
 
-	"github.com/Tencent/WeKnora/internal/application/service"
-	"github.com/Tencent/WeKnora/internal/handler/session"
+	"github.com/firesidefox/asfar/internal/application/service"
+	"github.com/firesidefox/asfar/internal/handler/session"
 )
 
 // HostApprovalModeLoader reads the desktop approval-mode preference.

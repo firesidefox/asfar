@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/firesidefox/asfar/internal/sandbox"
 )
 
 // authorizeHostWrite asks once, before any I/O, for a write outside the host

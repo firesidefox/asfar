@@ -63,7 +63,7 @@ func TestLiteEditionEndToEndSmoke(t *testing.T) {
 		binPath += ".exe"
 	}
 	ldflags := strings.Join([]string{
-		"-X github.com/Tencent/WeKnora/internal/handler.Edition=lite",
+		"-X github.com/firesidefox/asfar/internal/handler.Edition=lite",
 		"-X google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn",
 	}, " ")
 	buildCmd := exec.Command(

@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/searchutil"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/searchutil"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // Ranking works on expanded contexts. The model must instead see every source

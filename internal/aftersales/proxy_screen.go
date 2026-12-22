@@ -8,9 +8,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
-	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/ingress"
+	"github.com/firesidefox/asfar/internal/agentruntime/codex"
 )
 
 const proxyScreenFocus = "这是静态资源排障。依据网络面板逐个请求核对，逐行写明失败文件名、同一行的状态码及只读核查方法。浏览器 F12 看路径、状态和响应，网关用户访问日志看命中资源及 status 与 upstream_status，再对照后端实际收到的 URI 和 Host。不能仅凭状态码确认拒绝来源或路径模式。不给代码块，不改配置。"

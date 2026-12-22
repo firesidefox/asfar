@@ -7,9 +7,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
-	"github.com/Tencent/WeKnora/internal/models/asr"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/infrastructure/docparser"
+	"github.com/firesidefox/asfar/internal/models/asr"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 func TestAttachStructureBlocksForPassThroughText(t *testing.T) {

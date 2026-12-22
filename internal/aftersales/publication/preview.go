@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )

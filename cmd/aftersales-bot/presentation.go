@@ -7,7 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/aftersales"
 )
 
 // Only the Session Webhook adapter adds real mentions from the verified

@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/firesidefox/asfar/internal/aftersales/ingress"
 )
 
 const quotedScreenNotice = "这条引用里的图片无法读取。请在同一条消息里重新发送脱敏截图，并写明产品、版本和故障现象。"

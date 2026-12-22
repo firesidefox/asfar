@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
-	"github.com/Tencent/WeKnora/internal/application/repository/retriever/sqlite"
-	"github.com/Tencent/WeKnora/internal/infrastructure/chunker"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/aftersales/gitlinks"
+	"github.com/firesidefox/asfar/internal/application/repository/retriever/sqlite"
+	"github.com/firesidefox/asfar/internal/infrastructure/chunker"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )

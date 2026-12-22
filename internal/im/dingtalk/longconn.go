@@ -9,9 +9,9 @@ import (
 	dtsdk "github.com/open-dingtalk/dingtalk-stream-sdk-go/client"
 	"github.com/open-dingtalk/dingtalk-stream-sdk-go/payload"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
-	"github.com/Tencent/WeKnora/internal/im"
-	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/firesidefox/asfar/internal/aftersales/ingress"
+	"github.com/firesidefox/asfar/internal/im"
+	"github.com/firesidefox/asfar/internal/logger"
 )
 
 // MessageHandler is called when an IM message is received via stream connection.

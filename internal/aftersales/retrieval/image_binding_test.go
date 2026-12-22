@@ -3,7 +3,7 @@ package retrieval_test
 import (
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
 	"github.com/stretchr/testify/require"
 )
 

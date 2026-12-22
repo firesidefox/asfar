@@ -6,13 +6,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/models"
-	"github.com/Tencent/WeKnora/internal/models/api"
-	"github.com/Tencent/WeKnora/internal/models/api/anthropicmessages"
-	"github.com/Tencent/WeKnora/internal/models/api/openaicompletions"
-	"github.com/Tencent/WeKnora/internal/models/providers"
-	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/models"
+	"github.com/firesidefox/asfar/internal/models/api"
+	"github.com/firesidefox/asfar/internal/models/api/anthropicmessages"
+	"github.com/firesidefox/asfar/internal/models/api/openaicompletions"
+	"github.com/firesidefox/asfar/internal/models/providers"
+	modelruntime "github.com/firesidefox/asfar/internal/models/runtime"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // expectedIDs is every built-in vendor this package links.

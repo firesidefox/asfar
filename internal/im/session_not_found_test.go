@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	apperrors "github.com/Tencent/WeKnora/internal/errors"
+	apperrors "github.com/firesidefox/asfar/internal/errors"
 	"gorm.io/gorm"
 )
 

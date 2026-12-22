@@ -4,8 +4,8 @@ import (
 	"context"
 	"math"
 
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 )
 
 const (

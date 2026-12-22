@@ -3,8 +3,8 @@ package catalog
 import (
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/models"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/models"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 func catalogFixture() []models.ModelSpec {

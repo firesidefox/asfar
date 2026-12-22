@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/duty"
-	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/firesidefox/asfar/internal/aftersales/duty"
+	"github.com/firesidefox/asfar/internal/agentruntime/codex"
 
 	"gorm.io/gorm"
 )

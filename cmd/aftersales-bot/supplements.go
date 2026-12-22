@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales"
-	"github.com/Tencent/WeKnora/internal/aftersales/clientkb"
-	"github.com/Tencent/WeKnora/internal/aftersales/issueindex"
-	"github.com/Tencent/WeKnora/internal/aftersales/screenocr"
+	"github.com/firesidefox/asfar/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/aftersales/clientkb"
+	"github.com/firesidefox/asfar/internal/aftersales/issueindex"
+	"github.com/firesidefox/asfar/internal/aftersales/screenocr"
 )
 
 // Pin these private snapshots for the lifetime of the channel. A refresh

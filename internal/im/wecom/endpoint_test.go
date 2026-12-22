@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 )
 
 // setWhitelistForTest swaps the SSRF whitelist singleton for the duration of

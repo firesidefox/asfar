@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/source"
+	"github.com/firesidefox/asfar/internal/aftersales/source"
 )
 
 type Hit struct {

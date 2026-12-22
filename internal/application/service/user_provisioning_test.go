@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	apprepo "github.com/firesidefox/asfar/internal/application/repository"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )

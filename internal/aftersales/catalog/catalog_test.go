@@ -1,7 +1,7 @@
 package catalog_test
 
 import (
-	c "github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	c "github.com/firesidefox/asfar/internal/aftersales/catalog"
 	"github.com/stretchr/testify/require"
 	"strings"
 	"testing"

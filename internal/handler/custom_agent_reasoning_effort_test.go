@@ -3,7 +3,7 @@ package handler
 import (
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // TestNormalizeAgentReasoningEffortRejectsUnknownLevel pins the create/update

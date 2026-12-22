@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/roster"
+	"github.com/firesidefox/asfar/internal/aftersales/roster"
 	"github.com/stretchr/testify/require"
 )
 

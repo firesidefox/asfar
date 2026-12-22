@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/firesidefox/asfar/internal/im"
 )
 
 // NewFactory returns an im.AdapterFactory for DingTalk channels.

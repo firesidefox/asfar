@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
 )
 
 var (

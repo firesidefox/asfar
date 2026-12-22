@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/database"
+	"github.com/firesidefox/asfar/internal/database"
 	"github.com/stretchr/testify/require"
 )
 

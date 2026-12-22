@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/productdocs"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/productdocs"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // WeKnora documentation tool names.

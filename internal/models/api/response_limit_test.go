@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 )
 
 // fillerReader streams size bytes without allocating them, so a test can offer

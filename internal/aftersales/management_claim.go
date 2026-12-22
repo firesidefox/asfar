@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
 )
 
 var citedLoginMethod = regexp.MustCompile(`(?:使用|采用|核对|确认|管理员|账号|把|将)(密码登录|口令登录|口令认证)(?:示例(?:直接)?套用(?:到|于)|[，。；、！？])`)

@@ -1,9 +1,9 @@
 package service
 
 import (
-	"github.com/Tencent/WeKnora/internal/background"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/firesidefox/asfar/internal/background"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 )
 
 // BackgroundWork bundles the shared background-work parts the agent, the

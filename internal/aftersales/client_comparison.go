@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/clientkb"
-	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/firesidefox/asfar/internal/aftersales/clientkb"
+	"github.com/firesidefox/asfar/internal/agentruntime/codex"
 )
 
 var separateClients = regexp.MustCompile(`(?:分别|各自|分开|逐一)(?:说明)?(?:怎么|如何)?(?:检查|核对|查看|验证|排查|收集|提取|导出|确认)([\p{Han}a-zA-Z0-9 ]{2,24})(?:[。？?，,；;\n]|$)`)

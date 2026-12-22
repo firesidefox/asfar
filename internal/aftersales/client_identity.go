@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/clientkb"
+	"github.com/firesidefox/asfar/internal/aftersales/clientkb"
 )
 
 var (

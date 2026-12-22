@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	docs "github.com/Tencent/WeKnora/docs"
-	"github.com/Tencent/WeKnora/internal/types"
+	docs "github.com/firesidefox/asfar/docs"
+	"github.com/firesidefox/asfar/internal/types"
 	"gopkg.in/yaml.v3"
 )
 

@@ -14,11 +14,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tencent/WeKnora/cli/internal/config"
-	"github.com/Tencent/WeKnora/cli/internal/projectlink"
-	"github.com/Tencent/WeKnora/cli/internal/prompt"
-	"github.com/Tencent/WeKnora/cli/internal/secrets"
-	sdk "github.com/Tencent/WeKnora/client"
+	"github.com/firesidefox/asfar/cli/internal/config"
+	"github.com/firesidefox/asfar/cli/internal/projectlink"
+	"github.com/firesidefox/asfar/cli/internal/prompt"
+	"github.com/firesidefox/asfar/cli/internal/secrets"
+	sdk "github.com/firesidefox/asfar/client"
 )
 
 // TestFactory_Lazy ensures none of the closures execute work at construction

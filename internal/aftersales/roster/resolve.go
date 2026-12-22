@@ -4,7 +4,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/duty"
+	"github.com/firesidefox/asfar/internal/aftersales/duty"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

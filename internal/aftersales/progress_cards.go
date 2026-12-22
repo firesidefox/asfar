@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/roster"
+	"github.com/firesidefox/asfar/internal/aftersales/roster"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

@@ -6,7 +6,7 @@ package retrieval
 import (
 	"encoding/json"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
+	"github.com/firesidefox/asfar/internal/aftersales/gitlinks"
 )
 
 // ProductInfo is the model-visible subset of the product catalog.

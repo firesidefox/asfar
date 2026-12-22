@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/datasource"
+	"github.com/firesidefox/asfar/internal/datasource"
 )
 
 func TestConnectorValidationResourcesAncestorsAndBatch(t *testing.T) {

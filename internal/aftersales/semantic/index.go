@@ -7,9 +7,9 @@ import (
 	"math"
 	"slices"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
-	"github.com/Tencent/WeKnora/internal/application/repository/retriever/sqlite"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/application/repository/retriever/sqlite"
+	"github.com/firesidefox/asfar/internal/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

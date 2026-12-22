@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Tencent/WeKnora/cli/internal/text"
+	"github.com/firesidefox/asfar/cli/internal/text"
 )
 
 func TestFuzzyAgo(t *testing.T) {

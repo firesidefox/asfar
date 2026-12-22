@@ -3,7 +3,7 @@ package openaicompletions
 import (
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/models/api"
+	"github.com/firesidefox/asfar/internal/models/api"
 )
 
 // image_url.detail must stay unset unless the caller chose one (#3451):

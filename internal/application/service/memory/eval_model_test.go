@@ -6,8 +6,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/models/chat"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/models/chat"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // newEvalChatModel builds a bare OpenAI-compatible client from the

@@ -19,8 +19,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/localsandbox/core"
-	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/firesidefox/asfar/internal/localsandbox/core"
+	"github.com/firesidefox/asfar/internal/logger"
 )
 
 // seatbeltExecPath is hard-coded rather than resolved through PATH: a PATH

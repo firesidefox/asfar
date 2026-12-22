@@ -6,14 +6,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/models/api"
-	"github.com/Tencent/WeKnora/internal/models/api/arkembeddings"
-	"github.com/Tencent/WeKnora/internal/models/api/dashscopeembeddings"
-	"github.com/Tencent/WeKnora/internal/models/api/googleembeddings"
-	"github.com/Tencent/WeKnora/internal/models/api/openaiembeddings"
-	"github.com/Tencent/WeKnora/internal/models/imageprep"
-	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/models/api"
+	"github.com/firesidefox/asfar/internal/models/api/arkembeddings"
+	"github.com/firesidefox/asfar/internal/models/api/dashscopeembeddings"
+	"github.com/firesidefox/asfar/internal/models/api/googleembeddings"
+	"github.com/firesidefox/asfar/internal/models/api/openaiembeddings"
+	"github.com/firesidefox/asfar/internal/models/imageprep"
+	modelruntime "github.com/firesidefox/asfar/internal/models/runtime"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // retryPolicy is the transport-error retry budget; tests shorten it.

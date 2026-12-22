@@ -3,8 +3,8 @@ package handler
 import (
 	"context"
 
-	"github.com/Tencent/WeKnora/internal/application/service"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/application/service"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 func (h *InitializationHandler) resolveQuestionGenerationModel(

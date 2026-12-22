@@ -10,7 +10,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/Tencent/WeKnora/internal/models/api"
+	"github.com/firesidefox/asfar/internal/models/api"
 )
 
 // fillerReader streams size copies of a byte without allocating them, so a

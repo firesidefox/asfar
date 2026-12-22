@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	a "github.com/Tencent/WeKnora/internal/aftersales"
-	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	a "github.com/firesidefox/asfar/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/agentruntime/codex"
 	"github.com/stretchr/testify/require"
 )
 

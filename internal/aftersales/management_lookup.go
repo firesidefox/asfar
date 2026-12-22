@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
-	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/agentruntime/codex"
 )
 
 var remoteMaintenance = regexp.MustCompile(`(?:^|[，,。；;！？?\s]|换成|改为)(?:假如是|如果是|用于|需要|打算|想|从|在)?(?:远程|外地|异地)(?:实施(?:人员?)?|同事)?(?:临时)?(?:维护|运维|访问)`)

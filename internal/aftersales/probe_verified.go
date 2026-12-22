@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/firesidefox/asfar/internal/agentruntime/codex"
 )
 
 var negatedHeartbeatFault = regexp.MustCompile(`(?:未|并未|没有|无|未见)(?:出现|发生)?(?:丢包|异常|超时|中断|断开|不通|不可达)`)

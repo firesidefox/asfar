@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/duty"
+	"github.com/firesidefox/asfar/internal/aftersales/duty"
 	"github.com/stretchr/testify/require"
 )
 

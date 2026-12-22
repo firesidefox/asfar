@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"testing"
 
-	r "github.com/Tencent/WeKnora/internal/aftersales/retrieval"
-	"github.com/Tencent/WeKnora/internal/models/rerank"
+	r "github.com/firesidefox/asfar/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/models/rerank"
 	"github.com/stretchr/testify/require"
 )
 

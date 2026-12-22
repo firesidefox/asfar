@@ -4,9 +4,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/models/api"
-	"github.com/Tencent/WeKnora/internal/models/api/volcengineknowledge"
-	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
+	"github.com/firesidefox/asfar/internal/models/api"
+	"github.com/firesidefox/asfar/internal/models/api/volcengineknowledge"
+	modelruntime "github.com/firesidefox/asfar/internal/models/runtime"
 )
 
 const (

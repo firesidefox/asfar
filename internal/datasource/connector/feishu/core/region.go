@@ -1,6 +1,6 @@
 package core
 
-import "github.com/Tencent/WeKnora/internal/types"
+import "github.com/firesidefox/asfar/internal/types"
 
 // Open Platform API origins. Feishu and Lark are the same product deployed on
 // two isolated clouds; the wiki/docx/drive APIs this connector uses are

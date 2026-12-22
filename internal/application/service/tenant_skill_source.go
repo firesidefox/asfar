@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/common"
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/common"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 )
 
 // ErrSkillSourceInvalid marks every rejection of a registry / git / URL

@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/common"
-	"github.com/Tencent/WeKnora/internal/database/dialect"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/common"
+	"github.com/firesidefox/asfar/internal/database/dialect"
+	"github.com/firesidefox/asfar/internal/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

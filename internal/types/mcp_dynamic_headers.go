@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/utils"
 )
 
 // MCPDynamicHeaderSource names where a dynamic header takes its value from.

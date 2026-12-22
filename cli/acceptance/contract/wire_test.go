@@ -40,8 +40,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Tencent/WeKnora/cli/internal/config"
-	sdk "github.com/Tencent/WeKnora/client"
+	"github.com/firesidefox/asfar/cli/internal/config"
+	sdk "github.com/firesidefox/asfar/client"
 )
 
 // wireCase declares one row in the contract matrix. Optional fields:

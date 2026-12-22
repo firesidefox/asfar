@@ -3,7 +3,7 @@ package repository
 import (
 	"fmt"
 
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // sourceOrdinal 只接收 JSON 数字中的非负安全整数；分层 CASE 防止 PostgreSQL 对字符串、对象或超大数字强转失败。

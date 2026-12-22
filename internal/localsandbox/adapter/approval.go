@@ -3,8 +3,8 @@ package adapter
 import (
 	"context"
 
-	"github.com/Tencent/WeKnora/internal/localsandbox"
-	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/firesidefox/asfar/internal/localsandbox"
+	"github.com/firesidefox/asfar/internal/sandbox"
 )
 
 // approverBridge adapts the agent-side approval port to the sandbox's own

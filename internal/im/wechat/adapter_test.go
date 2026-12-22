@@ -10,8 +10,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/im"
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/im"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 )
 
 // A WeChat attachment may be up to maxIMAttachmentBytes, which is larger than

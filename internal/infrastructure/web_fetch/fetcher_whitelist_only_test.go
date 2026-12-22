@@ -6,7 +6,7 @@ import (
 	"net"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/utils"
 )
 
 func whitelistOnly(t *testing.T, whitelist, only string) {

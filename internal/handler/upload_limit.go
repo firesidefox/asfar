@@ -7,7 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 )
 
 // uploadEnvelopeSlack is the multipart framing allowed on top of the file

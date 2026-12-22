@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/models/rerank"
+	"github.com/firesidefox/asfar/internal/models/rerank"
 )
 
 // The narrow model interfaces are satisfied by WeKnora's embedding.Embedder

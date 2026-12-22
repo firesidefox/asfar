@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/models/utils/ollama"
+	"github.com/firesidefox/asfar/internal/models/utils/ollama"
 	"github.com/stretchr/testify/require"
 )
 

@@ -3,8 +3,8 @@ package aftersales
 import (
 	"context"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/roster"
-	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/firesidefox/asfar/internal/aftersales/roster"
+	"github.com/firesidefox/asfar/internal/agentruntime/codex"
 )
 
 // Configuration and model resolution alone do not mean a call occurred.

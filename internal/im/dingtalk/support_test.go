@@ -13,7 +13,7 @@ import (
 	"github.com/open-dingtalk/dingtalk-stream-sdk-go/utils"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/firesidefox/asfar/internal/aftersales/ingress"
 )
 
 func supportRaw(fields string) []byte {

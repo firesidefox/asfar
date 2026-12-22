@@ -1,6 +1,6 @@
 package handler
 
-import "github.com/Tencent/WeKnora/internal/storageallowlist"
+import "github.com/firesidefox/asfar/internal/storageallowlist"
 
 func getSupportedStorageProviders() []string {
 	return storageallowlist.Supported()

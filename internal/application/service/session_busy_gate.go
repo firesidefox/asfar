@@ -4,7 +4,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Tencent/WeKnora/internal/sandbox"
+	"github.com/firesidefox/asfar/internal/sandbox"
 )
 
 // SessionBusyGate is process-local exclusion between send and rewind when

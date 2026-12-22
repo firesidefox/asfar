@@ -3,7 +3,7 @@ package wecom
 import (
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/firesidefox/asfar/internal/im"
 )
 
 // mixedMsg builds a botMessage with msgtype "mixed" from text/image parts.

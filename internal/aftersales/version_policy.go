@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
 )
 
 var versionPolicyIntent = regexp.MustCompile(`发布了[没吗么]|(?:正式|是否|已经)发布|通用(?:主线)?版本|(?:推荐|建议|马上|立即).{0,8}升级|(?:升级|发布)[吗么]`)

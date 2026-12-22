@@ -3,7 +3,7 @@ package catalog_test
 import (
 	"testing"
 
-	c "github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	c "github.com/firesidefox/asfar/internal/aftersales/catalog"
 	"github.com/stretchr/testify/require"
 )
 

@@ -3,7 +3,7 @@ package compaction
 import (
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/firesidefox/asfar/internal/models/chat"
 )
 
 const fallbackOmission = "[Earlier context omitted to keep the fallback summary within its token budget.]"

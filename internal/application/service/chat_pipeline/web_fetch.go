@@ -6,10 +6,10 @@ import (
 	"sync"
 	"time"
 
-	infrawebsearch "github.com/Tencent/WeKnora/internal/infrastructure/web_search"
-	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	infrawebsearch "github.com/firesidefox/asfar/internal/infrastructure/web_search"
+	"github.com/firesidefox/asfar/internal/logger"
+	"github.com/firesidefox/asfar/internal/types"
+	"github.com/firesidefox/asfar/internal/types/interfaces"
 )
 
 // PluginWebFetch fetches full page content for reranked web search results.

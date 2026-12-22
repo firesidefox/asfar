@@ -3,8 +3,8 @@ package service
 import (
 	"context"
 
-	apperrors "github.com/Tencent/WeKnora/internal/errors"
-	"github.com/Tencent/WeKnora/internal/types"
+	apperrors "github.com/firesidefox/asfar/internal/errors"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 func (s *chunkService) writableChunk(ctx context.Context, id string) (*types.Chunk, error) {

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	a "github.com/Tencent/WeKnora/internal/aftersales"
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	a "github.com/firesidefox/asfar/internal/aftersales"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
 )
 
 var logName = regexp.MustCompile(`(?i)^[a-z0-9\p{Han}][a-z0-9\p{Han}_.-]{0,75}\.(log|txt)$`)

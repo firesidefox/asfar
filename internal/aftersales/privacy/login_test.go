@@ -3,7 +3,7 @@ package privacy_test
 import (
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
 	"github.com/stretchr/testify/require"
 )
 

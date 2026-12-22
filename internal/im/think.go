@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
-	"github.com/Tencent/WeKnora/internal/types"
+	agenttools "github.com/firesidefox/asfar/internal/agent/tools"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // ThinkingPlaceholder returns the initial IM progress text for the channel locale.

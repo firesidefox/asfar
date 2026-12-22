@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/firesidefox/asfar/internal/aftersales/privacy"
 )
 
 const tlsVersion = `TLSv?1\.[0-3]`

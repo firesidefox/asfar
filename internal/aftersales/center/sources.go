@@ -12,8 +12,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/source"
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/aftersales/source"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 var (

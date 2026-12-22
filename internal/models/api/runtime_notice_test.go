@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/models/api"
-	"github.com/Tencent/WeKnora/internal/models/api/anthropicmessages"
-	"github.com/Tencent/WeKnora/internal/models/api/googlegenai"
-	"github.com/Tencent/WeKnora/internal/models/api/openaicompletions"
-	"github.com/Tencent/WeKnora/internal/models/api/openairesponses"
+	"github.com/firesidefox/asfar/internal/models/api"
+	"github.com/firesidefox/asfar/internal/models/api/anthropicmessages"
+	"github.com/firesidefox/asfar/internal/models/api/googlegenai"
+	"github.com/firesidefox/asfar/internal/models/api/openaicompletions"
+	"github.com/firesidefox/asfar/internal/models/api/openairesponses"
 	"github.com/stretchr/testify/require"
 )
 

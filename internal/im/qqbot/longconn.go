@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/im"
-	"github.com/Tencent/WeKnora/internal/logger"
-	secutils "github.com/Tencent/WeKnora/internal/utils"
+	"github.com/firesidefox/asfar/internal/im"
+	"github.com/firesidefox/asfar/internal/logger"
+	secutils "github.com/firesidefox/asfar/internal/utils"
 	ws "github.com/gorilla/websocket"
 )
 

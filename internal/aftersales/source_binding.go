@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"regexp"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
-	"github.com/Tencent/WeKnora/internal/aftersales/clientsource"
-	"github.com/Tencent/WeKnora/internal/aftersales/source"
+	"github.com/firesidefox/asfar/internal/aftersales/catalog"
+	"github.com/firesidefox/asfar/internal/aftersales/clientsource"
+	"github.com/firesidefox/asfar/internal/aftersales/source"
 )
 
 // SupplementRevisions records the versions opened by this process, independent

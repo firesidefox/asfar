@@ -7,7 +7,7 @@ import (
 	"math"
 	"sync"
 
-	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/firesidefox/asfar/internal/aftersales/retrieval"
 	"gorm.io/gorm"
 )
 

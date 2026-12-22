@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Tencent/WeKnora/migrations"
+	"github.com/firesidefox/asfar/migrations"
 	"github.com/stretchr/testify/require"
 )
 

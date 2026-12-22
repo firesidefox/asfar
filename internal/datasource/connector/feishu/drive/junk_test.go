@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/datasource/connector/feishu/core"
+	"github.com/firesidefox/asfar/internal/datasource/connector/feishu/core"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

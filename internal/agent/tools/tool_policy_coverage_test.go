@@ -3,7 +3,7 @@ package tools
 import (
 	"testing"
 
-	"github.com/Tencent/WeKnora/internal/modelcontext"
+	"github.com/firesidefox/asfar/internal/modelcontext"
 )
 
 // Every built-in tool must declare a model-handle policy. Without an entry,

@@ -16,7 +16,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/firesidefox/asfar/internal/types"
 )
 
 // RemoteProvider identifies a remote sandbox backend. Values match the

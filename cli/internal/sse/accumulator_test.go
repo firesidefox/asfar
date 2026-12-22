@@ -3,8 +3,8 @@ package sse_test
 import (
 	"testing"
 
-	"github.com/Tencent/WeKnora/cli/internal/sse"
-	sdk "github.com/Tencent/WeKnora/client"
+	"github.com/firesidefox/asfar/cli/internal/sse"
+	sdk "github.com/firesidefox/asfar/client"
 )
 
 // terminator is the canonical "stream is done" event the accumulator

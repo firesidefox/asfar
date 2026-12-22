@@ -9,9 +9,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Tencent/WeKnora/internal/agent/approval"
-	"github.com/Tencent/WeKnora/internal/application/service/credential"
-	apperrors "github.com/Tencent/WeKnora/internal/errors"
+	"github.com/firesidefox/asfar/internal/agent/approval"
+	"github.com/firesidefox/asfar/internal/application/service/credential"
+	apperrors "github.com/firesidefox/asfar/internal/errors"
 )
 
 // maxSecureFormBody bounds a submission: 12 extra fields and two login parts
