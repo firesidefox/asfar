@@ -32,6 +32,7 @@ type options struct {
 	sourceRoot, gatewayRoot, imageOCR                              string
 	publishedLinks, publishedImages                                string
 	gitImageRepo, gitImageApprovals                                string
+	cardTemplate                                                   string
 	clientKB, clientSourceRoot, issueIndex, kws                    string
 	issueEvidence                                                  bool
 	pg, images, configuredGroupsOnly                               bool
@@ -51,6 +52,7 @@ func (o *options) parse(args []string) error {
 	flags.StringVar(&o.corp, "corp", "", "DingTalk enterprise ID")
 	flags.StringVar(&o.channel, "channel", "", "Provisioned support channel ID")
 	flags.StringVar(&o.chat, "chat", "", "Verify a configured group in check mode or restrict serve to this one group")
+	flags.StringVar(&o.cardTemplate, "ai-card-template", "", "Pilot AI reply cards (requires -chat and a supported public template ID)")
 	flags.StringVar(&o.sdk, "sdk", "", "Absolute Codex SDK entry path")
 	flags.StringVar(&o.home, "home", "", "Absolute private runtime directory for this channel")
 	flags.StringVar(&o.sourceRoot, "source-root", "", "Optional absolute directory of approved local bare <repository_ref>.git mirrors")
@@ -99,6 +101,9 @@ func (o *options) parse(args []string) error {
 	}
 	if o.mode == "serve" && (o.maxBytes <= 0 || o.maxMentions <= 0 || !filepath.IsAbs(o.sdk) || !filepath.IsAbs(o.home)) {
 		return errors.New("启动需提供 -max-bytes、-max-mentions 和 -sdk、-home 的绝对路径")
+	}
+	if o.cardTemplate != "" && (o.mode != "serve" || o.chat == "" || !dingtalk.ValidSupportCardTemplate(o.cardTemplate)) {
+		return errors.New("AI 卡片试点需指定唯一服务群及受支持的卡片模板")
 	}
 	if o.sourceRoot != "" && !filepath.IsAbs(o.sourceRoot) {
 		return errors.New("-source-root 需指定本地只读仓库根目录的绝对路径")

@@ -99,6 +99,10 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 		Revision: b.Revision, Connection: b.Connection, Snapshot: cfg.Supplements.Version(),
 		Guidance: aftersales.GuidanceRevision, Bridge: codex.BridgeRevision()}
 	cfg.PublicationModel = aftersales.PublicationModel{Name: initial.Model, DirectImages: initial.DirectImages}
+	var cards *progressCards
+	if o.cardTemplate != "" {
+		cards = &progressCards{options: o, api: dingtalk.NewAdapter(o.bot, o.secret, "")}
+	}
 	cfg.ObservePublication = func(ctx context.Context, id string, engine *retrieval.Engine, model aftersales.PublicationModel) {
 		write, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
@@ -111,6 +115,9 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 		if err == nil {
 			log.Printf("support_trace %s", record)
 		}
+		if cards != nil {
+			cards.observe(d)
+		}
 	}
 	if err := cfg.BindReleaseSource(o.sourceRoot, b.TenantID); err != nil {
 		return err
@@ -118,6 +125,9 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 	svc, err := aftersales.New(cfg)
 	if err != nil {
 		return errors.New("无法初始化售后运行配置")
+	}
+	if cards != nil {
+		cards.service = svc
 	}
 	active := func(epoch int64) *gorm.DB {
 		return o.channelScope(db.WithContext(ctx)).Where("enabled=? AND binding_revision=? AND connection_epoch=?", true, b.Revision, epoch)
@@ -194,6 +204,10 @@ func (o options) serve(ctx context.Context, db *gorm.DB, b aftersales.Binding, c
 		stop()
 	}()
 	send := o.sender(post)
+	if cards != nil {
+		send = cards.sender(send)
+		workers.Go(func() { cards.run(run) })
+	}
 	// Warm once after Stream is receiving, before either worker claims a
 	// question. Delivery and the channel check below stay independent.
 	warm := sync.OnceFunc(func() {

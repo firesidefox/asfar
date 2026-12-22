@@ -1,0 +1,112 @@
+package aftersales_test
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	a "github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/roster"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/stretchr/testify/require"
+)
+
+func TestProgressTurnsTracksPersistedQuestionLifecycle(t *testing.T) {
+	c := setup(t)
+	c.CorpID = "corp"
+	var diagnosticID string
+	c.Observe = func(d a.Diagnostic) { diagnosticID = d.Turn }
+	c.Runtime = runtimeFunc(func(context.Context, codex.Input) (codex.Result, error) {
+		return ask("product", "请确认产品"), nil
+	})
+	s := open(t, c)
+	firstMessage := message("first", ingress.UserIdentity("corp", "alice"), "问题", 100)
+	firstMessage.ReplyStaffID = "alice"
+	first := receive(t, s, firstMessage)
+	receive(t, s, message("control", "bob", "/new", 101))
+
+	rows, err := s.ProgressTurns(t.Context(), nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	queued := rows[0]
+	require.Equal(t, first.TurnID, queued.TurnID)
+	require.Equal(t, "room", queued.ChatID)
+	require.Equal(t, "first", queued.SourceMessageID)
+	require.Equal(t, "queued", queued.Status)
+	require.Positive(t, queued.CreatedMS)
+	require.Len(t, queued.DiagnosticID, 16)
+	require.Equal(t, []string{"alice"}, queued.AtUserIDs)
+	require.Equal(t, map[string]string{"alice": "alice"}, queued.MentionNames)
+
+	process(t, s)
+	rows, err = s.ProgressTurns(t.Context(), nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "committed", rows[0].Status)
+	require.Equal(t, queued.DiagnosticID, diagnosticID)
+	deliver(t, s, "sent")
+	deliver(t, s, "sent")
+
+	rows, err = s.ProgressTurns(t.Context(), nil)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	rows, err = s.ProgressTurns(t.Context(), []string{first.TurnID})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "sent", rows[0].Status)
+	require.Equal(t, queued.DiagnosticID, rows[0].DiagnosticID)
+	require.Empty(t, rows[0].AtUserIDs)
+
+	second := receive(t, s, message("second", "alice", "另一问题", 102))
+	receive(t, s, message("clear", "alice", "/clear", 103))
+	rows, err = s.ProgressTurns(t.Context(), []string{second.TurnID})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, second.TurnID, rows[0].TurnID)
+	require.Equal(t, "cancelled", rows[0].Status)
+}
+
+func TestProgressTurnsUsesVerifiedCollaborationRecipients(t *testing.T) {
+	p := newPilot(t)
+	p.roster(t, map[string][]string{"nsag": {"a"}})
+	var calendar roster.Calendar
+	require.NoError(t, json.Unmarshal(p.call(t, "GET", "/roster?channel_id=channel", nil, 200), &calendar))
+	calendar.Groups[0].CollaboratorIDs = []string{"a", "c"}
+	p.call(t, "PUT", "/roster", calendar, 200)
+	s := open(t, p.c)
+	m := message("collaboration", ingress.UserIdentity("corp", "a"), "@机器人 @b NSAG 登录故障", p.now.UnixMilli())
+	m.ReplyStaffID = "a"
+	m.AddressedText = "NSAG 登录故障"
+	m.HumanMentions = []ingress.Mention{{StaffID: "b"}, {StaffID: "c"}}
+	accepted := receive(t, s, m)
+	rows, err := s.ProgressTurns(t.Context(), nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, accepted.TurnID, rows[0].TurnID)
+	require.Equal(t, []string{"b", "a", "c"}, rows[0].AtUserIDs)
+	require.Equal(t, map[string]string{"b": "工程师b", "a": "工程师a", "c": "工程师c"}, rows[0].MentionNames)
+}
+
+func TestProgressTurnsRespectsBindingAndGroup(t *testing.T) {
+	c := setup(t)
+	s := open(t, c)
+	in := receive(t, s, message("in", "alice", "问题", 100))
+	outMessage := message("out", "bob", "另一群问题", 101)
+	outMessage.ChatID = "other-room"
+	out := receive(t, s, outMessage)
+	old := receive(t, s, message("old", "carol", "旧绑定问题", 102))
+	require.NoError(t, c.DB.Exec("UPDATE support_turns SET binding_revision=2 WHERE id=?", old.TurnID).Error)
+
+	c.OnlyChatID = "room"
+	s = open(t, c)
+	rows, err := s.ProgressTurns(t.Context(), []string{out.TurnID, old.TurnID})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, in.TurnID, rows[0].TurnID)
+
+	require.NoError(t, c.DB.Exec("UPDATE im_channels SET connection_epoch=2 WHERE id=?", c.Binding.ChannelID).Error)
+	rows, err = s.ProgressTurns(t.Context(), []string{in.TurnID})
+	require.ErrorIs(t, err, a.ErrBinding)
+	require.Empty(t, rows)
+}

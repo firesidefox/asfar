@@ -1,0 +1,96 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/im/dingtalk"
+	"github.com/stretchr/testify/require"
+)
+
+type cardStoreStub struct{ card aftersales.ProgressCard }
+
+func (s *cardStoreStub) ProgressTurns(context.Context, []string) ([]aftersales.ProgressTurn, error) {
+	return nil, nil
+}
+func (s *cardStoreStub) ProgressCards(context.Context, []string) ([]aftersales.ProgressCard, error) {
+	return nil, nil
+}
+func (s *cardStoreStub) ProgressCard(context.Context, string) (aftersales.ProgressCard, bool, error) {
+	return s.card, true, nil
+}
+func (s *cardStoreStub) ReserveProgressCard(context.Context, string, string, []string) (bool, error) {
+	return false, nil
+}
+func (s *cardStoreStub) AdvanceProgressCard(_ context.Context, _, from, to, _ string) (bool, error) {
+	if s.card.Status != from {
+		return false, nil
+	}
+	s.card.Status = to
+	return true, nil
+}
+
+type cardAPIStub struct {
+	finished, closed, unconfirmed int
+	finishErr                     error
+}
+
+func (a *cardAPIStub) CreateSupportCard(context.Context, string, string, string, map[string]string) (dingtalk.SupportCardReceipt, error) {
+	return dingtalk.SupportCardReceipt{}, errors.New("unexpected create")
+}
+func (a *cardAPIStub) UpdateSupportCardProgress(context.Context, string, string, string) error {
+	return nil
+}
+func (a *cardAPIStub) CloseSupportCard(context.Context, string, string, string, bool) error {
+	a.closed++
+	return nil
+}
+func (a *cardAPIStub) MarkSupportCardUnconfirmed(context.Context, string, string) error {
+	a.unconfirmed++
+	return nil
+}
+func (a *cardAPIStub) FinishSupportCard(context.Context, string, string, dingtalk.SupportDelivery) error {
+	a.finished++
+	return a.finishErr
+}
+
+func TestProgressCardSenderKeepsVerifiedDeliverySemantics(t *testing.T) {
+	for _, tc := range []struct {
+		name, initial, product, wantStatus, wantCard string
+		mentions                                     []string
+		finishErr                                    error
+		finished, closed, unconfirmed, fallback      int
+	}{
+		{"ordinary", "open", "", "sent", "answered", nil, nil, 1, 0, 0, 0},
+		{"confirmed retry", "answered", "", "sent", "answered", nil, nil, 0, 0, 0, 0},
+		{"unknown answer", "open", "", "unknown", "unconfirmed", nil, errors.New("offline"), 1, 0, 1, 0},
+		{"unknown retry", "unconfirmed", "", "unknown", "unconfirmed", nil, nil, 0, 0, 0, 0},
+		{"late roster", "open", "nsag", "sent", "closed", []string{"developer"}, nil, 0, 1, 0, 1},
+		{"same developer", "open", "nsag", "sent", "closed", []string{"asker"}, nil, 0, 1, 0, 1},
+		{"later roster", "answered", "nsag", "sent", "answered", []string{"developer"}, nil, 0, 0, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &cardStoreStub{card: aftersales.ProgressCard{TurnID: "turn", Template: dingtalk.SupportCardStructured, AtUserIDs: []string{"asker"}, Status: tc.initial, CarrierID: "carrier"}}
+			api := &cardAPIStub{finishErr: tc.finishErr}
+			cards := &progressCards{options: options{chat: "room", maxBytes: 4096, maxMentions: 3}, service: store, api: api}
+			fallback := 0
+			send := cards.sender(func(_ context.Context, d aftersales.Delivery) aftersales.Confirmation {
+				fallback++
+				require.Equal(t, tc.mentions, d.AtUserIDs)
+				return aftersales.Confirmation{Status: "sent", MessageID: "actual-message"}
+			})
+			got := send(t.Context(), aftersales.Delivery{TurnID: "turn", ChatID: "room", Text: "已核验答复。", ReplyToUserID: "asker", ProductID: tc.product, AtUserIDs: tc.mentions})
+			require.Equal(t, tc.wantStatus, got.Status)
+			require.Equal(t, tc.wantCard, store.card.Status)
+			require.Equal(t, tc.finished, api.finished)
+			require.Equal(t, tc.closed, api.closed)
+			require.Equal(t, tc.unconfirmed, api.unconfirmed)
+			require.Equal(t, tc.fallback, fallback)
+			if fallback == 0 {
+				require.Empty(t, got.MessageID, "carrier ID is not an IM message ID")
+			}
+		})
+	}
+}
