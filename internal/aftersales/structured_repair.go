@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,6 +69,9 @@ func (tools *turnTools) recoverySelection(originalsOnly bool, defaults []string)
 			if client == "" || !c.original || !e.Readable || e.ReviewStatus != "client_guidance" || e.ApplicableTo != "client:"+client {
 				return nil, "ineligible_source"
 			}
+		case (e.ReviewStatus == "source_verified" || e.ReviewStatus == "reference_verified") && c.original && e.Readable && e.SourceRevision != "":
+			// A verified current-release implementation can complement the
+			// manual during an isolated, tool-free structure repair.
 		case e.ReviewStatus != "approved" || e.SourceType != "document":
 			return nil, "ineligible_source"
 		case tools.clientLookup && e.ApplicableTo != cmp.Or(site[0].Version, "all"):
@@ -263,6 +267,9 @@ func (tools *turnTools) rebuildAnswer(ctx context.Context, p modelInput, req cod
 		return codex.Result{}, outcome
 	}
 	p.RepairHint = "仅根据本轮所附段落重新回答当前问题，返回一个 guidance。产品步骤以原文为准，现场部署只采用用户确认的情况。不要把资料里的设备数量、主备角色、版本或示例当成现场事实。"
+	if p.Guide != "" && !slices.ContainsFunc(ids, func(id string) bool { return !fieldOriginal(tools.evidence[id]) }) {
+		p.ReviewDraft = "本轮答复结构无效，请根据已打开的原文重新给出现场答复。"
+	}
 	if tools.evidence[ids[0]].item.SourceType == "client" {
 		p.RepairHint += "客户端正文只用于该客户端的一般操作指导。网关版本不能证明客户端版本或兼容性。"
 	}

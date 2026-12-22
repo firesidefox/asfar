@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -211,7 +212,13 @@ func (r *Reader) read(ctx context.Context, repoName, sha, query string, pinned b
 		return nil, pinFailure()
 	}
 	paths := []string{sha, "--"}
-	for _, ext := range strings.Fields("c h cc cpp cxx hpp go java kt scala js mjs jsx ts tsx vue php py sh bash lua rs rb cs swift") {
+	formats := "c h cc cpp cxx hpp go java kt scala js mjs jsx ts tsx vue php py sh bash lua rs rb cs swift"
+	if len(snippets) > 0 {
+		// Read-only implementation verification also needs release defaults,
+		// UI resources and generated service configuration templates.
+		formats += " yaml yml json toml xml properties conf tpl tmpl"
+	}
+	for _, ext := range strings.Fields(formats) {
 		paths = append(paths, "*."+ext)
 	}
 	// Test the same paths and binary policy as the literal search, without
@@ -278,7 +285,9 @@ func (r *Reader) read(ctx context.Context, repoName, sha, query string, pinned b
 		loc := Location{name, line}
 		if loc.Valid() && (len(found) == 0 || found[len(found)-1] != loc) {
 			found = append(found, loc)
-			if len(snippets) > 0 && len(*snippets[0]) < 3 {
+			if len(snippets) > 0 && len(*snippets[0]) < 3 && !slices.ContainsFunc(*snippets[0], func(previous ContextLocation) bool {
+				return previous.File == loc.File && loc.Line >= previous.Line && loc.Line-previous.Line <= 24
+			}) {
 				ref := string(file)
 				size, err := git("cat-file", "-s", ref).Output()
 				n, parseErr := strconv.Atoi(strings.TrimSpace(string(size)))
@@ -291,11 +300,11 @@ func (r *Reader) read(ctx context.Context, repoName, sha, query string, pinned b
 						if utf8.Valid(blob) {
 							lines := strings.Split(string(blob), "\n")
 							if line <= len(lines) {
-								start, end := max(0, line-9), min(len(lines), line+8)
+								start, end := max(0, line-56), min(len(lines), line+24)
 								excerpt := privacy.RepositoryText(strings.Join(lines[start:end], "\n"))
 								runes := []rune(excerpt)
-								if len(runes) > 2000 {
-									runes = runes[:2000]
+								if len(runes) > 6500 {
+									runes = runes[:6500]
 								}
 								if strings.TrimSpace(string(runes)) != "" {
 									*snippets[0] = append(*snippets[0], ContextLocation{loc, string(runes)})

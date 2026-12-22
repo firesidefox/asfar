@@ -24,8 +24,38 @@ func (tools *turnTools) knowledgeQuery(o catalog.Observation, purpose, query str
 				q.AllowedKBs = append(q.AllowedKBs, r.Ref)
 			}
 		}
+		// For an unspecified installed version, the only supported catalog
+		// series can provide conditional product-family guidance. It is a
+		// retrieval scope, never an observation or a release/source identity.
+		if o.Version == "" && o.VersionStatus != "conflict" && purpose == "answer" &&
+			tools.service.cfg.ComposeGuidance && tools.service.cfg.Knowledge != nil {
+			guide, _ := tools.service.cfg.Knowledge.GitWorkflow(q)
+			if series := onlyPublishedSeries(p); guide != "" && series != "" {
+				q.Version = series
+				q.AllowedKBs = []string{}
+				for _, r := range p.Resources {
+					if (r.Kind == "document" || r.Kind == "faq") && r.Purpose == purpose && r.Scope.Covers(series) {
+						q.AllowedKBs = append(q.AllowedKBs, r.Ref)
+					}
+				}
+			}
+		}
 	}
 	return q
+}
+
+func onlyPublishedSeries(p catalog.Product) string {
+	series := ""
+	for _, v := range p.Versions {
+		if v.Status != "active" && v.Status != "retired" {
+			continue
+		}
+		if !strings.HasSuffix(v.Series, ".x") || series != "" && v.Series != series {
+			return ""
+		}
+		series = v.Series
+	}
+	return series
 }
 
 type wikiGrant struct{ Product, Role, Object, Version, Page, Doc string }

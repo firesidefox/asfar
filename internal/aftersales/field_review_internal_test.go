@@ -1,0 +1,130 @@
+package aftersales
+
+import (
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+	"github.com/stretchr/testify/require"
+)
+
+func TestFieldReviewPreservesSourcedCapability(t *testing.T) {
+	c := citation{product: "nsag", role: "current", original: true, item: retrieval.Evidence{
+		SourceType: "document", Title: "SNMP", ReviewStatus: "approved", Readable: true, ApplicableTo: "7.0.x",
+		Excerpt: "SNMP 轮询支持 v2c 和 v3。默认 UDP 161。",
+	}}
+	tools := turnTools{question: "NSAG SNMP 有哪些协议？", evidence: map[string]citation{"opened": c}}
+	item := codex.AnswerItem{Kind: "guidance", Text: "**NSAG 7.0.x 支持 SNMP v2c/v3。** 默认端口 UDP 161。", EvidenceIDs: []string{"opened"}}
+	require.Contains(t, tools.reviewedFieldGuidance(item, "unverified_claim"), "支持 SNMP v2c/v3")
+	item.Text += "请上传密钥=private-secret。"
+	require.Empty(t, tools.reviewedFieldGuidance(item, "private_or_invalid"))
+	item.Text = "**NSAG SNMP 轮询。** 请检查 10.20.30.40。"
+	require.Empty(t, tools.reviewedFieldGuidance(item, "private_or_invalid"))
+	c.item.Excerpt += "监听地址 0.0.0.0。只读检查 IPv4 127.0.0.1。"
+	tools.evidence["opened"] = c
+	item.Text = "**NSAG SNMP 轮询。** 默认监听地址 0.0.0.0。只读检查 IPv4 127.0.0.1。"
+	require.Contains(t, tools.reviewedFieldGuidance(item, "private_or_invalid"), "监听地址 0.0.0.0")
+	item.Text = "**NSAG SNMP 轮询。** 对照 `https://<入口>/<路径>`。"
+	require.Contains(t, tools.reviewedFieldGuidance(item, "reserved"), "https://<入口>/<路径>")
+	item.Text = "**NSAG SNMP 轮询。**\n判断数据来源：核对标准 OID。"
+	require.Contains(t, tools.reviewedFieldGuidance(item, "reserved"), "判断数据来源：")
+	item.Text = "**NSAG SNMP 轮询。** 网关 IP、团体名、账号口令用现场值代入。"
+	require.Contains(t, tools.reviewedFieldGuidance(item, "private_or_invalid"), "账号口令用现场值代入")
+	item.Text = "**NSAG SNMP 轮询。** 认证/加密口令（口令按现场管理要求设置，如 `AUTH_PASSWORD`、`PRIV_PASSWORD`）。"
+	cleaned := tools.reviewedFieldGuidance(item, "private_or_invalid")
+	require.Contains(t, cleaned, "SNMP 轮询")
+	require.Contains(t, cleaned, "AUTH_PASSWORD")
+	item.Text = "**NSAG SNMP 轮询。** 参阅 https://example.internal/private-material。"
+	cleaned = tools.reviewedFieldGuidance(item, "private_or_invalid")
+	require.Contains(t, cleaned, "SNMP 轮询")
+	require.NotContains(t, cleaned, "example.internal")
+	item.Text = "**NSAG SNMP 轮询。** 已核对 gateway-console@7.0.29.2。\n\n来源：SNMP"
+	cleaned = tools.reviewedFieldGuidance(item, "reserved")
+	require.Contains(t, cleaned, "gateway-console@7.0.29.2")
+	require.NotContains(t, cleaned, "来源：SNMP")
+	item.Text = "**NSAG SNMP 轮询。** 请 @研发负责人核查。"
+	require.Empty(t, tools.reviewedFieldGuidance(item, "reserved"))
+	item.Text = "**NSAG SNMP 轮询。** 不建议直接删除正在写入的日志。"
+	require.Contains(t, tools.reviewedFieldGuidance(item, "unsafe_operation"), "不建议直接删除")
+	item.Text += "随后请重启网关。"
+	require.Empty(t, tools.reviewedFieldGuidance(item, "unsafe_operation"))
+	item.Text = "**NSAG SNMP 轮询。** 回退时删除该段配置并重新发布。"
+	require.Contains(t, tools.reviewedFieldGuidance(item, "unsafe_operation"), "回退时删除该段配置")
+	item.Text = "**NSAG SNMP 轮询。** 删除该段配置并重新发布。"
+	require.Empty(t, tools.reviewedFieldGuidance(item, "unsafe_operation"))
+	item.Text = "**NSAG SNMP 轮询。** 请重启网关。"
+	require.Empty(t, tools.reviewedFieldGuidance(item, "unsafe_operation"))
+	c.item.Excerpt += "不要重启网关。"
+	tools.evidence["opened"] = c
+	require.Empty(t, tools.reviewedFieldGuidance(item, "unsafe_operation"))
+	item.Text = "**NSAG SNMP 轮询支持 v2c。**"
+	c.original = false
+	tools.evidence["opened"] = c
+	require.Empty(t, tools.reviewedFieldGuidance(item, "unverified_claim"))
+}
+
+func TestOnlyPublishedSeriesRequiresOneFamily(t *testing.T) {
+	p := catalog.Product{Versions: []catalog.Version{
+		{Series: "7.0.x", Status: "active"}, {Series: "7.0.x", Status: "retired"}, {Series: "8.0.x", Status: "draft"},
+	}}
+	require.Equal(t, "7.0.x", onlyPublishedSeries(p))
+	p.Versions[2].Status = "active"
+	require.Empty(t, onlyPublishedSeries(p))
+}
+
+func TestFieldReviewSelectsOpenedOriginalWhenDraftContainsUnknownCitation(t *testing.T) {
+	const original = "ev_123456789012345"
+	tools := turnTools{evidence: map[string]citation{original: {
+		product: "nsag", role: "current", object: "gateway", original: true,
+		item: retrieval.Evidence{SourceType: "source", Title: "界面字段", Excerpt: "配置项实际存在。", Readable: true,
+			ReviewStatus: "source_verified", SourceRevision: "release", ApplicableTo: "7.0.21.14"},
+	}}}
+	item := codex.AnswerItem{Kind: "guidance", Text: "请核对配置项。", EvidenceIDs: []string{original, "ev_000000000000000"}}
+	require.Equal(t, []string{original}, tools.reviewOriginals(t.Context(), modelInput{Guide: "产品工作流"}, item, "unverified_claim"))
+	item.EvidenceIDs = []string{"ev_000000000000000"}
+	require.Empty(t, tools.reviewOriginals(t.Context(), modelInput{Guide: "产品工作流"}, item, "unverified_claim"))
+}
+
+func TestFieldCredentialLabels(t *testing.T) {
+	for _, text := range []string{"认证密码、加密密码。", "认证密码 -x AES -X 加密密码 NSAG地址:161"} {
+		require.NotContains(t, fieldCredentialLabel.ReplaceAllString(text, "凭据字段${1}"), "密码")
+	}
+	for _, text := range []string{"认证密码=Secret123", "加密密码 privateSecret"} {
+		require.Equal(t, text, fieldCredentialLabel.ReplaceAllString(text, "凭据字段${1}"))
+	}
+	require.True(t, reportedImplementationIdentifier("旧版本如何配置 X‑Forwarded‑Proto？", "x_forwarded_proto"))
+	require.False(t, reportedImplementationIdentifier("旧版本如何配置 X‑Forwarded‑Proto？", "other_forwarded_proto"))
+	text := "v3：支持 authPriv，需填用户名、认证算法（MD5/SHA）与认证密码、加密算法（AES/DES）与加密密码。\n" +
+		"snmpwalk -v 3 -l authPriv -a MD5 -u 用户名 -A 认证密码 -x AES -X 加密密码 NSAG地址:161 .1.3.6.1.4.1.39908"
+	validation := fieldCredentialLabel.ReplaceAllString(text, "凭据字段${1}")
+	require.Equal(t, validation, privacy.ManualText(validation))
+	text = "报“没有匹配的签名证书密钥”，先核对公钥。"
+	validation = fieldCredentialLabel.ReplaceAllString(text, "凭据字段${1}")
+	require.Equal(t, validation, privacy.ManualText(validation))
+}
+
+func TestCompactGatewayReleaseIsAmbiguous(t *testing.T) {
+	raw, version := compactGatewayRelease("524网关 正向代理 访问速度慢")
+	require.Equal(t, "524", raw)
+	require.Equal(t, "5.2.4", version)
+	require.True(t, compactVersionConfirmed.MatchString("是的  网关版本"))
+}
+
+func TestFieldContinuationOfActualReportedStepAndImage(t *testing.T) {
+	prior := conversation{Original: "反向代理后验证码未显示", Recent: []string{"反向代理后验证码未显示"}, AskedAt: 10}
+	p := modelInput{}
+	for _, m := range []ingress.Message{
+		{Text: "自定义 Host 字段改成原应用地址还是不行", CreatedAt: 11, Images: []ingress.Image{{Number: 1}}},
+		{CreatedAt: 12, Images: []ingress.Image{{Number: 1}}},
+	} {
+		require.True(t, p.fieldContinuation(m, prior))
+	}
+	require.False(t, p.fieldContinuation(ingress.Message{Text: "另一个问题，怎么配置 SNMP？", CreatedAt: 11}, prior))
+	require.True(t, p.fieldContinuation(ingress.Message{Text: "还是无法显示验证码", CreatedAt: 11 + 12*60*1000}, prior))
+	require.False(t, p.fieldContinuation(ingress.Message{Text: "还是无法显示验证码", CreatedAt: 11 + 3*60*60*1000}, prior))
+	prior.Recent = nil
+	require.False(t, p.fieldContinuation(ingress.Message{CreatedAt: 11, Images: []ingress.Image{{Number: 1}}}, prior))
+}

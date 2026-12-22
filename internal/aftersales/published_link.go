@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
@@ -30,6 +31,7 @@ var (
 	teamSpaceURL = regexp.MustCompile(`^https://alidocs\.dingtalk\.com/i/nodes/[A-Za-z0-9_-]+\?utm_scene=team_space$`)
 	linkTitle    = regexp.MustCompile(`^[\p{Han}A-Za-z0-9][\p{Han}A-Za-z0-9 ._（）·+&-]{0,99}$`)
 	linkVersion  = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+){1,6}$`)
+	linkRequest  = regexp.MustCompile(`资料|文档|手册|指标|对照表|链接|发一下|发给|发我|说明书|操作卡`)
 )
 
 func (l PublishedLink) Valid() bool {
@@ -92,6 +94,33 @@ func quotesSection(text, section string) bool {
 // Store a one-based index only. The immutable manifest participates in
 // the same snapshot check as publication changes and repeated replies.
 func (tools *turnTools) replyLink(ids []string, text string) int {
+	selected, ambiguous := tools.linkFromCitations(ids, text)
+	if selected != 0 || ambiguous || !linkRequest.MatchString(tools.question+"\n"+tools.message) {
+		return selected
+	}
+	// A user asking for a document or reference can be given the unique
+	// approved link in the same already opened original. The model may
+	// have cited its table or procedure instead of the adjacent link line.
+	var related []string
+	for id, candidate := range tools.evidence {
+		if !candidate.original || candidate.item.DocumentID == "" {
+			continue
+		}
+		for _, usedID := range ids {
+			used := tools.evidence[usedID]
+			if used.original && used.product == candidate.product && used.role == candidate.role && used.object == candidate.object &&
+				used.item.DocumentID == candidate.item.DocumentID && used.item.ApplicableTo == candidate.item.ApplicableTo {
+				related = append(related, id)
+				break
+			}
+		}
+	}
+	slices.Sort(related)
+	selected, _ = tools.linkFromCitations(related, text)
+	return selected
+}
+
+func (tools *turnTools) linkFromCitations(ids []string, text string) (int, bool) {
 	selected := 0
 	for _, id := range ids {
 		c := tools.evidence[id]
@@ -108,10 +137,10 @@ func (tools *turnTools) replyLink(ids []string, text string) int {
 				continue
 			}
 			if selected != 0 && selected != i+1 && tools.service.cfg.ReplyLinks[selected-1].URL != l.URL {
-				return 0
+				return 0, true
 			}
 			selected = i + 1
 		}
 	}
-	return selected
+	return selected, false
 }

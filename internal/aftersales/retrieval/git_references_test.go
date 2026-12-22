@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/gitlinks"
 	r "github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/stretchr/testify/require"
 )
@@ -390,6 +391,32 @@ func TestGitReferenceMaterialNavigation(t *testing.T) {
 	q.Version, q.AllowedKBs = "7.0.29.2", []string{"other"}
 	_, err = e.ReadGitReference(q, material, 1, 120)
 	require.ErrorIs(t, err, r.ErrGitReferences)
+}
+
+func TestLinkedSupportingMaterialRequiresPublishedParent(t *testing.T) {
+	const material = "10_现场支持/Runbook/_素材/日志导出.md"
+	const raw = "---\ntitle: 导出操作卡\nquality: high\nlast_verified: 2026-08-04\nstatus: 素材\n---\n先按 UTC 时间范围计数，再导出 CSV。"
+	b := gitReferenceBinding("git")
+	b.GitCommit = "0123456789012345678901234567890123456789"
+	b.Items[0].GitPart = 1
+	b.Items[0].GitLinks = []gitlinks.Link{{Target: gitlinks.Key(material)}}
+	b.GitReferences[material] = raw
+	e, err := r.New([]r.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []r.Binding{b}}})
+	require.NoError(t, err)
+	q := r.Query{ProductID: "nsag", Purpose: "answer", Version: "7.0.29.2"}
+	page, err := e.ReadGitReference(q, material, 1, 120)
+	require.NoError(t, err)
+	evidence, ok := e.LinkedSupportingMaterial(q, material, "manual", 1, page)
+	require.True(t, ok)
+	require.Equal(t, "reference_verified", evidence.ReviewStatus)
+	require.Contains(t, evidence.Excerpt, "UTC")
+	_, ok = e.LinkedSupportingMaterial(q, material, "unrelated", 1, page)
+	require.False(t, ok)
+	b.Items[0].GitLinks = nil
+	e, err = r.New([]r.Product{{ID: "nsag", Name: "NSAG", Enabled: true, Bindings: []r.Binding{b}}})
+	require.NoError(t, err)
+	_, ok = e.LinkedSupportingMaterial(q, material, "manual", 1, page)
+	require.False(t, ok)
 }
 
 // Opt in with the same read-only SQLite snapshot as the published NSAG

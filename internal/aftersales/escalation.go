@@ -75,10 +75,13 @@ func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if tools.handoffBrief && reg.Mode == "registered" && r.MatterRef == "" {
+	if (tools.handoffBrief || tools.fieldWorkflow) && reg.Mode == "registered" && r.MatterRef == "" {
 		// A proposal only. The model must return a decision, and plan
 		// checks it against all live registrations before a task can run.
 		proposal := handoffProposal{Answers: []codex.AnswerItem{}, Escalations: []duty.Decision{handoffConfirmation(reg, r)}}
+		if tools.fieldWorkflow {
+			tools.fieldHandoffs = append(tools.fieldHandoffs, proposal.Escalations[0])
+		}
 		tools.mcpActivity("handoff_proposal", "offered")
 		return toolJSON(struct {
 			duty.Registration

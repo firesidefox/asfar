@@ -12,6 +12,7 @@ import (
 // or a concrete reply to a version question. Do not route by substring,
 // infer a build from a menu, or promote a planned upgrade to current.
 var versionPhrase = regexp.MustCompile(`(?i)^[\s,，、:：]*(主机|备机)?[\s]*(?:的|是|为)?[\s]*(升级前|原来|之前|当前|现在|现场|目标|计划升级到|计划升到|拟升级到|升级到|升级后)?[\s]*(?:版本号?|版)?[\s:：]*(?:是|为)?[\s]*v?([0-9]+(?:\.[0-9]+){0,5}\.(?:[0-9]+|x))`)
+var parenthesizedVersion = regexp.MustCompile(`(?i)^\s*[（(]\s*(?:版本号?|版)?\s*[:：]?\s*(?:是|为)?\s*v?([0-9]+(?:\.[0-9]+){0,5}\.(?:[0-9]+|x))\s*[）)]`)
 
 func asciiWord(c byte) bool {
 	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_'
@@ -257,6 +258,11 @@ func observe(products []Product, text, src string, at int64, includeBareCA bool)
 		}
 		for {
 			parts := versionPhrase.FindStringSubmatch(tail)
+			if parts == nil && !found {
+				if wrapped := parenthesizedVersion.FindStringSubmatch(tail); wrapped != nil {
+					parts = []string{wrapped[0], "", "", wrapped[1]}
+				}
+			}
 			if parts == nil {
 				break
 			}

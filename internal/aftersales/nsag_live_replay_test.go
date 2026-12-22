@@ -50,6 +50,7 @@ var (
 	nsagDirect   = flag.Bool("nsag-direct-images", false, "send the selected screenshots to the model instead of local OCR")
 	nsagLinks    = flag.String("nsag-published-links", "", "optional approved link manifest for simulated delivery")
 	nsagOut      = flag.String("nsag-out", "", "new private JSONL answer file")
+	nsagDrafts   = flag.String("nsag-drafts", "", "optional private JSONL model draft audit for field replay")
 )
 
 type replayRef struct {
@@ -423,12 +424,34 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 	c.Groups = map[string][]string{"room": {"nsag"}}
 	uploads := map[string]int{}
 	var current string
+	var active nsagTurn
 	var observed sync.Once
-	if slices.ContainsFunc(turns, func(turn nsagTurn) bool { return len(turn.Images) > 0 }) {
+	visual := slices.ContainsFunc(turns, func(turn nsagTurn) bool { return len(turn.Images) > 0 })
+	var drafts *json.Encoder
+	if *nsagDrafts != "" {
+		require.True(t, filepath.IsAbs(*nsagDrafts))
+		file, err := os.OpenFile(*nsagDrafts, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, file.Close()) })
+		drafts = json.NewEncoder(file)
+	}
+	if visual || drafts != nil {
 		runtime := c.Runtime
 		c.Runtime = runtimeFunc(func(ctx context.Context, in codex.Input) (codex.Result, error) {
-			observed.Do(func() { observe(replayImageInput(t, in, current, uploads, c.ImageOCR == nil)) })
-			return runtime.Run(ctx, in)
+			if visual {
+				observed.Do(func() { observe(replayImageInput(t, in, current, uploads, c.ImageOCR == nil)) })
+			}
+			result, err := runtime.Run(ctx, in)
+			if drafts != nil {
+				require.NoError(t, drafts.Encode(struct {
+					Case   string             `json:"case_id"`
+					Turn   string             `json:"turn_id"`
+					Repair bool               `json:"repair"`
+					Items  []codex.AnswerItem `json:"answer_items"`
+					Failed bool               `json:"failed"`
+				}{active.Case, active.Turn, in.Repair, result.AnswerItems, err != nil}))
+			}
+			return result, err
 		})
 	}
 	s := open(t, c)
@@ -446,6 +469,7 @@ func replayNSAG(t *testing.T, c a.Config, turns []nsagTurn, out io.Writer) {
 	var sender string
 	receipts := map[int]string{}
 	for i, row := range turns {
+		active = row
 		// Opaque per-case senders isolate sessions. No case ID or evaluation
 		// metadata enters the message. deliver() records a simulated receipt.
 		if row.Index == 1 {

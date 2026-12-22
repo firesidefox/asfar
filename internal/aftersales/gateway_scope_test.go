@@ -67,6 +67,9 @@ func TestGatewayBaseVersionScopesPublishedLogs(t *testing.T) {
 		}
 	}
 	check(question, version)
+	check("7.0.29.2版本网关提示：资源管理服务日志容量已超过阈值80%，如何查看日志？", version)
+	check("安全认证网关7.0.29.2 如何查看 PPS 运行日志？", version)
+	check("NSAG（版本7.0.29.2）如何查看 PPS 运行日志？", version)
 	// A new question from the same sender cannot inherit the earlier gateway.
 	want, current = "", "另一个问题，PPS 运行日志怎么取？"
 	receive(t, s, message("next", "1", current, 1020))

@@ -336,3 +336,61 @@ func (e *Engine) ReadGitReference(q Query, name string, start, limit int) (Refer
 	page.Documents = linkedDocuments(&Item{GitLinks: page.targets}, nil, byPath)
 	return page, nil
 }
+
+// LinkedSupportingMaterial exposes a verified supporting note only after its
+// parent has been opened as a complete, approved publication. The note stays
+// separate from formal product facts and inherits the parent's query scope.
+func (e *Engine) LinkedSupportingMaterial(q Query, name, parentID string, start int, page ReferencePage) (Evidence, bool) {
+	if !strings.HasSuffix(name, ".md") || !(strings.Contains(name, "/_素材/") || strings.Contains(name, "/source-material/")) || page.Text == "" {
+		return Evidence{}, false
+	}
+	b, err := e.referenceBinding(q)
+	if err != nil || b.GitCommit == "" {
+		return Evidence{}, false
+	}
+	f, ok := e.gitRefs[b].files[name]
+	if !ok || !strings.HasPrefix(f.text, "---\n") {
+		return Evidence{}, false
+	}
+	header, _, ok := strings.Cut(strings.TrimPrefix(f.text, "---\n"), "\n---\n")
+	if !ok || len(header) > 4096 {
+		return Evidence{}, false
+	}
+	var meta struct {
+		Title        string `yaml:"title"`
+		Quality      string `yaml:"quality"`
+		LastVerified string `yaml:"last_verified"`
+		Status       string `yaml:"status"`
+	}
+	if yaml.Unmarshal([]byte(header), &meta) != nil || meta.Title == "" || meta.Quality != "high" ||
+		meta.Status != "素材" || !regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`).MatchString(meta.LastVerified) || privacy.PublishedText(meta.Title) != meta.Title {
+		return Evidence{}, false
+	}
+	allowed := b.allowedItems(q)
+	var parts []*Item
+	for i := range b.Items {
+		item := &b.Items[i]
+		if item.DocumentID == parentID && item.Kind == "document" {
+			if allowed[item.ID] == nil {
+				return Evidence{}, false
+			}
+			parts = append(parts, item)
+		}
+	}
+	if len(parts) == 0 {
+		return Evidence{}, false
+	}
+	if _, ok := documentStamp(b.Scope, parts); !ok {
+		return Evidence{}, false
+	}
+	target := gitlinks.Key(name)
+	if !slices.ContainsFunc(parts[0].GitLinks, func(link gitlinks.Link) bool { return link.Target == target }) {
+		return Evidence{}, false
+	}
+	revision := digest(b.GitCommit, name, f.text)
+	return Evidence{
+		ID: digest(q.ProductID, q.Version, q.VersionRole, q.ObjectRef, target, revision, start), SourceType: "reference", Title: meta.Title,
+		Excerpt: page.Text, SourceRef: b.ref("material-" + target), SourceRevision: revision, DocumentID: parentID,
+		ApplicableTo: cmp.Or(q.Version, "all"), Readable: true, ReviewStatus: "reference_verified",
+	}, true
+}

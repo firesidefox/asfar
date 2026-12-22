@@ -261,6 +261,19 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		if prior.Revision == t.BindingRevision && prior.Snapshot == s.cfg.Snapshot && prior.AcceptedSeq == previousSeq && prior.recentReply(m) {
 			recent = prior
 		}
+		if slices.Contains(p.Defaults, "nsag") && len(p.Site) == 0 && len(m.Images)+len(m.QuotedImages) == 0 {
+			if raw, release := compactGatewayRelease(m.Text); raw != "" {
+				next.Question = &codex.AnswerItem{Kind: "clarify", Field: "version", Question: "这里的 " + raw + " 是指网关版本 " + release + "，还是设备编号？请确认后再核对适用的配置。"}
+				next.AcceptedSeq = t.Seq
+				return output{Body: next.Question.Question, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+			}
+			if _, release := compactGatewayRelease(recent.Original); release != "" && recent.Question != nil && recent.Question.Field == "version" &&
+				compactVersionConfirmed.MatchString(strings.TrimSpace(m.Text)) && p.exactProduct("ssl-"+release[:1]) == "" {
+				message := "已确认是 " + release + " 版本网关。当前接入的 NSAG 7 系资料不适用于该版本，请通过该旧系网关的售后渠道核对具体配置参数。"
+				next.ScopeNotice, next.AcceptedSeq = message, t.Seq
+				return output{Body: message, Next: &next, Snapshot: s.cfg.Snapshot}, nil
+			}
+		}
 		if referral := p.gatewayReferral(m, recent); referral != "" {
 			next.ScopeNotice, next.AcceptedSeq = referral, t.Seq
 			if recent.LastGuidance != "" && gatewayCorrection.MatchString(strings.TrimSpace(m.Text)) {
@@ -375,6 +388,12 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			if s.cfg.ComposeGuidance && p.Previous == nil && prior.AcceptedSeq == previousSeq && p.quotesUnresolved(m, prior) {
 				p.Previous = &previousCase{Original: prior.Original, Facts: prior.Facts}
 			}
+			if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && p.Previous == nil && prior.AcceptedSeq == previousSeq && p.fieldContinuation(m, prior) {
+				p.Previous = &previousCase{Original: prior.Original, Facts: prior.Facts}
+				if prior.LastComposed {
+					p.LastReply = privacy.ManualText(previousGuidance(prior.LastGuidance))
+				}
+			}
 		}
 	}
 	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && prior.PendingScreen != nil {
@@ -436,6 +455,18 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 					next.CaseID = prior.CaseID
 				}
 				return output{Body: imageNotice, Snapshot: s.cfg.Snapshot}, nil
+			}
+		}
+	}
+	if s.cfg.ComposeGuidance && s.cfg.Handbook == nil && s.cfg.ImageOCR == nil && p.Previous != nil &&
+		prior.Question == nil && len(next.Pictures)+len(m.Images)+len(m.QuotedImages) == 0 &&
+		prior.AcceptedSeq == previousSeq && prior.fieldRecentReply(m) && !linked && !requestsHandoff(m) {
+		// A continuation such as "继续" can refer to several images in the
+		// preceding report. Preserve their original attachment identities;
+		// do not reuse unrelated images or interpret them as a new upload.
+		for _, pic := range prior.RecentPictures {
+			if pic.Expires > s.now() && len(pic.Data) != 0 {
+				next.Pictures = append(next.Pictures, pic)
 			}
 		}
 	}
@@ -782,6 +813,38 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 			tools.attachGuide(&p)
 		}
 	}
+	if p.Guide != "" && request.ComposeGuidance && !request.Handbook {
+		tools.fieldWorkflow = true
+		recent := prior
+		if prior.Revision != t.BindingRevision || prior.Snapshot != s.cfg.Snapshot || prior.AcceptedSeq != previousSeq {
+			recent = conversation{}
+		}
+		p.rememberField(m, recent, &next)
+		if s.cfg.ImageOCR == nil && len(next.Pictures) <= 4 && len(m.QuotedImages) == 0 && !requestsHandoff(m) {
+			next.RecentPictures = slices.Clone(next.Pictures)
+		}
+		// Preserve only the question history on an execution failure. This
+		// lets the next explicit quote refer to the failed turn, without
+		// storing a rejected model answer, evidence or device authorization.
+		defer func() {
+			if result.Next != nil {
+				result.Next.Recent = next.Recent
+				result.Next.RecentPictures = next.RecentPictures
+				if result.Next.AcceptedSeq == 0 && len(next.Recent) != 0 {
+					result.Next.AcceptedSeq = t.Seq
+				}
+			} else if runErr != nil && len(next.Recent) != 0 && !requestsHandoff(m) {
+				result.Next = &conversation{CaseID: next.CaseID, Original: next.Original, Facts: next.Facts,
+					Recent: next.Recent, RecentPictures: next.RecentPictures, Revision: next.Revision, Snapshot: next.Snapshot, AcceptedSeq: t.Seq}
+				result.verifiedStage = "field_history"
+			}
+		}()
+		if len(p.Recent) != 0 && fieldResolved.MatchString(strings.TrimSpace(m.Text)) && !requestsHandoff(m) {
+			next.AcceptedSeq = t.Seq
+			return output{Body: "收到，现场反馈问题已解决。再用原来失败的业务验证一次，确认恢复后保留当前有效配置即可。", Next: &next, Snapshot: s.cfg.Snapshot}, nil
+		}
+		tools.preloadFieldAlert(ctx, &p)
+	}
 	// The generic router still has access to the configured group products
 	// for a bare upload. The Codex adapter limits its own image-only task.
 	noTools := p.ScreenIntake || p.ScreenReviewOnly || p.ScreenTask != "" && p.ScreenTask != "identify_image"
@@ -804,6 +867,7 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		}
 		defer cleanup()
 		if len(request.Images) > 0 {
+			tools.fieldImageReview = tools.fieldWorkflow
 			s.observe(t, time.Time{}, Diagnostic{Stage: "image_input", Outcome: "direct", ImageCount: len(request.Images)})
 		}
 	}
@@ -982,6 +1046,9 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	}
 	if request.ComposeGuidance && !request.Handbook && len(res.Escalations) == 0 && len(res.Images) == 0 &&
 		errors.Is(err, codex.ErrResult) {
+		if out, ok := tools.recoverUpgradeHandoff(ctx, m, &next); ok {
+			return out, nil
+		}
 		if fixed, failure := tools.recoverStructure(ctx, p, request); failure == "" {
 			res, err, request.Repair = fixed, nil, true
 		} else if tools.probeBrief && ctx.Err() == nil && (failure == "timeout" || failure == "invalid_result" || failure == "invalid_citations") &&
@@ -1068,6 +1135,25 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 		for _, part := range res.AnswerItems {
 			if part.Kind == "clarify" {
 				tools.observeClarification(part, len(res.AnswerItems) > 1)
+			}
+		}
+	}
+	if tools.fieldWorkflow && !request.Repair && len(res.AnswerItems) == 1 && len(res.Escalations)+len(res.Images) == 0 && !requestsHandoff(m) {
+		item := res.AnswerItems[0]
+		if item.Kind == "guidance" && slices.ContainsFunc(item.EvidenceIDs, func(id string) bool {
+			_, known := tools.evidence[id]
+			return !known && tools.missingEvidenceReason(id) == "unknown_evidence"
+		}) {
+			// An invalid handle cannot authorize any claim. Independently
+			// review the candidate from its remaining current originals,
+			// including a release implementation already opened this turn.
+			ids := tools.reviewOriginals(ctx, p, item, "unverified_claim")
+			if len(ids) != 0 {
+				p.ReviewDraft = item.Text
+				if fixed, failure := tools.repairPublished(ctx, p, request, ids); failure == "" {
+					res, request.Repair = fixed, true
+					tools.activity("citation_repair", "field_reviewed")
+				}
 			}
 		}
 	}

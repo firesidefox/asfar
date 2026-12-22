@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,7 +38,7 @@ func fixture(t *testing.T) (string, catalog.Module, string) {
 	}
 	blob := git("package fixture\nfunc LoginCheck() { /* confidential contents */ }\n// other log 诊断日志\n// E[102] E[102]\n", "hash-object", "-w", "--stdin")
 	var files string
-	for _, name := range []string{"a.ts", "login.lua", "secrets.go", "config.env", "test@corp.tld.go", "bad\nname.go"} {
+	for _, name := range []string{"a.ts", "login.lua", "application.yml", "secrets.go", "config.env", "test@corp.tld.go", "bad\nname.go"} {
 		files += "100644 blob " + blob + "\t" + name + "\x00"
 	}
 	tree := git(files, "mktree", "-z")
@@ -126,4 +127,5 @@ func TestReadReleaseContextContainsBoundedMatchingCode(t *testing.T) {
 		require.Contains(t, h.Excerpt, "LoginCheck")
 		require.NotContains(t, h.File, "secrets")
 	}
+	require.True(t, slices.ContainsFunc(hits, func(h ContextLocation) bool { return h.File == "application.yml" }))
 }

@@ -1,0 +1,278 @@
+package aftersales
+
+import (
+	"context"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
+	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
+)
+
+// These legacy checks depend on wording or literal overlap. For an opened,
+// reviewed original, a separate model pass can evaluate the meaning and
+// retain a supported answer even if the same lexical rule fires again.
+func fieldReviewReason(reason string) bool {
+	switch reason {
+	case "format", "unverified_claim", "menu_order", "passage_not_used", "unsupported_value", "unsupported_block",
+		"restricted_markup", "private_or_invalid", "unsafe_operation", "reserved":
+		return true
+	}
+	return false
+}
+
+func fieldOriginal(c citation) bool {
+	if !c.original || !c.item.Readable || c.role != "current" || c.product == "" {
+		return false
+	}
+	return approvedNSAGDocument(c.product, &c.item) ||
+		(c.item.ReviewStatus == "source_verified" || c.item.ReviewStatus == "history_verified" || c.item.ReviewStatus == "reference_verified") && c.item.SourceRevision != ""
+}
+
+func (tools *turnTools) materialsAnchored(ids []string) bool {
+	for _, id := range ids {
+		c := tools.evidence[id]
+		if c.item.ReviewStatus != "reference_verified" {
+			continue
+		}
+		if !slices.ContainsFunc(ids, func(parentID string) bool {
+			p := tools.evidence[parentID]
+			return p.original && approvedNSAGDocument(p.product, &p.item) && p.product == c.product && p.role == c.role &&
+				p.object == c.object && p.item.DocumentID == c.item.DocumentID && p.item.ApplicableTo == c.item.ApplicableTo
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+func (tools *turnTools) reviewOriginals(ctx context.Context, p modelInput, item codex.AnswerItem, reason string) []string {
+	if p.Guide == "" || item.Text == "" || !fieldReviewReason(reason) || p.ProbeBrief || p.DiagnosticFocus != "" ||
+		p.ScreenTask != "" || p.ScreenFocus != "" || p.ScreenIntake || p.ScreenReviewOnly || len(p.ProductQuestions) != 0 ||
+		len(tools.failedProducts()) != 0 || len(tools.facts) != 0 {
+		return nil
+	}
+	var ids []string
+	var first citation
+	for _, id := range item.EvidenceIDs {
+		c := tools.evidence[id]
+		if !c.original {
+			opened, _ := tools.openedOriginal(id)
+			if opened == "" {
+				opened = tools.openReviewOriginal(ctx, c)
+			}
+			id = opened
+			c = tools.evidence[id]
+		}
+		if !fieldOriginal(c) {
+			// The independent review may remove claims supported only by a
+			// search hit. Keep other current originals available for it.
+			continue
+		}
+		if first.product == "" {
+			first = c
+		}
+		if c.product != first.product || c.role != first.role || c.object != first.object || !composableScope(c.item, first.item) {
+			return nil
+		}
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	// A verified implementation can have been opened before the model's
+	// retrieval. Keep it with the cited originals if the scope agrees.
+	for _, section := range p.Manual {
+		c := tools.evidence[section.ID]
+		if fieldOriginal(c) && c.item.ReviewStatus == "source_verified" && (first.product == "" ||
+			c.product == first.product && c.role == first.role && c.object == first.object && composableScope(c.item, first.item)) && !slices.Contains(ids, section.ID) {
+			if first.product == "" {
+				first = c
+			}
+			ids = append([]string{section.ID}, ids...)
+		}
+	}
+	if len(ids) != 0 && tools.service != nil {
+		tools.activity("semantic_review", "selected")
+	}
+	return tools.boundedRepairIDs(ids)
+}
+
+// A model can cite a retrieval excerpt instead of explicitly opening it.
+// Resolve the exact current publication part before the independent review;
+// do not broaden the query's product, version or document scope.
+func (tools *turnTools) openReviewOriginal(ctx context.Context, c citation) string {
+	if !approvedNSAGDocument(c.product, &c.item) || c.item.DocumentID == "" || tools.service.cfg.Knowledge == nil {
+		return ""
+	}
+	o, err := tools.site.Resolve(catalog.Selection{ProductID: c.product, Role: c.role, ObjectRef: c.object})
+	if err != nil {
+		return ""
+	}
+	q := tools.knowledgeQuery(o, "answer", "")
+	page, err := tools.service.cfg.Knowledge.ReadGitDocument(ctx, q, c.item.DocumentID, max(1, c.item.MatchStart))
+	if err != nil {
+		return ""
+	}
+	for _, ev := range page.Passages {
+		if ev.SourceRef == c.item.SourceRef && ev.SourceRevision == c.item.SourceRevision && ev.ApplicableTo == c.item.ApplicableTo {
+			tools.retainOriginal(q, &ev)
+			tools.activity("review_original", "opened")
+			return ev.ID
+		}
+	}
+	return ""
+}
+
+var fieldAddress = regexp.MustCompile(`\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b`)
+var fieldLocalAddress = regexp.MustCompile(`\b(?:0\.0\.0\.0|127\.0\.0\.1)\b`)
+
+// Preserve labels in ordinary lists and concrete CLI templates. Assigned
+// credential values remain subject to the regular redactor.
+var fieldCredentialLabel = regexp.MustCompile(`(?:(?:认证|加密|解密|文件|证书|PFX文件|登录|导入)(?:密码|口令)|(?:签名证书|加密证书|证书|对称)密钥)([，。、；！？）】」”*\x60]|[ \t]+(?:-[A-Za-z](?:[ \t]|$)|NSAG地址(?:[ :]|$))|$)`)
+var fieldCredentialPlaceholder = regexp.MustCompile(`(?:密码|口令|密钥)(?:用现场(?:实际)?值(?:代入|替换)|以现场实际值为准|按现场配置填写)`)
+var fieldURL = regexp.MustCompile(`https?://[^\s，。；、<>"'\[\]()\x60]+`)
+var fieldURLTemplate = regexp.MustCompile(`https?://<(?:入口|地址|网关地址|后端地址|域名|IP|NSAG_IP|GATEWAY_IP|BACKEND_IP)>(?::[0-9]+)?(?:/<(?:路径|PATH)>)?`)
+var fieldURLHostTemplate = regexp.MustCompile(`^(?:NSAG_IP|GATEWAY_IP|BACKEND_IP|SITE_IP|SITE_HOST|HOST)$`)
+var fieldSecretDisclosure = regexp.MustCompile(`(?i)(?:请|直接|需要)\s*(?:上传|发送|回传|提供|粘贴)\s*(?:密钥|私钥|密码|口令|令牌|token)\s*[:=：]`)
+var fieldTechnicalVersionRef = regexp.MustCompile(`(?i)\b[A-Za-z][A-Za-z0-9_-]*@v?\d+(?:\.\d+){1,5}\b`)
+var fieldSourceFooter = regexp.MustCompile(`^(?:\*\*)?(?:来源|参考资料)(?:\*\*)?\s*[:：]\s*\S`)
+
+// A heading such as "判断 Cookie 来源：" is diagnostic prose. Reserve a
+// standalone source footer and internal handles for the reply renderer.
+var fieldReservedMarkup = regexp.MustCompile(`(?i)^(?:来源(?:[：:]|\s+|$)|参考资料|源码定位|关联记录|转研进度|需要研发协助)|://|www\.|SOURCES:|＠|\bev_(?:[1-6]|[0-9]{15}|[A-Z2-7]{16})\b`)
+
+// Strip only the explicitly negated action itself. A later affirmative
+// command in the same sentence still has to be checked against originals.
+var fieldSafetyWarning = regexp.MustCompile(`(?:不要|不建议|禁止|勿|不得|无需|不需要|避免)(?:直接|手工|手动|强制|随意|重复|立即|盲目|为此|先){0,4}(?:删除|清空|重启|停机|停服|禁用|绕过|重置|卸载|格式化|降级|恢复出厂)`)
+var fieldConfigurationRollback = regexp.MustCompile(`((?:回退(?:时|方法|方式)?|无效|需恢复)[^。；;\n]{0,48})删除(?:刚才|本次|上述|新增|该条|这条|该段|这段|该)(?:新增的?)?(?:配置|指令|脚本|规则|绑定映射)(?:并|后|，|、)(?:重新发布|恢复原值|恢复原配置)`)
+
+const maxFieldGuidanceBytes = 4500
+const fieldValueMarker = "\uE101"
+
+// Keep only values that were explicitly supplied, visible in the reviewed
+// image, or standard command placeholders. Redact other detected secrets
+// without discarding an otherwise source-grounded answer.
+func (tools *turnTools) protectFieldValues(text string) (string, *strings.Replacer) {
+	inputs := tools.question + "\n" + tools.message + "\n" + strings.Join(tools.answers, "\n")
+	var replacements []string
+	protect := func(value string) string {
+		marker := fieldValueMarker + strconv.Itoa(len(replacements)) + fieldValueMarker
+		replacements = append(replacements, marker, value)
+		return marker
+	}
+	text = fieldURLTemplate.ReplaceAllStringFunc(text, protect)
+	text = fieldURL.ReplaceAllStringFunc(text, func(raw string) string {
+		u, err := url.Parse(raw)
+		if err == nil && u.User == nil && u.RawQuery == "" && u.Fragment == "" &&
+			(slices.Contains(fieldURL.FindAllString(inputs, -1), raw) || u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || fieldURLHostTemplate.MatchString(u.Hostname()) ||
+				tools.fieldImageReview && fieldAddress.MatchString(u.Hostname())) {
+			return protect(raw)
+		}
+		return raw
+	})
+	text = fieldAddress.ReplaceAllStringFunc(text, func(addr string) string {
+		if slices.Contains(fieldAddress.FindAllString(inputs, -1), addr) || tools.fieldImageReview {
+			return protect(addr)
+		}
+		return addr
+	})
+	text = fieldLocalAddress.ReplaceAllStringFunc(text, protect)
+	text = fieldCredentialLabel.ReplaceAllStringFunc(text, protect)
+	text = fieldCredentialPlaceholder.ReplaceAllStringFunc(text, protect)
+	return text, strings.NewReplacer(replacements...)
+}
+
+// The final reply is still constrained by exact scope, evidence IDs,
+// transport size and sensitive-value checks. Operator-provided addresses
+// and addresses examined in the independent review of the current images
+// can be used in diagnostic steps. Product terms are not secret values.
+func (tools *turnTools) reviewedFieldGuidance(item codex.AnswerItem, reason string) string {
+	reject := func(outcome string) string {
+		if tools.service != nil {
+			tools.activity("semantic_review", outcome)
+		}
+		return ""
+	}
+	if !fieldReviewReason(reason) || len(item.EvidenceIDs) == 0 || !tools.materialsAnchored(item.EvidenceIDs) {
+		return reject("evidence")
+	}
+	text := strings.TrimSpace(item.Text)
+	// The reply renderer supplies its own provenance. An extra source
+	// footer from the model is a presentation error, not an invalid answer.
+	for {
+		last := strings.LastIndexByte(text, '\n')
+		if last < 0 || !fieldSourceFooter.MatchString(strings.TrimSpace(text[last+1:])) {
+			break
+		}
+		text = strings.TrimSpace(text[:last])
+	}
+	if text == "" || len(text) > maxFieldGuidanceBytes {
+		return reject("length")
+	}
+	plain := inlineText(text)
+	if strings.Contains(text, fieldValueMarker) || fieldSecretDisclosure.MatchString(plain) {
+		return reject("private_value")
+	}
+	if strings.ContainsAny(plain, "〔〕") || fabricatedReceipt.MatchString(fieldTechnicalVersionRef.ReplaceAllString(plain, "模块版本")) || unsupportedNotice.MatchString(plain) {
+		return reject("unsupported_content")
+	}
+	protected, restore := tools.protectFieldValues(text)
+	validation := inlineText(protected)
+	if privacy.HasPrivateAddress(validation) {
+		return reject("private_value")
+	}
+	if clean := privacy.ManualText(validation); clean != validation {
+		// The reviewer checked the complete draft against original sources;
+		// remove the detected value rather than reject all other useful steps.
+		protected = privacy.ManualText(protected)
+		validation = inlineText(protected)
+		if privacy.ManualText(validation) != validation {
+			protected, validation = clean, clean
+		}
+		text, plain = restore.Replace(protected), restore.Replace(validation)
+		if tools.service != nil {
+			tools.activity("semantic_review", "redacted")
+		}
+	}
+	for _, line := range strings.Split(validation, "\n") {
+		if fieldReservedMarkup.MatchString(manualSentence(line)) {
+			return reject("transport_markup")
+		}
+	}
+	first := tools.evidence[item.EvidenceIDs[0]]
+	var titles, passages []string
+	used := false
+	for _, id := range item.EvidenceIDs {
+		c := tools.evidence[id]
+		if !fieldOriginal(c) || c.product != first.product || c.object != first.object ||
+			c.role != first.role || c.role != "current" || !composableScope(c.item, first.item) {
+			return reject("scope")
+		}
+		used = used || mentionsExcerpt(plain, c.item.Excerpt)
+		if !slices.Contains(titles, c.item.Title) {
+			titles = append(titles, c.item.Title)
+		}
+		passages = append(passages, c.item.Excerpt)
+	}
+	if !used || !tools.loginScope(plain, item.EvidenceIDs) || !tools.clientAnswerScope(plain, item.EvidenceIDs) {
+		return reject("source_or_domain")
+	}
+	actions := unsupportedBypass.ReplaceAllString(fieldSafetyWarning.ReplaceAllString(withoutChangeWarnings(plain), ""), "")
+	actions = fieldConfigurationRollback.ReplaceAllString(actions, "$1")
+	if removeProtection.MatchString(actions) || switchAction.MatchString(actions) {
+		return reject("protected_operation")
+	}
+	// A reviewed operation must occur in the supporting manual. This check
+	// permits faithful paraphrases while still refusing a new risky action.
+	original := withoutChangeWarnings(strings.Join(passages, "\n"))
+	for _, action := range riskyOperation.FindAllString(actions, -1) {
+		if !strings.Contains(strings.ToLower(original), strings.ToLower(action)) {
+			return reject("operation_not_in_source")
+		}
+	}
+	return text + "〔" + first.product + " · " + strings.Join(titles, "、") + "〕"
+}

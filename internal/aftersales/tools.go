@@ -13,6 +13,7 @@ import (
 	"time"
 
 	business "github.com/Tencent/WeKnora/internal/aftersales/catalog"
+	"github.com/Tencent/WeKnora/internal/aftersales/duty"
 	"github.com/Tencent/WeKnora/internal/aftersales/privacy"
 	"github.com/Tencent/WeKnora/internal/aftersales/retrieval"
 	"github.com/Tencent/WeKnora/internal/agentruntime/codex"
@@ -27,6 +28,9 @@ type turnTools struct {
 	caseID             string
 	handoffSummary     string
 	handoffBrief       bool
+	fieldWorkflow      bool
+	fieldImageReview   bool
+	fieldHandoffs      []duty.Decision
 	renewRef           string
 	imageText          map[string]string
 	wiki               map[wikiGrant]bool

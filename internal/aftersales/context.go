@@ -25,6 +25,7 @@ type conversation struct {
 	Revision, AskedAt                                       int64
 	Question                                                *codex.AnswerItem
 	Pictures                                                []picture
+	RecentPictures                                          []picture `json:",omitempty"`
 	Facts                                                   []string
 	Recent                                                  []string `json:",omitempty"`
 	LastGuidance                                            string
@@ -106,6 +107,7 @@ type modelInput struct {
 	ClientComparison  []string                `json:"client_comparison,omitempty"`
 	ProductQuestions  []productQuestion       `json:"product_questions,omitempty"`
 	RepairHint        string                  `json:"repair_hint,omitempty"`
+	ReviewDraft       string                  `json:"review_draft,omitempty"`
 	ProbeTarget       string                  `json:"probe_target,omitempty"`
 	ProbeBrief        bool                    `json:"probe_brief,omitempty"`
 	DiagnosticFocus   string                  `json:"diagnostic_focus,omitempty"`
@@ -141,6 +143,59 @@ func (p *modelInput) remember(m ingress.Message, prior conversation, next *conve
 	if len(next.Recent) > 3 {
 		next.Recent = next.Recent[len(next.Recent)-3:]
 	}
+}
+
+// A published workflow can reason over the recent conversation just as the
+// field operator does. These are user reports, not scope grants or evidence.
+func (p *modelInput) rememberField(m ingress.Message, prior conversation, next *conversation) {
+	if (prior.recentReply(m) || p.Previous != nil && prior.fieldRecentReply(m)) && !newTopic.MatchString(m.Text) && !p.differentProduct(prior.Site, p.Site, m.Text) {
+		if len(prior.Recent) != 0 {
+			p.Recent = slices.Clone(prior.Recent)
+		} else if prior.Original != "" {
+			p.Recent = append([]string{prior.Original}, prior.Facts...)
+		}
+		if prior.LastComposed && p.LastReply == "" {
+			p.LastReply = previousGuidance(prior.LastGuidance)
+		}
+	}
+	next.Recent = slices.Clone(p.Recent)
+	if strings.TrimSpace(m.Text) != "" {
+		next.Recent = append(next.Recent, m.Text)
+	}
+	if len(next.Recent) > 6 {
+		next.Recent = next.Recent[len(next.Recent)-6:]
+	}
+}
+
+var fieldResolved = regexp.MustCompile(`^(?:[^。！？?\n]{1,40}(?:后|，|,))?(?:问题)?(?:已(?:经)?解决(?:了)?|已恢复正常|恢复正常了)[。！!\s]*$`)
+
+var fieldFeedback = regexp.MustCompile(`(?:还是|仍然|依然|仍|也(?:是)?无法|也不行|未恢复|没解决|改成|改为|调整后|配置后|如图配置|测试结果|继续|补充|该两项|这两项)`)
+
+// Field checks can take longer than a message exchange. Keep explicit
+// feedback eligible for two hours with the same last delivered reply.
+func (prev conversation) fieldRecentReply(m ingress.Message) bool {
+	return m.CreatedAt > prev.AskedAt && m.CreatedAt-prev.AskedAt <= (2*time.Hour).Milliseconds() &&
+		(!m.Quoted || m.ReplyToBot && prev.ReplyID != "" && m.QuotedID == prev.ReplyID)
+}
+
+// The published workflow keeps an ordinary dialogue history. Explicit
+// references, results of an attempted step and additional attachments
+// can anchor the same user's incident. The caller still validates new
+// attachment ownership and never carries old evidence grants forward.
+func (p *modelInput) fieldContinuation(m ingress.Message, prev conversation) bool {
+	if len(prev.Recent) == 0 || prev.Original == "" || len(prev.Facts) >= 8 || !prev.fieldRecentReply(m) ||
+		newTopic.MatchString(m.Text) || requestsHandoff(m) || releaseUpdate.MatchString(m.Text) || p.differentProduct(prev.Site, p.Site, m.Text) {
+		return false
+	}
+	if slices.ContainsFunc(p.Site, func(o catalog.Observation) bool { return o.Version != "" }) {
+		return false
+	}
+	if m.Quoted && m.ReplyToBot || contextReference.MatchString(m.Text) || fieldFeedback.MatchString(m.Text) {
+		return true
+	}
+	// A captionless new screenshot in an active field conversation is
+	// context for interpretation, never confirmation of the former device.
+	return strings.TrimSpace(m.Text) == "" && len(m.Images) > 0
 }
 
 const timeOfDay = `(?:早上|上午|中午|下午|傍晚|晚上|凌晨)`

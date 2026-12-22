@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -103,9 +104,11 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 	type result struct {
 		ReferenceOnly bool `json:"reference_only"`
 		retrieval.ReferenceSearch
-		NextStart int                         `json:"next_start,omitempty"`
-		Related   []string                    `json:"related_references,omitempty"`
-		Documents []retrieval.RelatedDocument `json:"related_documents,omitempty"`
+		NextStart        int                         `json:"next_start,omitempty"`
+		Related          []string                    `json:"related_references,omitempty"`
+		Documents        []retrieval.RelatedDocument `json:"related_documents,omitempty"`
+		Evidence         []retrieval.Evidence        `json:"evidence,omitempty"`
+		ParentEvidenceID string                      `json:"parent_evidence_id,omitempty"`
 	}
 	out := result{ReferenceOnly: true}
 	if search {
@@ -158,6 +161,29 @@ func (tools *turnTools) productReference(req mcp.CallToolRequest) (*mcp.CallTool
 		if len(out.Documents) > 0 {
 			tools.mu.Lock()
 			tools.allowRelatedDocuments(q, out.Documents)
+			tools.mu.Unlock()
+		}
+		// Some approved Runbooks directly link verified supporting notes. A
+		// note can inform an answer only alongside its already read parent;
+		// an arbitrary Skill, draft or historical reference stays navigation.
+		if strings.Contains(path, "/_素材/") || strings.Contains(path, "/source-material/") {
+			tools.mu.Lock()
+			var parents []string
+			for id, c := range tools.evidence {
+				if c.original && c.product == q.ProductID && c.role == q.VersionRole && c.object == q.ObjectRef && approvedNSAGDocument(c.product, &c.item) {
+					parents = append(parents, id)
+				}
+			}
+			slices.Sort(parents)
+			for _, id := range parents {
+				if ev, ok := engine.LinkedSupportingMaterial(q, path, tools.evidence[id].item.DocumentID, start, page); ok {
+					tools.retainOriginal(q, &ev)
+					ev.SourceRef = ""
+					out.Evidence, out.ParentEvidenceID = []retrieval.Evidence{ev}, id
+					out.ReferenceOnly = false
+					break
+				}
+			}
 			tools.mu.Unlock()
 		}
 	}

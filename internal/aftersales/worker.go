@@ -294,6 +294,10 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 		if imageNotice != "" {
 			out.Body += "\n\n" + imageNotice
 		}
+		if out.Next == nil && resultStage == "field_history" && next != nil && len(next.Recent) != 0 &&
+			!handoffFailed && ctx.Err() == nil && s.accepts(ctx, next.Snapshot) {
+			out.Next, out.Snapshot = next, next.Snapshot
+		}
 	}
 	err = s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.check(tx, false); err != nil {

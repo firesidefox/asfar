@@ -18,6 +18,8 @@ const (
 )
 
 var (
+	compactGatewayVersion   = regexp.MustCompile(`^([56])([0-9])([0-9])(?:版(?:本)?)?` + gatewayNoun)
+	compactVersionConfirmed = regexp.MustCompile(`^(?:是的?[,，、\s]*)?(?:是)?(?:网关)?版本(?:号)?[。！!\s]*$`)
 	// The shared interface table describes multiple HA modes. Only catch
 	// positive assignments, not a warning or an explicit mode comparison.
 	standbyLVS = regexp.MustCompile(`(?i)(?:业务(?:网)?口|业务网卡|热备(?:模式)?)(?:需要|应当|应|要|还需|负责)?\s*(?:承载|承担|启用|配置|建立|开启|运行)[^不无未非。；，,;\n]{0,34}\bLVS\b`)
@@ -32,6 +34,16 @@ var (
 	tbsgGateway   = regexp.MustCompile(`(?i)\bTBSG(?:\s*网关|-A\b(?:\s*网关)?)`)
 	tbsgMixed     = regexp.MustCompile(`nsag|aisg|ssl-?[56wv]|sag-[wv]|网关|经由|经过|通过.{0,12}(?:路由器|服务器|防火墙|代理|第三方|vpn|设备)|作为|用作|充当|对比|比较|^(?:和|与|及|、)`)
 )
+
+// A compact release such as three digits before "网关" may also be an
+// asset number. Ask once before assigning an old product family.
+func compactGatewayRelease(text string) (string, string) {
+	m := compactGatewayVersion.FindStringSubmatch(strings.Join(strings.Fields(text), ""))
+	if m == nil {
+		return "", ""
+	}
+	return m[1] + m[2] + m[3], strings.Join(m[1:], ".")
+}
 
 var haModes = map[string]string{"热备": "HOTSPARE", "自负载": "ADAPTIVELOAD", "外部负载": "EXTERNALLOAD"}
 
@@ -76,6 +88,8 @@ func deploymentMode(question string) string {
 
 var gatewayBaseVersion = regexp.MustCompile(`(?i)^(?:现场|本机|当前|这台)?\s*(?:(NSAG)(?:\s*网关)?|网关)\s*基础版本号?\s*` +
 	`[是为:：=]\s*v?(7\.0\.\d+\.\d+)\s*(?:$|[，,。；;\n])`)
+var gatewayReleaseFirst = regexp.MustCompile(`(?i)^(?:现场|本机|当前|这台)?\s*v?(7\.0\.\d+\.\d+)\s*(?:版本|版)\s*(?:的)?网关`)
+var gatewayReleaseAfter = regexp.MustCompile(`(?i)^(?:现场|本机|当前|这台)?\s*(?:安全认证)?网关\s*(?:版本号?|版)?\s*v?(7\.0\.\d+\.\d+)`)
 var gatewayBaseConflict = regexp.MustCompile(`(?i)型号|厂商|AISG|SSL-[56W]|SAG-W|不确定|未确认|假设|假如|举例|升级前|旧版本|集群|[0-9]+\s*台`)
 
 // A bare "网关" relies on a dedicated NSAG group. A named device must
@@ -83,6 +97,19 @@ var gatewayBaseConflict = regexp.MustCompile(`(?i)型号|厂商|AISG|SSL-[56W]|S
 func (p *modelInput) observeGatewayBase(m ingress.Message, products []catalog.Product) {
 	text := strings.TrimSpace(m.Text)
 	match := gatewayBaseVersion.FindStringSubmatch(text)
+	versionFirst := gatewayReleaseFirst.FindStringSubmatch(text)
+	if versionFirst == nil {
+		versionFirst = gatewayReleaseAfter.FindStringSubmatch(text)
+		if versionFirst != nil {
+			tail := text[len(versionFirst[0]):]
+			if tail != "" && strings.ContainsRune(".-+0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", rune(tail[0])) {
+				versionFirst = nil
+			}
+		}
+	}
+	if match == nil && versionFirst != nil {
+		match = []string{versionFirst[0], "", versionFirst[1]}
+	}
 	if match == nil || len(m.Images)+len(m.QuotedImages) > 0 {
 		return
 	}
@@ -92,7 +119,7 @@ func (p *modelInput) observeGatewayBase(m ingress.Message, products []catalog.Pr
 		return
 	}
 	if match[1] == "" {
-		if len(p.Site) != 0 || len(p.Products) != 1 || len(p.Defaults) != 1 || p.Defaults[0] != "nsag" {
+		if len(p.Site) != 0 || (len(p.Products) != 1 && versionFirst == nil) || len(p.Defaults) != 1 || p.Defaults[0] != "nsag" {
 			return
 		}
 	} else if len(p.Site) != 1 || p.Site[0].ProductID != "nsag" || p.Site[0].Version != "" || p.Site[0].ObjectRef != "nsag-1" {

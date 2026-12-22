@@ -43,6 +43,54 @@ func incidentQuote(summary string) string {
 }
 
 var authenticationFailure = regexp.MustCompile(`(?:登录|认证)(?:失败|异常)$`)
+var upgradeExecutionFailure = regexp.MustCompile(`升级(?:安装)?失败`)
+
+// A malformed response should not lose an urgent upgrade-recovery request
+// already registered after examining the user's image. Confirm exactly the
+// single registered event using the user's reported failure; tool-generated
+// assertions are not copied into the notification.
+func (tools *turnTools) recoverUpgradeHandoff(ctx context.Context, m ingress.Message, next *conversation) (output, bool) {
+	if !tools.fieldWorkflow || len(m.Images) == 0 || !upgradeExecutionFailure.MatchString(m.Text) ||
+		len(tools.fieldHandoffs) != 1 || tools.renewRef != "" ||
+		tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
+		return output{}, false
+	}
+	// The registration already resolved its product and object. Recheck that
+	// scope without promoting a patch filename to an installed release.
+	next.Site = tools.site
+	if !next.handoffTarget() {
+		tools.activity("handoff_proposal", "recovery_scope")
+		return output{}, false
+	}
+	decision := tools.fieldHandoffs[0]
+	if len(decision.ConfirmRefs) != 1 || len(decision.CancelRefs) != 0 || tools.transferDeclined(decision.ProductID) {
+		return output{}, false
+	}
+	ref := decision.ConfirmRefs[0]
+	o, err := next.Site.Resolve(catalog.Selection{ProductID: decision.ProductID, Role: "current"})
+	if err != nil {
+		tools.activity("handoff_proposal", "recovery_scope")
+		return output{}, false
+	}
+	product := strings.ToUpper(o.ProductID)
+	if o.VersionStatus == "confirmed" && o.Version != "" {
+		product += " " + o.Version
+	}
+	decision.Details[ref] = duty.Detail{
+		Summary:          product + " 网关升级失败，提问人请求现场处理办法。",
+		Pending:          []string{"核对升级包身份、最初失败日志、回退结果和当前业务状态", "给出安全恢复及复测步骤"},
+		VerificationRefs: []string{},
+	}
+	raw, err := json.Marshal(decision)
+	if err != nil {
+		return output{}, false
+	}
+	tools.activity("handoff_proposal", "recovered_upgrade_failure")
+	return output{
+		Body: "已报告升级失败，请先暂停重复安装、手工回退、重启和日志清理，保留完整升级日志及当前服务状态。需要研发核实最初失败环节、回退是否完成以及安全恢复方案。",
+		Next: next, Snapshot: tools.service.cfg.Snapshot, Decisions: []json.RawMessage{raw},
+	}, true
+}
 
 // Ask about the observed symptom only. A retest belongs to the report,
 // never to an assertion that a component or configuration is at fault.

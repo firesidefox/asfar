@@ -389,17 +389,32 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if item.Kind != "guidance" || len(item.EvidenceIDs) == 0 {
 		return "", 0, nil
 	}
+	if !tools.materialsAnchored(item.EvidenceIDs) {
+		return "", 0, nil
+	}
 	first := tools.evidence[item.EvidenceIDs[0]]
 	for _, id := range item.EvidenceIDs {
 		c, ok := tools.evidence[id]
 		if !ok || c.product != first.product || c.role != first.role || c.object != first.object ||
-			!composableScope(c.item, first.item) || (c.item.ReviewStatus != "approved" && c.item.ReviewStatus != "client_guidance" && c.item.ReviewStatus != "source_verified" && c.item.ReviewStatus != "history_verified") || !c.item.Readable && reviewedClaim(c.item.Title, c.item.Excerpt) {
+			!composableScope(c.item, first.item) || (c.item.ReviewStatus != "approved" && c.item.ReviewStatus != "client_guidance" && c.item.ReviewStatus != "source_verified" && c.item.ReviewStatus != "history_verified" && c.item.ReviewStatus != "reference_verified") || !c.item.Readable && reviewedClaim(c.item.Title, c.item.Excerpt) {
 			return "", 0, nil
 		}
 	}
 	if first.product == "nsag" && first.role == "current" && first.item.ApplicableTo == "all" {
 		if checked := tools.accessIntake(p, item.EvidenceIDs); checked != "" {
 			return checked, 0, nil
+		}
+	}
+	if p.Guide != "" && len(items) == 1 {
+		// Markdown emitted by the field workflow need not already have a
+		// bold opening. Apply presentation locally before semantic validation.
+		text := strings.TrimSpace(item.Text)
+		if !guidanceOpening.MatchString(text) {
+			opening, rest, _ := strings.Cut(text, "\n")
+			opening = strings.TrimSpace(strings.TrimLeft(opening, "#"))
+			if opening != "" && len(opening) <= 500 && !strings.Contains(opening, "*") && !strings.HasPrefix(opening, "```") {
+				item.Text = strings.TrimSpace("**" + opening + "**\n" + rest)
+			}
 		}
 	}
 	body, reason := draft(item)
@@ -456,6 +471,12 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return body, 0, nil
 	}
 	if req.Repair {
+		if p.Guide != "" && len(tools.reviewOriginals(ctx, p, item, reason)) != 0 {
+			if reviewed := tools.reviewedFieldGuidance(item, reason); reviewed != "" {
+				tools.activity("semantic_review", "accepted")
+				return reviewed, tools.replyLink(item.EvidenceIDs, item.Text), item.EvidenceIDs
+			}
+		}
 		return tools.checkedAfterRepair(p, item, reason), 0, nil
 	}
 	if (reason == "login_scope" || reason == "unverified_claim") && loginInput(cmp.Or(tools.message, tools.question)) != "" {
@@ -590,6 +611,17 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 	if basis := tools.missingProbeBasis(ids); basis != "" && len(ids) < maxRepairPassages {
 		ids = append(slices.Clip(ids), basis)
 	}
+	// Ordinary field guidance from a published product workflow receives a
+	// source-grounded semantic review when a lexical rule rejects its draft.
+	// The repair request remains tool-free and may only cite opened originals.
+	reviewIDs := tools.reviewOriginals(ctx, p, item, reason)
+	if len(reviewIDs) > 0 {
+		ids = reviewIDs
+		p.ReviewDraft = item.Text
+		if reason == "format" {
+			p.RepairHint = "直接给结论并保留完整关键步骤、命令、适用条件和验证方法。复杂现场问题正文可至4500字节，优先删除重复背景。"
+		}
+	}
 	res, failure := tools.repairPublished(ctx, p, req, ids)
 	if failure != "" {
 		if failure != "skipped" {
@@ -605,10 +637,19 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		return "", 0, nil
 	}
 	item = res.AnswerItems[0]
+	if !tools.materialsAnchored(item.EvidenceIDs) {
+		return "", 0, nil
+	}
 	if checked := tools.menuFollowup(p, item.EvidenceIDs); checked != "" {
 		return checked, 0, nil
 	}
 	body, reason = draft(item)
+	if body == "" && p.ReviewDraft != "" {
+		if reviewed := tools.reviewedFieldGuidance(item, reason); reviewed != "" {
+			body, reason = reviewed, "accepted"
+			tools.activity("semantic_review", "accepted")
+		}
+	}
 	if body != "" && !p.coversNetworkRows(item.Text) {
 		body, reason = "", "proxy_screen_incomplete"
 	}
