@@ -143,6 +143,7 @@ func (s *Service) Process(ctx context.Context) (bool, error) {
 			Updates(map[string]any{"status": "blocked", "lease_until": 0})
 		return true, errors.Join(ErrInput, r.Error)
 	}
+	s.bindCardQuote(run, t, in.Message, &prior)
 	var out output
 	if err := s.archiveScreenshots(run, t, &in); err != nil && run.Err() == nil {
 		return true, err

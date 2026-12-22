@@ -42,6 +42,8 @@ type Message struct {
 	Quoted             bool      `json:"quoted,omitempty"`
 	ReplyToBot         bool      `json:"reply_to_bot,omitempty"`
 	QuotedID           string    `json:"quoted_id,omitempty"`
+	QuotedProcessKey   string    `json:"quoted_process_key,omitempty"`
+	QuotedCardToken    string    `json:"quoted_card_token,omitempty"`
 	QuotedText         string    `json:"quoted_text,omitempty"`
 	QuotedImages       []Image   `json:"quoted_images,omitempty"`
 	Mentioned          bool      `json:"mentioned,omitempty"`

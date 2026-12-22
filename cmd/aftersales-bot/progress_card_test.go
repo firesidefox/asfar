@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/im/dingtalk"
 	"github.com/stretchr/testify/require"
 )
@@ -35,6 +36,7 @@ func (s *cardStoreStub) AdvanceProgressCard(_ context.Context, _, from, to, _ st
 type cardAPIStub struct {
 	finished, closed, unconfirmed int
 	finishErr                     error
+	quoteToken                    string
 }
 
 func (a *cardAPIStub) CreateSupportCard(context.Context, string, string, string, map[string]string) (dingtalk.SupportCardReceipt, error) {
@@ -51,8 +53,9 @@ func (a *cardAPIStub) MarkSupportCardUnconfirmed(context.Context, string, string
 	a.unconfirmed++
 	return nil
 }
-func (a *cardAPIStub) FinishSupportCard(context.Context, string, string, dingtalk.SupportDelivery) error {
+func (a *cardAPIStub) FinishSupportCard(_ context.Context, _, _ string, _ dingtalk.SupportDelivery, quoteToken string) error {
 	a.finished++
+	a.quoteToken = quoteToken
 	return a.finishErr
 }
 
@@ -74,7 +77,8 @@ func TestProgressCardSenderKeepsVerifiedDeliverySemantics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &cardStoreStub{card: aftersales.ProgressCard{TurnID: "turn", Template: dingtalk.SupportCardStructured, AtUserIDs: []string{"asker"}, Status: tc.initial, CarrierID: "carrier"}}
 			api := &cardAPIStub{finishErr: tc.finishErr}
-			cards := &progressCards{options: options{chat: "room", maxBytes: 4096, maxMentions: 3}, service: store, api: api}
+			key := make([]byte, 32)
+			cards := &progressCards{options: options{chat: "room", maxBytes: 4096, maxMentions: 3, key: key}, service: store, api: api}
 			fallback := 0
 			send := cards.sender(func(_ context.Context, d aftersales.Delivery) aftersales.Confirmation {
 				fallback++
@@ -88,6 +92,9 @@ func TestProgressCardSenderKeepsVerifiedDeliverySemantics(t *testing.T) {
 			require.Equal(t, tc.closed, api.closed)
 			require.Equal(t, tc.unconfirmed, api.unconfirmed)
 			require.Equal(t, tc.fallback, fallback)
+			if tc.finished != 0 {
+				require.Equal(t, ingress.CardQuoteToken(key, "turn"), api.quoteToken)
+			}
 			if fallback == 0 {
 				require.Empty(t, got.MessageID, "carrier ID is not an IM message ID")
 			}

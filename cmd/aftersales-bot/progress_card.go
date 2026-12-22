@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/aftersales"
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/im/dingtalk"
 )
 
@@ -17,7 +18,7 @@ type supportCardAPI interface {
 	CreateSupportCard(context.Context, string, string, string, map[string]string) (dingtalk.SupportCardReceipt, error)
 	UpdateSupportCardProgress(context.Context, string, string, string) error
 	CloseSupportCard(context.Context, string, string, string, bool) error
-	FinishSupportCard(context.Context, string, string, dingtalk.SupportDelivery) error
+	FinishSupportCard(context.Context, string, string, dingtalk.SupportDelivery, string) error
 	MarkSupportCardUnconfirmed(context.Context, string, string) error
 }
 
@@ -286,7 +287,8 @@ func (p *progressCards) sender(fallback aftersales.Sender) aftersales.Sender {
 		if !p.advance(ctx, d.TurnID, "open", "answering", "") {
 			return aftersales.Confirmation{Status: "unknown"}
 		}
-		if err := p.api.FinishSupportCard(ctx, c.Template, cardTrackID(d.TurnID), req); err != nil {
+		quoteToken := ingress.CardQuoteToken(p.options.key, d.TurnID)
+		if err := p.api.FinishSupportCard(ctx, c.Template, cardTrackID(d.TurnID), req, quoteToken); err != nil {
 			log.Print("support_card_answer outcome=unknown")
 			p.unconfirmed(ctx, c)
 			return aftersales.Confirmation{Status: "unknown"}

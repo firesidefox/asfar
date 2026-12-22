@@ -269,6 +269,122 @@ func TestSupportReplyKeepsVerifiedMetadataTogether(t *testing.T) {
 	}
 }
 
+func TestSupportReplyProcessKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, id, key string
+		replyToBot            bool
+	}{
+		{"top-level key without sender", `"originalProcessQueryKey":"key"`, "", "key", false},
+		{"text envelope", `"text":{"originalProcessQueryKey":"key","repliedMsg":{"senderId":"bot"}}`, "", "key", true},
+		{"content envelope", `"content":{"originalProcessQueryKey":"key","repliedMsg":{"msgId":"r1","senderId":"bot"}}`, "r1", "key", true},
+		{"replied message", `"text":{"repliedMsg":{"processQueryKey":"key","senderStaffId":"bot"}}`, "", "key", true},
+		{"matching copies", `"originalProcessQueryKey":"key","text":{"repliedMsg":{"processQueryKey":"key","msgId":"r1","senderId":"bot"}},"content":{"originalProcessQueryKey":"key"}`, "r1", "key", true},
+		{"foreign sender", `"repliedMsg":{"msgId":"r1","processQueryKey":"key","senderId":"other"}`, "r1", "key", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseSupportMessage(supportRaw(`"msgtype":"text",`+tc.fields), "org")
+			require.NoError(t, err)
+			require.True(t, got.Quoted)
+			require.Equal(t, tc.replyToBot, got.ReplyToBot)
+			require.Equal(t, tc.id, got.QuotedID)
+			require.Equal(t, tc.key, got.QuotedProcessKey)
+		})
+	}
+}
+
+func TestSupportReplyRejectsConflictingProcessKeys(t *testing.T) {
+	for _, tc := range []struct{ name, fields string }{
+		{"same layer", `"originalProcessQueryKey":"key","repliedMsg":{"msgId":"r1","processQueryKey":"other","senderId":"bot"}`},
+		{"different layers", `"originalProcessQueryKey":"key","content":{"repliedMsg":{"msgId":"r1","processQueryKey":"other","senderId":"bot"}}`},
+		{"split identity", `"originalProcessQueryKey":"key","content":{"repliedMsg":{"senderId":"bot"}}`},
+		{"id conflict", `"originalMsgId":"r1","text":{"repliedMsg":{"msgId":"r2","processQueryKey":"key","senderId":"bot"}}`},
+		{"sender conflict", `"repliedMsg":{"msgId":"r1","processQueryKey":"key","senderId":"other"},"content":{"repliedMsg":{"msgId":"r1","processQueryKey":"key","senderId":"bot"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseSupportMessage(supportRaw(`"msgtype":"text","isInAtList":true,`+tc.fields), "org")
+			require.NoError(t, err)
+			require.True(t, got.Quoted)
+			require.False(t, got.ReplyToBot)
+			require.Empty(t, got.QuotedID)
+			require.Empty(t, got.QuotedProcessKey)
+		})
+	}
+}
+
+func TestSupportReplyIgnoresProcessKeyInMessageContent(t *testing.T) {
+	got, err := ParseSupportMessage(supportRaw(`"msgtype":"richText","content":{"richText":[{"type":"text","text":"originalProcessQueryKey:key","originalProcessQueryKey":"key"}]}`), "org")
+	require.NoError(t, err)
+	require.False(t, got.Quoted)
+	require.False(t, got.ReplyToBot)
+	require.Empty(t, got.QuotedID)
+	require.Empty(t, got.QuotedProcessKey)
+}
+
+func TestSupportReplyExtractsVerifiedQuotedCardToken(t *testing.T) {
+	const token = "WNQ-0123456789abcdef0123456789abcdef"
+	const card = `[{"elementType":"LIST","children":[{"elementType":"RICHTEXT","children":[
+		{"elementType":"TEXT","value":"一段不能进入模型的引用正文"}]},
+		{"elementType":"RICHTEXT","children":[{"elementType":"TEXT","value":"回复关联"},
+		{"elementType":"TEXT","value":"码：WNQ-0123456789abcdef"},{"elementType":"TEXT","value":"0123456789abcdef"}]}]}]`
+	got, err := ParseSupportMessage(supportRaw(`"msgtype":"text","text":{"content":"继续"},"content":{"repliedMsg":{"msgId":"old","msgType":"interactiveCard","senderId":"bot","content":{"cardContent":`+card+`}}}`), "org")
+	require.NoError(t, err)
+	require.True(t, got.Quoted)
+	require.True(t, got.ReplyToBot)
+	require.Equal(t, "old", got.QuotedID)
+	require.Equal(t, token, got.QuotedCardToken)
+	require.Equal(t, "继续", got.Text)
+	require.Empty(t, got.QuotedText)
+}
+
+func TestSupportReplyRejectsInvalidOrUntrustedCardTokens(t *testing.T) {
+	const marker = "回复关联码：WNQ-0123456789abcdef0123456789abcdef"
+	const other = "回复关联码：WNQ-abcdef0123456789abcdef0123456789"
+	card := func(value string) string {
+		raw, err := json.Marshal(value)
+		require.NoError(t, err)
+		return `[{"elementType":"RICHTEXT","children":[{"elementType":"TEXT","value":` + string(raw) + `}]}]`
+	}
+	quote := func(sender, kind, body string) string {
+		return `{"msgId":"old","msgType":"` + kind + `","senderId":"` + sender + `","content":{"cardContent":` + body + `}}`
+	}
+	for _, tc := range []struct {
+		name, fields string
+	}{
+		{"current text", `"text":{"content":"` + marker + `"}`},
+		{"current card", `"content":{"cardContent":` + card(marker) + `}`},
+		{"foreign sender", `"content":{"repliedMsg":` + quote("other", "interactiveCard", card(marker)) + `}`},
+		{"unverified sender", `"content":{"repliedMsg":` + quote("", "interactiveCard", card(marker)) + `}`},
+		{"wrong quote type", `"content":{"repliedMsg":` + quote("bot", "text", card(marker)) + `}`},
+		{"non-text element", `"repliedMsg":` + quote("bot", "interactiveCard", `[{"elementType":"IMAGE","value":"`+marker+`"}]`)},
+		{"separate blocks", `"repliedMsg":` + quote("bot", "interactiveCard", `[{"elementType":"RICHTEXT","children":[{"elementType":"TEXT","value":"回复关联码："}]},{"elementType":"RICHTEXT","children":[{"elementType":"TEXT","value":"WNQ-0123456789abcdef0123456789abcdef"}]}]`)},
+		{"overlong token", `"repliedMsg":` + quote("bot", "interactiveCard", card(marker+"a"))},
+		{"malformed marker", `"repliedMsg":` + quote("bot", "interactiveCard", card(marker+"\n回复关联码：WNQ-no"))},
+		{"multiple distinct markers", `"repliedMsg":` + quote("bot", "interactiveCard", card(marker+"\n"+other))},
+		{"conflicting copies", `"repliedMsg":` + quote("bot", "interactiveCard", card(marker)) + `,"content":{"repliedMsg":` + quote("bot", "interactiveCard", card(other)) + `}`},
+		{"conflicting quote identities", `"originalMsgId":"other","repliedMsg":` + quote("bot", "interactiveCard", card(marker))},
+		{"conflicting sender copies", `"repliedMsg":` + quote("bot", "interactiveCard", card(marker)) + `,"content":{"repliedMsg":` + quote("other", "interactiveCard", card(marker)) + `}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseSupportMessage(supportRaw(`"msgtype":"text",`+tc.fields), "org")
+			require.NoError(t, err)
+			require.Empty(t, got.QuotedCardToken)
+		})
+	}
+}
+
+func TestQuotedCardTokenParserBounds(t *testing.T) {
+	const marker = `{"elementType":"TEXT","value":"回复关联码：WNQ-0123456789abcdef0123456789abcdef"}`
+	for _, raw := range []string{
+		"[" + strings.Repeat(`{"elementType":"LIST","children":[`, 30) + marker + strings.Repeat("]}", 30) + "]",
+		"[" + strings.Repeat(`{"elementType":"TEXT","value":""},`, 1024) + marker + "]",
+		`[{"elementType":"TEXT","value":"` + strings.Repeat("a", 65*1024) + `"},` + marker + "]",
+	} {
+		token, valid := quotedCardToken(json.RawMessage(raw))
+		require.False(t, valid)
+		require.Empty(t, token)
+	}
+}
+
 func TestSupportStreamWrappedRichTextKeepsCurrentPicturesAndVerifiedMentions(t *testing.T) {
 	var received []ingress.Message
 	client := NewSupportLongConnClient("app", "secret", "org", func(_ context.Context, m ingress.Message) error {

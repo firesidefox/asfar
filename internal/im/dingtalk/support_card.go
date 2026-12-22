@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/aftersales/ingress"
 	"github.com/Tencent/WeKnora/internal/im"
 	"github.com/google/uuid"
 )
@@ -93,7 +94,7 @@ func (a *Adapter) CreateSupportCard(ctx context.Context, template, trackID, chat
 	if !ValidSupportCardTemplate(template) || trackID == "" || chatID == "" {
 		return SupportCardReceipt{}, errors.New("invalid card target")
 	}
-	params := cardParams(template, "", "正在思考…", "1", nil)
+	params := cardParams(template, "", "正在思考…", "1", nil, "")
 	_, err := a.supportCardAPI(ctx, http.MethodPost, "/v1.0/card/instances", map[string]any{
 		"cardTemplateId": template, "outTrackId": trackID, "callbackType": "STREAM",
 		"cardData":              map[string]any{"cardParamMap": params},
@@ -130,7 +131,7 @@ type supportCardBlock struct {
 	Text     string `json:"text,omitempty"`
 }
 
-func cardParams(template, text, progress, status string, media []string) map[string]string {
+func cardParams(template, text, progress, status string, media []string, quoteToken string) map[string]string {
 	if template == SupportCardStructured {
 		blocks := []supportCardBlock{}
 		if text != "" {
@@ -140,6 +141,9 @@ func cardParams(template, text, progress, status string, media []string) map[str
 		}
 		for i, id := range media {
 			blocks = append(blocks, supportCardBlock{Type: 3, MediaID: id, Text: fmt.Sprintf("配图%d", i+1)})
+		}
+		if status == "3" && quoteToken != "" {
+			blocks = append(blocks, supportCardBlock{Type: 0, Markdown: ingress.CardQuoteMarker + quoteToken})
 		}
 		encoded, _ := json.Marshal(blocks)
 		copyText := ""
@@ -156,20 +160,23 @@ func cardParams(template, text, progress, status string, media []string) map[str
 	if text == "" {
 		text = progress
 	}
+	if status == "3" && quoteToken != "" {
+		text += "\n\n" + ingress.CardQuoteMarker + quoteToken
+	}
 	return map[string]string{"msgContent": text, "staticMsgContent": "", "flowStatus": status,
 		"config": `{"autoLayout":true}`, "sys_full_json_obj": `{"order":["msgContent"]}`}
 }
 
-func (a *Adapter) updateSupportCard(ctx context.Context, template, trackID, text, progress, status string, media []string) error {
+func (a *Adapter) updateSupportCard(ctx context.Context, template, trackID, text, progress, status string, media []string, quoteToken string) error {
 	_, err := a.supportCardAPI(ctx, http.MethodPut, "/v1.0/card/instances", map[string]any{
-		"outTrackId": trackID, "cardData": map[string]any{"cardParamMap": cardParams(template, text, progress, status, media)},
+		"outTrackId": trackID, "cardData": map[string]any{"cardParamMap": cardParams(template, text, progress, status, media, quoteToken)},
 		"cardUpdateOptions": map[string]bool{"updateCardDataByKey": true},
 	})
 	return err
 }
 
 func (a *Adapter) UpdateSupportCardProgress(ctx context.Context, template, trackID, progress string) error {
-	return a.updateSupportCard(ctx, template, trackID, "", progress, "2", nil)
+	return a.updateSupportCard(ctx, template, trackID, "", progress, "2", nil, "")
 }
 
 func (a *Adapter) CloseSupportCard(ctx context.Context, template, trackID, text string, failed bool) error {
@@ -177,7 +184,7 @@ func (a *Adapter) CloseSupportCard(ctx context.Context, template, trackID, text 
 	if failed {
 		status = "5"
 	}
-	return a.updateSupportCard(ctx, template, trackID, text, "", status, nil)
+	return a.updateSupportCard(ctx, template, trackID, text, "", status, nil, "")
 }
 
 // An ambiguous handoff must not overwrite a possibly visible answer or
@@ -212,7 +219,8 @@ func (a *Adapter) streamSupportCard(ctx context.Context, template, trackID, text
 func (d SupportDelivery) CardSuitable(template string, initialIDs []string) bool {
 	ids, err := d.SupportCardRecipients()
 	return err == nil && slices.Equal(ids, initialIDs) && ValidSupportCardTemplate(template) &&
-		(len(d.MediaIDs) == 0 || template == SupportCardStructured)
+		(len(d.MediaIDs) == 0 || template == SupportCardStructured) &&
+		!strings.Contains(d.Text, ingress.CardQuoteMarker)
 }
 
 func waitSupportCardFrame(ctx context.Context) error {
@@ -228,11 +236,11 @@ func waitSupportCardFrame(ctx context.Context) error {
 
 // FinishSupportCard streams only the already verified answer, then installs
 // the final markdown and media blocks on the original card instance.
-func (a *Adapter) FinishSupportCard(ctx context.Context, template, trackID string, d SupportDelivery) error {
+func (a *Adapter) FinishSupportCard(ctx context.Context, template, trackID string, d SupportDelivery, quoteToken string) error {
 	if err := d.ValidatePayload(); err != nil {
 		return err
 	}
-	if err := a.updateSupportCard(ctx, template, trackID, "", "正在回复…", "2", nil); err != nil {
+	if err := a.updateSupportCard(ctx, template, trackID, "", "正在回复…", "2", nil, ""); err != nil {
 		return err
 	}
 	text := []rune(strings.TrimSpace(d.Text))
@@ -247,7 +255,7 @@ func (a *Adapter) FinishSupportCard(ctx context.Context, template, trackID strin
 		if template == SupportCardStructured {
 			// The structured renderer consumes blockList as well as the
 			// streaming preview. Mirror the verified prefix in the answer block.
-			if err := a.updateSupportCard(ctx, template, trackID, string(text[:end]), "正在回复…", "2", nil); err != nil {
+			if err := a.updateSupportCard(ctx, template, trackID, string(text[:end]), "正在回复…", "2", nil, ""); err != nil {
 				return err
 			}
 		}
@@ -258,6 +266,8 @@ func (a *Adapter) FinishSupportCard(ctx context.Context, template, trackID strin
 	finalStream := d.Text
 	if template == SupportCardStructured {
 		finalStream = ""
+	} else if quoteToken != "" {
+		finalStream += "\n\n" + ingress.CardQuoteMarker + quoteToken
 	}
 	if err := a.streamSupportCard(ctx, template, trackID, finalStream, true); err != nil {
 		return err
@@ -265,5 +275,5 @@ func (a *Adapter) FinishSupportCard(ctx context.Context, template, trackID strin
 	if err := waitSupportCardFrame(ctx); err != nil {
 		return err
 	}
-	return a.updateSupportCard(ctx, template, trackID, d.Text, "", "3", d.MediaIDs)
+	return a.updateSupportCard(ctx, template, trackID, d.Text, "", "3", d.MediaIDs, quoteToken)
 }

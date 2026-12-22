@@ -36,7 +36,11 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 	require.True(t, d.CardSuitable(SupportCardStructured, []string{"asker"}))
 	require.False(t, d.CardSuitable(SupportCardMarkdown, []string{"asker"}))
 	require.False(t, d.CardSuitable(SupportCardStructured, []string{"other"}))
-	require.NoError(t, a.FinishSupportCard(t.Context(), SupportCardStructured, "support-turn", d))
+	const token = "WNQ-0123456789abcdef0123456789abcdef"
+	reserved := d
+	reserved.Text += "\n回复关联码：" + token
+	require.False(t, reserved.CardSuitable(SupportCardStructured, []string{"asker"}))
+	require.NoError(t, a.FinishSupportCard(t.Context(), SupportCardStructured, "support-turn", d, token))
 	require.Equal(t, "/v1.0/card/instances", paths[0])
 	require.Equal(t, "/v1.0/card/instances/deliver", paths[1])
 	require.Equal(t, map[string]any{"robotCode": "bot", "atUserIds": map[string]any{"asker": "提问人"}}, bodies[1]["imGroupOpenDeliverModel"])
@@ -59,10 +63,15 @@ func TestSupportCardUsesOneInstanceAndRealMentions(t *testing.T) {
 	require.GreaterOrEqual(t, len(frames), 2)
 	require.False(t, frames[0]["isFinalize"].(bool))
 	require.True(t, frames[len(frames)-1]["isFinalize"].(bool))
+	for _, body := range bodies[:len(bodies)-1] {
+		encoded, err := json.Marshal(body)
+		require.NoError(t, err)
+		require.NotContains(t, string(encoded), token)
+	}
 	final := params(bodies[len(bodies)-1])
 	require.Equal(t, "3", final["flowStatus"])
 	require.Equal(t, d.Text, final["copy_content"])
-	require.JSONEq(t, `[{"type":0,"markdown":"已核实的答复"},{"type":3,"mediaId":"@approved-image","text":"配图1"}]`, final["blockList"].(string))
+	require.JSONEq(t, `[{"type":0,"markdown":"已核实的答复"},{"type":3,"mediaId":"@approved-image","text":"配图1"},{"type":0,"markdown":"回复关联码：WNQ-0123456789abcdef0123456789abcdef"}]`, final["blockList"].(string))
 }
 
 func TestSupportCardDoesNotAcceptFailedDelivery(t *testing.T) {

@@ -18,7 +18,7 @@ var (
 )
 
 // Override the SDK's lossy text and untyped content fields. DingTalk can
-// supply the reply on either field, or only an original message ID.
+// supply the reply on either field, or only an original message ID or query key.
 type supportCallback struct {
 	chatbot.BotCallbackDataModel
 	supportReply
@@ -38,21 +38,24 @@ type supportCallback struct {
 }
 
 type supportReply struct {
-	IsReplyMsg    bool   `json:"isReplyMsg"`
-	OriginalMsgID string `json:"originalMsgId"`
-	RepliedMsg    *struct {
-		ID       string      `json:"msgId"`
-		Type     string      `json:"msgType"`
-		SenderID string      `json:"senderId"`
-		StaffID  string      `json:"senderStaffId"`
-		Content  supportBody `json:"content"`
+	IsReplyMsg              bool   `json:"isReplyMsg"`
+	OriginalMsgID           string `json:"originalMsgId"`
+	OriginalProcessQueryKey string `json:"originalProcessQueryKey"`
+	RepliedMsg              *struct {
+		ID              string      `json:"msgId"`
+		ProcessQueryKey string      `json:"processQueryKey"`
+		Type            string      `json:"msgType"`
+		SenderID        string      `json:"senderId"`
+		StaffID         string      `json:"senderStaffId"`
+		Content         supportBody `json:"content"`
 	} `json:"repliedMsg"`
 }
 
 type supportBody struct {
 	fileMessageContent
-	Text     string       `json:"text"`
-	RichText supportParts `json:"richText"`
+	Text        string          `json:"text"`
+	RichText    supportParts    `json:"richText"`
+	CardContent json.RawMessage `json:"cardContent"`
 }
 
 type supportPart struct {
@@ -128,39 +131,153 @@ func (body supportBody) parts(kind string) (string, []ingress.Image, bool) {
 	return cmp.Or(strings.Join(texts, "\n"), strings.TrimSpace(body.Text)), images, unsupported
 }
 
+type supportCardElement struct {
+	ElementType string               `json:"elementType"`
+	Value       json.RawMessage      `json:"value"`
+	Children    []supportCardElement `json:"children"`
+}
+
+// The platform represents quoted cards as element trees. Only TEXT values
+// are eligible for a reference, and adjacent text siblings can split a marker.
+// Raw card content stays in the parser and never becomes model context.
+func quotedCardToken(raw json.RawMessage) (string, bool) {
+	const (
+		maxCardBytes = 256 * 1024
+		maxTextBytes = 64 * 1024
+		maxCardNodes = 1024
+		maxCardDepth = 24
+		marker       = ingress.CardQuoteMarker
+		tokenPrefix  = "WNQ-"
+		tokenLength  = len(tokenPrefix) + 32
+	)
+	if len(raw) == 0 {
+		return "", true
+	}
+	var nodes []supportCardElement
+	if len(raw) > maxCardBytes || json.Unmarshal(raw, &nodes) != nil {
+		return "", false
+	}
+	var text strings.Builder
+	seen := 0
+	var visit func([]supportCardElement, int) bool
+	visit = func(elements []supportCardElement, depth int) bool {
+		if depth > maxCardDepth {
+			return false
+		}
+		for _, element := range elements {
+			seen++
+			if seen > maxCardNodes {
+				return false
+			}
+			if element.ElementType == "TEXT" {
+				var value string
+				if json.Unmarshal(element.Value, &value) != nil || len(element.Children) != 0 {
+					return false
+				}
+				text.WriteString(value)
+			} else {
+				// Different card blocks are separate text runs.
+				text.WriteByte('\n')
+				if len(element.Children) != 0 && !visit(element.Children, depth+1) {
+					return false
+				}
+				text.WriteByte('\n')
+			}
+			if text.Len() > maxTextBytes {
+				return false
+			}
+		}
+		return true
+	}
+	if !visit(nodes, 0) {
+		return "", false
+	}
+	var token string
+	rest := text.String()
+	for {
+		_, suffix, found := strings.Cut(rest, marker)
+		if !found {
+			return token, true
+		}
+		if len(suffix) < tokenLength || !strings.HasPrefix(suffix, tokenPrefix) {
+			return "", false
+		}
+		candidate := suffix[:tokenLength]
+		for _, ch := range candidate[len(tokenPrefix):] {
+			if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f') {
+				return "", false
+			}
+		}
+		rest = suffix[tokenLength:]
+		if len(rest) > 0 && strings.ContainsRune("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-", rune(rest[0])) ||
+			token != "" && candidate != token {
+			return "", false
+		}
+		token = candidate
+	}
+}
+
 func (in *supportCallback) readReply(m *ingress.Message) {
 	// A conflicting quote must stay quoted (no command or implicit follow-up).
 	// Publish the identity only after checking all copies of the reply.
-	var quotedID string
+	var quotedID, quotedProcessKey string
 	var selected supportReply
-	for _, source := range []supportReply{in.supportReply, in.Text.supportReply, in.Content.supportReply} {
-		id, reply := source.OriginalMsgID, source.RepliedMsg
-		m.Quoted = m.Quoted || source.IsReplyMsg || id != "" || reply != nil
+	sources := []supportReply{in.supportReply, in.Text.supportReply, in.Content.supportReply}
+	for _, source := range sources {
+		id, key, reply := source.OriginalMsgID, source.OriginalProcessQueryKey, source.RepliedMsg
+		m.Quoted = m.Quoted || source.IsReplyMsg || id != "" || key != "" || reply != nil
 		if reply != nil {
-			if id != "" && reply.ID != "" && id != reply.ID {
+			if id != "" && reply.ID != "" && id != reply.ID ||
+				key != "" && reply.ProcessQueryKey != "" && key != reply.ProcessQueryKey {
 				return
 			}
 			id = cmp.Or(id, reply.ID)
+			key = cmp.Or(key, reply.ProcessQueryKey)
 			if prev := selected.RepliedMsg; prev != nil && (prev.SenderID != reply.SenderID || prev.StaffID != reply.StaffID) {
 				return
 			}
 			selected = source
 		}
-		if quotedID != "" && id != "" && quotedID != id {
+		if quotedID != "" && id != "" && quotedID != id ||
+			quotedProcessKey != "" && key != "" && quotedProcessKey != key {
 			return
 		}
 		quotedID = cmp.Or(quotedID, id)
+		quotedProcessKey = cmp.Or(quotedProcessKey, key)
 	}
 	if reply := selected.RepliedMsg; reply != nil {
 		// A sender-only reply may address the bot, but must never borrow
-		// another envelope's ID to match a previous delivery.
-		if quotedID != "" && selected.OriginalMsgID == "" && reply.ID == "" && (reply.SenderID != "" || reply.StaffID != "") {
+		// another envelope's identity to match a previous delivery.
+		if (quotedID != "" || quotedProcessKey != "") && selected.OriginalMsgID == "" && reply.ID == "" &&
+			selected.OriginalProcessQueryKey == "" && reply.ProcessQueryKey == "" && (reply.SenderID != "" || reply.StaffID != "") {
 			return
 		}
 		m.ReplyToBot = in.ChatbotUserId != "" && (reply.SenderID == in.ChatbotUserId || reply.StaffID == in.ChatbotUserId)
 		m.QuotedText, m.QuotedImages, _ = reply.Content.parts(reply.Type)
 	}
 	m.QuotedID = quotedID
+	m.QuotedProcessKey = quotedProcessKey
+	if !m.ReplyToBot || quotedID == "" {
+		return
+	}
+	var token string
+	for _, source := range sources {
+		reply := source.RepliedMsg
+		if reply == nil || reply.Type != "interactiveCard" {
+			continue
+		}
+		// A card marker must belong to the same structurally identified
+		// quoted message. An envelope without a message ID cannot supply it.
+		if cmp.Or(source.OriginalMsgID, reply.ID) != quotedID {
+			continue
+		}
+		candidate, valid := quotedCardToken(reply.Content.CardContent)
+		if !valid || token != "" && candidate != "" && candidate != token {
+			return
+		}
+		token = cmp.Or(token, candidate)
+	}
+	m.QuotedCardToken = token
 }
 
 func (in *supportCallback) readMention(m *ingress.Message) {
