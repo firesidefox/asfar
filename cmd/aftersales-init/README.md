@@ -1,6 +1,6 @@
 # 初始化售后试点知识库
 
-在 WeKnora 仓库根目录运行。目标目录须已存在，数据库路径必须是新文件。初始化会迁移 SQLite、创建租户和一个售后智能体，为每个产品建立独立的原生文档知识库，并把分块和关键词索引写入本地。无需在线模型或钉钉凭据。
+在 Asfar 仓库根目录运行。目标目录须已存在，数据库路径必须是新文件。初始化会迁移 SQLite、创建租户和一个售后智能体，为每个产品建立独立的原生文档知识库，并把分块和关键词索引写入本地。无需在线模型或钉钉凭据。
 
 **传入的资料会立即按指定范围发布。** 只传入已经审核且可以向试点群披露的文件。每个产品的文件共用同一个范围，`7.0.28` 表示指定版本，`7.x` 表示版本系列，`all` 限用于确认适用所有版本的资料。
 
@@ -40,8 +40,8 @@ go run -mod=readonly -tags sqlite_fts5 ./cmd/aftersales-init \
 
 售后机器人可直接检索已发布的分块。初始化命令不会创建模型或存储实例。要在管理页维护本地试点的资料，请先完成以下设置。
 
-1. 用同一试点数据库启动 WeKnora 后台 `cmd/server`，设置 `STORAGE_TYPE=local` 并启用自动迁移（`AUTO_MIGRATE=true`）。后台会补齐租户默认存储和未绑定知识库的 `storage_backend_id`。已有试点也可这样补齐，无需重建数据库。仅运行 `aftersales-bot` 不会执行这一步。
-2. 在该空间配置可用的 Ollama 对话模型（`KnowledgeQA`）和嵌入模型（`Embedding`）。以有管理权限的账号逐库调用原生接口 `PATCH /api/v1/knowledge-bases/{kb_id}`，首次绑定下列两个字段。值使用 WeKnora 模型记录的 ID。
+1. 用同一试点数据库启动 Asfar 后台 `cmd/server`，设置 `STORAGE_TYPE=local` 并启用自动迁移（`AUTO_MIGRATE=true`）。后台会补齐租户默认存储和未绑定知识库的 `storage_backend_id`。已有试点也可这样补齐，无需重建数据库。仅运行 `aftersales-bot` 不会执行这一步。
+2. 在该空间配置可用的 Ollama 对话模型（`KnowledgeQA`）和嵌入模型（`Embedding`）。以有管理权限的账号逐库调用原生接口 `PATCH /api/v1/knowledge-bases/{kb_id}`，首次绑定下列两个字段。值使用 Asfar 模型记录的 ID。
 
    ```json
    {"summary_model_id":"<对话模型 ID>","embedding_model_id":"<嵌入模型 ID>"}

@@ -1,13 +1,13 @@
-# WeKnora Helm Chart
+# Asfar Helm Chart
 
-[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/weknora)](https://artifacthub.io/packages/helm/weknora/weknora)
+[![Upstream WeKnora on Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/weknora)](https://artifacthub.io/packages/helm/weknora/weknora)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 
-Helm chart for deploying [WeKnora](https://github.com/Tencent/WeKnora) - an AI-powered Knowledge RAG Platform.
+Helm chart for deploying [Asfar](https://github.com/firesidefox/asfar) - an AI-powered Knowledge RAG Platform.
 
 ## Overview
 
-WeKnora is an intelligent knowledge base platform that combines:
+Asfar is an intelligent knowledge base platform that combines:
 - Document parsing and understanding
 - Vector search with BM25 hybrid retrieval
 - LLM integration for conversational AI
@@ -21,6 +21,8 @@ WeKnora is an intelligent knowledge base platform that combines:
 - Ingress controller (nginx-ingress recommended) for external access
 
 ## Quick Start
+
+The chart retains the upstream WeKnora image repositories and Kubernetes resource names for compatibility. To deploy an Asfar build, set the App, frontend, and DocReader image repositories and tags to the images built from this repository.
 
 ```bash
 # Add required secrets
@@ -458,7 +460,7 @@ kubectl logs -n weknora -l app.kubernetes.io/component=frontend -f
 
 ## Contributing
 
-See the [Contributing section](https://github.com/Tencent/WeKnora/blob/main/README.md#contributing) of the main README.
+See the [Contributing section](https://github.com/firesidefox/asfar/blob/main/README.md#contributing) of the main README.
 
 ## References
 
@@ -470,7 +472,7 @@ This Helm chart follows best practices from:
 
 ## License
 
-This chart is licensed under the MIT License - see the [LICENSE](https://github.com/Tencent/WeKnora/blob/main/LICENSE) file for details.
+This chart is licensed under the MIT License - see the [LICENSE](https://github.com/firesidefox/asfar/blob/main/LICENSE) file for details.
 
 
 ### DocReader authentication on upgrade

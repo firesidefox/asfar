@@ -66,11 +66,11 @@ NSAG 本地组件镜像沿用已绑定的固定标识。额外客户端和辅助
 
 ## 准备
 
-1. 新建独立试点可使用 [aftersales-init](../aftersales-init/README.md) 导入已审核的真实文档。使用现有库时，先备份数据库，用同版本 WeKnora 主服务完成迁移。P2 新增 SQLite 62、63 或 PostgreSQL 148、149。降级会丢失排班、事项、尝试与审批历史，须先停机并保留备份。确认本租户的自定义智能推理智能体、产品、版本与知识在管理端可用。
+1. 新建独立试点可使用 [aftersales-init](../aftersales-init/README.md) 导入已审核的真实文档。使用现有库时，先备份数据库，用同版本 Asfar 主服务完成迁移。P2 新增 SQLite 62、63 或 PostgreSQL 148、149。降级会丢失排班、事项、尝试与审批历史，须先停机并保留备份。确认本租户的自定义智能推理智能体、产品、版本与知识在管理端可用。
 2. 创建专用钉钉企业内部应用，配置机器人使用 STREAM 接收消息。不要让普通 IM 或其他实例同时消费这个应用。
 3. 在钉钉开放平台[创建并发布应用版本](https://open.dingtalk.com/document/dingstart/publish-dingtalk-application)，选择机器人能力，核对应用可见范围仅包含试点成员。机器人状态为 `ONLINE` 或 Stream 建连成功时，仍需单独核实版本已发布。若工具未显示可见范围，在开放平台确认后再发布。
 4. [将机器人加入指定群](https://open.dingtalk.com/document/dingstart/add-robot-to-group)后回查群机器人列表，核对 robotCode。记录企业 ID、应用 Client ID、群 conversationId 及本企业研发的 staffId。单群运行时另用 `-chat` 限定收件与投递。若添加时提示 `robotCode不存在`，先核对企业、机器人编号、版本发布状态和当前账号可见范围。
-5. 在 WeKnora 仓库根目录构建宿主并安装与回放命令共用的固定版本 SDK。运行环境需有 Node.js，并为 Codex 准备独占的持久化私有目录。
+5. 在 Asfar 仓库根目录构建宿主并安装与回放命令共用的固定版本 SDK。运行环境需有 Node.js，并为 Codex 准备独占的持久化私有目录。
 
 ```sh
 go build -o ./aftersales-bot ./cmd/aftersales-bot
@@ -84,7 +84,7 @@ npm --prefix cmd/aftersales ci --ignore-scripts --no-audit --no-fund
 | 模型来源 | 连接方式 |
 | --- | --- |
 | MiniMax | 选择 `MiniMax-M3.1-Flash` 并在模型管理中录入密钥。填写 `https://api.minimax.cn/v1`，Codex SDK 调用[官方 Responses 接口](https://platform.minimax.cn/docs/api-reference/responses-create)。本模型的推理强度设为 `low`，图片直传沿用智能体自己的设置。 |
-| DeepSeek | 选择 DeepSeek Flash，默认模型为 `deepseek-flash`。填写官方 API 密钥，使用 `https://api.deepseek.com`。WeKnora 原生预设的 `/v1` 地址也会映射到官方 [Responses 接口](https://api-docs.deepseek.com/zh-cn/guides/responses_api/)。 |
+| DeepSeek | 选择 DeepSeek Flash，默认模型为 `deepseek-flash`。填写官方 API 密钥，使用 `https://api.deepseek.com`。Asfar 原生预设的 `/v1` 地址也会映射到官方 [Responses 接口](https://api-docs.deepseek.com/zh-cn/guides/responses_api/)。 |
 | 阿里云百炼 Token Plan | 选择阿里云预设并填写专属密钥。默认模型为 `qwen3.8-flash`，接口地址为 `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`。售后服务通过 [Responses 协议](https://help.aliyun.com/zh/model-studio/codex)接入。 |
 | 腾讯云 Token Plan | 「添加腾讯云 Token Plan（hy4）」会预填 `hy4` 和 `https://tokenhub.tencentmaas.com/plan/v3`。在模型管理中录入密钥。Codex SDK 使用专用的 `Tencent_Cloud_Token_Plan` 提供商和 Responses 协议。 |
 | OpenAI 官方 | 远程模型，接口地址为 `https://api.openai.com/v1`，在模型管理中录入密钥。 |

@@ -1,6 +1,6 @@
 # macOS 离线截图识别
 
-在 WeKnora 根目录下用 `swiftc` 编译。工具通过本机 Vision 识别简体中文和英文，无需网络。以下示例只打印成功和失败的数量。请将 `SCREENSHOT_DIR` 设为合成截图目录。
+在 Asfar 根目录下用 `swiftc` 编译。工具通过本机 Vision 识别简体中文和英文，无需网络。以下示例只打印成功和失败的数量。请将 `SCREENSHOT_DIR` 设为合成截图目录。
 
 ```sh
 mkdir -p ../.weknora-service/bin

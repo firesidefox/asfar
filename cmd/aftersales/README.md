@@ -1,6 +1,6 @@
 # 售后机器人 V1.7 隔离回放
 
-用于验证 P0 的收件、会话和回执，以及 P1 的多产品检索、版本管理和兼容性核验。请从 WeKnora 仓库根目录执行。需要仓库指定的 Go 工具链、SQLite 构建环境和 Node.js 18 或以上版本。
+用于验证 P0 的收件、会话和回执，以及 P1 的多产品检索、版本管理和兼容性核验。请从 Asfar 仓库根目录执行。需要仓库指定的 Go 工具链、SQLite 构建环境和 Node.js 18 或以上版本。
 
 ## P1 多产品回放
 
@@ -17,7 +17,7 @@ go run -mod=readonly ./cmd/aftersales -multi
 | NSAG 7.x 与 CA 5.1.0 | 因系列内有例外，只追问 NSAG 补丁号 |
 | CA 证书申请、NSAG 7.0.28 诊断日志 | 分别使用 CA 资料和 NSAG 对应版本的说明 |
 
-### 在 WeKnora 维护产品并验证
+### 在 Asfar 维护产品并验证
 
 1. 迁移测试库后，以空间管理员打开「产品中心」(`/platform/products`)。先建 CA，再建 NSAG 和 AISG。填写唯一编码、名称、别名和型号并启用。产品共用售后智能体和工具，群默认产品只参与消歧。
 2. 在「版本」维护系列、版本号、构建、分支、变更、发布日期和依据标识。需要源码时，先在「工单与源码」登记仓库，再给每个发布模块填写标签和完整提交 SHA。已发布的版本身份和已有模块快照锁定，历史版本可标为停止维护。
@@ -63,7 +63,7 @@ go run -mod=readonly ./cmd/aftersales
 go run -mod=readonly ./cmd/aftersales -group B -catalog cmd/aftersales/catalog.json -input cmd/aftersales/replay.jsonl
 ```
 
-- A 为文档向量和关键词混合检索，B 为 Wiki，C 为 A 加 Wiki，D 为 C 加独立 FAQ。一次运行绑定一个组。默认使用本地词项向量和覆盖率重排，可通过 `retrieval.NewWithModels` 接入 WeKnora 的模型接口。
+- A 为文档向量和关键词混合检索，B 为 Wiki，C 为 A 加 Wiki，D 为 C 加独立 FAQ。一次运行绑定一个组。默认使用本地词项向量和覆盖率重排，可通过 `retrieval.NewWithModels` 接入 Asfar 的模型接口。
 - [catalog.json](catalog.json) 是产品知识快照数组。文档和 Wiki 位于同一绑定，FAQ 单独绑定。未提供产品档案时保留 P0 通用检索。启用 P1 产品档案后，同一套工具按对象、版本角色和已审核范围执行。未知版本只使用通用资料。
 - `-input -` 从标准输入读取每行一条原始回调 JSON。请使用脱敏样例。企业固定为 `corp`，机器人固定为 `bot`，群 `room` 默认候选为 `nsag`，其余群无默认产品。成员需有 `senderCorpId` 和 `senderStaffId`。只识别合成图代号 `image-1` 和 `image-2`。忽略输入里的 Webhook，绝不按输入下载外部资源。
 - 最多处理前四个图位，缺图不重排。服务只接受已脱敏的 PNG 和 JPEG，每张不超过 5 MiB 和 1200 万像素。回放采用一小时的会话图片有效期。图片重编码用于移除元数据，无法自动遮盖图像中的敏感字段。

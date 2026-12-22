@@ -106,7 +106,7 @@
 
 ## 离线命令
 
-在 WeKnora 仓库根目录运行，使用装有 PyYAML 的 Python 3.10 或更新版本。下例指向本机原有评测仓库，其他环境将 `PYTHONPATH` 指向相同提交的 `backend/eval_tools`。冻结提交为 `d590f6ba643f4706e9931c4095986fe763c6aa5d`，须保留原有图片。
+在 Asfar 仓库根目录运行，使用装有 PyYAML 的 Python 3.10 或更新版本。下例指向本机原有评测仓库，其他环境将 `PYTHONPATH` 指向相同提交的 `backend/eval_tools`。冻结提交为 `d590f6ba643f4706e9931c4095986fe763c6aa5d`，须保留原有图片。
 
 ```sh
 export PYTHONPATH="$PWD/../.weknora-service/evaluation/tmp-20261217-nsag-evals-console/backend/eval_tools"
@@ -298,7 +298,7 @@ python3 -B "$DIR/replay.py" --suite baseline --selector LINK-CASE-038 --selector
 
 ## demo 专家应答和转研回执
 
-在 WeKnora 根目录运行以下两组对照。第一组调用相邻 demo 的评测入口和真实 Worker CLI，使用本机模拟 Worker。核对分发报文、异常映射、产品、批次和模拟提及对象。`expert-escalates` 的转研决定由模拟 Worker 预设，`expert-no-escalation` 要求普通回执。原始 CLI 用户文案是否满足检查另列在 `raw_cli_reply_matches`。
+在 Asfar 根目录运行以下两组对照。第一组调用相邻 demo 的评测入口和真实 Worker CLI，使用本机模拟 Worker。核对分发报文、异常映射、产品、批次和模拟提及对象。`expert-escalates` 的转研决定由模拟 Worker 预设，`expert-no-escalation` 要求普通回执。原始 CLI 用户文案是否满足检查另列在 `raw_cli_reply_matches`。
 
 ```sh
 export WEKNORA_DEMO_ROUTER_CASES="$PWD/../my-after-sales-ai-agent-demo/router-agent/evals/cases"
@@ -306,7 +306,7 @@ node --test cmd/aftersales-eval/nsag/demo_worker_probe.test.mjs
 node cmd/aftersales-eval/nsag/demo_worker_probe.mjs
 ```
 
-第二组使用 WeKnora 本机发布、Codex SDK 和回环 Ollama 的 `qwen3:4b-instruct`。按上文设置 `DATA`，指定实际端口和未使用的输出文件名。仅读取两道 demo 题的原话，不向模型提供 Worker 的预设决定。另取一条明确要求研发介入的请求作为正例。三个请求各有独立提问人，使用临时数据库、模拟排班和模拟投递。
+第二组使用 Asfar 本机发布、Codex SDK 和回环 Ollama 的 `qwen3:4b-instruct`。按上文设置 `DATA`，指定实际端口和未使用的输出文件名。仅读取两道 demo 题的原话，不向模型提供 Worker 的预设决定。另取一条明确要求研发介入的请求作为正例。三个请求各有独立提问人，使用临时数据库、模拟排班和模拟投递。
 
 ```sh
 go test -tags sqlite_fts5 -count=1 -timeout 9m -v ./internal/aftersales \
@@ -318,7 +318,7 @@ go test -tags sqlite_fts5 -count=1 -timeout 9m -v ./internal/aftersales \
 
 ## 双产品实答和单侧检索失败
 
-可用本地 Ollama 分别验证 demo 的 `two-products` 和 `one-of-two-workers-unavailable`。在 WeKnora 根目录执行，使用本机已有的 `qwen3:4b-instruct`、项目固定版本的 Codex SDK，以及相邻目录 `my-after-sales-ai-agent-demo/router-agent/evals/cases` 下的两道原题。也可用 `WEKNORA_DEMO_ROUTER_CASES` 指定题库的绝对路径。
+可用本地 Ollama 分别验证 demo 的 `two-products` 和 `one-of-two-workers-unavailable`。在 Asfar 根目录执行，使用本机已有的 `qwen3:4b-instruct`、项目固定版本的 Codex SDK，以及相邻目录 `my-after-sales-ai-agent-demo/router-agent/evals/cases` 下的两道原题。也可用 `WEKNORA_DEMO_ROUTER_CASES` 指定题库的绝对路径。
 
 ```sh
 WEKNORA_DEMO_PRODUCTS_PORT=11434 go test -tags sqlite_fts5 -count=1 -timeout 8m -v \
@@ -327,7 +327,7 @@ WEKNORA_DEMO_PRODUCTS_PORT=11434 go test -tags sqlite_fts5 -count=1 -timeout 8m 
 
 端口必须属于本机回环服务，未设置时跳过。模型只接收实际问题和运行时资料。测试使用短篇模拟文档和临时数据库，不连接真实群。第一题要求模型分别搜索两种产品、读取各自原文、分别引用。第二题只让 AISG 的检索依赖失败，核对 NSAG 仍能查证并成文，AISG 侧出现一次不可用提示。两题均检查无意外转研和人员提及。搜索摘要、程序预读和兜底回复均不能代替模型的工具调用。
 
-这项测试观察 WeKnora 的单次执行和分产品取证。它不验证 demo 的独立进程隔离、正式 AISG 知识发布或实群投递，不改变原 253 题成绩。
+这项测试观察 Asfar 的单次执行和分产品取证。它不验证 demo 的独立进程隔离、正式 AISG 知识发布或实群投递，不改变原 253 题成绩。
 
 ## 图文专项回放
 
@@ -345,7 +345,7 @@ WEKNORA_DEMO_PRODUCTS_PORT=11434 go test -tags sqlite_fts5 -count=1 -timeout 8m 
 
 其中两轮只问需要截哪些内容。满足单产品、单一索图意图时，服务直接给出截图清单。双机题按提示同时补两张图，再按发图顺序选择。直传模式下模型读到的主备角色和页签只用于提出待核实的差异，不能据此用角色替用户选图。确认版本或补发单张 F12 图时，若已打开相应版本的两段原文，直接对照截图和原文作答。仅发图后才给出第一条实际问题时，仍可继续查资料。
 
-在 WeKnora 根目录设置上文的 `PYTHONPATH`、`DIR` 和 `DATA`。下面的命令需要本机正式发布和 OCR 程序。它们只在本机运行，用受控草稿和模拟回执检查原图传递、限定版本的原文读取、错误归因拦截和修订。需要为每次运行选用新的私有目录。
+在 Asfar 根目录设置上文的 `PYTHONPATH`、`DIR` 和 `DATA`。下面的命令需要本机正式发布和 OCR 程序。它们只在本机运行，用受控草稿和模拟回执检查原图传递、限定版本的原文读取、错误归因拦截和修订。需要为每次运行选用新的私有目录。
 
 ```sh
 export WEKNORA_B10_SQLITE="$DATA/state/weknora.sqlite"

@@ -44,9 +44,9 @@ type options struct {
 func (o *options) parse(args []string) error {
 	flags := flag.NewFlagSet("aftersales-bot", flag.ContinueOnError)
 	flags.StringVar(&o.mode, "mode", "check", "provision, check, enable, disable, rotate, serve, backfill-ticket-senders")
-	flags.StringVar(&o.path, "db", "", "Existing WeKnora SQLite database")
+	flags.StringVar(&o.path, "db", "", "Existing Asfar SQLite database")
 	flags.BoolVar(&o.pg, "postgres", false, "Read WEKNORA_SUPPORT_POSTGRES_DSN instead of SQLite")
-	flags.Uint64Var(&o.tenant, "tenant", 0, "WeKnora tenant ID")
+	flags.Uint64Var(&o.tenant, "tenant", 0, "Asfar tenant ID")
 	flags.StringVar(&o.agent, "agent", "", "Existing custom reasoning agent ID")
 	flags.StringVar(&o.bot, "bot", "", "DingTalk client ID (robot code)")
 	flags.StringVar(&o.corp, "corp", "", "DingTalk enterprise ID")
@@ -157,7 +157,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	db, err := o.open()
 	if err != nil {
-		return errors.New("无法打开现有 WeKnora 数据库")
+		return errors.New("无法打开现有 Asfar 数据库")
 	}
 	defer database.CloseDB(db)
 	b, enabled, err := o.configure(db.WithContext(ctx))

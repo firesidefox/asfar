@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tencent-weknora-mcp"
 version = "1.1.1"
-description = "WeKnora MCP Server - Model Context Protocol server for WeKnora API"
+description = "Asfar MCP Server - Model Context Protocol server for Asfar API"
 readme = "README.md"
 license = {text = "MIT"}
 authors = [
@@ -51,11 +51,11 @@ test = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Tencent/WeKnora"
+Homepage = "https://github.com/firesidefox/asfar"
 Documentation = "https://docs.weknora.com"
-Repository = "https://github.com/Tencent/WeKnora/tree/main/mcp-server"
-"Bug Reports" = "https://github.com/Tencent/WeKnora/issues"
-Changelog = "https://github.com/Tencent/WeKnora/blob/main/mcp-server/CHANGELOG.md"
+Repository = "https://github.com/firesidefox/asfar/tree/main/mcp-server"
+"Bug Reports" = "https://github.com/firesidefox/asfar/issues"
+Changelog = "https://github.com/firesidefox/asfar/blob/main/mcp-server/CHANGELOG.md"
 
 [project.scripts]
 weknora-mcp-server = "main:sync_main"

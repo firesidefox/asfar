@@ -35,7 +35,7 @@ func askTimeoutFromEnv() time.Duration {
 	}
 	timeout, err := time.ParseDuration(value)
 	if err != nil {
-		// Match other WeKnora timeout variables that accept bare seconds.
+		// Match other Asfar timeout variables that accept bare seconds.
 		timeout, err = time.ParseDuration(value + "s")
 	}
 	if err != nil || timeout <= 0 {
@@ -86,7 +86,7 @@ func startAskProgress(ctx context.Context, interval time.Duration, report func(f
 func askTool() mcp.Tool {
 	return mcp.NewTool(types.MCPEndpointToolAsk,
 		mcp.WithDescription("Ask the workspace a question and get a synthesized answer with citations. "+
-			"WeKnora retrieves from the knowledge bases in scope and runs the agent configured on this "+
+			"Asfar retrieves from the knowledge bases in scope and runs the agent configured on this "+
 			"endpoint. Pass the returned session_id on follow-up questions to keep the conversation going. "+
 			"This can take up to a few minutes for agentic runs; prefer search_knowledge when you only need "+
 			"raw passages."),
@@ -154,7 +154,7 @@ func (s *Server) handleAsk(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 			err := s.mcp.SendNotificationToClient(ctx, string(mcp.MethodNotificationProgress), map[string]any{
 				"progressToken": token,
 				"progress":      progress,
-				"message":       "WeKnora is still generating the answer.",
+				"message":       "Asfar is still generating the answer.",
 			})
 			if err != nil {
 				// Progress is best effort: notification failure must never cancel QA.

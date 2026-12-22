@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-WeKnora MCP Server
+Asfar MCP Server
 
-A Model Context Protocol server that provides access to the WeKnora knowledge management API.
+A Model Context Protocol server that provides access to the Asfar knowledge management API.
 """
 
 import argparse
@@ -160,10 +160,10 @@ def _iter_sse_lines(response: requests.Response) -> Iterator[bytes]:
 
 
 class WeKnoraClient:
-    """Client for interacting with WeKnora API"""
+    """Client for interacting with Asfar API"""
 
     def __init__(self, base_url: str, api_key: str):
-        """Initialize the WeKnora API client with base URL and authentication"""
+        """Initialize the Asfar API client with base URL and authentication"""
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         # SSL verification: enabled by default. Set WEKNORA_VERIFY_SSL=false to disable
@@ -197,7 +197,7 @@ class WeKnoraClient:
         return self._session_local.session
 
     def _request(self, method: str, endpoint: str, **kwargs) -> Dict[str, Any]:
-        """Make a request to the WeKnora API
+        """Make a request to the Asfar API
 
         Args:
             method: HTTP method (GET, POST, PUT, DELETE)
@@ -766,7 +766,7 @@ class WeKnoraClient:
 # MCPServer (formerly FastMCP) builds input schemas from function type hints
 # and serializes plain return values automatically.
 mcp = MCPServer("weknora-server", version="1.1.1")
-# Initialize WeKnora API client with configuration
+# Initialize Asfar API client with configuration
 client = WeKnoraClient(WEKNORA_BASE_URL, WEKNORA_API_KEY)
 
 
@@ -789,7 +789,7 @@ def create_tenant(
     business: str,
     retriever_engines: dict | None = None,
 ) -> dict:
-    """Create a new tenant in WeKnora."""
+    """Create a new tenant in Asfar."""
     engines = retriever_engines or {
         "engines": [
             {"retriever_type": "keywords", "retriever_engine_type": "postgres"},
@@ -1277,7 +1277,7 @@ def main():
       2. MCP_TRANSPORT environment variable
       3. Default: stdio
     """
-    parser = argparse.ArgumentParser(description="WeKnora MCP Server")
+    parser = argparse.ArgumentParser(description="Asfar MCP Server")
     parser.add_argument(
         "--transport",
         choices=["stdio", "sse", "http"],

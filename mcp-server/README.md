@@ -1,12 +1,12 @@
-# WeKnora MCP Server
+# Asfar MCP Server
 
 > **⚠️ 已弃用（Deprecated）**
 >
-> WeKnora 现已内置 MCP Server：在「设置 → 发布与集成 → MCP Server」中为空间创建端点即可，支持多个端点、按端点选择知识库范围和工具，客户端通过 Streamable HTTP 直接连接 `/mcp/<endpoint_id>`，无需再部署本目录的 Python 进程。本目录仅为兼容旧部署保留，后续版本将移除。
+> Asfar 现已内置 MCP Server：在「设置 → 发布与集成 → MCP Server」中为空间创建端点即可，支持多个端点、按端点选择知识库范围和工具，客户端通过 Streamable HTTP 直接连接 `/mcp/<endpoint_id>`，无需再部署本目录的 Python 进程。本目录仅为兼容旧部署保留，后续版本将移除。
 >
-> WeKnora now ships a built-in MCP server: create endpoints under "Settings → Publish & Integrations → MCP Server", each with its own token, knowledge-base scope and tool list, and connect clients to `/mcp/<endpoint_id>` over Streamable HTTP. This Python package is kept only for existing deployments and will be removed in a future release.
+> Asfar now ships a built-in MCP server: create endpoints under "Settings → Publish & Integrations → MCP Server", each with its own token, knowledge-base scope and tool list, and connect clients to `/mcp/<endpoint_id>` over Streamable HTTP. This Python package is kept only for existing deployments and will be removed in a future release.
 
-这是一个 Model Context Protocol (MCP) 服务器，提供对 WeKnora 知识管理 API 的访问。
+这是一个 Model Context Protocol (MCP) 服务器，提供对 Asfar 知识管理 API 的访问。
 
 ## 快速开始
 
@@ -72,7 +72,7 @@ pip install tencent-weknora-mcp
 uvx --from tencent-weknora-mcp weknora-mcp-server
 ```
 
-> 官方 PyPI 包名为 **`tencent-weknora-mcp`**（Tencent/WeKnora 维护，Trusted Publishing 发布）。
+> 兼容的上游 PyPI 包名为 **`tencent-weknora-mcp`**（Tencent/WeKnora 维护，Trusted Publishing 发布）。
 > 旧社区包 `weknora-mcp` 请不要再使用。
 > 安装后命令行入口仍为 `weknora-mcp-server` / `weknora-server`。
 
@@ -152,7 +152,7 @@ python test_module.py
 当对话被主动停止时，`chat` 和 `agent_chat` 返回已收到的回答内容，并附带 `"stopped": true`。
 当智能体等待人工输入或审批时，`agent_chat` 返回已收到的回答内容，
 并通过 `suspended` 对象提供 `pending_id`、`kind` 和可选的 `expires_at`。
-此时可在 WeKnora 界面处理待确认事项，继续原有会话。
+此时可在 Asfar 界面处理待确认事项，继续原有会话。
 
 
 两种聊天工具均按 SSE 空行边界组装事件，支持一个事件包含多行 `data:`。

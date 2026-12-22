@@ -1,4 +1,4 @@
-// Package mcpserver hosts WeKnora's own MCP server surface: the Streamable
+// Package mcpserver hosts Asfar's own MCP server surface: the Streamable
 // HTTP endpoint that external MCP clients (Claude Desktop, Cursor, VS Code
 // Copilot, ...) connect to. Every request is authenticated by
 // middleware.MCPEndpointAuth against a workspace MCPEndpoint row, and the
@@ -128,7 +128,7 @@ func (s *Server) Handler() http.Handler {
 	return s.handler
 }
 
-const serverInstructions = "WeKnora knowledge workspace. Start with list_knowledge_bases to see what is in scope, " +
+const serverInstructions = "Asfar knowledge workspace. Start with list_knowledge_bases to see what is in scope, " +
 	"then use search_knowledge for semantic questions, grep_chunks for exact keywords, read_document to read " +
 	"a whole document, and ask to get a synthesized answer with citations. Wiki tools browse the generated " +
 	"wiki when a knowledge base has one. Write tools (add/update/delete_document) exist only on endpoints " +

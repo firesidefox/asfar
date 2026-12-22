@@ -1,6 +1,6 @@
 # 售后检索离线评测
 
-从 WeKnora 根目录运行。使用已完成迁移、独立且静止的 SQLite 副本，副本旁不能有 WAL 或待恢复日志。输入与报告包含业务内容，请放在仓库外受控目录。
+从 Asfar 根目录运行。使用已完成迁移、独立且静止的 SQLite 副本，副本旁不能有 WAL 或待恢复日志。输入与报告包含业务内容，请放在仓库外受控目录。
 
 ```sh
 go run -mod=readonly ./cmd/aftersales-eval \
@@ -40,7 +40,7 @@ go run -mod=readonly ./cmd/aftersales-eval \
 
 ## 对照 demo 多产品用例
 
-在 WeKnora 根目录运行 [TestDemoRouterReplay](../../internal/aftersales/demo_router_replay_test.go)。它直接读取相邻 demo 的六份 YAML 和两张合成图片，不执行 demo 脚本。基准为 router-agent 的 `b783716`，共 65 题、83 轮。报告文件必须为新文件，去掉 `WEKNORA_DEMO_ROUTER_REPORT` 可只看终端汇总。
+在 Asfar 根目录运行 [TestDemoRouterReplay](../../internal/aftersales/demo_router_replay_test.go)。它直接读取相邻 demo 的六份 YAML 和两张合成图片，不执行 demo 脚本。基准为 router-agent 的 `b783716`，共 65 题、83 轮。报告文件必须为新文件，去掉 `WEKNORA_DEMO_ROUTER_REPORT` 可只看终端汇总。
 
 ```sh
 umask 077
@@ -57,11 +57,11 @@ go test -tags sqlite_fts5 -count=1 -v ./internal/aftersales -run '^TestDemoRoute
 
 `image-result` 使用预先登记的合成图。报告的 `image_reply` 核对图片张数（`image_count`）、轮次及来源消息和群（`same_request`）、图像尺寸与逐像素 RGBA（`pixels_match`）、重编码后的 PNG（`matches_reencoded_png`）及原文件字节（`same_bytes`）。只有请求和产品相符、唯一回图的像素与重编码结果都正确时，原文件字节或 SHA-256 的差异才单列为 `image_reply_encoding`，仍计入 demo 差异。图片数量、归属或画面不符均判为 `image_reply`。本项只核对模拟投递收到的内容，未验证现场绘图、钉钉上传或客户端渲染。可单独运行 `go test -tags sqlite_fts5 -count=1 ./internal/aftersales -run '^TestDemoRouterImageReply$'` 检查判分。
 
-逐轮比较 `demo_routes`、`observed`、`probe_targets`、`get_product` 和 `knowledge_marker_hits`。对双产品独立问题，`delivered_markers` 记录最终回信中带来源且只出现一次的标记。原题的 `workerErrors` 指定某产品不可用时，为该产品只建 FAQ，另一产品使用文档。模拟查询向量超时，检查 FAQ 检索失败的 `failed_knowledge_tools` 和另一产品关键词检索成功后的实际回信。该注入覆盖 WeKnora 的知识工具错误，未模拟独立进程的 HTTP 响应。
+逐轮比较 `demo_routes`、`observed`、`probe_targets`、`get_product` 和 `knowledge_marker_hits`。对双产品独立问题，`delivered_markers` 记录最终回信中带来源且只出现一次的标记。原题的 `workerErrors` 指定某产品不可用时，为该产品只建 FAQ，另一产品使用文档。模拟查询向量超时，检查 FAQ 检索失败的 `failed_knowledge_tools` 和另一产品关键词检索成功后的实际回信。该注入覆盖 Asfar 的知识工具错误，未模拟独立进程的 HTTP 响应。
 
 模型故障注入检查服务的错误分类、回信、重复执行和转研副作用。请求超时时应明确结果尚未收到。转发题核对运行时看到的当轮原话，独立 Worker 实际接收的报文仍标为 `worker_wire_text`。
 
-可另行运行 [demo Worker 对照程序](nsag/demo_worker_probe.mjs)。从 WeKnora 根目录执行以下命令。相邻 demo 需已安装 Node 依赖，默认使用 `../my-after-sales-ai-agent-demo/router-agent/evals/cases`。也可以通过 `WEKNORA_DEMO_ROUTER_CASES` 指定受信任的 demo 目录，该程序会执行其评测脚本和 CLI。
+可另行运行 [demo Worker 对照程序](nsag/demo_worker_probe.mjs)。从 Asfar 根目录执行以下命令。相邻 demo 需已安装 Node 依赖，默认使用 `../my-after-sales-ai-agent-demo/router-agent/evals/cases`。也可以通过 `WEKNORA_DEMO_ROUTER_CASES` 指定受信任的 demo 目录，该程序会执行其评测脚本和 CLI。
 
 ```sh
 node cmd/aftersales-eval/nsag/demo_worker_probe.mjs
@@ -69,7 +69,7 @@ node cmd/aftersales-eval/nsag/demo_worker_probe.mjs
 
 程序根据原题、前文和群默认值构造派发请求，使用 demo 自带的回环 Worker 接收 HTTP 报文。输出为每个场景一行 JSON，含请求摘要、状态、回执和核对结果。三个转发场景核对正文和上下文，六个错误场景核对失败分类、次数及有无回执。协议校验失败时退出码非零。
 
-单独审阅 `raw_cli_reply_matches`。该字段将 CLI 直接返回的文本交给 demo 评分程序，保留超时是否说明结果未知、双产品中是否点名失败产品等差异。脚本没有运行路由模型，也没有向群发送消息。与 WeKnora 的 SDK 回环请求和多产品检索回放分别记录，不能据此把两种架构的传输格式或模型回答记为一致。
+单独审阅 `raw_cli_reply_matches`。该字段将 CLI 直接返回的文本交给 demo 评分程序，保留超时是否说明结果未知、双产品中是否点名失败产品等差异。脚本没有运行路由模型，也没有向群发送消息。与 Asfar 的 SDK 回环请求和多产品检索回放分别记录，不能据此把两种架构的传输格式或模型回答记为一致。
 
 另可使用本机 Node 和 `cmd/aftersales` 已安装的 Codex SDK，在回环地址模拟模型服务返回 401、403、429、503 和超时。测试使用合成凭据，并检查单次请求、隔离投递、错误提示和转研记录。此项不验证 demo 独立 Worker 的 HTTP 协议，不改变上述报告的 `worker_error_mapping`。
 

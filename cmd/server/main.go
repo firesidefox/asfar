@@ -1,13 +1,13 @@
-// Package main is the main package for the WeKnora server
+// Package main is the main package for the Asfar server
 // It contains the main function and the entry point for the server
 //
-// @title           WeKnora API
+// @title           Asfar API
 // @version         1.0
-// @description     WeKnora 知识库管理系统 API 文档
+// @description     Asfar 知识库管理系统 API 文档
 // @termsOfService  http://swagger.io/terms/
 //
-// @contact.name   WeKnora Github
-// @contact.url    https://github.com/Tencent/WeKnora
+// @contact.name   Asfar GitHub
+// @contact.url    https://github.com/firesidefox/asfar
 //
 // @BasePath  /api/v1
 //
