@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -33,11 +34,12 @@ type DocumentSection struct {
 }
 
 type DocumentPage struct {
-	Title    string
-	Passages []Evidence
-	Related  []RelatedDocument
-	Sections []DocumentSection
-	Next     int
+	Title             string
+	Passages          []Evidence
+	Related           []RelatedDocument
+	RelatedReferences []string
+	Sections          []DocumentSection
+	Next              int
 }
 
 // The generic credential filter can consume an entire technical filename.
@@ -192,6 +194,23 @@ func (e *Engine) ReadGitDocument(ctx context.Context, q Query, id string, start 
 			markdown = []byte(body.String())
 		}
 		page.Related = linkedDocuments(parts[0], markdown, byPath)
+		// Material paths also need navigation. They are resolved against the
+		// same published reference library, but reading them still performs
+		// the independent parent-link and material review checks.
+		if lib := e.gitRefs[b]; complete && lib != nil {
+			for _, name := range lib.paths {
+				if !strings.Contains(name, "/_素材/") && !strings.Contains(name, "/source-material/") {
+					continue
+				}
+				key := gitlinks.Key(name)
+				if slices.ContainsFunc(parts[0].GitLinks, func(link gitlinks.Link) bool { return link.Target == key }) {
+					page.RelatedReferences = append(page.RelatedReferences, name)
+					if len(page.RelatedReferences) == 8 {
+						break
+					}
+				}
+			}
+		}
 		if complete && len(page.Passages) < len(parts) {
 			page.Sections = localSections(parts, page.Passages)
 		}

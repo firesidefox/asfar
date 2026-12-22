@@ -619,7 +619,7 @@ func (tools *turnTools) composePublished(ctx context.Context, p modelInput, req 
 		ids = reviewIDs
 		p.ReviewDraft = item.Text
 		if reason == "format" {
-			p.RepairHint = "直接给结论并保留完整关键步骤、命令、适用条件和验证方法。复杂现场问题正文可至4500字节，优先删除重复背景。"
+			p.RepairHint = "直接给结论并保留完整关键步骤、命令、适用条件和验证方法。复杂现场问题正文可至3500字节，优先删除重复背景。"
 		}
 	}
 	res, failure := tools.repairPublished(ctx, p, req, ids)
@@ -852,6 +852,9 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 		return codex.Result{}, "skipped"
 	}
 	budget := 30 * time.Second
+	if p.ReviewDraft != "" {
+		budget = 45 * time.Second
+	}
 	canRetry := false
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
@@ -859,7 +862,7 @@ func (tools *turnTools) repairPublished(ctx context.Context, p modelInput, req c
 			return codex.Result{}, "skipped"
 		}
 		budget = min(budget, remaining-5*time.Second)
-		canRetry = remaining >= 65*time.Second && len(req.Images) == 0
+		canRetry = remaining >= 2*budget+5*time.Second && len(req.Images) == 0
 	}
 	if tools.service.current(ctx, tools.turn) != nil || !tools.service.publicationCurrent(ctx) {
 		return codex.Result{}, "skipped"

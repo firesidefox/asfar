@@ -80,7 +80,9 @@ func (tools *turnTools) escalate(ctx context.Context, req mcp.CallToolRequest) (
 		// checks it against all live registrations before a task can run.
 		proposal := handoffProposal{Answers: []codex.AnswerItem{}, Escalations: []duty.Decision{handoffConfirmation(reg, r)}}
 		if tools.fieldWorkflow {
+			tools.mu.Lock()
 			tools.fieldHandoffs = append(tools.fieldHandoffs, proposal.Escalations[0])
+			tools.mu.Unlock()
 		}
 		tools.mcpActivity("handoff_proposal", "offered")
 		return toolJSON(struct {

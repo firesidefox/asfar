@@ -406,6 +406,9 @@ func TestLinkedSupportingMaterialRequiresPublishedParent(t *testing.T) {
 	q := r.Query{ProductID: "nsag", Purpose: "answer", Version: "7.0.29.2"}
 	page, err := e.ReadGitReference(q, material, 1, 120)
 	require.NoError(t, err)
+	doc, err := e.ReadGitDocument(t.Context(), q, "manual", 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{material}, doc.RelatedReferences)
 	evidence, ok := e.LinkedSupportingMaterial(q, material, "manual", 1, page)
 	require.True(t, ok)
 	require.Equal(t, "reference_verified", evidence.ReviewStatus)

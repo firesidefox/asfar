@@ -44,6 +44,7 @@ func incidentQuote(summary string) string {
 
 var authenticationFailure = regexp.MustCompile(`(?:登录|认证)(?:失败|异常)$`)
 var upgradeExecutionFailure = regexp.MustCompile(`升级(?:安装)?失败`)
+var fieldDeclinesUpgradeHandoff = regexp.MustCompile(`(?:暂不|无需|不需要|不要|不用|不必)(?:转研|联系研发|转研发|通知研发)`)
 
 // A malformed response should not lose an urgent upgrade-recovery request
 // already registered after examining the user's image. Confirm exactly the

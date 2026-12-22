@@ -140,6 +140,7 @@ var fieldURLHostTemplate = regexp.MustCompile(`^(?:NSAG_IP|GATEWAY_IP|BACKEND_IP
 var fieldSecretDisclosure = regexp.MustCompile(`(?i)(?:请|直接|需要)\s*(?:上传|发送|回传|提供|粘贴)\s*(?:密钥|私钥|密码|口令|令牌|token)\s*[:=：]`)
 var fieldTechnicalVersionRef = regexp.MustCompile(`(?i)\b[A-Za-z][A-Za-z0-9_-]*@v?\d+(?:\.\d+){1,5}\b`)
 var fieldSourceFooter = regexp.MustCompile(`^(?:\*\*)?(?:来源|参考资料)(?:\*\*)?\s*[:：]\s*\S`)
+var fieldInlineCitation = regexp.MustCompile(`[(（\[]\s*ev_(?:[1-6]|[0-9]{15})(?:\s*[，,、]\s*ev_(?:[1-6]|[0-9]{15}))*\s*[)）\]]`)
 
 // A heading such as "判断 Cookie 来源：" is diagnostic prose. Reserve a
 // standalone source footer and internal handles for the reply renderer.
@@ -149,8 +150,11 @@ var fieldReservedMarkup = regexp.MustCompile(`(?i)^(?:来源(?:[：:]|\s+|$)|参
 // command in the same sentence still has to be checked against originals.
 var fieldSafetyWarning = regexp.MustCompile(`(?:不要|不建议|禁止|勿|不得|无需|不需要|避免)(?:直接|手工|手动|强制|随意|重复|立即|盲目|为此|先){0,4}(?:删除|清空|重启|停机|停服|禁用|绕过|重置|卸载|格式化|降级|恢复出厂)`)
 var fieldConfigurationRollback = regexp.MustCompile(`((?:回退(?:时|方法|方式)?|无效|需恢复)[^。；;\n]{0,48})删除(?:刚才|本次|上述|新增|该条|这条|该段|这段|该)(?:新增的?)?(?:配置|指令|脚本|规则|绑定映射)(?:并|后|，|、)(?:重新发布|恢复原值|恢复原配置)`)
+var fieldCurl = regexp.MustCompile(`(?i)\bcurl(?:\.exe)?\b`)
+var fieldHTTPInspection = regexp.MustCompile(`(?:^|[ \t])(?:-I|-i|-D[ \t]+-|--head|--include|-w|--write-out)(?:[ \t]|$)`)
+var fieldHTTPMutation = regexp.MustCompile(`(?:^|[ \t])(?:-[XdFTKo]|--request|--data|--form|--upload-file|--config|--output|>)|\|\s*(?:sh|bash|powershell)\b`)
 
-const maxFieldGuidanceBytes = 4500
+const maxFieldGuidanceBytes = 3500
 const fieldValueMarker = "\uE101"
 
 // Keep only values that were explicitly supplied, visible in the reviewed
@@ -186,6 +190,32 @@ func (tools *turnTools) protectFieldValues(text string) (string, *strings.Replac
 	return text, strings.NewReplacer(replacements...)
 }
 
+// A read-only HTTP status/header comparison needs no product-specific curl
+// citation. Requests with data, explicit methods, uploads, or a writable
+// output path still undergo the normal operation check.
+func fieldOperationRejection(plain, original string) string {
+	actions := unsupportedBypass.ReplaceAllString(fieldSafetyWarning.ReplaceAllString(withoutChangeWarnings(plain), ""), "")
+	actions = fieldConfigurationRollback.ReplaceAllString(actions, "$1")
+	var lines []string
+	for _, line := range strings.Split(actions, "\n") {
+		flags := strings.NewReplacer("-o /dev/null", "", "-o NUL", "").Replace(line)
+		if fieldCurl.MatchString(line) && fieldHTTPInspection.MatchString(line) && !fieldHTTPMutation.MatchString(flags) {
+			line = fieldCurl.ReplaceAllString(line, "")
+		}
+		lines = append(lines, line)
+	}
+	actions = strings.Join(lines, "\n")
+	if removeProtection.MatchString(actions) || switchAction.MatchString(actions) {
+		return "protected_operation"
+	}
+	for _, action := range riskyOperation.FindAllString(actions, -1) {
+		if !strings.Contains(strings.ToLower(original), strings.ToLower(action)) {
+			return "operation_not_in_source"
+		}
+	}
+	return ""
+}
+
 // The final reply is still constrained by exact scope, evidence IDs,
 // transport size and sensitive-value checks. Operator-provided addresses
 // and addresses examined in the independent review of the current images
@@ -200,7 +230,7 @@ func (tools *turnTools) reviewedFieldGuidance(item codex.AnswerItem, reason stri
 	if !fieldReviewReason(reason) || len(item.EvidenceIDs) == 0 || !tools.materialsAnchored(item.EvidenceIDs) {
 		return reject("evidence")
 	}
-	text := strings.TrimSpace(item.Text)
+	text := strings.TrimSpace(fieldInlineCitation.ReplaceAllString(item.Text, ""))
 	// The reply renderer supplies its own provenance. An extra source
 	// footer from the model is a presentation error, not an invalid answer.
 	for {
@@ -261,18 +291,31 @@ func (tools *turnTools) reviewedFieldGuidance(item codex.AnswerItem, reason stri
 	if !used || !tools.loginScope(plain, item.EvidenceIDs) || !tools.clientAnswerScope(plain, item.EvidenceIDs) {
 		return reject("source_or_domain")
 	}
-	actions := unsupportedBypass.ReplaceAllString(fieldSafetyWarning.ReplaceAllString(withoutChangeWarnings(plain), ""), "")
-	actions = fieldConfigurationRollback.ReplaceAllString(actions, "$1")
-	if removeProtection.MatchString(actions) || switchAction.MatchString(actions) {
-		return reject("protected_operation")
-	}
 	// A reviewed operation must occur in the supporting manual. This check
 	// permits faithful paraphrases while still refusing a new risky action.
 	original := withoutChangeWarnings(strings.Join(passages, "\n"))
-	for _, action := range riskyOperation.FindAllString(actions, -1) {
-		if !strings.Contains(strings.ToLower(original), strings.ToLower(action)) {
-			return reject("operation_not_in_source")
+	if failure := fieldOperationRejection(plain, original); failure != "" {
+		// Keep a complete source-grounded diagnostic prefix when a later
+		// unsupported change cannot be delivered. Never retain a partial
+		// code block or any instruction after the rejected section.
+		var safe []string
+		for _, paragraph := range strings.Split(text, "\n\n") {
+			if fieldOperationRejection(inlineText(paragraph), original) != "" {
+				break
+			}
+			safe = append(safe, paragraph)
 		}
+		prefix := strings.TrimSpace(strings.Join(safe, "\n\n"))
+		if prefix != "" && len(prefix) < len(text) && strings.Count(prefix, "```")%2 == 0 && fieldOperationRejection(inlineText(prefix), original) == "" {
+			item.Text = prefix + "\n\n请先按已核实的内容推进，后续变更方式仍需查证。"
+			if reviewed := tools.reviewedFieldGuidance(item, reason); reviewed != "" {
+				if tools.service != nil {
+					tools.activity("semantic_review", "trimmed_operation")
+				}
+				return reviewed
+			}
+		}
+		return reject(failure)
 	}
 	return text + "〔" + first.product + " · " + strings.Join(titles, "、") + "〕"
 }

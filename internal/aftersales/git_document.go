@@ -724,17 +724,18 @@ func (tools *turnTools) readGitDocument(ctx context.Context, q retrieval.Query, 
 		Text string `json:"text"`
 	}
 	res := struct {
-		Title            string                      `json:"title"`
-		ID               string                      `json:"document_id"`
-		MatchingRows     []passage                   `json:"matching_rows,omitempty"`
-		InterfacePassage *passage                    `json:"interface_passage,omitempty"`
-		Passages         []passage                   `json:"passages"`
-		Images           map[string][]string         `json:"images_by_evidence,omitempty"`
-		Previous         int                         `json:"previous_start,omitempty"`
-		Next             int                         `json:"next_start,omitempty"`
-		Sections         []retrieval.DocumentSection `json:"section_links,omitempty"`
-		Related          []retrieval.RelatedDocument `json:"related_documents,omitempty"`
-	}{Title: gitTitle(q, page.Title), ID: id, Next: page.Next, Sections: page.Sections, Related: page.Related, Images: map[string][]string{}}
+		Title             string                      `json:"title"`
+		ID                string                      `json:"document_id"`
+		MatchingRows      []passage                   `json:"matching_rows,omitempty"`
+		InterfacePassage  *passage                    `json:"interface_passage,omitempty"`
+		Passages          []passage                   `json:"passages"`
+		Images            map[string][]string         `json:"images_by_evidence,omitempty"`
+		Previous          int                         `json:"previous_start,omitempty"`
+		Next              int                         `json:"next_start,omitempty"`
+		Sections          []retrieval.DocumentSection `json:"section_links,omitempty"`
+		Related           []retrieval.RelatedDocument `json:"related_documents,omitempty"`
+		RelatedReferences []string                    `json:"related_references,omitempty"`
+	}{Title: gitTitle(q, page.Title), ID: id, Next: page.Next, Sections: page.Sections, Related: page.Related, RelatedReferences: page.RelatedReferences, Images: map[string][]string{}}
 	if start > 1 {
 		res.Previous = start - 1
 	}

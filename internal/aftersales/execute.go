@@ -1119,6 +1119,27 @@ func (s *Service) execute(ctx context.Context, t turn, in input, prior conversat
 	if err != nil {
 		return output{}, err
 	}
+	if tools.fieldWorkflow && len(tools.fieldHandoffs) == 1 {
+		confirm := len(res.Escalations) == 0 && !slices.ContainsFunc(res.AnswerItems, func(item codex.AnswerItem) bool {
+			return fieldDeclinesUpgradeHandoff.MatchString(item.Text)
+		})
+		if len(res.Escalations) == 1 {
+			var decision duty.Decision
+			confirm = json.Unmarshal(res.Escalations[0], &decision) == nil && decision.ProductID == tools.fieldHandoffs[0].ProductID &&
+				len(decision.ConfirmRefs) == 1 && len(decision.CancelRefs) == 0
+		}
+		if confirm {
+			// The model chose to transfer. The registered event supplies the
+			// exact identifiers and reported failure when the final response
+			// omitted its registration or used inconsistent redundant fields.
+			if recovered, ok := tools.recoverUpgradeHandoff(ctx, m, &next); ok {
+				if len(res.Escalations) == 0 {
+					return recovered, nil
+				}
+				res.Escalations = recovered.Decisions
+			}
+		}
+	}
 	if len(res.Escalations) > 0 && s.cfg.CorpID == "" {
 		return tools.rejectOutput("escalation_unavailable", ErrUnverified)
 	}

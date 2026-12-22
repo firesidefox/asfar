@@ -55,6 +55,13 @@ func TestFieldReviewPreservesSourcedCapability(t *testing.T) {
 	require.Contains(t, tools.reviewedFieldGuidance(item, "unsafe_operation"), "回退时删除该段配置")
 	item.Text = "**NSAG SNMP 轮询。** 删除该段配置并重新发布。"
 	require.Empty(t, tools.reviewedFieldGuidance(item, "unsafe_operation"))
+	item.Text = "**NSAG SNMP 轮询。**（ev_1）\n\n先检查监听状态。\n\n删除日志目录。"
+	cleaned = tools.reviewedFieldGuidance(item, "unsafe_operation")
+	require.Contains(t, cleaned, "先检查监听状态")
+	require.NotContains(t, cleaned, "删除日志目录")
+	require.NotContains(t, cleaned, "ev_1")
+	require.Empty(t, fieldOperationRejection("curl.exe -sS -i '%BACKEND_URL%/Login/GetAuthCode'", ""))
+	require.Equal(t, "operation_not_in_source", fieldOperationRejection("curl -i -ddata http://localhost/", ""))
 	item.Text = "**NSAG SNMP 轮询。** 请重启网关。"
 	require.Empty(t, tools.reviewedFieldGuidance(item, "unsafe_operation"))
 	c.item.Excerpt += "不要重启网关。"
